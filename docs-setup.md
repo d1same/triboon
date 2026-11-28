@@ -119,16 +119,46 @@ Triboon plays IPTV playlists you already have; it does **not** provide channels.
 
 In Triboon: **Settings → Live TV** → add a source.
 
-## 7. Music (optional)
+## 7. Music (optional — YouTube Music)
 
-YouTube Music playback runs through `yt-dlp`; anonymous search and radio work
-without linking. To reach personal playlists and Liked songs, choose **Connect
-YouTube Music** on the Music page (or **Preferences → Connections**), sign in
-to `music.youtube.com` in your browser, export a YouTube-only Netscape-format
-`cookies.txt` session, and import that file once. Triboon validates the import
-and stores it encrypted per user. Music does **not** use Google device-code
-linking. Treat the exported session like a password, never share it, and
-re-export it if YouTube expires the session.
+YouTube Music audio playback runs directly inside Triboon's player via `yt-dlp`;
+public search, charts, and radio work immediately without linking an account.
+To unlock your **Liked Music**, personal **playlists**, and Like/Unlike sync,
+Triboon supports **two clean sign-in methods** — you can use either one (or both):
+
+### Option A — Sign in with Google (Recommended for TVs & families; auto-refreshes)
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/), create a free
+   project, and enable **YouTube Data API v3**.
+2. Open **APIs & Services → OAuth consent screen**, pick **External**, fill in
+   an app name and email, and add your family Gmail addresses under **Test
+   users** (up to 100 users — no Google review required).
+3. Open **Credentials → + Create Credentials → OAuth client ID** and choose
+   **TVs and Limited Input devices** as the application type.
+4. Copy the **Client ID** and **Client Secret** into Triboon under
+   **Settings → Integrations → YouTube Music · Google Sign-In**.
+5. Any user can now open **Preferences → Connections → YouTube Music**, click
+   **Sign in with Google**, and approve the short code at `google.com/device`
+   from their phone. Tokens auto-refresh in the background and never expire like
+   browser cookies.
+
+### Option B — Long-Lived Browser Session (No Google Cloud needed + unlocks "For You" mixes)
+
+Exporting cookies from your normal everyday Chrome/Edge window expires in 1–2
+days because Google rotates active browser sessions. Use an **Incognito /
+Private window** instead so the session lasts **6–12 months**:
+
+1. Open a fresh **Incognito / Private window** and sign in at
+   `https://music.youtube.com`.
+2. Export a YouTube-only `cookies.txt` file **or** copy any `music.youtube.com`
+   request from DevTools (**Request Headers**, **Copy as cURL**, or
+   `ytmusicapi` `browser.json`).
+3. **Close the Incognito window without clicking Sign Out.**
+4. In Triboon (**Preferences → Connections → YouTube Music**), upload the file
+   or paste the headers/cURL/JSON — Triboon auto-converts and encrypts it per
+   user. Use **Test connection** anytime to verify health.
+
+Treat exported sessions and OAuth secrets like passwords and never share them.
 
 ---
 

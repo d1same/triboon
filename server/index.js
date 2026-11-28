@@ -8155,7 +8155,8 @@ const H = {
       const SORTS = { bestsellers: 'BestSellers', new: '-ReleaseDate', popular: 'BestSellers' };
       const sort = Object.hasOwn(SORTS, sortRaw) ? SORTS[sortRaw] : 'BestSellers';
       const category = (ctx.url.searchParams.get('category') || '').replace(/[^0-9]/g, '') || null;
-      const rows = await audible.browse({ sort, categoryId: category, region });
+      const releasedOnly = ctx.url.searchParams.get('released') === '1' || sortRaw === 'new';
+      const rows = await audible.browse({ sort, categoryId: category, region, releasedOnly });
       send(ctx.res, 200, { results: rows }, { 'cache-control': 'private, max-age=1800' });
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
@@ -11371,6 +11372,8 @@ Object.assign(H, {
       epgUrl: primaryIptv.epgUrl ? iptvUrlHost(primaryIptv.epgUrl) : null,
       traktClientId: s.traktClientId || null, // public identifier — safe to show
       traktClientSecret: s.traktClientSecret ? '•••' : null,
+      ytGoogleClientId: s.ytGoogleClientId || null, // public Google Cloud OAuth client id
+      ytGoogleClientSecret: s.ytGoogleClientSecret ? '•••' : null,
       iptvUsers: primaryIptv.users || [], // user ids, not secrets
       audiobooksEnabled: s.audiobooksEnabled !== false, // default ON
       jellyfinApps: s.jellyfinApps === true, // default OFF — Jellyfin apps stay dark until an admin opts in
@@ -11627,6 +11630,8 @@ Object.assign(H, {
           : (s.iptvHiddenGroups || []),
         traktClientId: b.traktClientId !== undefined ? (b.traktClientId || null) : s.traktClientId,
         traktClientSecret: b.traktClientSecret !== undefined ? (b.traktClientSecret || null) : s.traktClientSecret,
+        ytGoogleClientId: b.ytGoogleClientId !== undefined ? (String(b.ytGoogleClientId || '').trim() || null) : s.ytGoogleClientId,
+        ytGoogleClientSecret: b.ytGoogleClientSecret !== undefined ? (String(b.ytGoogleClientSecret || '').trim() || null) : s.ytGoogleClientSecret,
         // Cast custom-receiver app-id (8 hex chars). Empty/invalid clears it → the app falls back to
         // the Default Media Receiver. Not a secret; validated to hex so a typo can't brick casting.
         castReceiverAppId: b.castReceiverAppId !== undefined
@@ -13461,19 +13466,34 @@ Object.assign(H, {
   },
   musicLike: async (ctx) => {
     if (throttleUserRoute(ctx, 'music-like', { max: 40, windowMs: 60000, lockMs: 15000 })) return;
-    if (!ytmusic.detectYtMusicApi()) return send(ctx.res, 503, { error: 'ytmusicapi is not installed on the server' });
     const body = await readJson(ctx.req);
     const id = String((body && body.id) || '');
     if (!/^[\w-]{11}$/.test(id)) return send(ctx.res, 400, { error: 'id required' });
     const cookies = cookiesFor(ctx.user.id);
-    if (!cookies) return send(ctx.res, 403, { error: 'Link YouTube Music in Preferences to like songs.' });
-    try {
-      const r = await ytmusic.rateSong(id, body.liked !== false, { cookiesPath: cookies });
-      send(ctx.res, 200, { liked: !!r.liked });
-    } catch (e) {
-      if (e && e.code === 'NOT_LINKED') return send(ctx.res, 403, { error: 'Link YouTube Music in Preferences to like songs.' });
-      send(ctx.res, 502, { error: 'could not like that track', detail: String(e.message).slice(0, 160) });
+    const hasGoogle = hasGoogleMusicToken(ctx.user.id);
+    if (!cookies && !hasGoogle) return send(ctx.res, 403, { error: 'Link YouTube Music in Preferences to like songs.' });
+    if (cookies && ytmusic.detectYtMusicApi()) {
+      try {
+        const r = await ytmusic.rateSong(id, body.liked !== false, { cookiesPath: cookies });
+        return send(ctx.res, 200, { liked: !!r.liked });
+      } catch (e) {
+        if (!hasGoogle) {
+          if (e && e.code === 'NOT_LINKED') return send(ctx.res, 403, { error: 'Link YouTube Music in Preferences to like songs.' });
+          return send(ctx.res, 502, { error: 'could not like that track', detail: String(e.message).slice(0, 160) });
+        }
+      }
     }
+    if (hasGoogle) {
+      try {
+        const accessToken = await getValidGoogleMusicAccessToken(ctx.user.id);
+        const r = await ytmusic.googleRateSong(accessToken, id, body.liked !== false);
+        return send(ctx.res, 200, { liked: !!r.liked });
+      } catch (e) {
+        return send(ctx.res, 502, { error: 'could not like that track', detail: String(e.message).slice(0, 160) });
+      }
+    }
+    if (!ytmusic.detectYtMusicApi()) return send(ctx.res, 503, { error: 'ytmusicapi is not installed on the server' });
+    send(ctx.res, 403, { error: 'Link YouTube Music in Preferences to like songs.' });
   },
 
   // Range-proxy Music audio or a TMDB trailer: resolve (cached) the googlevideo URL, then pipe
@@ -13610,16 +13630,22 @@ Object.assign(H, {
     H.proxyResolvedYoutube(ctx, id, (videoId, opts) => ytmusic.resolveVideoStream(videoId, { ...opts, site: 'vimeo' }), 'trailer');
   },
 
-  // Link state only — the cookie text NEVER returns to a client. Linking is cookie-based
-  // (an exported music.youtube.com session); the old OAuth device-flow was removed because
-  // Google blocks library reads for that token type.
+  // Link state only — tokens and cookie text NEVER return to a client. Supports BOTH official
+  // Google Cloud OAuth (TV-Device flow → YouTube Data API v3, auto-refreshing) AND long-lived
+  // browser session imports (Netscape cookies.txt, raw headers, cURL, or browser.json).
   musicStatus: async (ctx) => {
     const s = settings.get();
-    const accountLinked = !!((s.ytCookies || {})[ctx.user.id]);
+    const cookieLinked = !!((s.ytCookies || {})[ctx.user.id]);
+    const googleTok = (s.ytGoogleTokens || {})[ctx.user.id] || null;
+    const googleConfigured = !!(s.ytGoogleClientId && s.ytGoogleClientSecret);
+    const googleLinked = !!(googleTok && (googleTok.refresh_token || googleTok.access_token) && googleConfigured);
+    const accountLinked = cookieLinked || googleLinked;
     const serverLinked = !accountLinked && !!cookiesFor(null);
     const issue = (s.ytCookieIssues || {})[ctx.user.id] || null;
     const ytdlp = ytmusic.detectYtdlp();
     const catalog = ytmusic.detectYtMusicApi();
+    const authMethod = googleLinked && cookieLinked ? 'both'
+      : (googleLinked ? 'google' : (cookieLinked ? 'cookies' : 'none'));
     send(ctx.res, 200, {
       ytdlp: !!ytdlp,
       ytdlpVersion: ytdlp ? ytdlp.version || null : null,
@@ -13627,74 +13653,188 @@ Object.assign(H, {
       catalogVersion: catalog ? catalog.version || null : null,
       linked: accountLinked || serverLinked,
       linkSource: accountLinked ? 'account' : (serverLinked ? 'server' : 'none'),
-      needsRelink: !!(accountLinked && issue),
-      linkIssue: accountLinked && issue ? { at: issue.at || 0, message: String(issue.message || '').slice(0, 160) } : null,
+      authMethod,
+      googleConfigured,
+      googleLinked,
+      cookieLinked,
+      googleAccount: googleLinked && googleTok.accountName ? String(googleTok.accountName) : null,
+      needsRelink: !!(cookieLinked && !googleLinked && issue),
+      linkIssue: cookieLinked && issue ? { at: issue.at || 0, message: String(issue.message || '').slice(0, 160) } : null,
     });
   },
 
-  // Paste an exported cookies.txt (Netscape format, from music.youtube.com while signed in).
+  // Start Google Cloud OAuth TV-Device sign-in (google.com/device + short code).
+  musicGoogleStart: async (ctx) => {
+    if (throttleUserRoute(ctx, 'music-google-start', { max: 15, windowMs: 60000, lockMs: 30000 })) return;
+    const s = settings.get();
+    if (!s.ytGoogleClientId || !s.ytGoogleClientSecret) {
+      return send(ctx.res, 400, { error: 'Google OAuth is not configured on this server yet — ask your admin to add a Google Cloud Client ID & Secret in Settings → Integrations.' });
+    }
+    try {
+      const code = await ytmusic.startGoogleDeviceAuth({ clientId: s.ytGoogleClientId });
+      ytGooglePending.set(ctx.user.id, {
+        deviceCode: code.deviceCode,
+        expiresAt: Date.now() + code.expiresIn * 1000,
+        interval: code.interval,
+      });
+      send(ctx.res, 200, {
+        userCode: code.userCode,
+        url: code.verificationUrl,
+        expiresIn: code.expiresIn,
+        interval: code.interval,
+      });
+    } catch (e) {
+      send(ctx.res, 502, { error: String(e.message || 'could not start Google sign-in').slice(0, 220) });
+    }
+  },
+  // Poll the pending Google TV-Device sign-in and store encrypted auto-refreshing tokens.
+  musicGooglePoll: async (ctx) => {
+    if (throttleUserRoute(ctx, 'music-google-poll', { max: 90, windowMs: 60000, lockMs: 10000 })) return;
+    const pend = ytGooglePending.get(ctx.user.id);
+    if (!pend || Date.now() > pend.expiresAt) {
+      ytGooglePending.delete(ctx.user.id);
+      return send(ctx.res, 200, { state: 'expired' });
+    }
+    const s = settings.get();
+    if (!s.ytGoogleClientId || !s.ytGoogleClientSecret) return send(ctx.res, 400, { error: 'Google OAuth not configured' });
+    try {
+      const res = await ytmusic.pollGoogleDeviceAuth({
+        clientId: s.ytGoogleClientId,
+        clientSecret: s.ytGoogleClientSecret,
+        deviceCode: pend.deviceCode,
+      });
+      if (res.state === 'pending') return send(ctx.res, 200, { state: 'pending', slowDown: !!res.slowDown });
+      ytGooglePending.delete(ctx.user.id);
+      if (res.state !== 'linked' || !res.token) return send(ctx.res, 200, { state: res.state || 'expired' });
+      const accountName = await ytmusic.googleChannelInfo(res.token.access_token).catch(() => null);
+      settings.update((cur) => ({
+        ...cur,
+        ytGoogleTokens: {
+          ...(cur.ytGoogleTokens || {}),
+          [ctx.user.id]: { ...res.token, accountName, linkedAt: Date.now() },
+        },
+      }));
+      clearMusicPlaylistCaches(ctx.user.id);
+      send(ctx.res, 200, { state: 'linked', account: accountName });
+    } catch (e) {
+      send(ctx.res, 502, { error: String(e.message || 'Google sign-in check failed').slice(0, 200) });
+    }
+  },
+
+  // Import a browser session — accepts Netscape cookies.txt, raw Cookie/Request headers,
+  // Copy as cURL, OR ytmusicapi browser.json, and normalizes to Netscape cookies.txt.
   musicLink: async (ctx) => {
     const b = await readJson(ctx.req);
-    const text = String(b.cookies || '').replace(/\r/g, '').slice(0, 256 * 1024);
-    // Sanity: must be a Netscape cookie file that actually carries YouTube cookies.
-    if (!/(^|\n)\S*\.?youtube\.com\t/i.test(text) && !/youtube\.com/i.test(text.split('\n').find((l) => !l.startsWith('#')) || '')) {
-      return send(ctx.res, 400, { error: 'that does not look like a cookies.txt with youtube.com cookies — export it from music.youtube.com while signed in' });
-    }
+    const raw = String(b.cookies || '').slice(0, 256 * 1024);
+    const parsed = ytmusic.normalizeSessionInput(raw);
+    if (!parsed.ok) return send(ctx.res, 400, { error: parsed.error });
     settings.update((s) => {
       const issues = { ...(s.ytCookieIssues || {}) }; delete issues[ctx.user.id];
-      return { ...s, ytCookies: { ...(s.ytCookies || {}), [ctx.user.id]: text }, ytCookieIssues: issues };
+      return { ...s, ytCookies: { ...(s.ytCookies || {}), [ctx.user.id]: parsed.cookies }, ytCookieIssues: issues };
     });
     clearMusicPlaylistCaches(ctx.user.id);
     dropCookieFile(ctx.user.id); // re-materialize with the fresh text on next use
-    send(ctx.res, 200, { linked: true });
+    send(ctx.res, 200, { linked: true, format: parsed.format, hasAuth: !!parsed.hasAuth });
   },
   musicUnlink: async (ctx) => {
+    const b = await readJson(ctx.req).catch(() => ({}));
+    const target = String((b && b.method) || 'all');
     settings.update((s) => {
-      const all = { ...(s.ytCookies || {}) }; delete all[ctx.user.id];
-      const issues = { ...(s.ytCookieIssues || {}) }; delete issues[ctx.user.id];
-      return { ...s, ytCookies: all, ytCookieIssues: issues };
+      const cookies = { ...(s.ytCookies || {}) };
+      const issues = { ...(s.ytCookieIssues || {}) };
+      const gtoks = { ...(s.ytGoogleTokens || {}) };
+      if (target === 'all' || target === 'cookies') { delete cookies[ctx.user.id]; delete issues[ctx.user.id]; }
+      if (target === 'all' || target === 'google') { delete gtoks[ctx.user.id]; }
+      return { ...s, ytCookies: cookies, ytCookieIssues: issues, ytGoogleTokens: gtoks };
     });
+    if (target === 'all' || target === 'google') ytGooglePending.delete(ctx.user.id);
     clearMusicPlaylistCaches(ctx.user.id);
-    dropCookieFile(ctx.user.id);
-    send(ctx.res, 200, { linked: false });
+    if (target === 'all' || target === 'cookies') dropCookieFile(ctx.user.id);
+    const after = settings.get();
+    const stillLinked = !!((after.ytCookies || {})[ctx.user.id]) || hasGoogleMusicToken(ctx.user.id);
+    send(ctx.res, 200, { linked: stillLinked });
+  },
+  // Live test for the user's connected YouTube Music account (Google OAuth and/or Browser Session).
+  musicTest: async (ctx) => {
+    if (throttleUserRoute(ctx, 'music-test', { max: 20, windowMs: 60000, lockMs: 15000 })) return;
+    const cookies = cookiesFor(ctx.user.id);
+    const hasGoogle = hasGoogleMusicToken(ctx.user.id);
+    if (!cookies && !hasGoogle) return send(ctx.res, 400, { ok: false, error: 'YouTube Music is not connected yet.' });
+    const results = { ok: false, google: null, cookies: null };
+    if (hasGoogle) {
+      try {
+        const accessToken = await getValidGoogleMusicAccessToken(ctx.user.id);
+        const pls = await ytmusic.googleListPlaylists(accessToken, { limit: 12 });
+        results.google = { ok: true, playlists: pls.length };
+        results.ok = true;
+      } catch (e) {
+        results.google = { ok: false, error: String(e.message || e).slice(0, 160) };
+      }
+    }
+    if (cookies) {
+      try {
+        const pls = await ytmusic.listPlaylists({ cookiesPath: cookies, limit: 12 });
+        clearYtmIssue(ctx.user.id);
+        results.cookies = { ok: true, playlists: pls.length };
+        results.ok = true;
+      } catch (e) {
+        results.cookies = { ok: false, error: String(e.message || e).slice(0, 160) };
+      }
+    }
+    send(ctx.res, results.ok ? 200 : 502, results);
   },
 
-  // The user's own playlists (chips on the Music page). Honest errors — cookies can expire.
+  // The user's own playlists (chips on the Music page). Prefers Browser Session when present
+  // (full YTM library), and seamlessly uses Google Cloud OAuth (YouTube Data API v3) either as
+  // primary when only Google is linked or as an automatic zero-expiry fallback if cookies expire.
   musicPlaylists: async (ctx) => {
     if (throttleUserRoute(ctx, 'music-playlists', { max: 40, windowMs: 60000, lockMs: 15000 })) return;
     if (!ytmusic.detectYtdlp()) return send(ctx.res, 503, { error: 'yt-dlp is not installed on the server' });
     const cookies = cookiesFor(ctx.user.id);
-    if (!cookies) return send(ctx.res, 200, { linked: false, playlists: [] });
-    try {
-      const playlists = await loadUserMusicPlaylists(ctx.user.id, 'account', () => ytmusic.listPlaylists({
-        cookiesPath: cookies,
-        limit: MUSIC_PLAYLIST_LIST_LIMIT,
-      }));
-      clearYtmIssue(ctx.user.id);
-      send(ctx.res, 200, { linked: true, linkSource: 'account', playlists });
-    } catch (e) {
-      if ((settings.get().ytCookies || {})[ctx.user.id]) {
-        settings.update((s) => ({
-          ...s,
-          ytCookieIssues: { ...(s.ytCookieIssues || {}), [ctx.user.id]: { at: Date.now(), message: String(e.message || e).slice(0, 160) } },
+    const hasGoogle = hasGoogleMusicToken(ctx.user.id);
+    if (!cookies && !hasGoogle) return send(ctx.res, 200, { linked: false, playlists: [] });
+    let cookieErr = null;
+    if (cookies) {
+      try {
+        const playlists = await loadUserMusicPlaylists(ctx.user.id, 'account', () => ytmusic.listPlaylists({
+          cookiesPath: cookies,
+          limit: MUSIC_PLAYLIST_LIST_LIMIT,
         }));
+        clearYtmIssue(ctx.user.id);
+        return send(ctx.res, 200, { linked: true, linkSource: 'account', authMethod: 'cookies', playlists });
+      } catch (e) {
+        cookieErr = e;
+        if ((settings.get().ytCookies || {})[ctx.user.id]) {
+          settings.update((s) => ({
+            ...s,
+            ytCookieIssues: { ...(s.ytCookieIssues || {}), [ctx.user.id]: { at: Date.now(), message: String(e.message || e).slice(0, 160) } },
+          }));
+        }
       }
-      send(ctx.res, 502, { error: 'could not load your playlists — the link may have expired (re-export cookies in Preferences)', detail: String(e.message).slice(0, 160) });
     }
+    if (hasGoogle) {
+      try {
+        const playlists = await loadUserMusicPlaylists(ctx.user.id, 'google', async () => {
+          const accessToken = await getValidGoogleMusicAccessToken(ctx.user.id);
+          return ytmusic.googleListPlaylists(accessToken, { limit: MUSIC_PLAYLIST_LIST_LIMIT });
+        });
+        return send(ctx.res, 200, { linked: true, linkSource: 'account', authMethod: 'google', playlists });
+      } catch (e) {
+        return send(ctx.res, 502, { error: 'could not load your playlists from Google — try reconnecting in Preferences', detail: String(e.message).slice(0, 160) });
+      }
+    }
+    send(ctx.res, 502, { error: 'could not load your playlists — the link may have expired (re-export cookies in Preferences)', detail: String((cookieErr && cookieErr.message) || 'failed').slice(0, 160) });
   },
   musicPlaylist: async (ctx) => {
     if (throttleUserRoute(ctx, 'music-playlist', { max: 40, windowMs: 60000, lockMs: 15000 })) return;
     if (!ytmusic.detectYtdlp()) return send(ctx.res, 503, { error: 'yt-dlp is not installed on the server' });
-    try {
-      const limit = Math.max(1, Math.min(100, parseInt(ctx.url.searchParams.get('limit') || '50', 10) || 50));
-      const offset = Math.max(0, parseInt(ctx.url.searchParams.get('offset') || '0', 10) || 0);
-      const r = await ytmusic.playlistTracks(ctx.m[1], {
-        cookiesPath: cookiesFor(ctx.user.id),
-        limit: limit + 1,
-        offset,
-      });
-      const tracks = r.tracks.slice(0, limit);
-      const hasMore = r.tracks.length > limit;
+    const limit = Math.max(1, Math.min(100, parseInt(ctx.url.searchParams.get('limit') || '50', 10) || 50));
+    const offset = Math.max(0, parseInt(ctx.url.searchParams.get('offset') || '0', 10) || 0);
+    const cookies = cookiesFor(ctx.user.id);
+    const hasGoogle = hasGoogleMusicToken(ctx.user.id);
+    const finish = (r) => {
+      const tracks = (r.tracks || []).slice(0, limit);
+      const hasMore = (r.tracks || []).length > limit;
       send(ctx.res, 200, {
         title: r.title,
         offset,
@@ -13703,7 +13843,26 @@ Object.assign(H, {
         nextOffset: hasMore ? offset + tracks.length : null,
         results: tracks.map((t) => tokenizedMusicTrack(ctx.user.id, t)),
       });
-    } catch (e) { send(ctx.res, 502, { error: 'playlist failed to load', detail: String(e.message).slice(0, 160) }); }
+    };
+    let lastErr = null;
+    if (cookies || !hasGoogle) {
+      try {
+        const r = await ytmusic.playlistTracks(ctx.m[1], {
+          cookiesPath: cookies,
+          limit: limit + 1,
+          offset,
+        });
+        return finish(r);
+      } catch (e) { lastErr = e; }
+    }
+    if (hasGoogle) {
+      try {
+        const accessToken = await getValidGoogleMusicAccessToken(ctx.user.id);
+        const r = await ytmusic.googlePlaylistTracks(accessToken, ctx.m[1], { limit: limit + 1, offset });
+        return finish(r);
+      } catch (e) { lastErr = e; }
+    }
+    send(ctx.res, 502, { error: 'playlist failed to load', detail: String((lastErr && lastErr.message) || 'failed').slice(0, 160) });
   },
 });
 
@@ -13729,7 +13888,36 @@ const ytCookieCleanupState = globalThis[YT_COOKIE_CLEANUP_KEY] || (() => {
   return state;
 })();
 const ytCookieFiles = new Map(); // uid -> { path, hash }
+const ytGooglePending = new Map(); // uid -> { deviceCode, expiresAt, interval }
 ytCookieCleanupState.maps.add(ytCookieFiles);
+function hasGoogleMusicToken(uid) {
+  if (!uid) return false;
+  const s = settings.get();
+  if (!s.ytGoogleClientId || !s.ytGoogleClientSecret) return false;
+  const t = (s.ytGoogleTokens || {})[uid];
+  return !!(t && (t.refresh_token || t.access_token));
+}
+async function getValidGoogleMusicAccessToken(uid) {
+  const s = settings.get();
+  const tok = (s.ytGoogleTokens || {})[uid];
+  if (!tok || (!tok.access_token && !tok.refresh_token)) throw new Error('Google account is not linked');
+  if (tok.access_token && tok.expires_at && Date.now() < tok.expires_at - 60000) return tok.access_token;
+  if (!tok.refresh_token) return tok.access_token;
+  if (!s.ytGoogleClientId || !s.ytGoogleClientSecret) throw new Error('Google OAuth client credentials missing');
+  const fresh = await ytmusic.refreshGoogleOAuthToken({
+    clientId: s.ytGoogleClientId,
+    clientSecret: s.ytGoogleClientSecret,
+    refreshToken: tok.refresh_token,
+  });
+  settings.update((cur) => ({
+    ...cur,
+    ytGoogleTokens: {
+      ...(cur.ytGoogleTokens || {}),
+      [uid]: { ...((cur.ytGoogleTokens || {})[uid] || {}), ...fresh },
+    },
+  }));
+  return fresh.access_token;
+}
 function cookiesFor(uid) {
   const all = settings.get().ytCookies || {};
   const text = uid && all[uid];
@@ -14020,6 +14208,9 @@ const ROUTES = [
   { m: 'GET', re: /^\/api\/music\/status$/, auth: 'user', h: H.musicStatus },
   { m: 'POST', re: /^\/api\/music\/link$/, auth: 'user', h: H.musicLink },
   { m: 'POST', re: /^\/api\/music\/unlink$/, auth: 'user', h: H.musicUnlink },
+  { m: 'POST', re: /^\/api\/music\/google\/start$/, auth: 'user', h: H.musicGoogleStart },
+  { m: 'POST', re: /^\/api\/music\/google\/poll$/, auth: 'user', h: H.musicGooglePoll },
+  { m: 'POST', re: /^\/api\/music\/test$/, auth: 'user', h: H.musicTest },
   { m: 'GET', re: /^\/api\/music\/playlists$/, auth: 'user', h: H.musicPlaylists },
   { m: 'GET', re: /^\/api\/music\/playlist\/([\w-]{2,64})$/, auth: 'user', h: H.musicPlaylist },
   { m: 'GET', re: /^\/api\/mounts$/, auth: 'admin', h: H.mounts },

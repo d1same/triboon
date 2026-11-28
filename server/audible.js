@@ -163,7 +163,7 @@ class AudibleProxy {
 
     const u = new URL(`${this._audibleBaseFor(region)}/1.0/catalog/products`);
     u.searchParams.set('response_groups', 'contributors,product_desc,product_attrs,media,series');
-    u.searchParams.set('num_results', '25');
+    u.searchParams.set('num_results', '40');
     u.searchParams.set('products_sort_by', 'Relevance');
     u.searchParams.set('keywords', q);
     const data = await this._getJson(u.href);
@@ -177,11 +177,11 @@ class AudibleProxy {
 
   // Browse the catalog for discovery rows (no keyword) — by sort (BestSellers / -ReleaseDate) and
   // optional genre category. Cached with the short TTL. sort is validated by the caller.
-  async browse({ sort = 'BestSellers', categoryId = null, region = DEFAULT_REGION, num = 20 } = {}) {
+  async browse({ sort = 'BestSellers', categoryId = null, region = DEFAULT_REGION, num = 40, releasedOnly = false } = {}) {
     region = normRegion(region);
     const cat = categoryId ? String(categoryId).replace(/[^0-9]/g, '') : '';
-    const n = Math.max(1, Math.min(50, Number(num) || 20));
-    const cacheKey = `${region}:${sort}:${cat || 'all'}:${n}`;
+    const n = Math.max(1, Math.min(50, Number(num) || 40));
+    const cacheKey = `${region}:${sort}:${cat || 'all'}:${n}:${releasedOnly ? 'rel' : 'all'}`;
     const cached = this._cacheGet('audible-browse', cacheKey, SEARCH_TTL_MS);
     if (cached) return cached;
     const u = new URL(`${this._audibleBaseFor(region)}/1.0/catalog/products`);
@@ -191,7 +191,12 @@ class AudibleProxy {
     if (cat) u.searchParams.set('category_id', cat);
     const data = await this._getJson(u.href);
     const products = Array.isArray(data && data.products) ? data.products : [];
-    const out = products.map(normProduct).filter((p) => p && p.title && (p.authors.length || p.runtimeMin));
+    const today = new Date().toISOString().slice(0, 10);
+    const out = products.map(normProduct).filter((p) => {
+      if (!p || !p.title || (!p.authors.length && !p.runtimeMin)) return false;
+      if (releasedOnly && p.releaseDate && p.releaseDate.slice(0, 10) > today) return false;
+      return true;
+    });
     this._cacheSet('audible-browse', cacheKey, out);
     return out;
   }
@@ -210,7 +215,7 @@ class AudibleProxy {
       const chartsUrl = this.chartsBase || `https://www.audible.${TLD[region] || 'com'}/charts/best`;
       const r = await fetchUrl(chartsUrl, { timeoutMs: this.timeoutMs, deadlineMs: this.timeoutMs + 6000, maxBytes: 6 * 1024 * 1024, headers: { 'User-Agent': 'Mozilla/5.0' } });
       const html = r.status === 200 ? r.body.toString('utf8') : '';
-      const asins = [...new Set([...html.matchAll(/\/pd\/[^"?]*\/([A-Z0-9]{10})/g)].map((m) => m[1]))].slice(0, 20);
+      const asins = [...new Set([...html.matchAll(/\/pd\/[^"?]*\/([A-Z0-9]{10})/g)].map((m) => m[1]))].slice(0, 40);
       if (asins.length) {
         const u = new URL(`${this._audibleBaseFor(region)}/1.0/catalog/products`);
         u.searchParams.set('asins', asins.join(','));

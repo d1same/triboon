@@ -802,15 +802,19 @@ function bookTokens(s) {
 function parseWantedBook(title, author) {
   const rawTitle = String(title || '').trim();
   const titleWords = bookTokens(rawTitle).filter((w) => !BOOK_STOP.has(w));
-  // Audible titles often embed ": A Novel" / ": Book One" / "(Unabridged)" subtitles that Usenet
-  // posts omit. Keep the pre-subtitle head as a fallback alias when it still carries >= 2 words.
-  const stripped = rawTitle.replace(/\s*\([^)]*\)\s*/g, ' ').split(':')[0].trim();
-  const shortWords = bookTokens(stripped).filter((w) => !BOOK_STOP.has(w));
-  const shortTitleWords = (shortWords.length >= 2 && shortWords.length < titleWords.length) ? shortWords : [];
   const authorWords = bookTokens(author).filter((w) => w.length > 2 && !BOOK_STOP.has(w));
   const nonSuffix = authorWords.filter((w) => !AUTHOR_SUFFIX.has(w));
   const surname = nonSuffix.length ? nonSuffix[nonSuffix.length - 1] : (authorWords[authorWords.length - 1] || '');
-  return { titleWords, shortTitleWords, authorWords, surname };
+  // Audible titles often embed ": A Novel" / ": Book One" / "(Unabridged)" subtitles that Usenet
+  // posts omit. Keep the pre-subtitle head as a fallback alias: require >= 2 words normally, or
+  // >= 1 word when the author surname is present (unlocks classics like "Dune: Book 1" + "Herbert"
+  // or "Sapiens: A Brief History..." + "Harari" without risking false matches).
+  const stripped = rawTitle.replace(/\s*\([^)]*\)\s*/g, ' ').split(':')[0].trim();
+  const shortWords = bookTokens(stripped).filter((w) => !BOOK_STOP.has(w));
+  const minShort = surname ? 1 : 2;
+  const shortTitleWords = (shortWords.length >= minShort && shortWords.length < titleWords.length) ? shortWords : [];
+  const shortTitle = shortTitleWords.length ? stripped : rawTitle.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+  return { titleWords, shortTitleWords, shortTitle, authorWords, surname };
 }
 function tokensInOrder(needle, hay) {
   if (!needle.length) return false;
@@ -3536,22 +3540,32 @@ class Pipeline {
     if (!title) throw new Error('title required');
     const author = String(params.author || '').trim();
     const wanted = parseWantedBook(title, author);
-    const sanitize = (s) => String(s || '').replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const sanitize = (s) => foldDiacritics(String(s || '')).replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
     const cat = params.cat || '3030'; // 3030 = Newznab Audio>Audiobook; admins override via params.cat.
-    const qFull = sanitize(`${author} ${title}`).trim() || sanitize(title);
+    const qShortTitle = sanitize(wanted.shortTitle || title);
     const qTitle = sanitize(title);
-    // Real-world audiobook posts are inconsistently categorized and named, so try progressively
-    // looser strategies until one yields VERIFIED book matches (each cached independently):
-    //  1. category + "author title" (the precise case)
-    //  2. category + "title" only (author formatting varies wildly: "Lastname, First", initials…)
-    //  3. NO category + "author title" (indexers that don't tag audiobooks under 3030 at all) —
-    //     safe because bookMatches still requires the author surname, so movies/other media drop out.
-    const strategies = [{ q: qFull, cat }];
-    if (qTitle !== qFull) strategies.push({ q: qTitle, cat });
-    // Parent Audio category (3000) catches audiobooks mis-tagged under Audio-but-not-Audiobook,
-    // before the last-resort no-category sweep. Only when using the default 3030 (admin overrides skip).
-    if (cat === '3030') strategies.push({ q: qFull, cat: '3000' });
-    strategies.push({ q: qFull, cat: undefined });
+    const qSurnameShort = sanitize(`${wanted.surname || author} ${qShortTitle}`).trim() || qShortTitle;
+    const qFull = sanitize(`${author} ${qShortTitle}`).trim() || qShortTitle;
+    // Real-world audiobook posts are inconsistently categorized and named (and almost always omit
+    // Audible subtitles like ": A Novel" and author middle initials like "J. R. R."). Try
+    // progressively looser strategies until one yields PLAYABLE verified book matches:
+    //  1. category + "surname shortTitle" (highest hit rate & precision)
+    //  2. category + "shortTitle" only (author formatting varies: "Lastname, First", initials…)
+    //  3. parent Audio category (3000) + "surname shortTitle" (mis-tagged under generic Audio)
+    //  4. NO category + "surname shortTitle" (indexers that don't tag audiobooks under 3030/3000)
+    //  5. category + full "author title" fallback when full title differs
+    const strategies = [];
+    const addStrat = (q, c) => {
+      if (!q) return;
+      if (strategies.some((s) => s.q === q && s.cat === c)) return;
+      strategies.push({ q, cat: c });
+    };
+    addStrat(qSurnameShort, cat);
+    addStrat(qShortTitle, cat);
+    if (cat === '3030') addStrat(qSurnameShort, '3000');
+    addStrat(qSurnameShort, undefined);
+    if (qFull !== qSurnameShort) addStrat(qFull, cat);
+    if (qTitle !== qShortTitle) addStrat(qTitle, cat);
     const verified = [];
     const seenUrls = new Set();
     let lastErrors = [];
@@ -3598,9 +3612,9 @@ class Pipeline {
     };
   }
 
-  // Cheap availability probe: is this book on usenet at all? ONE no-category fanout (the catch-all)
-  // + the book verifier — used to filter discovery so a click never dead-ends. Reuses the 60s search
-  // cache; the HTTP layer caches the boolean far longer.
+  // Cheap availability probe: is this book on usenet at all? Query Audio/Audiobook categories
+  // (3030,3000) FIRST using the cleaned short title + surname so movies and ebooks never drown
+  // out real M4B/MP3 releases; fall back once to an uncategorized sweep if needed.
   async isAvailable(params = {}, { timeoutMs = 3000 } = {}) {
     const title = String(params.title || '').trim();
     if (!title) return false;
@@ -3609,27 +3623,39 @@ class Pipeline {
     const author = String(params.author || '').trim();
     const wanted = parseWantedBook(title, author);
     const sanitize = (s) => foldDiacritics(String(s || '')).replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const q = sanitize(`${author} ${title}`) || sanitize(title);
-    const key = JSON.stringify(['abavail', q]);
-    let hit = this._getFreshSearchHit(key);
-    if (!hit) {
-      let pending = this.searchInflight.get(key);
-      if (!pending) {
-        pending = (async () => {
-          ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
-          const { results, errors } = await this._fanoutMeasured(ixs, { q }, { timeoutMs });
-          return { at: Date.now(), results, errors };
-        })().finally(() => this.searchInflight.delete(key));
-        this.searchInflight.set(key, pending);
+    const qShort = sanitize(wanted.shortTitle || title);
+    const q = sanitize(`${wanted.surname || author} ${qShort}`).trim() || qShort;
+    const runProbe = async (cat) => {
+      const key = JSON.stringify(['abavail', q, cat || '']);
+      let hit = this._getFreshSearchHit(key);
+      if (!hit) {
+        let pending = this.searchInflight.get(key);
+        if (!pending) {
+          pending = (async () => {
+            ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
+            const searchParams = cat ? { q, cat } : { q };
+            const { results, errors } = await this._fanoutMeasured(ixs, searchParams, { timeoutMs });
+            return { at: Date.now(), results, errors };
+          })().finally(() => this.searchInflight.delete(key));
+          this.searchInflight.set(key, pending);
+        }
+        hit = await pending;
+        this._rememberSearchHit(key, hit);
       }
-      hit = await pending;
-      this._rememberSearchHit(key, hit);
-    }
-    const playableHit = hit.results.some((r) => bookMatches(r.name, wanted) && !parseAudiobook(r.name || '').ebookOnly && !unstreamableContainer(r.name || ''));
-    if (playableHit) return true;
+      return hit;
+    };
+    const isPlayable = (r) => bookMatches(r.name, wanted)
+      && !parseAudiobook(r.name || '').ebookOnly
+      && !unstreamableContainer(r.name || '')
+      && scoreAudiobook(r).score > -5000;
+    const audioHit = await runProbe('3030,3000');
+    if (audioHit.results.some(isPlayable)) return true;
+    const anyHit = await runProbe(undefined);
+    if (anyHit.results.some(isPlayable)) return true;
     // If every indexer errored/timed out with zero results, throw so the caller does NOT persist
     // `available: false` for 24 hours due to a transient outage.
-    if (!hit.results.length && Array.isArray(hit.errors) && hit.errors.length >= ixs.length) {
+    if (!audioHit.results.length && !anyHit.results.length
+      && Array.isArray(anyHit.errors) && anyHit.errors.length >= ixs.length) {
       throw new Error('indexers unavailable');
     }
     return false;

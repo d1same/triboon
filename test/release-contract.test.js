@@ -130,8 +130,8 @@ test('release contract: public install and security docs stay current', () => {
   assert.doesNotMatch(web, /https:\/\/trakt\.tv\/oauth\/applications/,
     'the live Settings UI never points at the retired Trakt app URL');
   assert.match(setup, /cookies\.txt/i);
-  assert.match(setup, /does \*\*not\*\* use Google device-code\s+linking/i,
-    'Music setup explicitly distinguishes cookie-session import from removed device-code auth');
+  assert.match(setup, /YouTube Data API v3[\s\S]+google\.com\/device[\s\S]+Incognito/i,
+    'Music setup documents both official Google Cloud TV-device OAuth and long-lived Incognito session import');
 
   assert.match(updates, /https:\/\/github\.com\/d1same\/triboon\/pkgs\/container\/triboon/);
   assert.match(updates, /anonymous|unauthenticated/i);

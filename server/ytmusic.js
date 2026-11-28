@@ -962,12 +962,286 @@ function parsePlaylistTracks(out) {
 function _queueStats() { return { active: ytdlpActive, queued: ytdlpQueue.length, concurrency: YTDLP_CONCURRENCY }; }
 function _ytmApiQueueStats() { return { active: ytmApiActive, queued: ytmApiQueue.length, concurrency: YTMUSICAPI_CONCURRENCY }; }
 
+// ---- Multi-format YouTube Music browser session normalizer ----
+// Accepts:
+//   1. Netscape cookies.txt (standard export from cookies.txt extensions)
+//   2. ytmusicapi browser.json ({ "cookie": "SAPISID=...; ..." })
+//   3. Copy-as-cURL command (-H 'cookie: ...' or -b '...')
+//   4. Raw HTTP Request Headers or bare Cookie header ("Cookie: SAPISID=...; __Secure-3PAPISID=...")
+// Converts any of those cleanly into Netscape cookies.txt format so both yt-dlp and ytmusicapi work.
+const YT_AUTH_COOKIE_NAMES = new Set([
+  '__Secure-3PAPISID', '__Secure-1PAPISID', 'SAPISID', 'APISID', 'HSID', 'SSID', 'SID', 'LOGIN_INFO',
+]);
+function cookieHeaderToNetscape(headerStr) {
+  const clean = String(headerStr || '').replace(/^cookie\s*:\s*/i, '').trim();
+  if (!clean) return null;
+  const pairs = [];
+  for (const part of clean.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (!name || /[\r\n\t\s]/.test(name) || /[\r\n\t]/.test(val)) continue;
+    pairs.push([name, val]);
+  }
+  if (!pairs.length) return null;
+  const hasAuth = pairs.some(([n]) => YT_AUTH_COOKIE_NAMES.has(n));
+  if (!hasAuth) return null;
+  const exp = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const [name, val] of pairs) {
+    const secure = /^__(?:Secure|Host)-/i.test(name) ? 'TRUE' : 'FALSE';
+    lines.push(`.youtube.com\tTRUE\t/\t${secure}\t${exp}\t${name}\t${val}`);
+  }
+  return lines.join('\n') + '\n';
+}
+function normalizeSessionInput(raw) {
+  const text = String(raw || '').replace(/\r/g, '').trim();
+  if (!text) return { ok: false, error: 'Paste a session export, Cookie header, cURL command, or browser.json.' };
+  // 1. JSON (ytmusicapi browser.json or headers JSON)
+  if (text.startsWith('{') && text.endsWith('}')) {
+    try {
+      const obj = JSON.parse(text);
+      const cookieVal = obj && (obj.cookie || obj.Cookie || (obj.headers && (obj.headers.cookie || obj.headers.Cookie)));
+      if (typeof cookieVal === 'string') {
+        const netscape = cookieHeaderToNetscape(cookieVal);
+        if (netscape) return { ok: true, format: 'json', cookies: netscape, hasAuth: true };
+      }
+    } catch {}
+  }
+  // 2. Copy as cURL (extract -H 'cookie: ...' or -b '...')
+  if (/^\s*curl\b/i.test(text)) {
+    const mHeader = text.match(/(?:-H|--header)\s+['"]cookie\s*:\s*([^'"]+)['"]/i)
+      || text.match(/(?:-b|--cookie)\s+['"]([^'"]+)['"]/i);
+    if (mHeader && mHeader[1]) {
+      const netscape = cookieHeaderToNetscape(mHeader[1]);
+      if (netscape) return { ok: true, format: 'curl', cookies: netscape, hasAuth: true };
+    }
+  }
+  // 3. Already Netscape cookies.txt (tab-delimited rows containing youtube.com)
+  if (/(^|\n)\S*\.?youtube\.com\t/i.test(text)) {
+    const hasAuth = /(?:^|\t)(?:__Secure-3PAPISID|__Secure-1PAPISID|SAPISID|LOGIN_INFO|SID)\t/.test(text);
+    return { ok: true, format: 'netscape', cookies: text, hasAuth };
+  }
+  // 4. Raw Request Headers block (contains a "cookie: ..." line) or bare "NAME=VAL; NAME2=VAL2"
+  const headerLine = text.split('\n').find((l) => /^\s*cookie\s*:/i.test(l));
+  const candidate = headerLine || text;
+  const netscape = cookieHeaderToNetscape(candidate);
+  if (netscape) return { ok: true, format: headerLine ? 'headers' : 'cookie-string', cookies: netscape, hasAuth: true };
+  return {
+    ok: false,
+    error: 'that does not look like a YouTube session — import cookies.txt, a Cookie header, Copy as cURL, or browser.json from music.youtube.com while signed in',
+  };
+}
+
+// ---- Official Google Cloud OAuth (TV & Limited Input Device) + YouTube Data API v3 ----
+// Works cleanly on TV remotes, phones, and desktop via google.com/device with auto-refreshing
+// tokens. Uses Google's official YouTube Data API v3 for playlists, Liked Music, and Like/Unlike.
+let _googleFetchForTest = null;
+function _setGoogleFetchForTest(fn) { _googleFetchForTest = typeof fn === 'function' ? fn : null; }
+async function googleHttpJson(url, { method = 'GET', headers = {}, body = null, timeoutMs = 12000 } = {}) {
+  if (_googleFetchForTest) return _googleFetchForTest(url, { method, headers, body });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method, headers, body, signal: ac.signal });
+    const raw = await res.text();
+    let json = null;
+    try { json = raw ? JSON.parse(raw) : {}; } catch { json = null; }
+    return { status: res.status, json, raw };
+  } finally { clearTimeout(timer); }
+}
+function parseIsoDurationSec(iso) {
+  const m = /^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/i.exec(String(iso || ''));
+  if (!m) return null;
+  return (parseInt(m[1] || '0', 10) * 3600) + (parseInt(m[2] || '0', 10) * 60) + parseInt(m[3] || '0', 10);
+}
+async function startGoogleDeviceAuth({ clientId, scope = 'https://www.googleapis.com/auth/youtube' }) {
+  const cid = String(clientId || '').trim();
+  if (!cid) throw new Error('Google OAuth Client ID is not configured');
+  const form = new URLSearchParams({ client_id: cid, scope }).toString();
+  const r = await googleHttpJson('https://oauth2.googleapis.com/device/code', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form,
+  });
+  if (r.status !== 200 || !r.json || !r.json.device_code || !r.json.user_code) {
+    const detail = (r.json && (r.json.error_description || r.json.error)) || `HTTP ${r.status}`;
+    throw new Error(`Google device sign-in failed: ${detail}`);
+  }
+  return {
+    deviceCode: String(r.json.device_code),
+    userCode: String(r.json.user_code),
+    verificationUrl: String(r.json.verification_url || 'https://www.google.com/device'),
+    expiresIn: Math.max(60, parseInt(r.json.expires_in, 10) || 1800),
+    interval: Math.max(3, parseInt(r.json.interval, 10) || 5),
+  };
+}
+async function pollGoogleDeviceAuth({ clientId, clientSecret, deviceCode }) {
+  const form = new URLSearchParams({
+    client_id: String(clientId || '').trim(),
+    client_secret: String(clientSecret || '').trim(),
+    device_code: String(deviceCode || '').trim(),
+    grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+  }).toString();
+  const r = await googleHttpJson('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form,
+  });
+  if (r.status === 200 && r.json && r.json.access_token) {
+    const expiresIn = Math.max(60, parseInt(r.json.expires_in, 10) || 3600);
+    return {
+      state: 'linked',
+      token: {
+        access_token: String(r.json.access_token),
+        refresh_token: r.json.refresh_token ? String(r.json.refresh_token) : null,
+        expires_at: Date.now() + expiresIn * 1000,
+        token_type: String(r.json.token_type || 'Bearer'),
+        scope: String(r.json.scope || ''),
+      },
+    };
+  }
+  const err = String((r.json && r.json.error) || '').toLowerCase();
+  if (err === 'authorization_pending' || err === 'slow_down') return { state: 'pending', slowDown: err === 'slow_down' };
+  if (err === 'access_denied') return { state: 'denied' };
+  if (err === 'expired_token') return { state: 'expired' };
+  throw new Error((r.json && (r.json.error_description || r.json.error)) || `Google token error HTTP ${r.status}`);
+}
+async function refreshGoogleOAuthToken({ clientId, clientSecret, refreshToken }) {
+  if (!refreshToken) throw new Error('missing Google refresh token');
+  const form = new URLSearchParams({
+    client_id: String(clientId || '').trim(),
+    client_secret: String(clientSecret || '').trim(),
+    refresh_token: String(refreshToken || '').trim(),
+    grant_type: 'refresh_token',
+  }).toString();
+  const r = await googleHttpJson('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form,
+  });
+  if (r.status !== 200 || !r.json || !r.json.access_token) {
+    const err = String((r.json && (r.json.error_description || r.json.error)) || `HTTP ${r.status}`);
+    const e = new Error(`Google token refresh failed: ${err}`);
+    if (/invalid_grant/i.test(err)) e.code = 'REVOKED';
+    throw e;
+  }
+  const expiresIn = Math.max(60, parseInt(r.json.expires_in, 10) || 3600);
+  return {
+    access_token: String(r.json.access_token),
+    refresh_token: r.json.refresh_token ? String(r.json.refresh_token) : refreshToken,
+    expires_at: Date.now() + expiresIn * 1000,
+    token_type: String(r.json.token_type || 'Bearer'),
+  };
+}
+async function googleApiGet(accessToken, url) {
+  const r = await googleHttpJson(url, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${accessToken}`, accept: 'application/json' },
+  });
+  if (r.status === 401 || r.status === 403) {
+    const detail = (r.json && r.json.error && r.json.error.message) || `HTTP ${r.status}`;
+    const e = new Error(detail);
+    e.code = r.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN';
+    throw e;
+  }
+  if (r.status !== 200 || !r.json) {
+    const detail = (r.json && r.json.error && r.json.error.message) || `YouTube API HTTP ${r.status}`;
+    throw new Error(detail);
+  }
+  return r.json;
+}
+async function googleChannelInfo(accessToken) {
+  try {
+    const data = await googleApiGet(accessToken, 'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true');
+    const item = Array.isArray(data.items) && data.items[0];
+    return (item && item.snippet && item.snippet.title) ? String(item.snippet.title) : null;
+  } catch { return null; }
+}
+async function googleListPlaylists(accessToken, { limit = PLAYLIST_LIST_LIMIT } = {}) {
+  const n = Math.max(1, Math.min(50, parseInt(limit, 10) || PLAYLIST_LIST_LIMIT));
+  const data = await googleApiGet(accessToken,
+    `https://www.googleapis.com/youtube/v3/playlists?part=snippet,contentDetails&mine=true&maxResults=${n}`);
+  return (Array.isArray(data.items) ? data.items : [])
+    .map((p) => ({
+      id: String(p.id || ''),
+      title: (p.snippet && p.snippet.title) ? String(p.snippet.title) : 'Playlist',
+      count: p.contentDetails && Number.isFinite(p.contentDetails.itemCount) ? p.contentDetails.itemCount : null,
+    }))
+    .filter((p) => /^[\w-]{2,64}$/.test(p.id) && !['LM', 'LL', 'WL'].includes(p.id));
+}
+async function googlePlaylistTracks(accessToken, id, { limit = 50, offset = 0 } = {}) {
+  if (!/^[\w-]{2,64}$/.test(String(id || ''))) throw new Error('bad playlist id');
+  const want = Math.max(1, Math.min(200, (parseInt(offset, 10) || 0) + (parseInt(limit, 10) || 50)));
+  const off = Math.max(0, parseInt(offset, 10) || 0);
+  const lim = Math.max(1, Math.min(200, parseInt(limit, 10) || 50));
+  const rows = [];
+  let pageToken = '';
+  let title = id === 'LM' ? 'Liked Music' : 'Playlist';
+  if (id !== 'LM') {
+    try {
+      const meta = await googleApiGet(accessToken,
+        `https://www.googleapis.com/youtube/v3/playlists?part=snippet&id=${encodeURIComponent(id)}`);
+      const first = Array.isArray(meta.items) && meta.items[0];
+      if (first && first.snippet && first.snippet.title) title = String(first.snippet.title);
+    } catch {}
+  }
+  for (let page = 0; page < 4 && rows.length < want; page++) {
+    const batch = Math.min(50, want - rows.length);
+    const url = id === 'LM'
+      ? `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&myRating=like&maxResults=${batch}${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`
+      : `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=${encodeURIComponent(id)}&maxResults=${batch}${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`;
+    const data = await googleApiGet(accessToken, url);
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const it of items) {
+      const sn = it.snippet || {};
+      const vid = id === 'LM'
+        ? String(it.id || '')
+        : String((it.contentDetails && it.contentDetails.videoId) || (sn.resourceId && sn.resourceId.videoId) || '');
+      if (!/^[\w-]{11}$/.test(vid)) continue;
+      const rawTitle = String(sn.title || '');
+      if (/^(private|deleted) video$/i.test(rawTitle.trim())) continue;
+      const split = inferArtistFromTitle(rawTitle);
+      const rawChannel = String(sn.videoOwnerChannelTitle || sn.channelTitle || '').replace(/\s*-\s*Topic$/i, '').trim();
+      const thumb = (sn.thumbnails && ((sn.thumbnails.high && sn.thumbnails.high.url) || (sn.thumbnails.medium && sn.thumbnails.medium.url)))
+        ? upgradeThumbUrl((sn.thumbnails.high && sn.thumbnails.high.url) || sn.thumbnails.medium.url)
+        : thumbFor(vid);
+      rows.push({
+        id: vid,
+        title: cleanTitle(split ? split.title : rawTitle) || rawTitle || 'Unknown',
+        artist: (split && split.artist) || rawChannel || '',
+        duration: id === 'LM' ? parseIsoDurationSec(it.contentDetails && it.contentDetails.duration) : null,
+        thumb,
+      });
+    }
+    pageToken = data.nextPageToken || '';
+    if (!pageToken || !items.length) break;
+  }
+  return { title, tracks: rows.slice(off, off + lim) };
+}
+async function googleRateSong(accessToken, videoId, liked = true) {
+  if (!/^[\w-]{11}$/.test(String(videoId || ''))) throw new Error('bad track id');
+  const rating = liked ? 'like' : 'none';
+  const r = await googleHttpJson(
+    `https://www.googleapis.com/youtube/v3/videos/rate?id=${encodeURIComponent(videoId)}&rating=${rating}`,
+    { method: 'POST', headers: { authorization: `Bearer ${accessToken}` } },
+  );
+  if (r.status !== 204 && r.status !== 200) {
+    const detail = (r.json && r.json.error && r.json.error.message) || `YouTube rate HTTP ${r.status}`;
+    throw new Error(detail);
+  }
+  return { ok: true, liked: !!liked };
+}
+
 module.exports = {
   detectYtdlp, detectYtMusicApi, killAllChildren,
   search, resolveStream, resolveVideoStream, listPlaylists, playlistTracks, watchQueue, trackLyrics, rateSong, homeRows,
-  browserAuthFromCookies,
+  browserAuthFromCookies, normalizeSessionInput,
+  startGoogleDeviceAuth, pollGoogleDeviceAuth, refreshGoogleOAuthToken,
+  googleChannelInfo, googleListPlaylists, googlePlaylistTracks, googleRateSong,
   thumbFor, cleanTitle, _upgradeThumbUrl: upgradeThumbUrl,
-  _resetDetection, _resetYtMusicApiDetection, _setYtMusicApiRunnerForTest,
+  _resetDetection, _resetYtMusicApiDetection, _setYtMusicApiRunnerForTest, _setGoogleFetchForTest,
   _peekCached, _queueStats, _ytmApiQueueStats,
   _withYtdlpSlot: withYtdlpSlot,
   _friendlyYtdlpError: friendlyYtdlpError,

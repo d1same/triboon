@@ -220,7 +220,7 @@ test('security: deny-by-default — every route declares auth; unknown routes 40
     ['GET', '/api/transcode/abc'], ['GET', '/api/hls/abc'], ['GET', '/api/hls/abc/seg00001.m4s'],
     ['GET', '/api/iptv/status'], ['POST', '/api/iptv/refresh'], ['GET', '/api/iptv/sources'], ['POST', '/api/iptv/sources'], ['PATCH', '/api/iptv/sources/abc'], ['DELETE', '/api/iptv/sources/abc'],
     ['POST', '/api/quickconnect/123456/approve'], ['GET', '/api/music/home'], ['GET', '/api/music/charts'], ['GET', '/api/music/search?q=x'], ['GET', '/api/music/radio/AAAAAAAAAAA'],
-    ['GET', '/api/music/lyrics/AAAAAAAAAAA'], ['POST', '/api/music/like'], ['GET', '/api/trailer/AAAAAAAAAAA'], ['GET', '/api/trailer/vimeo/1234567'],
+    ['GET', '/api/music/lyrics/AAAAAAAAAAA'], ['POST', '/api/music/like'], ['POST', '/api/music/google/start'], ['POST', '/api/music/google/poll'], ['POST', '/api/music/test'], ['GET', '/api/trailer/AAAAAAAAAAA'], ['GET', '/api/trailer/vimeo/1234567'],
   ];
   for (const [m, p] of probes) {
     assert.strictEqual((await httpJson(srv.port, m, p)).status, 401, `anon ${m} ${p}`);

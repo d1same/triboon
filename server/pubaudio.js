@@ -22,17 +22,40 @@ async function getJson(url, timeoutMs = 8000) {
 function lvAuthor(a) { return a ? [a.first_name, a.last_name].filter(Boolean).join(' ').trim() : ''; }
 
 // ---- LibriVox ----
-async function searchLibrivox(q, limit = 8) {
-  const url = `https://librivox.org/api/feed/audiobooks/?title=${encodeURIComponent(q)}&format=json&limit=${limit}`;
-  let data; try { data = await getJson(url); } catch { return []; }
-  const books = Array.isArray(data && data.books) ? data.books : [];
-  return books.map((b) => ({
+function normLibrivoxBook(b) {
+  return {
     source: 'librivox', id: String(b.id),
     title: String(b.title || '').trim(),
     authors: (b.authors || []).map(lvAuthor).filter(Boolean),
-    cover: null,
+    cover: (b.coverart_jpg && isAllowedPubUrl(b.coverart_jpg)) ? b.coverart_jpg
+      : (b.coverart_thumbnail && isAllowedPubUrl(b.coverart_thumbnail)) ? b.coverart_thumbnail : null,
     runtimeSec: Number(b.totaltimesecs) || null,
-  })).filter((x) => x.title && x.id);
+  };
+}
+async function searchLibrivox(q, limit = 10) {
+  const clean = String(q || '').trim();
+  if (!clean) return [];
+  const words = clean.split(/\s+/).filter(Boolean);
+  const surname = words.length ? words[words.length - 1] : clean;
+  const titleUrl = `https://librivox.org/api/feed/audiobooks/?title=${encodeURIComponent(clean)}&format=json&limit=${limit}&coverart=1`;
+  const authorUrl = `https://librivox.org/api/feed/audiobooks/?author=${encodeURIComponent('^' + surname)}&format=json&limit=${limit}&coverart=1`;
+  const [byTitle, byAuthor] = await Promise.all([
+    getJson(titleUrl).catch(() => null),
+    getJson(authorUrl).catch(() => null),
+  ]);
+  const seen = new Set();
+  const out = [];
+  for (const data of [byTitle, byAuthor]) {
+    const books = Array.isArray(data && data.books) ? data.books : [];
+    for (const b of books) {
+      const item = normLibrivoxBook(b);
+      if (!item.title || !item.id || seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+      if (out.length >= limit) return out;
+    }
+  }
+  return out;
 }
 async function librivoxTracks(id) {
   const url = `https://librivox.org/api/feed/audiobooks/?id=${encodeURIComponent(String(id).replace(/[^0-9]/g, ''))}&format=json&extended=1`;

@@ -6503,6 +6503,26 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary" id="traktSave">Save Trakt app</button></div>
     <div class="hint" id="traktStatus"></div>
   </div>
+
+  <div class="panel"><h2>YouTube Music · Google Sign-In</h2>
+    <p>Optional Google Cloud OAuth app so family members can link YouTube Music from any TV, phone, or browser with a short <code>google.com/device</code> code — tokens auto-refresh and never expire like browser cookies.</p>
+    <details style="margin:0 0 12px">
+      <summary class="focusable" style="cursor:pointer;font:600 13px 'Sora';color:var(--text)">4-step Google Cloud setup walkthrough</summary>
+      <ol class="hint" style="margin:8px 0 0 18px;line-height:1.6">
+        <li>Open <a class="focusable" href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a>, create a project, and enable <b>YouTube Data API v3</b>.</li>
+        <li>Under <b>OAuth consent screen</b>, choose <b>External</b>, fill app name/email, and add your family Gmail addresses under <b>Test users</b> (up to 100 users, no verification needed).</li>
+        <li>Under <b>Credentials → Create OAuth client ID</b>, choose <b>TVs and Limited Input devices</b>.</li>
+        <li>Paste the <b>Client ID</b> and <b>Client Secret</b> below — everyone can then sign in under <b>Preferences → Connections</b>.</li>
+      </ol>
+    </details>
+    <div class="field"><input id="ytGoogleId" placeholder="Google OAuth client id (.apps.googleusercontent.com)"></div>
+    <div class="field"><input id="ytGoogleSecret" type="password" placeholder="Google OAuth client secret"></div>
+    <div class="settingsActions">
+      <button class="btn primary focusable" id="ytGoogleSave">Save Google OAuth</button>
+      <button class="btn ghost focusable" id="ytGoogleClear">Clear</button>
+    </div>
+    <div class="hint" id="ytGoogleStatus"></div>
+  </div>
   </div>
 
   <div class="setGrid" data-stab="catalog" hidden>
@@ -31431,19 +31451,102 @@ function openPrefs() { // populates the Preferences PAGE (it's a view now, not a
     if (S.view === 'prefs' && (!document.activeElement || document.activeElement === document.body)) focusContent();
   });
 }
-// YouTube Music link panel (Preferences -> Connections): guided session import.
-// The text is sent ONCE, stored encrypted server-side, and never comes back to the UI.
+// YouTube Music link panel (Preferences -> Connections): supports official Google Cloud TV-Device
+// sign-in (auto-refreshing, works on TV/phone/web) AND long-lived multi-format browser sessions.
+// Credentials are sent ONCE, stored encrypted server-side, and never return to the UI.
+let ytmGooglePollTimer = null;
+function stopYtmGooglePoll() {
+  if (ytmGooglePollTimer) { clearInterval(ytmGooglePollTimer); ytmGooglePollTimer = null; }
+}
+async function startGoogleMusicSignIn(box) {
+  stopYtmGooglePoll();
+  try {
+    const r = await api('/api/music/google/start', { method: 'POST', body: {} });
+    box.innerHTML = `<div style="text-align:center;padding:8px 0">
+      <div class="hint" style="margin-bottom:8px">Open <a class="focusable" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--amber);font-weight:700">${esc(r.url)}</a> on your phone or computer and enter:</div>
+      <div style="font:800 32px 'JetBrains Mono',monospace;letter-spacing:.16em;color:var(--text);margin:6px 0">${esc(r.userCode)}</div>
+      <div class="hint" id="ytmGoogleMsg" style="margin-top:8px">Waiting for Google sign-in approval…</div>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:12px">
+        <button class="btn primary focusable" id="ytmGoogleCheck">I entered the code — check now</button>
+        <button class="btn ghost focusable" id="ytmGoogleOpen">Open google.com/device</button>
+        <button class="btn ghost focusable" id="ytmGoogleCancel">Cancel</button>
+      </div>
+    </div>`;
+    const openBtn = box.querySelector('#ytmGoogleOpen');
+    if (openBtn) openBtn.addEventListener('click', () => window.open(r.url, '_blank', 'noopener'));
+    const cancelBtn = box.querySelector('#ytmGoogleCancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { stopYtmGooglePoll(); renderYtmBox(); });
+    const poll = async (manual) => {
+      try {
+        const p = await api('/api/music/google/poll', { method: 'POST', body: {} });
+        if (p.state === 'pending') {
+          if (manual) toast('Not approved yet — finish at ' + r.url + ' then check again');
+          return;
+        }
+        stopYtmGooglePoll();
+        if (p.state === 'linked') {
+          toast(`Google account connected${p.account ? ' (' + p.account + ')' : ''}`);
+          renderYtmBox();
+          musicAccountChanged();
+        } else {
+          const msg = box.querySelector('#ytmGoogleMsg');
+          if (msg) msg.textContent = p.state === 'denied' ? 'Sign-in was canceled.' : 'Code expired — try again.';
+        }
+      } catch (e) {
+        stopYtmGooglePoll();
+        toast(e.message || 'Google sign-in failed');
+        renderYtmBox();
+      }
+    };
+    const checkBtn = box.querySelector('#ytmGoogleCheck');
+    if (checkBtn) checkBtn.addEventListener('click', () => poll(true));
+    ytmGooglePollTimer = setInterval(() => {
+      if (S.view !== 'prefs' || !document.body.contains(box)) { stopYtmGooglePoll(); return; }
+      poll(false);
+    }, Math.max(4000, (Number(r.interval) || 5) * 1000));
+  } catch (e) {
+    toast(e.message || 'Could not start Google sign-in');
+  }
+}
 function renderYtmConnectBox(box, st) {
+  stopYtmGooglePoll();
   if (st.linked) {
+    const badges = [];
+    if (st.googleLinked) badges.push(`Google Sign-In${st.googleAccount ? ' (' + st.googleAccount + ')' : ''} · Auto-refreshing`);
+    if (st.cookieLinked) badges.push(st.needsRelink ? 'Browser session · Needs refresh' : 'Browser session · Personalized mixes active');
+    const summary = badges.length ? badges.join(' + ') : 'Connected via server session';
     box.innerHTML = `<div class="ytmConnect">
       <div class="ytmConnectIcon">${musicIcon('music')}</div>
-      <div><h3>YouTube Music connected</h3><p>Your Liked Music, playlists, and personalized picks appear on the Music page.</p></div>
+      <div><h3>YouTube Music connected</h3><p>${esc(summary)}</p></div>
     </div>
+    ${st.needsRelink ? '<div class="hint" style="color:var(--amber);margin-top:8px">Your browser session expired. Use the Incognito window steps below so the next session lasts months, or switch to Google Sign-In.</div>' : ''}
     <div class="ytmConnectActions">
-      <button class="btn ghost focusable" id="ytmRelink">Replace connection</button>
+      <button class="btn ghost focusable" id="ytmTestBtn">Test connection</button>
+      ${st.googleConfigured && !st.googleLinked ? '<button class="btn primary focusable" id="ytmGoogleBtn">Add Google Sign-In</button>' : ''}
+      <button class="btn ghost focusable" id="ytmRelink">${st.cookieLinked ? 'Replace browser session' : 'Add browser session (For You mixes)'}</button>
       <button class="btn ghost focusable" id="ytmUnlink">Unlink</button>
     </div>
-    <div class="hint">Connected with a browser session. If playlists stop loading later, run the setup again. Triboon keeps credentials encrypted and never shows them back.</div>`;
+    <div class="hint" id="ytmStatusNote">Triboon keeps your credentials encrypted at rest and never shows them back.</div>`;
+    box.querySelector('#ytmTestBtn').addEventListener('click', async () => {
+      const btn = box.querySelector('#ytmTestBtn');
+      const note = box.querySelector('#ytmStatusNote');
+      btn.disabled = true; btn.textContent = 'Testing…';
+      try {
+        const r = await api('/api/music/test', { method: 'POST', body: {} });
+        const parts = [];
+        if (r.google) parts.push(r.google.ok ? `Google OK (${r.google.playlists} playlists)` : `Google failed: ${r.google.error}`);
+        if (r.cookies) parts.push(r.cookies.ok ? `Browser session OK (${r.cookies.playlists} playlists)` : `Browser session expired: ${r.cookies.error}`);
+        const msg = parts.join(' · ') || 'Connected';
+        if (note) note.textContent = msg;
+        toast(r.ok ? 'YouTube Music connection verified' : 'Connection needs attention');
+      } catch (e) {
+        if (note) note.textContent = e.message || 'Connection test failed';
+        toast(e.message || 'Connection test failed');
+      }
+      btn.disabled = false; btn.textContent = 'Test connection';
+    });
+    const gBtn = box.querySelector('#ytmGoogleBtn');
+    if (gBtn) gBtn.addEventListener('click', () => startGoogleMusicSignIn(box));
     box.querySelector('#ytmUnlink').addEventListener('click', async () => {
       await api('/api/music/unlink', { method: 'POST', body: {} });
       toast('YouTube Music unlinked'); renderYtmBox(); musicAccountChanged();
@@ -31453,40 +31556,44 @@ function renderYtmConnectBox(box, st) {
   }
   box.innerHTML = `<div class="ytmConnect">
     <div class="ytmConnectIcon">${musicIcon('music')}</div>
-    <div><h3>Connect YouTube Music</h3><p>Bring in your Liked Music, playlists, and personalized picks tuned to your taste. Public search and weekly picks work even before you connect.</p>
+    <div><h3>Connect YouTube Music</h3><p>Bring in your Liked Music, playlists, and personalized picks tuned to your taste. Public search and weekly charts work even before you connect.</p>
       <div class="ytmConnectActions">
-        <button class="btn primary focusable" id="ytmStartLink">Connect account</button>
+        ${st.googleConfigured ? '<button class="btn primary focusable" id="ytmGoogleBtn">Sign in with Google</button>' : ''}
+        <button class="btn ${st.googleConfigured ? 'ghost' : 'primary'} focusable" id="ytmStartLink">${st.googleConfigured ? 'Import browser session' : 'Connect account'}</button>
       </div>
     </div>
-  </div>`;
+  </div>
+  ${!st.googleConfigured && S.user && S.user.role === 'admin' ? '<div class="hint" style="margin-top:8px">Tip: Add a free Google Cloud OAuth Client ID in <b>Settings → Integrations</b> to enable 1-code Google Sign-In on every TV and phone.</div>' : ''}`;
+  const gBtn = box.querySelector('#ytmGoogleBtn');
+  if (gBtn) gBtn.addEventListener('click', () => startGoogleMusicSignIn(box));
   box.querySelector('#ytmStartLink').addEventListener('click', () => renderYtmPaste(box, { guided: true }));
 }
 function renderYtmImportBox(box, opts = {}) {
   box.innerHTML = `
     <div class="ytmConnect">
       <div class="ytmConnectIcon">${musicIcon('music')}</div>
-      <div><h3>Set up YouTube Music</h3><p>Open YouTube Music, make sure you are signed in, then import a browser session export. You do not need developer tools or individual cookie hunting.</p>
+      <div><h3>Long-lived browser session</h3><p>Use an <b>Incognito / Private window</b> so Google does not rotate the cookie — sessions exported this way stay active for months instead of days.</p>
         <div class="ytmGuidedActions">
           <button class="btn ghost focusable" id="ytmOpenMusic">Open YouTube Music</button>
         </div>
         <div class="ytmStepCards">
-          <div class="ytmStepCard"><strong>1. Sign in</strong><span>Use the same browser account that has your music library.</span></div>
-          <div class="ytmStepCard"><strong>2. Export session</strong><span>Use a cookies.txt browser helper for YouTube only.</span></div>
-          <div class="ytmStepCard"><strong>3. Import once</strong><span>Choose the file below. Triboon validates and encrypts it.</span></div>
+          <div class="ytmStepCard"><strong>1. Incognito sign-in</strong><span>Open a Private/Incognito window and sign in at music.youtube.com.</span></div>
+          <div class="ytmStepCard"><strong>2. Export or copy</strong><span>Export cookies.txt, or copy Cookie header / cURL / browser.json.</span></div>
+          <div class="ytmStepCard"><strong>3. Close window (don’t sign out)</strong><span>Close the Incognito window without clicking Sign Out so the token lasts months.</span></div>
         </div>
       </div>
     </div>
     <div class="ytmImportBox">
       <span id="ytmFileName">No session file selected</span>
       <button class="btn ghost focusable" id="ytmPick">Choose session file</button>
-      <input id="ytmFile" type="file" accept=".txt,text/plain" style="display:none">
+      <input id="ytmFile" type="file" accept=".txt,.json,text/plain,application/json" style="display:none">
     </div>
-    <textarea id="ytmCookies" rows="5" class="ytmPaste" placeholder="Manual paste: paste the exported YouTube session file here"${opts.showPaste ? '' : ' hidden'}></textarea>
-    ${opts.showPaste ? '' : '<button class="btn ghost focusable" id="ytmShowPaste" style="margin-top:10px">Manual paste instead</button>'}
+    <textarea id="ytmCookies" rows="5" class="ytmPaste" placeholder="Paste cookies.txt, raw Cookie/Request headers, Copy as cURL, or browser.json"${opts.showPaste ? '' : ' hidden'}></textarea>
+    ${opts.showPaste ? '' : '<button class="btn ghost focusable" id="ytmShowPaste" style="margin-top:10px">Paste headers / cURL / cookies instead</button>'}
     <div style="display:flex;gap:10px;margin-top:10px;flex-wrap:wrap">
       <button class="btn primary focusable" id="ytmLink" style="flex:1;justify-content:center">Connect YouTube Music</button>
       <button class="btn ghost focusable" id="ytmCancel">Cancel</button>
-    </div><div class="hint" id="ytmMsg">Browser security blocks direct sign-in sharing between sites, so Triboon imports a session file once and stores it encrypted.</div>`;
+    </div><div class="hint" id="ytmMsg">Supports cookies.txt, Request Headers, Copy as cURL, or ytmusicapi browser.json. Stored encrypted at rest.</div>`;
   let selectedText = '';
   const file = box.querySelector('#ytmFile');
   const openMusic = box.querySelector('#ytmOpenMusic');
@@ -31511,10 +31618,14 @@ function renderYtmImportBox(box, opts = {}) {
   box.querySelector('#ytmCancel').addEventListener('click', renderYtmBox);
   box.querySelector('#ytmLink').addEventListener('click', async () => {
     const text = selectedText || box.querySelector('#ytmCookies').value;
-    if (!text.trim()) return toast('Choose the YouTube Music session file first, or use Manual paste');
+    if (!text.trim()) return toast('Choose a session file first, or paste headers / cURL / cookies');
     try {
-      await api('/api/music/link', { method: 'POST', body: { cookies: text } });
-      toast('YouTube Music connected - your playlists are on the Music page');
+      const r = await api('/api/music/link', { method: 'POST', body: { cookies: text } });
+      if (r && r.hasAuth === false) {
+        toast('Imported file is missing sign-in cookies — make sure you were signed in');
+      } else {
+        toast('YouTube Music connected - your playlists are on the Music page');
+      }
       renderYtmBox();
       musicAccountChanged();
     } catch (e) { toast(e.message); }
@@ -34448,6 +34559,13 @@ async function refreshSettings(opts = {}) {
       : 'not configured yet';
     $('traktId').placeholder = s.traktClientId ? 'client id saved ✓ — paste to replace' : 'Trakt client id';
     $('traktSecret').placeholder = s.traktClientSecret ? 'client secret saved ✓ — paste to replace' : 'Trakt client secret';
+    if ($('ytGoogleStatus')) {
+      $('ytGoogleStatus').textContent = s.ytGoogleClientId
+        ? `Google OAuth saved ✓ (${s.ytGoogleClientSecret ? 'secret saved' : 'secret missing'}) — users can Sign in with Google in Preferences → Connections`
+        : 'not configured yet (users can still connect via long-lived browser session)';
+      $('ytGoogleId').placeholder = s.ytGoogleClientId ? 'client id saved ✓ — paste to replace' : 'Google OAuth client id (.apps.googleusercontent.com)';
+      $('ytGoogleSecret').placeholder = s.ytGoogleClientSecret ? 'client secret saved ✓ — paste to replace' : 'Google OAuth client secret';
+    }
     const iptvSources = s.iptvSources || [];
     S.adminIptvSources = iptvSources;
     $('iptvSourceList').innerHTML = iptvSources.length ? iptvSources.map((src) => {
@@ -35198,6 +35316,26 @@ $('traktSave').addEventListener('click', async () => {
   $('traktId').value = ''; $('traktSecret').value = '';
   toast('Trakt app saved — users can now link in Preferences → Connections');
   refreshSettings({ force: true });
+});
+if ($('ytGoogleSave')) $('ytGoogleSave').addEventListener('click', async () => {
+  const body = {};
+  if ($('ytGoogleId').value.trim()) body.ytGoogleClientId = $('ytGoogleId').value.trim();
+  if ($('ytGoogleSecret').value.trim()) body.ytGoogleClientSecret = $('ytGoogleSecret').value.trim();
+  if (!Object.keys(body).length) return toast('Enter the Google OAuth Client ID and Secret');
+  try {
+    await api('/api/settings', { method: 'POST', body });
+    $('ytGoogleId').value = ''; $('ytGoogleSecret').value = '';
+    toast('Google OAuth saved — users can now Sign in with Google in Preferences');
+    refreshSettings({ force: true });
+  } catch (e) { toast('Save failed: ' + e.message); }
+});
+if ($('ytGoogleClear')) $('ytGoogleClear').addEventListener('click', async () => {
+  try {
+    await api('/api/settings', { method: 'POST', body: { ytGoogleClientId: '', ytGoogleClientSecret: '' } });
+    $('ytGoogleId').value = ''; $('ytGoogleSecret').value = '';
+    toast('Google OAuth credentials cleared');
+    refreshSettings({ force: true });
+  } catch (e) { toast('Clear failed: ' + e.message); }
 });
 function updateIptvAddFormState() {
   const open = !!S.iptvAdding;
@@ -39163,17 +39301,22 @@ function abCoverCard(it) {
 // availability-filtered; LibriVox rows are always playable.
 const AB_ROWS = [
   { title: 'Audible Charts · Bestsellers', src: 'audible', q: 'sort=charts' },
-  { title: 'New Releases', src: 'audible', q: 'sort=new' },
+  { title: 'New Releases', src: 'audible', q: 'sort=new&released=1' },
   { title: 'Science Fiction & Fantasy', src: 'audible', q: 'sort=bestsellers&category=18580606011' },
+  { title: 'Mystery, Thriller & Suspense', src: 'audible', q: 'sort=bestsellers&category=18574597011' },
+  { title: 'Biography & Self-Development', src: 'audible', q: 'sort=bestsellers&category=18571951011' },
   { title: 'Free Classics · Mystery & Detective', src: 'librivox', q: 'genre=' + encodeURIComponent('Detective Fiction') },
+  { title: 'Free Classics · Science Fiction', src: 'librivox', q: 'genre=' + encodeURIComponent('Science Fiction') },
   { title: 'Free Classics · Adventure', src: 'librivox', q: 'genre=' + encodeURIComponent('Action & Adventure Fiction') },
 ];
 let abDiscoverObserver = null;
+const _abSeenDiscoveryAsins = new Set();
 function renderAbDiscovery() {
   const box = $('abDiscover');
   box.style.display = '';
   if (box._built) return; // build the lazy shell once; row data persists across opens
   box._built = true;
+  _abSeenDiscoveryAsins.clear();
   box.innerHTML = AB_ROWS.map((r, i) => `<div class="abRow" data-abrow="${i}">
     <div class="abRowTitle">${abEsc(r.title)}</div>
     <div class="abRowScroll"><div class="abRowSkel">${'<i></i>'.repeat(6)}</div></div></div>`).join('');
@@ -39194,14 +39337,16 @@ async function loadAbRow(el, cfg) {
       scroll.querySelectorAll('.abCard').forEach((c, i) => c.addEventListener('click', () => abPlayPubaudio(results[i])));
       return;
     }
-    const { results } = await api('/api/audible/browse?' + cfg.q);
+    let { results } = await api('/api/audible/browse?' + cfg.q);
     if (!results || !results.length) { el.remove(); return; }
     // Check usenet availability BEFORE rendering, keeping the loading skeleton up meanwhile, so titles
-    // never appear-then-vanish (owner: "shows many books and then they start disappearing"). We render
-    // only the available set once, in catalog order. Checks are cheap + server-cached + memoized here,
-    // so repeat rows/visits are instant.
+    // never appear-then-vanish (owner: "shows many books and then they start disappearing"). Dedupe
+    // across shelves so the same bestseller doesn't repeat in multiple rows.
+    const unique = results.filter((it) => it && it.asin && !_abSeenDiscoveryAsins.has(it.asin));
+    if (unique.length) results = unique;
     const available = await abFilterAvailableList(results);
     if (!available.length) { el.remove(); return; }
+    available.forEach((it) => { if (it && it.asin) _abSeenDiscoveryAsins.add(it.asin); });
     scroll.innerHTML = available.map(abCoverCard).join('');
     const cards = scroll.querySelectorAll('.abCard');
     available.forEach((it, i) => cards[i].addEventListener('click', () => openAbDetail(it.asin, it)));
@@ -39579,14 +39724,15 @@ async function abStartPlay(book, fallback, seekTo) {
   } catch (e) {
     if (!current()) return;
     // Not on usenet → try the free public-domain sources (LibriVox / Internet Archive) before failing.
-    // Great for classics surfaced in discovery; a no-op for modern/niche titles that aren't PD.
+    // Strip Audible subtitles (": A Novel", "(Unabridged)") so classics actually match LibriVox titles.
     try {
-      const pr = await api('/api/pubaudio/search?q=' + encodeURIComponent(title));
+      const cleanTitle = String(title).replace(/\s*\([^)]*\)\s*/g, ' ').split(':')[0].trim() || title;
+      const pr = await api('/api/pubaudio/search?q=' + encodeURIComponent(cleanTitle));
       if (!current()) return;
       const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-      const want = norm(title);
+      const want = norm(cleanTitle);
       const match = (pr.results || []).find((x) => { const t = norm(x.title); return t === want || t.includes(want) || want.includes(t); });
-      if (match) { toast('Not on usenet — playing the free public-domain edition.'); return abPlayPubaudio(match); }
+      if (match) { toast('Playing free public-domain edition'); return abPlayPubaudio(match); }
     } catch {}
     if (!current()) return;
     toast((e.detail && e.detail.summary) || e.message || 'Couldn’t start playback.');

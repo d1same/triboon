@@ -550,3 +550,169 @@ test('trailers prefer highest direct muxed HD MP4 over 360p/HLS and wire full pl
   assert.match(webSrc, /trailer startup timed out/);
   assert.match(webSrc, /if \(k === ' ' \|\| k === 'k' \|\| k === 'K'\) return toggleTrailerPlayPause\(\);/);
 });
+
+test('audiobooks v3.6.2: 1-word classics with subtitles match, isAvailable queries cat 3030,3000 with short title, and LibriVox searches authors', async () => {
+  const { parseWantedBook, bookMatches, Pipeline } = require('../server/pipeline');
+  const { AudibleProxy } = require('../server/audible');
+  const pubaudio = require('../server/pubaudio');
+
+  // 1-word title with Audible subtitle + author surname MUST match normal releases
+  const dune = parseWantedBook('Dune: Dune Chronicles, Book 1 (Unabridged)', 'Frank Herbert');
+  assert.deepStrictEqual(dune.shortTitleWords, ['dune']);
+  assert.strictEqual(dune.surname, 'herbert');
+  assert.strictEqual(bookMatches('Frank Herbert - Dune [M4B 64kbps]', dune), true);
+  assert.strictEqual(bookMatches('Someone Else - Dune [M4B]', dune), false, 'still requires author surname');
+
+  // 1-word title WITHOUT an author must NOT loosen to 1-word shortTitleWords
+  const noAuthor = parseWantedBook('It: A Novel', '');
+  assert.deepStrictEqual(noAuthor.shortTitleWords, []);
+
+  // isAvailable() queries Audio/Audiobook categories (3030,3000) FIRST with cleaned Surname + ShortTitle
+  // so movies/ebooks never drown out M4B hits, and skips subtitles
+  const seenQueries = [];
+  const pipe = new Pipeline({
+    pool: {},
+    indexers: () => [{ name: 'ix', url: 'http://127.0.0.1:1', apikey: 'k' }],
+  });
+  pipe._fanoutMeasured = async (_ixs, params) => {
+    seenQueries.push({ q: params.q, cat: params.cat });
+    if (params.cat === '3030,3000' && /clear atomic habits/i.test(params.q)) {
+      return {
+        results: [{ name: 'James Clear - Atomic Habits [M4B] Unabridged', nzbUrl: 'http://ix/1', sizeBytes: 180e6 }],
+        errors: [],
+      };
+    }
+    return { results: [], errors: [] };
+  };
+  const avail = await pipe.isAvailable({
+    title: 'Atomic Habits: An Easy & Proven Way to Build Good Habits & Break Bad Ones',
+    author: 'James Clear',
+  });
+  assert.strictEqual(avail, true);
+  assert.strictEqual(seenQueries[0].cat, '3030,3000', 'probes Audio/Audiobook categories first');
+  assert.match(seenQueries[0].q, /^clear atomic habits$/i, 'uses surname + stripped short title');
+
+  // AudibleProxy.browse filters unreleased future pre-orders when releasedOnly:true and defaults to 40 results
+  const store = { _d: {}, read(t, d) { return this._d[t] || d; }, update(t, d, fn) { this._d[t] = fn(this._d[t] || d); } };
+  const ap = new AudibleProxy(store);
+  let lastUrl = '';
+  ap._getJson = async (url) => {
+    lastUrl = url;
+    return {
+      products: [
+        { asin: 'B000000001', title: 'Released Book', authors: [{ name: 'A. Author' }], release_date: '2024-01-01', runtime_length_min: 600 },
+        { asin: 'B000000002', title: 'Future Preorder', authors: [{ name: 'B. Author' }], release_date: '2099-12-31', runtime_length_min: 600 },
+      ],
+    };
+  };
+  const browsed = await ap.browse({ sort: '-ReleaseDate', releasedOnly: true });
+  assert.match(lastUrl, /num_results=40/, 'browse defaults to 40 results per shelf');
+  assert.deepStrictEqual(browsed.map((b) => b.asin), ['B000000001'], 'drops unreleased pre-orders');
+
+  // pubaudio.searchLibrivox queries both title AND author with coverart=1
+  const pubSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'pubaudio.js'), 'utf8');
+  assert.match(pubSrc, /author=\$\{encodeURIComponent\('\^' \+ surname\)\}&format=json&limit=\$\{limit\}&coverart=1/);
+  assert.strictEqual(typeof pubaudio.searchLibrivox, 'function');
+});
+
+test('YouTube Music v3.6.2: multi-format session normalizer and Google Cloud OAuth TV-device + Data API v3 helpers', async () => {
+  const ytmusic = require('../server/ytmusic');
+
+  // 1. Accepts Netscape cookies.txt, browser.json, Copy as cURL, raw Cookie header, and rejects junk
+  const bad = ytmusic.normalizeSessionInput('hello world not cookies');
+  assert.strictEqual(bad.ok, false);
+
+  const fromJson = ytmusic.normalizeSessionInput(JSON.stringify({
+    cookie: 'SAPISID=abc123; __Secure-3PAPISID=def456; HSID=789',
+  }));
+  assert.strictEqual(fromJson.ok, true);
+  assert.strictEqual(fromJson.format, 'json');
+  assert.match(fromJson.cookies, /\.youtube\.com\tTRUE\t\/\tTRUE\t\d+\t__Secure-3PAPISID\tdef456/);
+
+  const fromCurl = ytmusic.normalizeSessionInput(
+    "curl 'https://music.youtube.com/youtubei/v1/browse' -H 'cookie: SAPISID=s1; __Secure-3PAPISID=p2' -H 'origin: https://music.youtube.com'"
+  );
+  assert.strictEqual(fromCurl.ok, true);
+  assert.strictEqual(fromCurl.format, 'curl');
+  assert.match(fromCurl.cookies, /\tSAPISID\ts1/);
+
+  const fromHeaders = ytmusic.normalizeSessionInput(
+    'accept: */*\ncookie: __Secure-3PAPISID=tok99; SID=sid1\norigin: https://music.youtube.com'
+  );
+  assert.strictEqual(fromHeaders.ok, true);
+  assert.strictEqual(fromHeaders.format, 'headers');
+  assert.match(fromHeaders.cookies, /\t__Secure-3PAPISID\ttok99/);
+
+  // 2. Google OAuth TV-Device start + poll + refresh + YouTube Data API v3 playlists/liked/rate
+  try {
+    ytmusic._setGoogleFetchForTest(async (url, opts) => {
+      if (url.endsWith('/device/code')) {
+        return {
+          status: 200,
+          json: { device_code: 'dev123', user_code: 'ABCD-EFGH', verification_url: 'https://www.google.com/device', expires_in: 1800, interval: 5 },
+        };
+      }
+      if (url.endsWith('/token') && String(opts.body).includes('device_code')) {
+        return {
+          status: 200,
+          json: { access_token: 'acc_1', refresh_token: 'ref_1', expires_in: 3600, token_type: 'Bearer' },
+        };
+      }
+      if (url.endsWith('/token') && String(opts.body).includes('refresh_token')) {
+        return {
+          status: 200,
+          json: { access_token: 'acc_2', expires_in: 3600, token_type: 'Bearer' },
+        };
+      }
+      if (url.includes('/youtube/v3/playlists?part=snippet,contentDetails&mine=true')) {
+        return {
+          status: 200,
+          json: { items: [{ id: 'PL_ROADTRIP', snippet: { title: 'Road Trip' }, contentDetails: { itemCount: 14 } }] },
+        };
+      }
+      if (url.includes('/youtube/v3/videos?part=snippet,contentDetails&myRating=like')) {
+        return {
+          status: 200,
+          json: { items: [{ id: 'AAAAAAAAAAA', snippet: { title: 'Daft Punk - Instant Crush', channelTitle: 'Daft Punk - Topic' }, contentDetails: { duration: 'PT5M37S' } }] },
+        };
+      }
+      if (url.includes('/youtube/v3/videos/rate')) {
+        return { status: 204, json: {} };
+      }
+      return { status: 404, json: {} };
+    });
+
+    const started = await ytmusic.startGoogleDeviceAuth({ clientId: 'cid.apps.googleusercontent.com' });
+    assert.strictEqual(started.userCode, 'ABCD-EFGH');
+    assert.strictEqual(started.verificationUrl, 'https://www.google.com/device');
+
+    const polled = await ytmusic.pollGoogleDeviceAuth({ clientId: 'cid', clientSecret: 'sec', deviceCode: 'dev123' });
+    assert.strictEqual(polled.state, 'linked');
+    assert.strictEqual(polled.token.refresh_token, 'ref_1');
+
+    const refreshed = await ytmusic.refreshGoogleOAuthToken({ clientId: 'cid', clientSecret: 'sec', refreshToken: 'ref_1' });
+    assert.strictEqual(refreshed.access_token, 'acc_2');
+    assert.strictEqual(refreshed.refresh_token, 'ref_1', 'preserves existing refresh_token when Google omits a replacement');
+
+    const pls = await ytmusic.googleListPlaylists('acc_2');
+    assert.deepStrictEqual(pls, [{ id: 'PL_ROADTRIP', title: 'Road Trip', count: 14 }]);
+
+    const liked = await ytmusic.googlePlaylistTracks('acc_2', 'LM');
+    assert.strictEqual(liked.title, 'Liked Music');
+    assert.strictEqual(liked.tracks[0].id, 'AAAAAAAAAAA');
+    assert.strictEqual(liked.tracks[0].artist, 'Daft Punk');
+    assert.strictEqual(liked.tracks[0].title, 'Instant Crush');
+    assert.strictEqual(liked.tracks[0].duration, 337);
+
+    const rated = await ytmusic.googleRateSong('acc_2', 'AAAAAAAAAAA', true);
+    assert.strictEqual(rated.liked, true);
+  } finally {
+    ytmusic._setGoogleFetchForTest(null);
+  }
+
+  // 3. Web UI exposes Google OAuth settings + Incognito walkthrough + Test connection
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.ok(webSrc.includes('id="ytGoogleId"') && webSrc.includes('id="ytGoogleSave"'));
+  assert.ok(webSrc.includes('/api/music/google/start') && webSrc.includes('/api/music/test'));
+  assert.ok(webSrc.includes('Incognito / Private window'), 'guides users to Incognito window so sessions last months');
+});

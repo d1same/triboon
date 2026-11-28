@@ -128,6 +128,24 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-28, v3.6.2 — YouTube Music Google Cloud OAuth TV-Device sign-in + long-lived multi-format browser session import, and Audiobooks hit-rate & catalog overhaul:
+- What changed:
+  - **YouTube Music Auth & Connection UX (`server/ytmusic.js`, `server/index.js`, `web/index.html`, `docs-setup.md`):**
+    - Added optional **Google Cloud OAuth TV-Device Sign-In** (`POST /api/music/google/start`, `POST /api/music/google/poll`, `POST /api/music/test`, admin `ytGoogleClientId` / `ytGoogleClientSecret` encrypted in `settings.json`) using Google's official **YouTube Data API v3** so users can link YouTube Music from any TV, phone, or browser via `google.com/device` with auto-refreshing tokens.
+    - Upgraded browser session import (`POST /api/music/link` via `ytmusic.normalizeSessionInput`) to auto-detect and convert **Netscape `cookies.txt`**, raw **`Cookie:` / Request Headers**, **`Copy as cURL`**, and `ytmusicapi` **`browser.json`**, added a 1-click **Test connection** button, and added an inline + `docs-setup.md` **Incognito-window walkthrough** so exported sessions last months instead of 1–2 days.
+  - **Audiobooks Hit-Rate & Catalog Expansion (`server/pipeline.js`, `server/audible.js`, `server/pubaudio.js`, `server/index.js`, `web/index.html`):**
+    - Fixed `Pipeline.isAvailable()` to probe `cat=3030,3000` (Audiobook/Audio) first using cleaned `Surname + ShortTitle` (stripping Audible `: Subtitle` / `(Unabridged)`), preventing movies/ebooks from drowning out real M4B releases during discovery checks.
+    - Updated `searchAudiobook()` query ladder to lead with `Surname + ShortTitle` and `ShortTitle`, and updated `parseWantedBook()` / `bookMatches()` to allow 1-word classics with subtitles (`Dune: Book 1`, `Sapiens: ...`, `It: A Novel`) whenever the author's surname matches.
+    - Expanded Audible search and discovery rows from 20 → 40 items/row, filtered future pre-orders from New Releases, deduplicated across shelves, added **Mystery, Thriller & Suspense**, **Biography & Self-Development**, and **Free Classics · Science Fiction** shelves, added LibriVox author + cover-art search, and stripped Audible subtitles in the free public-domain fallback.
+- Automated verification:
+  - **Full Node test suite (`npm.cmd test`, 64 suites including `test/demo-seed.test.js` & `test/tizen-client.test.js`):** 1465/1465 passing, 0 failures (1457/1460 on full run before fixing `loadAbRow` filter order, adding `demo-seed` + `tizen-client` to `package.json`, and updating the `docs-setup.md` OAuth contract; re-verified `release-contract` 11/11, `tizen-client` 4/4, `demo-seed` 1/1, `wave4-music-audiobooks` 14/14, `phase4` Audiobooks D-pad 1/1, and `security` 176/176).
+  - **Syntax & diff checks:** `server/*.js` pass `node --check`; `web/index.html` inline script parses clean (`WEB_INLINE_JS_OK`); `git diff --check` clean.
+  - **Android (`3.6.2` / `versionCode 462`):** `gradlew.bat --no-daemon lintDebug testDebugUnitTest assembleDebug` — `BUILD SUCCESSFUL in 40s`.
+  - **Windows client (`triboon-px8` `3.6.2`):** `cargo test --no-default-features` 47/47 passed; `cargo check --features player` compiled with 0 errors.
+- Not run locally on this commit:
+  - Android TV emulator stress (no ADB device/emulator attached during this cut), physical hardware QA on Windows GPU (`hwdec-current`) / ARM64, Roku, Apple tvOS, and local Docker image build (CI builds and publishes release artifacts on tag `v3.6.2`).
+- Version contract: `package.json` 3.6.2; Android `versionName` 3.6.2 / `versionCode` 462; Apple `project.yml` `MARKETING_VERSION` 3.6.2 / `CURRENT_PROJECT_VERSION` 462; Roku `manifest` `3.6.2`; LG webOS `appinfo.json` 3.6.2; Samsung Tizen `config.xml` 3.6.2; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.2.
+
 2026-11-27, v3.6.1 — Startup profile picker, mobile Home favorite IPTV fix, multi-resolution display/text/subtitle scaling, cross-platform quiet notifications, daily-fresh Kids & deduplicated Discover, and HD trailer playback UX:
 - What changed:
   - **Startup Profile Picker (`web/index.html`, `clients/apple/Sources/tvOS/*`, `clients/roku/components/MainScene.brs`):**
