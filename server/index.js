@@ -8237,7 +8237,7 @@ const H = {
       // Proxy allowlisted public-domain MP3s same-origin so strict `media-src 'self' blob:` CSP
       // works cleanly on every browser, PWA, and WebView without opening external media origins.
       const tracks = raw.map((t) => {
-        const sub = `pubaudio:${crypto.createHash('sha256').update(String(t.url)).digest('hex').slice(0, 24)}`;
+        const sub = `pubaudio:${require('crypto').createHash('sha256').update(String(t.url)).digest('hex').slice(0, 24)}`;
         const tok = auth.streamToken(ctx.user.id, sub);
         return { ...t, url: `/api/pubaudio/stream?u=${encodeURIComponent(t.url)}&t=${encodeURIComponent(tok)}` };
       });
@@ -8248,7 +8248,7 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const target = String(ctx.url.searchParams.get('u') || '').trim();
     if (!target || !pubaudio.isAllowedPubUrl(target)) return send(ctx.res, 400, { error: 'invalid audio url' });
-    const expectedSub = `pubaudio:${crypto.createHash('sha256').update(target).digest('hex').slice(0, 24)}`;
+    const expectedSub = `pubaudio:${require('crypto').createHash('sha256').update(target).digest('hex').slice(0, 24)}`;
     if (ctx.claims.scope === 'stream' && ctx.claims.sub !== expectedSub) {
       return send(ctx.res, 401, { error: 'token not valid for this audio track' });
     }

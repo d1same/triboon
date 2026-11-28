@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="https://triboon.tv/TriboonTizen" version="3.6.2" viewmodes="maximized">
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="https://triboon.tv/TriboonTizen" version="3.6.3" viewmodes="maximized">
   <access origin="*" subdomains="true"/>
   <tizen:application id="appTriboon.Triboon" package="appTriboon" required_version="5.0"/>
   <author href="https://github.com/d1same/triboon">Disame</author>

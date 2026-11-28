@@ -3939,6 +3939,7 @@ body:has(#musicNow.open) #burger,
 body:has(#player.open) #burger,
 body:has(#trailer.open) #burger,
 body:has(#abPlayer.open) #burger{display:none!important}
+body:has(#abDetail.open) #burger{display:none!important}
 #musicNow .mnBg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(60px) brightness(.4);transform:scale(1.18);opacity:.7}
 #musicNow.open .mnBg{animation:mnDrift 28s ease-in-out infinite alternate}
 #musicNow::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,8,18,.5),rgba(11,8,18,.85))}
@@ -5530,26 +5531,38 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctS
   left:calc(var(--rail) + var(--overscan)); padding:46px var(--gut) 0 var(--gut); overflow-y:auto;
   transition:transform .26s cubic-bezier(.22,1,.36,1); }
 #audiobooks.open { display:flex; }
-.abHead { display:flex; align-items:center; gap:24px; margin-bottom:18px; flex:none; }
+.abHead { display:flex; align-items:center; gap:24px; margin-bottom:14px; flex:none; }
 .abHead input { width:100%; background:var(--field); border:1px solid var(--line); border-radius:14px;
-  padding:13px 16px; color:var(--text); font:500 15px "Albert Sans"; outline:none; }
-.abHead input:focus { border-color:var(--magenta); }
-.abHint { color:var(--muted); font-size:14px; margin:2px 2px 24px; flex:none; }
-.abGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.68),1fr)); gap:22px 18px; }
+  padding:13px 16px; color:var(--text); font:500 15px "Albert Sans"; outline:none; transition:border-color .15s ease; }
+.abHead input:focus { border-color:var(--focus); }
+.abGenres { display:flex; align-items:center; gap:8px; overflow-x:auto; padding:2px 2px 10px; margin:0 0 10px; flex:none; }
+.abGenres::-webkit-scrollbar { display:none; }
+.abGenreChip { flex:none; padding:7px 14px; border-radius:999px; border:1px solid var(--line); background:var(--btn);
+  color:var(--muted); font:600 13px "Albert Sans"; cursor:pointer; transition:background .14s ease, color .14s ease, border-color .14s ease; }
+.abGenreChip:hover, .abGenreChip:focus, .abGenreChip.focus { outline:none; background:var(--btnHover); color:var(--btnFocusText); border-color:transparent; }
+.abGenreChip.on { background:var(--btnPrimary); color:var(--onAccent); border-color:transparent; font-weight:700; }
+.abHint { color:var(--muted); font-size:13.5px; margin:0 2px 16px; flex:none; }
+.abHint:empty { display:none; margin:0; }
+.abGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.68),1fr)); gap:22px 18px; align-items:start; }
 /* Card = cover + labels; the HIGHLIGHT lives on the COVER only (like .mCard), never wrapping the
    text. The generic focus ::before is disabled so the whole button isn't ringed. */
-.abCard { cursor:pointer; background:transparent; border:0; padding:0; text-align:left; color:inherit; }
+.abCard { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start;
+  cursor:pointer; background:transparent; border:0; padding:0; text-align:left; color:inherit; }
 .abCard.focusable::before { display:none; }
 .abCover { width:100%; aspect-ratio:1; border-radius:14px; background:var(--soft) center/cover no-repeat;
+  border:1px solid rgba(var(--fg),.08);
   display:flex; align-items:center; justify-content:center; color:var(--muted); font-size:12px;
-  position:relative; transition:box-shadow .16s ease, filter .16s ease; }
+  position:relative; overflow:hidden; transition:box-shadow .16s ease, filter .16s ease; }
 .abCard:hover .abCover, .abCard:focus .abCover, .abCard.focus .abCover {
   box-shadow:0 0 0 1.5px var(--artFocusLine), 0 0 9px var(--artFocusGlow), 0 14px 36px rgba(0,0,0,.34);
   filter:saturate(1.04); }
+.abDurBadge { position:absolute; right:7px; bottom:7px; z-index:1; padding:2px 6px; border-radius:6px;
+  background:rgba(10,12,16,.78); border:1px solid rgba(255,255,255,.12); color:#eef1f6;
+  font:600 10.5px/1.3 "JetBrains Mono",monospace; letter-spacing:.01em; pointer-events:none; }
 .abCard .abT { font:800 var(--ctCardTitle) "Albert Sans"; margin:9px 2px 1px; line-height:1.2;
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .abCard .abA { font:600 var(--ctCardMeta) "Albert Sans"; color:var(--muted); margin:0 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.abRowTitle { font:800 var(--ctSection) "Sora"; margin:6px 2px 14px; }
+.abRowTitle { font:800 var(--ctSection) "Sora"; margin:6px 2px 14px; display:flex; align-items:baseline; gap:10px; }
 /* Discovery: horizontal cover rows, each lazy-loaded when it scrolls into view. */
 .abRow { margin:0 0 26px; }
 .abRowScroll { display:flex; gap:16px; overflow-x:auto; scroll-behavior:smooth; padding:2px 2px 8px; }
@@ -5559,11 +5572,11 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctS
    it), bringing the gap in line with the Movies rows. TV-only; desktop/phone rows are unchanged. */
 body.tv .abRowScroll { padding-left:14px; scroll-padding-left:14px; }
 .abRowScroll::-webkit-scrollbar { display:none; }
-.abRowScroll .abCard { flex:0 0 calc(var(--poster) * 0.68); }
+.abRowScroll .abCard { flex:0 0 calc(var(--poster) * 0.68); width:calc(var(--poster) * 0.68); }
 /* Pin the cover to a square of the card width. Using aspect-ratio here caused
    a Chromium flexbox bug: inside a width-constrained grid item, the square cover ballooned vertically
    and stretched the whole row to ~1300px (huge empty gap above the related-books row). */
-.abRowScroll .abCover { aspect-ratio:auto; height:calc(var(--poster) * 0.68); }
+.abRowScroll .abCover { aspect-ratio:auto; width:100%; height:calc(var(--poster) * 0.68); flex:none; }
 .abRowSkel { display:flex; gap:16px; }
 .abRowSkel i { flex:0 0 calc(var(--poster) * 0.68); height:calc(var(--poster) * 0.68); border-radius:14px; background:var(--soft); opacity:.5;
   display:block; animation:abPulse 1.2s ease-in-out infinite; }
@@ -5572,38 +5585,41 @@ body.tv .abRowScroll { padding-left:14px; scroll-padding-left:14px; }
 /* left carries --overscan (0 off TV) so the bar starts at the rail's right EDGE — plain --rail
    tucked it ~11px under the TV menu, the same class of bug as #detail. */
 #abMini { position:fixed; left:calc(var(--rail) + var(--overscan)); right:0; bottom:0; z-index:30; display:none; align-items:center;
-  gap:12px; padding:10px 16px; background:var(--panel); border-top:1px solid var(--line); cursor:pointer;
-  backdrop-filter:blur(12px); }
+  gap:12px; padding:11px 16px calc(11px + var(--safeB)); background:var(--panel); border-top:1px solid var(--line); cursor:pointer;
+  -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); }
+body.tv #abMini { -webkit-backdrop-filter:none; backdrop-filter:none; }
+.abMiniProg { position:absolute; left:0; right:0; top:0; height:3px; background:rgba(var(--fg),.08); pointer-events:none; }
+.abMiniProg i { display:block; height:100%; width:0; background:var(--focus); transition:width .35s linear; }
 #abMini.show { display:flex; }
-.abMiniCover { width:44px; height:44px; border-radius:8px; background:var(--soft) center/cover no-repeat; flex:none; }
+.abMiniCover { width:44px; height:44px; border-radius:8px; background:var(--soft) center/cover no-repeat; flex:none; border:1px solid rgba(var(--fg),.1); }
 .abMiniInfo { flex:1; min-width:0; }
 .abMiniTitle { font:700 14px "Albert Sans"; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .abMiniAuthor { font:600 12px "Albert Sans"; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.abMiniPlay { width:40px; height:40px; border-radius:50%; background:#fff; color:#12141a; flex:none;
+.abMiniPlay { width:40px; height:40px; border-radius:50%; background:var(--btnPrimary); color:var(--onAccent); flex:none;
   display:flex; align-items:center; justify-content:center; border:0; cursor:pointer; }
 .abMiniPlay.focusable::before { display:none; }
 .abMiniPlay:hover, .abMiniPlay:focus, .abMiniPlay.focus { outline:none; box-shadow:0 0 0 2px var(--artFocusLine); }
 /* Reserve space so the mini-bar never hides the last row / detail actions. */
-body.abMiniOpen .abGrid { padding-bottom:80px; }
-body.abMiniOpen .abDwrap { padding-bottom:100px; }
+body.abMiniOpen .abGrid { padding-bottom:84px; }
+body.abMiniOpen .abDwrap { padding-bottom:104px; }
 @media (max-width:600px){ #abMini { left:0; } }
 #abContinue { margin-bottom:30px; }
 .abFreeSub { font:600 12px "Albert Sans"; color:var(--muted); }
 .abFreeBadge { position:absolute; top:6px; left:6px; z-index:1; background:var(--success,#7CE6A0); color:#0c2016;
   font:800 9px "JetBrains Mono"; letter-spacing:.06em; padding:2px 5px; border-radius:5px; }
-.abProg { position:absolute; left:0; right:0; bottom:0; height:5px; background:rgba(0,0,0,.5); }
-.abProg i { display:block; height:100%; background:linear-gradient(90deg,#e0679a,#f0946a); }
+.abProg { position:absolute; left:0; right:0; bottom:0; height:5px; background:rgba(0,0,0,.55); }
+.abProg i { display:block; height:100%; background:var(--focus); }
 .abCover { position:relative; }
 .abHead .wrap { position:relative; width:min(680px,100%); }
 .abHead .wrap.hasMic input { padding-left:58px; }
 .abHead .wrap.hasClear input { padding-right:58px; }
 .abHead #abMicBtn { position:absolute; left:8px; top:50%; transform:translateY(-50%); width:34px; height:34px;
   border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; }
-.abHead #abMicBtn.listening { background:var(--btnPrimary,#e0679a); color:#12141a; }
+.abHead #abMicBtn.listening { background:var(--btnPrimary); color:var(--onAccent); }
 .abHead #abClearBtn { position:absolute; right:8px; top:50%; transform:translateY(-50%); width:32px; height:32px;
   border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; }
 .abHead #abClearBtn[hidden] { display:none; }
-.abHead #abMicBtn:focus, .abHead #abClearBtn:focus { outline:none; box-shadow:0 0 0 2px var(--focus,#e0679a); }
+.abHead #abMicBtn:focus, .abHead #abClearBtn:focus { outline:none; box-shadow:0 0 0 2px var(--focus); }
 /* Detail keeps the LEFT MENU visible (offset by the rail, like #detail); it shifts on menu expand.
    The player is an immersive full-screen overlay (like the video player / music now-playing). */
 /* Full-cover overlay (like #abPlayer) ABOVE the rail — no rail seam/overlap. It was left:var(--rail)
@@ -5633,17 +5649,26 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   text-shadow:0 3px 20px rgba(0,0,0,.5); }
 .abDsub { color:#c7ccd4; font-size:16px; margin:0 0 10px; }
 .abDauthor { color:#f0f2f6; font-size:17px; font-weight:600; margin:0 0 5px; }
-.abDmeta { color:#9aa0a9; font-size:13.5px; margin:2px 0; }
-.abBtnRow { display:flex; gap:12px; flex-wrap:wrap; margin:22px 0 6px; }
-.abBtn { display:inline-flex; align-items:center; gap:9px; border:0; border-radius:999px; padding:13px 30px;
-  font:700 15.5px "Albert Sans"; cursor:pointer; background:linear-gradient(120deg,#e0679a,#f0946a); color:#12141a;
-  box-shadow:0 12px 30px rgba(224,103,154,.34); transition:transform .14s ease, box-shadow .14s ease; }
+.abDmeta { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0 4px; }
+.abMetaPill { display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:999px;
+  background:rgba(var(--fg),.08); border:1px solid rgba(var(--fg),.1); color:var(--text);
+  font:600 12.5px/1.2 "Albert Sans"; }
+.abBtnRow { display:flex; gap:12px; flex-wrap:wrap; margin:20px 0 6px; }
+.abBtn { display:inline-flex; align-items:center; gap:9px; border:0; border-radius:999px; padding:13px 28px;
+  font:700 15.5px "Albert Sans"; cursor:pointer; background:var(--btnPrimary); color:var(--onAccent);
+  box-shadow:0 12px 28px rgba(0,0,0,.32); transition:transform .14s ease, background .14s ease, box-shadow .14s ease; }
 .abBtn svg { width:15px; height:15px; }
-.abBtn:hover { transform:translateY(-1px); box-shadow:0 16px 38px rgba(224,103,154,.42); }
-.abBtn.sec { background:rgba(255,255,255,.1); color:#fff; box-shadow:none; }
-.abBtn:focus, .abBtn.focus { outline:none; box-shadow:0 0 0 3px rgba(255,255,255,.85); }
-.abDdesc { color:#c6cbd3; font-size:15px; line-height:1.62; margin:20px 0 4px; max-width:70ch;
-  display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden; }
+.abBtn:hover { transform:translateY(-1px); background:var(--btnPrimaryHover, var(--btnPrimary)); }
+.abBtn:disabled { opacity:.65; cursor:wait; transform:none; }
+.abBtn.sec { background:var(--btn); color:var(--text); border:1px solid var(--line); box-shadow:none; }
+.abBtn:focus, .abBtn.focus { outline:none; box-shadow:0 0 0 3px var(--focus); }
+.abDdesc { color:#c6cbd3; font-size:15px; line-height:1.64; margin:18px 0 4px; max-width:70ch;
+  display:-webkit-box; -webkit-line-clamp:5; -webkit-box-orient:vertical; overflow:hidden; }
+.abDdesc.expanded { display:block; -webkit-line-clamp:unset; overflow:visible; }
+.abDescToggle { margin-top:4px; padding:4px 8px; margin-left:-8px; border:0; border-radius:8px; background:transparent; color:var(--text); font:600 13px "Sora";
+  cursor:pointer; opacity:.84; }
+.abDescToggle.focusable::before { display:none; }
+.abDescToggle:hover, .abDescToggle:focus, .abDescToggle.focus { opacity:1; background:rgba(var(--fg),.08); color:var(--text); outline:none; box-shadow:0 0 0 2px var(--focus); }
 /* Chapters + Bookmarks: full-width sections under the hero. Chapters are COLLAPSED by default (a long
    book is a lot of scrolling) — the header is a toggle. Kept a SINGLE vertical column on purpose so
    D-pad geometric nav (abGeoIndex) is unambiguous Up/Down (a multi-column grid left the 2nd column
@@ -5667,10 +5692,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 .abChap .abChapTitle { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .abChap .abChapT { color:#7f858e; font-variant-numeric:tabular-nums; font-size:13px; flex:none; }
 .abChap:hover, .abChap:focus, .abChap.focus { outline:none; background:rgba(255,255,255,.06); }
-.abChap:hover::before, .abChap:focus::before, .abChap.focus::before { background:var(--focus,#e0679a); transform:scale(1.3); }
-.abChap.focus { box-shadow:inset 0 0 0 2px var(--focus,#e0679a); }
-.abChap.playing { color:var(--focus,#e0679a); font-weight:700; }
-.abChap.playing::before { background:var(--focus,#e0679a); }
+.abChap:hover::before, .abChap:focus::before, .abChap.focus::before { background:var(--focus); transform:scale(1.3); }
+.abChap.focus { box-shadow:inset 0 0 0 2px var(--focus); }
+.abChap.playing { color:var(--focus); font-weight:700; }
+.abChap.playing::before { background:var(--focus); }
 /* Bookmarks: a jump button (reuses .abChap) + a delete button per row — both focusable, so D-pad Right
    reaches delete. Saved from the player's Bookmark tool; jump re-mounts and resumes at the saved spot. */
 .abBmRow { display:flex; align-items:center; gap:6px; max-width:760px; }
@@ -5684,33 +5709,38 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   .abDwrap { grid-template-columns:minmax(0,1fr); gap:22px; padding:66px 14px 56px; justify-items:center; text-align:center; }
   .abDcover { width:min(64vw,240px); }
   .abDinfo { text-align:center; }
+  .abDmeta { justify-content:center; }
   .abDdesc { text-align:left; }
   .abChaps { align-self:stretch; justify-self:stretch; text-align:left; }
   .abChapList, .abChapsToggle, .abBmRow { max-width:none; }
   .abBtnRow { justify-content:center; }
 }
 /* Player */
-.abPwrap { max-width:640px; margin:0 auto; padding:72px 30px 40px; text-align:center; position:relative; z-index:1; }
-.abPcover { width:min(60vw,340px); aspect-ratio:1; margin:0 auto 26px; border-radius:20px;
-  background:#20232b center/cover no-repeat; box-shadow:0 24px 70px rgba(0,0,0,.55); }
-.abPtitle { font-size:22px; font-weight:800; margin:0 0 4px; }
-.abPauthor { color:#9aa0a9; font-size:15px; margin:0 0 3px; }
-.abPchap { color:var(--focus,#e0679a); font-size:14px; font-weight:600; min-height:1.2em; margin-bottom:20px; }
-.abSeek { display:flex; align-items:center; gap:12px; margin:8px 0 22px; }
-.abSeek .abBar { flex:1; height:6px; border-radius:3px; background:rgba(255,255,255,.16); position:relative; cursor:pointer; }
-.abSeek .abBar:focus { outline:none; box-shadow:0 0 0 3px var(--focus,#e0679a); }
-.abSeek .abFill { position:absolute; left:0; top:0; bottom:0; border-radius:3px; background:linear-gradient(90deg,#e0679a,#f0946a); }
-.abSeek .abTime { font-size:12.5px; color:#9aa0a9; font-variant-numeric:tabular-nums; min-width:44px; }
-.abTransport { display:flex; align-items:center; justify-content:center; gap:22px; margin-bottom:18px; }
-.abTransport button { background:transparent; border:0; color:#fff; cursor:pointer; display:flex; align-items:center; justify-content:center; }
-.abTransport button:focus { outline:none; box-shadow:0 0 0 3px var(--focus,#e0679a); border-radius:50%; }
-.abTransport .abPlay { width:66px; height:66px; border-radius:50%; background:#fff; color:#12141a; }
-.abSkipLbl { font-size:10px; position:absolute; }
+.abPwrap { max-width:640px; margin:0 auto; padding:66px 30px 44px; text-align:center; position:relative; z-index:1; }
+.abPcover { width:min(58vw,320px); aspect-ratio:1; margin:0 auto 24px; border-radius:20px; border:1px solid rgba(255,255,255,.12);
+  background:#20232b center/cover no-repeat; box-shadow:0 28px 72px rgba(0,0,0,.58); }
+.abPtitle { font:800 clamp(20px,2.4vw,26px)/1.18 "Sora"; letter-spacing:-.015em; margin:0 0 5px; }
+.abPauthor { color:var(--muted); font-size:15px; font-weight:600; margin:0 0 4px; }
+.abPchap { color:var(--focus); font-size:13.5px; font-weight:600; min-height:1.2em; margin-bottom:4px; }
+.abRem { color:var(--muted); font:600 12px/1.3 "JetBrains Mono",monospace; min-height:1.2em; margin-bottom:14px; opacity:.85; }
+.abSeek { display:flex; align-items:center; gap:12px; margin:6px 0 22px; }
+.abSeek .abBar { flex:1; height:7px; border-radius:4px; background:rgba(255,255,255,.16); position:relative; cursor:pointer; }
+.abSeek .abBar:focus { outline:none; box-shadow:0 0 0 3px var(--focus); }
+.abSeek .abFill { position:absolute; left:0; top:0; bottom:0; border-radius:4px; background:var(--focus); }
+.abSeek .abTime { font:600 12px "JetBrains Mono",monospace; color:var(--muted); font-variant-numeric:tabular-nums; min-width:48px; }
+.abTransport { display:flex; align-items:center; justify-content:center; gap:20px; margin-bottom:20px; }
+.abTransport button { position:relative; background:transparent; border:0; color:#fff; cursor:pointer; display:flex; align-items:center; justify-content:center; width:46px; height:46px; border-radius:50%; transition:background .14s ease, transform .12s ease; }
+.abTransport button:hover { background:rgba(255,255,255,.08); }
+.abTransport button:focus { outline:none; box-shadow:0 0 0 3px var(--focus); border-radius:50%; }
+.abTransport .abPlay { width:68px; height:68px; border-radius:50%; background:var(--btnPrimary); color:var(--onAccent); box-shadow:0 12px 30px rgba(0,0,0,.38); }
+.abTransport .abPlay:hover { background:var(--btnPrimaryHover, var(--btnPrimary)); transform:scale(1.03); }
+.abSkipLbl { font:800 9.5px/1 "JetBrains Mono",monospace; position:absolute; top:54%; left:50%; transform:translate(-50%,-50%); pointer-events:none; }
 .abTools { display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; margin-top:8px; }
-.abTool { background:rgba(255,255,255,.08); border:0; border-radius:999px; padding:9px 15px; color:#dfe3e9;
-  font-size:13px; cursor:pointer; }
-.abTool:focus { outline:none; box-shadow:0 0 0 2px var(--focus,#e0679a); }
-.abTool.on { background:var(--focus,#e0679a); color:#12141a; font-weight:700; }
+.abTool { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.08); border-radius:999px; padding:9px 16px; color:#dfe3e9;
+  font:600 13px "Albert Sans"; cursor:pointer; transition:background .14s ease, color .14s ease; }
+.abTool:hover { background:rgba(255,255,255,.14); }
+.abTool:focus { outline:none; box-shadow:0 0 0 2px var(--focus); }
+.abTool.on { background:var(--btnPrimary); color:var(--onAccent); border-color:transparent; font-weight:700; }
 </style>
 <section id="audiobooks">
   <div class="abHead">
@@ -5722,7 +5752,8 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
   </div>
-  <div class="abHint" id="abHint">Search Audible's catalog — press play to stream from usenet.</div>
+  <div class="abGenres" id="abGenres" role="tablist" aria-label="Audiobook categories"></div>
+  <div class="abHint" id="abHint">Browse bestsellers, genres, and free classics — or search by title or author.</div>
   <div id="abContinue"></div>
   <div id="abDiscover"></div>
   <div class="abGrid" id="abGrid"></div>
@@ -5747,17 +5778,18 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="abPtitle" id="abPtitle"></div>
     <div class="abPauthor" id="abPauthor"></div>
     <div class="abPchap" id="abPchap"></div>
+    <div class="abRem" id="abRem"></div>
     <div class="abSeek">
       <span class="abTime" id="abCur">0:00</span>
       <div class="abBar focusable" id="abBar" tabindex="0"><div class="abFill" id="abFill"></div></div>
       <span class="abTime" id="abDur">0:00</span>
     </div>
     <div class="abTransport">
-      <button class="focusable" id="abPrevChap" title="Previous chapter"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M6 6h2v12H6zM20 6v12L9 12z"/></svg></button>
-      <button class="focusable" id="abBack30" title="Back 30s"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5V1L7 6l5 5V7a6 6 0 1 1-6 6"/></svg></button>
+      <button class="focusable" id="abPrevChap" title="Previous chapter"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M6 6h2v12H6zM20 6v12L9 12z"/></svg></button>
+      <button class="focusable" id="abBack30" title="Back 30s"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5V2L7.5 6 12 10V7a6.5 6.5 0 1 1-6.5 6.5"/></svg><span class="abSkipLbl">30</span></button>
       <button class="abPlay focusable" id="abPlayPause" title="Play/Pause"><svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
-      <button class="focusable" id="abFwd30" title="Forward 30s"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5V1l5 5-5 5V7a6 6 0 1 0 6 6"/></svg></button>
-      <button class="focusable" id="abNextChap" title="Next chapter"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M16 6h2v12h-2zM4 6l11 6L4 18z"/></svg></button>
+      <button class="focusable" id="abFwd30" title="Forward 30s"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5V2l4.5 4L12 10V7a6.5 6.5 0 1 0 6.5 6.5"/></svg><span class="abSkipLbl">30</span></button>
+      <button class="focusable" id="abNextChap" title="Next chapter"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M16 6h2v12h-2zM4 6l11 6L4 18z"/></svg></button>
     </div>
     <div class="abTools">
       <button class="abTool focusable" id="abSpeed" title="Playback speed">1.0×</button>
@@ -5772,6 +5804,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 <!-- Mini "now playing" bar — shown on the Audiobooks browse/detail while a book plays and the full
      player is closed. Tap it to return to the player; the round button toggles play/pause. -->
 <div id="abMini">
+  <div class="abMiniProg"><i id="abMiniProgFill"></i></div>
   <div class="abMiniCover" id="abMiniCover"></div>
   <div class="abMiniInfo"><div class="abMiniTitle" id="abMiniTitle"></div><div class="abMiniAuthor" id="abMiniAuthor"></div></div>
   <button class="abMiniPlay focusable" id="abMiniPlay" title="Play/Pause"></button>
@@ -39286,9 +39319,16 @@ function clearAbSearch(opts = {}) {
 function abMicVisible() { return $('abMicBtn').style.display !== 'none'; }
 
 // Shared cover-card builder (grid + discovery rows).
+function abDurShort(min, sec) {
+  const totalMin = Number(min) > 0 ? Math.round(Number(min)) : (Number(sec) > 0 ? Math.round(Number(sec) / 60) : 0);
+  if (!totalMin || totalMin < 1) return '';
+  const h = Math.floor(totalMin / 60), m = totalMin % 60;
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
 function abCoverCard(it) {
   const cover = `style="background-image:${artBackgroundHtml(it.cover, artFallback('audiobook:' + (it.asin || it.title), 60))}"`;
-  return `<button class="abCard focusable"><div class="abCover" ${cover}></div>
+  const dur = abDurShort(it.runtimeMin, it.runtimeSec);
+  return `<button class="abCard focusable"><div class="abCover" ${cover}>${dur ? `<span class="abDurBadge">${abEsc(dur)}</span>` : ''}</div>
     <div class="abT">${abEsc(it.title)}</div><div class="abA">${abEsc((it.authors || []).join(', '))}</div></button>`;
 }
 
@@ -39309,9 +39349,50 @@ const AB_ROWS = [
   { title: 'Free Classics · Science Fiction', src: 'librivox', q: 'genre=' + encodeURIComponent('Science Fiction') },
   { title: 'Free Classics · Adventure', src: 'librivox', q: 'genre=' + encodeURIComponent('Action & Adventure Fiction') },
 ];
+const AB_GENRE_CHIPS = [
+  { id: 'all', label: 'All' },
+  { id: '0', label: 'Bestsellers', row: 0 },
+  { id: '1', label: 'New Releases', row: 1 },
+  { id: '2', label: 'Sci-Fi & Fantasy', row: 2 },
+  { id: '3', label: 'Mystery & Thriller', row: 3 },
+  { id: '4', label: 'Biography', row: 4 },
+  { id: '5', label: 'Free Classics', row: 5 },
+];
 let abDiscoverObserver = null;
 const _abSeenDiscoveryAsins = new Set();
+function renderAbGenreBar() {
+  const bar = $('abGenres');
+  if (!bar || bar._built) return;
+  bar._built = true;
+  bar.innerHTML = AB_GENRE_CHIPS.map((c, idx) =>
+    `<button type="button" class="abGenreChip${idx === 0 ? ' on' : ''}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}" data-abchip="${c.id}">${abEsc(c.label)}</button>`
+  ).join('');
+  bar.querySelectorAll('.abGenreChip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const chip = AB_GENRE_CHIPS.find((c) => c.id === btn.dataset.abchip);
+      if (!chip) return;
+      bar.querySelectorAll('.abGenreChip').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('on', active);
+        b.setAttribute('aria-selected', String(active));
+      });
+      if (chip.row == null) {
+        const page = $('audiobooks');
+        if (page && page.scrollTo) page.scrollTo({ top: 0, behavior: 'smooth' });
+        else window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const targetRow = $('abDiscover') && $('abDiscover').querySelector(`.abRow[data-abrow="${chip.row}"]`);
+      if (targetRow) {
+        if (abDiscoverObserver) abDiscoverObserver.unobserve(targetRow);
+        loadAbRow(targetRow, AB_ROWS[chip.row]);
+        try { targetRow.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
+      }
+    });
+  });
+}
 function renderAbDiscovery() {
+  renderAbGenreBar();
   const box = $('abDiscover');
   box.style.display = '';
   if (box._built) return; // build the lazy shell once; row data persists across opens
@@ -39327,6 +39408,8 @@ function renderAbDiscovery() {
   box.querySelectorAll('.abRow').forEach((el) => abDiscoverObserver.observe(el));
 }
 async function loadAbRow(el, cfg) {
+  if (!el || !cfg || el._loaded) return;
+  el._loaded = true;
   const scroll = el.querySelector('.abRowScroll');
   try {
     if (cfg.src === 'librivox') {
@@ -39380,12 +39463,14 @@ async function abFilterAvailableList(items) {
 // Free (public-domain) cover card with a FREE badge.
 function abFreeCard(it) {
   const cover = `style="background-image:${artBackgroundHtml(it.cover, artFallback('audiobook-free:' + (it.id || it.title), 61))}"`;
-  return `<button class="abCard focusable"><div class="abCover" ${cover}><span class="abFreeBadge">FREE</span></div>
+  const dur = abDurShort(it.runtimeMin, it.runtimeSec);
+  return `<button class="abCard focusable"><div class="abCover" ${cover}><span class="abFreeBadge">FREE</span>${dur ? `<span class="abDurBadge">${abEsc(dur)}</span>` : ''}</div>
     <div class="abT">${abEsc(it.title)}</div><div class="abA">${abEsc((it.authors || []).join(', '))}</div></button>`;
 }
 function showAbDiscovery(show) {
   $('abDiscover').style.display = show ? '' : 'none';
   $('abContinue').style.display = show ? '' : 'none';
+  if ($('abGenres')) $('abGenres').style.display = show ? '' : 'none';
   if (show) { renderAbDiscovery(); $('abFree').innerHTML = ''; $('abHint').textContent = ''; }
 }
 
@@ -39544,6 +39629,7 @@ function abEsc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => 
 
 async function openAbDetail(asin, fallback) {
   const reqId = (AB.detailReq = (AB.detailReq || 0) + 1);
+  const isPubAsin = String(asin || '').startsWith('pub:');
   AB.asin = asin;
   $('abDetail').classList.add('open');
   const current = () => reqId === AB.detailReq && S.view === 'audiobooks'
@@ -39552,7 +39638,7 @@ async function openAbDetail(asin, fallback) {
   $('abDwrap').innerHTML = '<div style="grid-column:1/-1;color:#8a8f98">Loading…</div>';
   let book = fallback || {};
   let chapters = [];
-  if (!String(asin || '').startsWith('pub:')) {
+  if (!isPubAsin) {
     // Fetch book details + chapters IN PARALLEL (cuts detail-open latency in half).
     const [bookRes, chapRes] = await Promise.all([
       api('/api/audible/book/' + asin).catch(() => null),
@@ -39563,7 +39649,8 @@ async function openAbDetail(asin, fallback) {
     chapters = (chapRes && chapRes.chapters) || [];
   }
   AB.book = book;
-  const activeMulti = !!(AB.now && String(AB.now.asin) === String(asin) && AB.now.multi && Array.isArray(AB.now.tracks) && AB.now.tracks.length);
+  const isActiveBook = !!(AB.now && String(AB.now.asin) === String(asin));
+  const activeMulti = !!(isActiveBook && AB.now.multi && Array.isArray(AB.now.tracks) && AB.now.tracks.length);
   if (!chapters.length && activeMulti) {
     chapters = AB.now.tracks.map((tr, ti) => ({ title: tr.name || ('Part ' + (ti + 1)), startMs: 0, trackIdx: ti }));
   }
@@ -39572,16 +39659,19 @@ async function openAbDetail(asin, fallback) {
   const meta = [];
   if (book.narrators && book.narrators.length) meta.push('Narrated by ' + book.narrators.join(', '));
   if (book.series && book.series.name) meta.push(book.series.name + (book.series.position ? ' #' + book.series.position : ''));
-  if (book.runtimeMin) meta.push(Math.floor(book.runtimeMin / 60) + 'h ' + (book.runtimeMin % 60) + 'm');
+  if (book.runtimeMin) meta.push(abDurShort(book.runtimeMin));
+  const relYear = book.releaseDate ? String(book.releaseDate).match(/\b(19|20)\d{2}\b/) : null;
+  if (relYear) meta.push(relYear[0]);
   if (book.rating) meta.push('★ ' + book.rating);
   const coverUrl = book.cover || (fallback && fallback.cover) || '';
   $('abDbg').style.backgroundImage = artBackground(coverUrl, artFallback('audiobook-bg:' + asin, 64));
+  const activeChapIdx = isActiveBook ? (AB.now.multi ? AB.now.trackIdx : AB.now.curChap) : -1;
   // Chapters start COLLAPSED — a long book is a lot of scrolling; the header is a toggle button.
   const chev = '<svg class="abChapsChev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
   const chapHtml = chapters.length ? `<div class="abChaps">
       <button class="abChapsToggle focusable" id="abChapsToggle" aria-expanded="false"><span class="abChapsHead">Chapters <span class="abChapsN">${chapters.length}</span></span>${chev}</button>
       <div class="abChapList collapsed" id="abChapListEl">${chapters.map((c, i) =>
-        `<button class="abChap focusable" data-ci="${i}"><span class="abChapTitle">${abEsc(c.title)}</span><span class="abChapT">${abFmt(c.startMs / 1000)}</span></button>`).join('')}</div>
+        `<button class="abChap focusable${i === activeChapIdx ? ' playing' : ''}" data-ci="${i}"><span class="abChapTitle">${abEsc(c.title)}</span><span class="abChapT">${abFmt(c.startMs / 1000)}</span></button>`).join('')}</div>
     </div>` : '';
   // Bookmarks saved from the player (localStorage per ASIN). Jump resumes at the saved spot; ✕ deletes.
   const bms = JSON.parse(localStorage.getItem('ab_bm_' + asin) || '[]');
@@ -39590,25 +39680,72 @@ async function openAbDetail(asin, fallback) {
       <div class="abChapList">${bms.map((b, i) =>
         `<div class="abBmRow"><button class="abChap abBm focusable" data-bi="${i}"><span class="abChapTitle">🔖 ${abEsc(b.label || 'Bookmark')}</span><span class="abChapT">${abFmt(b.pos)}</span></button><button class="abBmDel focusable" data-bi="${i}" title="Delete bookmark">✕</button></div>`).join('')}</div>
     </div>` : '';
+  const desc = String(book.description || '').trim();
+  const playIcon = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  const playLabel = isActiveBook ? 'Resume Listening' : 'Play';
   $('abDwrap').innerHTML = `
     <div class="abDcover" ${cover}></div>
     <div class="abDinfo">
       <h1 class="abDtitle">${abEsc(book.title || (fallback && fallback.title) || 'Audiobook')}</h1>
       ${book.subtitle ? `<div class="abDsub">${abEsc(book.subtitle)}</div>` : ''}
       <div class="abDauthor">${abEsc((book.authors || (fallback && fallback.authors) || []).join(', '))}</div>
-      <div class="abDmeta">${meta.map(abEsc).join(' &middot; ')}</div>
+      ${meta.length ? `<div class="abDmeta">${meta.map((x) => `<span class="abMetaPill">${abEsc(x)}</span>`).join('')}</div>` : ''}
       <div class="abBtnRow">
-        <button class="abBtn focusable" id="abPlayBtn"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg> Play</button>
+        <button class="abBtn focusable" id="abPlayBtn">${playIcon} <span id="abPlayBtnLbl">${playLabel}</span></button>
       </div>
-      ${book.description ? `<div class="abDdesc">${abEsc(book.description)}</div>` : ''}
+      ${desc ? `<div class="abDdesc" id="abDdesc">${abEsc(desc)}</div><button type="button" class="abDescToggle focusable" id="abDescToggle" aria-expanded="false" hidden>Read more</button>` : ''}
     </div>
     ${chapHtml}${bmHtml}`;
-  $('abPlayBtn').addEventListener('click', () => {
-    if (isPubAsin) {
-      const target = abContinueTarget(asin, { title: book.title || (fallback && fallback.title), cover: book.cover || (fallback && fallback.cover), author: ((book.authors || (fallback && fallback.authors) || [])[0]) || '' });
-      if (target.kind === 'pub') { abPlayPubaudio(target); return; }
+  const playBtn = $('abPlayBtn');
+  if (!isActiveBook && typeof abResumePos === 'function') {
+    abResumePos(asin).then((pos) => {
+      if (!current()) return;
+      const lbl = $('abPlayBtnLbl');
+      if (!lbl || (playBtn && playBtn.disabled)) return;
+      if (pos && typeof pos === 'object' && (pos.track > 0 || pos.offset > 15)) {
+        lbl.textContent = `Resume · Part ${pos.track + 1}`;
+      } else if (typeof pos === 'number' && pos > 15) {
+        lbl.textContent = `Resume · ${abFmt(pos)}`;
+      }
+    }).catch(() => {});
+  }
+  const descTog = $('abDescToggle');
+  if (descTog) {
+    const revealIfClamped = () => {
+      const el = $('abDdesc');
+      if (!el || !descTog) return;
+      descTog.hidden = !(el.scrollHeight > el.clientHeight + 4);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(revealIfClamped);
+    else revealIfClamped();
+    descTog.addEventListener('click', () => {
+      const el = $('abDdesc'); if (!el) return;
+      const expanded = el.classList.toggle('expanded');
+      descTog.textContent = expanded ? 'Show less' : 'Read more';
+      descTog.setAttribute('aria-expanded', String(expanded));
+    });
+  }
+  playBtn.addEventListener('click', async () => {
+    if (AB.now && String(AB.now.asin) === String(asin)) {
+      $('abDetail').classList.remove('open');
+      openAbPlayer();
+      try { const a = $('abAudio'); if (a.paused) a.play().catch(() => {}); } catch {}
+      return;
     }
-    abStartPlay(book, fallback);
+    const lbl = $('abPlayBtnLbl');
+    const prevLbl = lbl ? lbl.textContent : 'Play';
+    playBtn.disabled = true;
+    if (lbl) lbl.textContent = 'Starting…';
+    try {
+      if (isPubAsin) {
+        const target = abContinueTarget(asin, { title: book.title || (fallback && fallback.title), cover: book.cover || (fallback && fallback.cover), author: ((book.authors || (fallback && fallback.authors) || [])[0]) || '' });
+        if (target.kind === 'pub') { await abPlayPubaudio(target); return; }
+      }
+      await abStartPlay(book, fallback);
+    } finally {
+      if (playBtn) playBtn.disabled = false;
+      if (lbl && lbl.textContent === 'Starting…') lbl.textContent = prevLbl;
+    }
   });
   const chapTog = $('abChapsToggle');
   if (chapTog) chapTog.addEventListener('click', () => {
@@ -39882,6 +40019,13 @@ function stopAudiobook() {
 }
 // The mini "now playing" bar: lets the user return to the player after browsing detail/search.
 // Shown whenever a book is playing, we're in the Audiobooks section, and the full player is closed.
+function abFmtLeft(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return '< 1m left';
+  const totalMin = Math.ceil(s / 60);
+  const h = Math.floor(totalMin / 60), m = totalMin % 60;
+  return h ? (m ? `${h}h ${m}m left` : `${h}h left`) : `${m}m left`;
+}
 function updateAbMini() {
   const mini = $('abMini');
   const n = AB.now;
@@ -39892,10 +40036,16 @@ function updateAbMini() {
   $('abMiniCover').style.backgroundImage = artBackground(n.book.cover, artFallback('audiobook-mini:' + (n.asin || n.book.title), 69));
   $('abMiniTitle').textContent = n.book.title || '';
   $('abMiniAuthor').textContent = n.author || '';
-  const playing = !$('abAudio').paused;
+  const audio = $('abAudio');
+  const playing = !audio.paused;
   $('abMiniPlay').innerHTML = playing
     ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
     : '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+  const mp = $('abMiniProgFill');
+  if (mp) {
+    const d = audio.duration || 0, t = audio.currentTime || 0;
+    mp.style.width = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
+  }
 }
 // Returns { track, offset } for a multi-file resume, or a seconds number for single-file, or 0.
 async function abResumePos(asin) {
@@ -39947,10 +40097,28 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
   audio.addEventListener('play', () => { try { audio.playbackRate = AB.speed; } catch {} setPlayIcon(true); if (AB.now) AB.now.active = true; abNativeSession(true); updateAbMini(); });
   audio.addEventListener('pause', () => { setPlayIcon(false); abSaveWatch(); abNativeSession(false); updateAbMini(); });
   let abLastSessionPush = 0;
+  const updateAbRemaining = (t, d) => {
+    const remEl = $('abRem');
+    if (!remEl) return;
+    const n = AB.now;
+    const rem = d > t ? (d - t) / (AB.speed || 1) : 0;
+    if (!n) { remEl.textContent = ''; return; }
+    if (n.multi && n.tracks && n.tracks.length) {
+      const partTxt = `Part ${n.trackIdx + 1} of ${n.tracks.length}`;
+      remEl.textContent = rem > 0 ? `${partTxt} · ${abFmtLeft(rem)}` : partTxt;
+    } else if (rem > 0) {
+      remEl.textContent = AB.speed && AB.speed !== 1 ? `${abFmtLeft(rem)} at ${AB.speed}×` : abFmtLeft(rem);
+    } else {
+      remEl.textContent = '';
+    }
+  };
   audio.addEventListener('timeupdate', () => {
     const d = audio.duration || 0, t = audio.currentTime || 0;
-    $('abFill').style.width = (d ? (t / d) * 100 : 0) + '%';
+    const pct = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
+    $('abFill').style.width = pct;
+    const mp = $('abMiniProgFill'); if (mp) mp.style.width = pct;
     $('abCur').textContent = abFmt(t); $('abDur').textContent = abFmt(d);
+    updateAbRemaining(t, d);
     // Keep the lock-screen/Bluetooth media session position fresh (throttled to ~5s).
     if (!audio.paused && Date.now() - abLastSessionPush > 5000) { abLastSessionPush = Date.now(); abNativeSession(true); }
     const n = AB.now; if (!n) return;
@@ -40030,10 +40198,42 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
   $('abSpeed').addEventListener('click', () => {
     const i = (AB_SPEEDS.indexOf(AB.speed) + 1) % AB_SPEEDS.length;
     AB.speed = AB_SPEEDS[i]; audio.playbackRate = AB.speed; $('abSpeed').textContent = AB.speed.toFixed(2).replace(/0$/, '') + '×';
+    updateAbRemaining(audio.currentTime || 0, audio.duration || 0);
   });
   $('abSleep').addEventListener('click', () => {
     const i = (AB_SLEEPS.indexOf(AB.sleep) + 1) % AB_SLEEPS.length;
     abSetSleep(AB_SLEEPS[i]);
+  });
+  // Desktop/browser keyboard shortcuts while the audiobook player is open (TV owns D-pad arrows).
+  document.addEventListener('keydown', (e) => {
+    if (!$('abPlayer').classList.contains('open')) return;
+    if (typeof abIsTv === 'function' && abIsTv()) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === ' ' || e.code === 'Space') {
+      if (e.target && e.target.tagName === 'BUTTON') return;
+      e.preventDefault();
+      audio.paused ? audio.play().catch(() => {}) : audio.pause();
+    } else if (e.key === 'ArrowLeft' && document.activeElement !== $('abBar')) {
+      e.preventDefault();
+      audio.currentTime = Math.max(0, (audio.currentTime || 0) - 30);
+    } else if (e.key === 'ArrowRight' && document.activeElement !== $('abBar')) {
+      e.preventDefault();
+      audio.currentTime = Math.min(audio.duration || 1e9, (audio.currentTime || 0) + 30);
+    } else if (e.key === '[' || e.key === ']') {
+      e.preventDefault();
+      const idx = Math.max(0, AB_SPEEDS.indexOf(AB.speed));
+      const next = e.key === ']' ? Math.min(AB_SPEEDS.length - 1, idx + 1) : Math.max(0, idx - 1);
+      AB.speed = AB_SPEEDS[next];
+      audio.playbackRate = AB.speed;
+      $('abSpeed').textContent = AB.speed.toFixed(2).replace(/0$/, '') + '×';
+      updateAbRemaining(audio.currentTime || 0, audio.duration || 0);
+      toast('Speed ' + $('abSpeed').textContent);
+    } else if (e.key === 'b' || e.key === 'B') {
+      e.preventDefault();
+      $('abBookmark').click();
+    }
   });
   $('abBookmark').addEventListener('click', () => {
     const n = AB.now; if (!n || !n.asin) return;

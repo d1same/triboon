@@ -716,3 +716,62 @@ test('YouTube Music v3.6.2: multi-format session normalizer and Google Cloud OAu
   assert.ok(webSrc.includes('/api/music/google/start') && webSrc.includes('/api/music/test'));
   assert.ok(webSrc.includes('Incognito / Private window'), 'guides users to Incognito window so sessions last months');
 });
+
+test('audiobooks UI v3.6.3: theme-matched styling, genre chips, runtime badges, detail pills, resume CTA, and player polish', () => {
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1. #abStyles uses theme tokens instead of legacy hardcoded pink/coral gradient and avoids TV backdrop-filter
+  const abStyleStart = webSrc.indexOf('<style id="abStyles">');
+  const abStyleEnd = webSrc.indexOf('</style>', abStyleStart);
+  assert.ok(abStyleStart > 0 && abStyleEnd > abStyleStart, '#abStyles block present');
+  const abCss = webSrc.slice(abStyleStart, abStyleEnd);
+  assert.ok(!abCss.includes('#e0679a'), 'no hardcoded pink/coral hex left in Audiobooks stylesheet');
+  assert.ok(abCss.includes('var(--btnPrimary)'), 'Audiobooks primary buttons/progress consume --btnPrimary');
+  assert.match(abCss, /body\.tv #abMini\s*\{[^}]*backdrop-filter:none/, 'TV disables mini-player backdrop-filter for GPU budget');
+
+  // 2. Browse UI: quick-jump genre chips, clean hint copy, cover runtime badges
+  assert.ok(webSrc.includes('id="abGenres"'), 'genre quick-jump bar rendered');
+  assert.ok(webSrc.includes('function renderAbGenreBar()'), 'genre chip click wiring present');
+  assert.ok(webSrc.includes('class="abDurBadge"'), 'cover cards display runtime badge when known');
+
+  // 3. Detail UI: fixes isPubAsin ReferenceError, adds metadata pills, expandable synopsis, resume CTA & loading state
+  const detailStart = webSrc.indexOf('async function openAbDetail(');
+  const detailEnd = webSrc.indexOf('async function abLoadRelated(', detailStart);
+  assert.ok(detailStart > 0 && detailEnd > detailStart);
+  const detailSrc = webSrc.slice(detailStart, detailEnd);
+  assert.ok(detailSrc.includes("const isPubAsin = String(asin || '').startsWith('pub:');"), 'isPubAsin declared before Play click handler');
+  assert.ok(detailSrc.includes('class="abMetaPill"'), 'detail metadata rendered as pills');
+  assert.ok(detailSrc.includes('id="abDescToggle"'), 'long descriptions provide Read more / Show less toggle');
+  assert.ok(detailSrc.includes("? ' playing' : ''"), 'currently playing chapter highlighted in detail chapter list');
+  assert.ok(detailSrc.includes('id="abPlayBtnLbl"') && detailSrc.includes('Starting…') && detailSrc.includes('Resume · '), 'Play CTA shows Resume progress and loading state');
+
+  // 4. Player UI: -30/+30 badges, remaining time, mini-player live progress bar, desktop shortcuts
+  assert.ok(webSrc.includes('class="abSkipLbl">30</span>'), 'skip buttons show 30s badge');
+  assert.ok(webSrc.includes('id="abRem"'), 'player shows remaining time / part indicator');
+  assert.ok(webSrc.includes('id="abMiniProgFill"'), 'mini-player shows live progress hairline');
+  assert.ok(webSrc.includes("e.key === '[' || e.key === ']'") && webSrc.includes("e.key === 'b' || e.key === 'B'"), 'desktop player supports speed and bookmark shortcuts');
+
+  // 4b. Mobile & layout QA fixes: hide #burger over #abDetail, top-align .abCard covers, and require('crypto') in pubaudio
+  assert.ok(webSrc.includes('body:has(#abDetail.open) #burger'), 'mobile burger hidden when #abDetail is open so Back button is reachable');
+  assert.match(abCss, /\.abCard\s*\{[^}]*display:flex;[^}]*flex-direction:column;/, 'abCard top-aligns square covers regardless of 1-line vs 2-line titles');
+  assert.match(abCss, /\.abHint:empty\s*\{[^}]*display:none/, 'empty hint collapses cleanly with no gap under genre chips');
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  assert.ok(!srvSrc.includes('`pubaudio:${crypto.createHash('), 'pubaudio routes must use require(\'crypto\').createHash (global crypto is Web Crypto in Node 24)');
+  assert.ok(srvSrc.includes("`pubaudio:${require('crypto').createHash('sha256')"), 'pubaudio tracks/stream hash URLs with Node crypto');
+
+  // 5. Execute abDurShort and abFmtLeft directly to verify formatting edge cases
+  const durStart = webSrc.indexOf('function abDurShort(');
+  const durEnd = webSrc.indexOf('function abCoverCard(', durStart);
+  const remStart = webSrc.indexOf('function abFmtLeft(');
+  const remEnd = webSrc.indexOf('function updateAbMini(', remStart);
+  assert.ok(durStart > 0 && durEnd > durStart && remStart > 0 && remEnd > remStart);
+  const helpers = new Function(`${webSrc.slice(durStart, durEnd)}\n${webSrc.slice(remStart, remEnd)}\nreturn { abDurShort, abFmtLeft };`)();
+  assert.strictEqual(helpers.abDurShort(0, 0), '');
+  assert.strictEqual(helpers.abDurShort(45), '45m');
+  assert.strictEqual(helpers.abDurShort(120), '2h');
+  assert.strictEqual(helpers.abDurShort(975), '16h 15m');
+  assert.strictEqual(helpers.abDurShort(0, 5400), '1h 30m');
+  assert.strictEqual(helpers.abFmtLeft(30), '< 1m left');
+  assert.strictEqual(helpers.abFmtLeft(750), '13m left');
+  assert.strictEqual(helpers.abFmtLeft(4500), '1h 15m left');
+});

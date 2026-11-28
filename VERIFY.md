@@ -128,6 +128,27 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-28, v3.6.3 — Audiobooks UI overhaul + Free Classics Node 24 crypto fix + Detail Play fix:
+- What changed:
+  - **Audiobooks Browse, Detail & Player UI (`web/index.html`):**
+    - Replaced legacy hardcoded `#e0679a → #f0946a` gradients across `#abStyles` with theme tokens (`var(--btnPrimary)`, `var(--onAccent)`, `var(--focus)`, `var(--btn)`, `var(--text)`), matching Quiet Graphite and every other theme cleanly, and disabled `backdrop-filter` on `body.tv #abMini` for TV GPU budget.
+    - Added `#abGenres` quick-jump category chip bar (`All`, `Bestsellers`, `New Releases`, `Sci-Fi & Fantasy`, `Mystery & Thriller`, `Biography`, `Free Classics`) that triggers immediate lazy row loads and smooth-scrolls to the chosen shelf.
+    - Added `.abDurBadge` runtime pills (`14h 20m`, `52m`) on cover cards, top-aligned `.abCard` covers across 1-line and 2-line titles, pinned `.abRowScroll .abCard`/`.abCover` to exact 1:1 squares (fixing wide-cover distortion in related rows), and collapsed empty `#abHint` spacing.
+    - Upgraded `#abDetail` with `.abMetaPill` chips (narrator, series, runtime, release year, rating), resume-aware `#abPlayBtn` (`Resume · H:MM` / `Resume · Part N` / `Resume Listening`) with `Starting…` loading state, active `.playing` chapter highlight, and auto-detected expandable synopsis (`#abDescToggle` revealed only when `#abDdesc` overflows its 5-line clamp, with high-contrast focus styling).
+    - Fixed an existing `isPubAsin` `ReferenceError` in `openAbDetail` Play/chapter click handlers, and hid mobile `#burger` while `#abDetail.open` so `#abDetailBack` is always visible and tappable on phones (`390×844`).
+    - Upgraded `#abPlayer` and `#abMini` with `-30`/`+30` skip labels, live speed-adjusted remaining time & part indicator (`#abRem`), live `3px` mini-player progress hairline (`#abMiniProgFill`), and desktop keyboard shortcuts (`Space`, `ArrowLeft`/`ArrowRight`, `[`/`]`, `B`).
+  - **Free Classics / Public Domain Playback Fix (`server/index.js`):**
+    - Fixed `pubaudioTracks` and `pubaudioStream` calling bare `crypto.createHash('sha256')` (which threw `crypto.createHash is not a function` under Node 24's global Web Crypto) by using `require('crypto').createHash('sha256')`.
+- Automated & live visual verification:
+  - **Full Node test suite (`npm.cmd test`, 64 suites):** 1466/1466 passing, 0 failures (1465/1466 on first run before moving `body:has(#abDetail.open) #burger` into its own standalone rule outside the 4-selector artwork regression rule; re-verified `phase4.test.js`, `wave4-music-audiobooks.test.js`, `audiobook.test.js`, `release-contract.test.js`, and `security.test.js` 100% green).
+  - **Live browser visual QA (`http://localhost:7788/#/audiobooks`):** Verified desktop (`1280×800`) and mobile (`390×844`) browse rows, `#abGenres` chips, `.abDurBadge`, top-aligned 1:1 square covers, `#abDetail` `.abMetaPill` chips and unblocked mobile `#abDetailBack`, and live Free Classics (`Adventures of Sherlock Holmes`, `GET /api/pubaudio/tracks -> 200`) playback inside `#abPlayer` (`-30`/`+30`, `Part 1 of 12 · 1h 5m left`) and `#abMini` (`#abMiniProgFill`).
+  - **Syntax & diff checks:** `node --check server/index.js` clean; `web/index.html` inline script parses clean (`WEB_INLINE_JS_OK`); `git diff --check` clean.
+  - **Android (`3.6.3` / `versionCode 463`):** `gradlew.bat --no-daemon lintDebug testDebugUnitTest assembleDebug` — `BUILD SUCCESSFUL in 37s`.
+  - **Windows client (`triboon-px8` `3.6.3`):** `cargo test --no-default-features` 47/47 passed; `cargo check --features player` compiled with 0 errors.
+- Not run locally on this commit:
+  - Android TV emulator stress (no ADB device/emulator attached during this cut), physical hardware QA on Windows GPU (`hwdec-current`) / ARM64, Roku, Apple tvOS, and local Docker image build (CI builds and publishes release artifacts on tag `v3.6.3`).
+- Version contract: `package.json` 3.6.3; Android `versionName` 3.6.3 / `versionCode` 463; Apple `project.yml` `MARKETING_VERSION` 3.6.3 / `CURRENT_PROJECT_VERSION` 463; Roku `manifest` `3.6.3`; LG webOS `appinfo.json` 3.6.3; Samsung Tizen `config.xml` 3.6.3; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.3.
+
 2026-11-28, v3.6.2 — YouTube Music Google Cloud OAuth TV-Device sign-in + long-lived multi-format browser session import, and Audiobooks hit-rate & catalog overhaul:
 - What changed:
   - **YouTube Music Auth & Connection UX (`server/ytmusic.js`, `server/index.js`, `web/index.html`, `docs-setup.md`):**
