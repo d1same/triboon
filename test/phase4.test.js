@@ -2999,16 +2999,16 @@ test('admin security panel exposes own-password change separately from user rese
     'owner password form should validate confirmation, call the own-account password endpoint, and force a clean re-login');
 });
 
-test('music playback stops when leaving the Music section', () => {
+test('background music & audiobooks stay alive across pages with 1-tap Stop and stop automatically on video start', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
-  assert.match(ui, /function stopMusicWhenLeavingMusic\(nextView\) \{[\s\S]+if \(nextView === 'music'\) return;[\s\S]+if \(S\.musicCur\) closeMusicPlayer\(\);[\s\S]+S\._musicWasPlaying = false;[\s\S]+\}/,
-    'leaving Music should stop and clear the section-scoped audio player');
+  assert.match(ui, /function stopAllBackgroundAudio\(except = ''\) \{[\s\S]+if \(except !== 'music' && S\.musicCur\) closeMusicPlayer\(\);[\s\S]+if \(except !== 'audiobook'[\s\S]+stopAudiobook\(\);/,
+    'one shared helper stops background music and/or audiobooks cleanly');
   assert.match(ui, /function switchView\(v, push = true, opts = \{\}\) \{[\s\S]+stopMusicWhenLeavingMusic\(v\);[\s\S]+\$\(\'musicNow\'\)\.classList\.remove\('open'\)/,
-    'all normal page navigation should enforce the Music stop rule');
-  assert.match(ui, /async function openPlayer\(it, mount, opts = \{\}\) \{[\s\S]+if \(S\.musicCur\) closeMusicPlayer\(\);[\s\S]+S\._musicWasPlaying = false;/,
-    'starting video playback should stop Music instead of pausing it for later resume');
+    'navigating away collapses the fullscreen music overlay while keeping the global mini-bar available');
+  assert.match(ui, /async function openPlayer\(it, mount, opts = \{\}\) \{[\s\S]+stopAllBackgroundAudio\(\);[\s\S]+if \(S\.musicCur\) closeMusicPlayer\(\);[\s\S]+S\._musicWasPlaying = false;/,
+    'starting video or Live TV playback automatically stops background Music and Audiobooks');
   assert.doesNotMatch(ui, /S\._musicWasPlaying && S\.musicCur[\s\S]+mAudio\.play\(\)/,
-    'closing video playback should not resume music after the user has left Music');
+    'closing video playback should not unexpectedly resume previously stopped music');
   assert.match(ui, /mAudio\.addEventListener\('ended', \(\) => \{[\s\S]+S\._musicSwapAt[\s\S]+musicNext\(true\);[\s\S]+\}\);/,
     'ended tracks should route through the auto-advance path without treating a src swap as the end');
   assert.match(ui, /playMusic\(q, next, \{ notify: !auto \}\)/,

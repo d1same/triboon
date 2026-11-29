@@ -3940,6 +3940,7 @@ body:has(#player.open) #burger,
 body:has(#trailer.open) #burger,
 body:has(#abPlayer.open) #burger{display:none!important}
 body:has(#abDetail.open) #burger{display:none!important}
+body:has(:is(#filterMenu,#catModal,#libModal,#matchModal,#plotModal,#updateModal,#prefModal).open) #burger{display:none!important}
 #musicNow .mnBg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(60px) brightness(.4);transform:scale(1.18);opacity:.7}
 #musicNow.open .mnBg{animation:mnDrift 28s ease-in-out infinite alternate}
 #musicNow::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,8,18,.5),rgba(11,8,18,.85))}
@@ -3947,7 +3948,7 @@ body:has(#abDetail.open) #burger{display:none!important}
 @keyframes mnFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 @keyframes mnPop{from{transform:scale(.92);opacity:.55}to{transform:scale(1);opacity:1}}
 @keyframes mnGlow{0%,100%{box-shadow:0 40px 90px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.05),0 0 22px rgba(193,59,214,.16)}50%{box-shadow:0 40px 90px rgba(0,0,0,.7),0 0 0 1px rgba(255,255,255,.08),0 0 42px rgba(255,198,92,.3)}}
-.mnCollapse{position:absolute;top:22px;left:24px;z-index:3;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--text)}
+.mnCollapse{position:absolute;top:calc(18px + var(--safeT));left:calc(18px + var(--safeL));z-index:3;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--soft);color:var(--text)}
 .mnCollapse:hover,.mnCollapse.focus{background:var(--btnHover);color:var(--btnFocusText);outline:none;box-shadow:0 10px 28px rgba(0,0,0,.32)}
 .mnMain{position:relative;z-index:2;display:flex;align-items:center;justify-content:center;gap:48px;padding:58px 40px 28px;flex:1 1 auto;flex-wrap:nowrap;width:auto;max-width:min(1080px,calc(100vw - 64px));box-sizing:border-box}
 .mnCover{width:clamp(260px,28vw,420px);aspect-ratio:1;border-radius:18px;background:#241934 center/cover no-repeat;overflow:hidden;
@@ -5034,12 +5035,80 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctS
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 /* Phones: keep genre + sort compact on ONE row beside the menu button so Sort never wraps over the poster grid. */
 @media (max-width:600px){
-  body:not(.tv) #browse .browseHead{flex:0 0 auto;min-height:38px;margin-left:48px;margin-bottom:10px;align-items:center}
+  body:not(.tv) #browse .browseHead{flex:0 0 auto;min-height:38px;margin-left:52px!important;margin-bottom:10px;align-items:center}
   body:not(.tv) #browse .filterBar{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;width:100%;max-width:100%;overflow-x:auto;scrollbar-width:none}
   body:not(.tv) #browse .filterBar::-webkit-scrollbar{display:none}
   body:not(.tv) #browse .filterBar select{flex:1 1 110px;min-width:108px;max-width:none;min-height:36px;height:36px;padding:0 26px 0 10px;background-position:right 9px center;font-size:13px!important;line-height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   body:not(.tv) #browse .filterBar .libAdminCtl{flex:0 0 auto;height:36px;padding:0 10px;font-size:12px;white-space:nowrap}
   body:not(.tv) #grid,body:not(.tv) #personGrid{-webkit-mask:none;mask:none}
+}
+/* Unified phone #burger & safe-area clearance (Android phone, iPhone, and mobile web <= 600px).
+   #burger sits at top: 14px + safeT, left: 14px + safeL (42x42 -> bottom 56px + safeT, right 56px + safeL).
+   Every top search bar, mic button, Live TV bar, Back button, and page header clears it with >= 10-12px gap
+   across portrait, landscape, notched displays, and scrolling. Phones already show a system status-bar clock,
+   so hide #appClock on phone viewports to prevent top-right collisions (matching body.iosPhone). */
+body.mobileShell:not(.tv) #appClock{display:none!important}
+body.mobileShell:not(.tv) #searchBar{
+  top:calc(68px + var(--safeT))!important;
+  left:calc(16px + var(--safeL))!important;
+  right:calc(16px + var(--safeR))!important}
+body.mobileShell:not(.tv) #browse.searchMode{padding-top:var(--searchPad, calc(152px + var(--safeT)))!important}
+body.mobileShell:not(.tv) #browse.searchMode.hasSuggest{padding-top:calc(210px + var(--safeT))!important}
+body.mobileShell:not(.tv) #home,
+body.mobileShell:not(.tv) #discover,
+body.mobileShell:not(.tv) #music,
+body.mobileShell:not(.tv) #audiobooks,
+body.mobileShell:not(.tv) #person,
+body.mobileShell:not(.tv) #settings,
+body.mobileShell:not(.tv) #prefs:not(.mobileDetailOpen){
+  padding-top:calc(68px + var(--safeT))!important;
+  padding-left:calc(16px + var(--safeL))!important;
+  padding-right:calc(16px + var(--safeR))!important}
+body.mobileShell:not(.tv) #discover h1{margin-left:0!important}
+body.mobileShell:not(.tv) #browse{
+  padding-top:calc(14px + var(--safeT))!important;
+  padding-left:calc(16px + var(--safeL))!important;
+  padding-right:calc(16px + var(--safeR))!important}
+body.mobileShell:not(.tv) #browse .browseHead{margin-left:52px!important}
+body.mobileShell:not(.tv) #chBar{padding-left:52px!important}
+body.mobileShell:not(.tv) #detail .back,
+body.mobileShell:not(.tv) #person .back{
+  position:fixed;top:calc(14px + var(--safeT))!important;left:calc(66px + var(--safeL))!important;z-index:55}
+body.mobileShell:not(.tv) #detail .detailHero{padding-top:calc(64px + var(--safeT))!important}
+body.mobileShell:not(.tv) #trailer .trailerBack{top:calc(14px + var(--safeT))!important;left:calc(16px + var(--safeL))!important}
+body.mobileShell:not(.tv) #prefMobileBar{padding:calc(12px + var(--safeT)) calc(16px + var(--safeR)) 10px calc(66px + var(--safeL))!important}
+body.mobileShell:not(.tv).mobileNav #railUser{padding-left:calc(52px + var(--safeL))!important}
+@media (max-width:600px){
+  body:not(.tv):not(.mobileShell) #appClock{display:none!important}
+  body:not(.tv):not(.mobileShell) #searchBar{
+    top:calc(68px + var(--safeT))!important;
+    left:calc(16px + var(--safeL))!important;
+    right:calc(16px + var(--safeR))!important}
+  body:not(.tv):not(.mobileShell) #browse.searchMode{padding-top:var(--searchPad, calc(152px + var(--safeT)))!important}
+  body:not(.tv):not(.mobileShell) #browse.searchMode.hasSuggest{padding-top:calc(210px + var(--safeT))!important}
+  body:not(.tv):not(.mobileShell) #home,
+  body:not(.tv):not(.mobileShell) #discover,
+  body:not(.tv):not(.mobileShell) #music,
+  body:not(.tv):not(.mobileShell) #audiobooks,
+  body:not(.tv):not(.mobileShell) #person,
+  body:not(.tv):not(.mobileShell) #settings,
+  body:not(.tv):not(.mobileShell) #prefs:not(.mobileDetailOpen){
+    padding-top:calc(68px + var(--safeT))!important;
+    padding-left:calc(16px + var(--safeL))!important;
+    padding-right:calc(16px + var(--safeR))!important}
+  body:not(.tv):not(.mobileShell) #discover h1{margin-left:0!important}
+  body:not(.tv):not(.mobileShell) #browse{
+    padding-top:calc(14px + var(--safeT))!important;
+    padding-left:calc(16px + var(--safeL))!important;
+    padding-right:calc(16px + var(--safeR))!important}
+  body:not(.tv):not(.mobileShell) #chBar{padding-left:52px!important}
+  body:not(.tv):not(.mobileShell) #detail .back,
+  body:not(.tv):not(.mobileShell) #person .back{
+    position:fixed;top:calc(14px + var(--safeT))!important;left:calc(66px + var(--safeL))!important;z-index:55}
+  body:not(.tv):not(.mobileShell) #detail .detailHero{padding-top:calc(64px + var(--safeT))!important}
+  body:not(.tv):not(.mobileShell) #trailer .trailerBack{top:calc(14px + var(--safeT))!important;left:calc(16px + var(--safeL))!important}
+  body:not(.tv):not(.mobileShell) #prefMobileBar{padding:calc(12px + var(--safeT)) calc(16px + var(--safeR)) 10px calc(66px + var(--safeL))!important}
+  body:not(.tv):not(.mobileShell).mobileNav #railUser{padding-left:calc(52px + var(--safeL))!important}
 }
 </style>
 </head>
@@ -5564,7 +5633,8 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctS
 .abCard .abA { font:600 var(--ctCardMeta) "Albert Sans"; color:var(--muted); margin:0 2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .abRowTitle { font:800 var(--ctSection) "Sora"; margin:6px 2px 14px; display:flex; align-items:baseline; gap:10px; }
 /* Discovery: horizontal cover rows, each lazy-loaded when it scrolls into view. */
-.abRow { margin:0 0 26px; }
+.abRow { margin:0 0 26px; contain:layout style; }
+.musicShelf,.row { contain:layout style; }
 .abRowScroll { display:flex; gap:16px; overflow-x:auto; scroll-behavior:smooth; padding:2px 2px 8px; }
 /* Android TV: the first cover of each discovery row sat only ~2px from the row's left edge, so its
    focus glow (and a sliver of the cover) was clipped by the row's own overflow — "cut off a bit to the
@@ -5599,10 +5669,18 @@ body.tv #abMini { -webkit-backdrop-filter:none; backdrop-filter:none; }
   display:flex; align-items:center; justify-content:center; border:0; cursor:pointer; }
 .abMiniPlay.focusable::before { display:none; }
 .abMiniPlay:hover, .abMiniPlay:focus, .abMiniPlay.focus { outline:none; box-shadow:0 0 0 2px var(--artFocusLine); }
-/* Reserve space so the mini-bar never hides the last row / detail actions. */
-body.abMiniOpen .abGrid { padding-bottom:84px; }
+.abMiniStop { width:36px; height:36px; border-radius:50%; background:rgba(var(--fg),.08); color:var(--muted); flex:none;
+  display:flex; align-items:center; justify-content:center; border:1px solid rgba(var(--fg),.08); cursor:pointer;
+  transition:background .14s ease, color .14s ease; }
+.abMiniStop.focusable::before { display:none; }
+.abMiniStop:hover, .abMiniStop:focus, .abMiniStop.focus { outline:none; background:rgba(255,95,95,.22); color:#ffb4b4; border-color:rgba(255,110,110,.35); }
+/* Reserve space so the mini-bar never hides bottom rows / actions / toasts on any page. */
+body.abMiniOpen .abGrid, body.abMiniOpen #abScroll { padding-bottom:88px; }
 body.abMiniOpen .abDwrap { padding-bottom:104px; }
+body.abMiniOpen #rows, body.abMiniOpen #discoverRows, body.abMiniOpen #grid, body.abMiniOpen #musicBrowse, body.abMiniOpen #musicList, body.abMiniOpen #prefs { padding-bottom:84px; }
+body.abMiniOpen #toast { bottom:calc(82px + var(--safeB,0px)); }
 @media (max-width:600px){ #abMini { left:0; } }
+body.mobileShell:not(.tv) #abMini { left:0; }
 #abContinue { margin-bottom:30px; }
 .abFreeSub { font:600 12px "Albert Sans"; color:var(--muted); }
 .abFreeBadge { position:absolute; top:6px; left:6px; z-index:1; background:var(--success,#7CE6A0); color:#0c2016;
@@ -5613,13 +5691,20 @@ body.abMiniOpen .abDwrap { padding-bottom:104px; }
 .abHead .wrap { position:relative; width:min(680px,100%); }
 .abHead .wrap.hasMic input { padding-left:58px; }
 .abHead .wrap.hasClear input { padding-right:58px; }
-.abHead #abMicBtn { position:absolute; left:8px; top:50%; transform:translateY(-50%); width:34px; height:34px;
-  border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+.abHead #abMicBtn { position:absolute; left:8px; top:50%; transform:translateY(-50%); width:36px; height:36px; z-index:2;
+  border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; pointer-events:auto; }
 .abHead #abMicBtn.listening { background:var(--btnPrimary); color:var(--onAccent); }
-.abHead #abClearBtn { position:absolute; right:8px; top:50%; transform:translateY(-50%); width:32px; height:32px;
-  border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+.abHead #abClearBtn { position:absolute; right:8px; top:50%; transform:translateY(-50%); width:34px; height:34px; z-index:2;
+  border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#dfe3e9; cursor:pointer; display:flex; align-items:center; justify-content:center; pointer-events:auto; }
 .abHead #abClearBtn[hidden] { display:none; }
 .abHead #abMicBtn:focus, .abHead #abClearBtn:focus { outline:none; box-shadow:0 0 0 2px var(--focus); }
+#abScroll { display:contents; }
+body.mobileShell:not(.tv) #audiobooks { overflow:hidden!important; }
+body.mobileShell:not(.tv) #abScroll { display:block; flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding-bottom:calc(28px + var(--safeB)); }
+@media (max-width:600px) {
+  body:not(.tv):not(.mobileShell) #audiobooks { overflow:hidden!important; }
+  body:not(.tv):not(.mobileShell) #abScroll { display:block; flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; padding-bottom:calc(28px + var(--safeB)); }
+}
 /* Detail keeps the LEFT MENU visible (offset by the rail, like #detail); it shifts on menu expand.
    The player is an immersive full-screen overlay (like the video player / music now-playing). */
 /* Full-cover overlay (like #abPlayer) ABOVE the rail — no rail seam/overlap. It was left:var(--rail)
@@ -5636,7 +5721,7 @@ body.abMiniOpen .abDwrap { padding-bottom:104px; }
 .abPbg::after, .abDbg::after { content:''; position:absolute; inset:0;
   background:linear-gradient(180deg,rgba(15,16,21,.45),rgba(15,16,21,.82)); }
 body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* per-frame blur is brutal on the Shield GPU */
-.abBack { position:absolute; top:20px; left:20px; z-index:2; background:var(--soft); border:0;
+.abBack { position:absolute; top:calc(16px + var(--safeT)); left:calc(16px + var(--safeL)); z-index:2; background:var(--soft); border:0;
   border-radius:50%; width:44px; height:44px; color:var(--text); cursor:pointer; display:flex; align-items:center; justify-content:center; }
 .abBack.focusable::before { display:none; }
 .abBack:hover, .abBack:focus, .abBack.focus { outline:none; box-shadow:0 0 0 2px var(--artFocusLine); }
@@ -5706,7 +5791,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 .abBmDel:hover, .abBmDel:focus, .abBmDel.focus { outline:none; background:rgba(255,120,120,.16); color:#ff9d9d; }
 /* Narrow screens: stack the detail (cover over info) like the rest of the app's mobile layout. */
 @media (max-width:720px) {
-  .abDwrap { grid-template-columns:minmax(0,1fr); gap:22px; padding:66px 14px 56px; justify-items:center; text-align:center; }
+  .abDwrap { grid-template-columns:minmax(0,1fr); gap:22px; padding:calc(68px + var(--safeT)) calc(14px + var(--safeR)) calc(56px + var(--safeB)) calc(14px + var(--safeL)); justify-items:center; text-align:center; }
   .abDcover { width:min(64vw,240px); }
   .abDinfo { text-align:center; }
   .abDmeta { justify-content:center; }
@@ -5753,11 +5838,13 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
   </div>
   <div class="abGenres" id="abGenres" role="tablist" aria-label="Audiobook categories"></div>
-  <div class="abHint" id="abHint">Browse bestsellers, genres, and free classics — or search by title or author.</div>
-  <div id="abContinue"></div>
-  <div id="abDiscover"></div>
-  <div class="abGrid" id="abGrid"></div>
-  <div id="abFree"></div>
+  <div id="abScroll">
+    <div class="abHint" id="abHint">Browse bestsellers, genres, and free classics — or search by title or author.</div>
+    <div id="abContinue"></div>
+    <div id="abDiscover"></div>
+    <div class="abGrid" id="abGrid"></div>
+    <div id="abFree"></div>
+  </div>
 </section>
 
 <!-- Audiobook detail: cover, narrator/series, description, chapters, Play. -->
@@ -5801,13 +5888,16 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   <audio id="abAudio" preload="metadata" x-webkit-airplay="allow"></audio>
 </div>
 
-<!-- Mini "now playing" bar — shown on the Audiobooks browse/detail while a book plays and the full
-     player is closed. Tap it to return to the player; the round button toggles play/pause. -->
+<!-- Unified mini "now playing" bar — shown across pages while Music or an Audiobook plays
+     and the full player is closed. Tap to reopen; round button toggles play/pause; × stops immediately. -->
 <div id="abMini">
   <div class="abMiniProg"><i id="abMiniProgFill"></i></div>
   <div class="abMiniCover" id="abMiniCover"></div>
   <div class="abMiniInfo"><div class="abMiniTitle" id="abMiniTitle"></div><div class="abMiniAuthor" id="abMiniAuthor"></div></div>
-  <button class="abMiniPlay focusable" id="abMiniPlay" title="Play/Pause"></button>
+  <button class="abMiniPlay focusable" id="abMiniPlay" title="Play/Pause" aria-label="Play or pause"></button>
+  <button class="abMiniStop focusable" id="abMiniStop" title="Stop playback" aria-label="Stop playback">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  </button>
 </div>
 
 <!-- Full-screen now-playing page: big cover + transport. Queue starts compact.
@@ -10692,7 +10782,7 @@ function makeCard(it, poster, onFocus) {
     c.className = 'card liveCard focusable';
     const logo = safeUrl(it._logo);
     c.innerHTML = `<span class="lcLive">LIVE</span>
-      <div class="lcl">${logo ? `<img src="${logo}" loading="lazy">` : `<span class="chInit">${esc((it.title || '?')[0])}</span>`}</div>
+      <div class="lcl">${logo ? `<img src="${logo}" loading="lazy" decoding="async">` : `<span class="chInit">${esc((it.title || '?')[0])}</span>`}</div>
       <div class="label">${esc(it.title)}</div><div class="lcNow" data-lcch="${parseInt(it._channel, 10) || 0}"></div>`;
     if (S.liveEpg) fetchEpg(it._channel).then((nn) => {
       const el = c.querySelector('.lcNow');
@@ -15080,6 +15170,7 @@ function stopLiveSplitMode() {
 }
 async function playLiveSplitChannel(it, list, pane = liveSplitActivePane(), opts = {}) {
   if (!liveSplitEnabled()) return playChannel(it, list);
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
   S.liveSplit.active = pane === 1 ? 1 : 0;
   const tune = beginLiveTune(`split:${S.liveSplit.active}`);
   let hydrated = it;
@@ -16671,7 +16762,8 @@ function updatePlayerMeta() {
 async function openPlayer(it, mount, opts = {}) {
   hideToast();
   rememberPlayerReturn();
-  // Music is scoped to the Music section; starting video leaves Music, so stop it fully.
+  // Starting video / Live TV playback automatically stops any background Music or Audiobook.
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
   if (S.musicCur) closeMusicPlayer();
   S._musicWasPlaying = false;
   document.body.classList.add('videoOpen');
@@ -26065,9 +26157,12 @@ function advanceTrailerSource(title, gen, err) {
 }
 function openTrailer(tr, it) {
   if (!tr || !tr.key) return toast('Trailer is unavailable');
-  // Pause background Music or Audiobook playback so two audio tracks never collide.
-  try { if ($('musicAudio') && !$('musicAudio').paused) $('musicAudio').pause(); } catch {}
-  try { if ($('abAudio') && !$('abAudio').paused) $('abAudio').pause(); } catch {}
+  // Starting a trailer automatically stops any background Music or Audiobook playback.
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
+  else {
+    try { if ($('musicAudio') && !$('musicAudio').paused) $('musicAudio').pause(); } catch {}
+    try { if ($('abAudio') && !$('abAudio').paused) $('abAudio').pause(); } catch {}
+  }
   S.trailerReturnEl = document.querySelector('.focus') || document.activeElement;
   S.trailerCtlIdx = 0;
   const item = it || tr.item || null;
@@ -29581,6 +29676,7 @@ function renderMusicRows(results, opts = {}) {
 function playMusic(queue, idx, opts = {}) {
   S.musicQueue = queue; S.musicIdx = idx;
   const t = queue[idx]; if (!t) return;
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio('music');
   S.musicCur = t;
   S.musicLoadFailed = false;
   S._musicPlayedAny = false;
@@ -29744,11 +29840,27 @@ function closeMusicPlayer() {
   $('musicNow').classList.remove('open', 'queueOpen', 'lyricsOpen');
   document.body.classList.remove('musicOn', 'musicPaused');
   markMusicCur();
+  if (typeof updateAbMini === 'function') updateAbMini();
 }
+// Stop all background audio (Music and/or Audiobooks). Pass except='music' or 'audiobook'
+// when switching from one audio source to the other; pass '' when starting video/Live TV/trailers.
+function stopAllBackgroundAudio(except = '') {
+  if (except !== 'music' && S.musicCur) closeMusicPlayer();
+  if (except !== 'music') S._musicWasPlaying = false;
+  if (except !== 'audiobook' && typeof stopAudiobook === 'function'
+      && ((typeof AB !== 'undefined' && (AB.now || AB.sessionId)) || ($('abAudio') && $('abAudio').getAttribute('src')))) {
+    stopAudiobook();
+  }
+  if (typeof updateAbMini === 'function') updateAbMini();
+}
+// Background music stays alive across browse views with the global mini-bar + 1-tap Stop button;
+// it only stops automatically when the user starts video/Live TV/trailers or clicks Stop.
 function stopMusicWhenLeavingMusic(nextView) {
   if (nextView === 'music') return;
-  if (S.musicCur) closeMusicPlayer();
-  S._musicWasPlaying = false;
+  if (nextView === 'player') {
+    if (S.musicCur) closeMusicPlayer();
+    S._musicWasPlaying = false;
+  }
 }
 function markMusicCur() {
   const curId = S.musicCur && S.musicCur.id;
@@ -29758,10 +29870,16 @@ function markMusicCur() {
   });
 }
 // Audio element wiring (once).
+let _musicMiniLastPct = -1;
 mAudio.addEventListener('timeupdate', () => {
   const d = mAudio.duration || (S.musicCur && S.musicCur.duration) || 0;
-  const pct = d ? Math.min(100, (mAudio.currentTime / d) * 100) + '%' : '0';
+  const numPct = d ? Math.min(100, (mAudio.currentTime / d) * 100) : 0;
+  const pct = numPct ? numPct + '%' : '0';
   $('mnFill').style.width = pct;
+  if (S.musicCur && !(typeof AB !== 'undefined' && AB.now) && Math.abs(numPct - _musicMiniLastPct) >= 0.25) {
+    _musicMiniLastPct = numPct;
+    const mp = $('abMiniProgFill'); if (mp) mp.style.width = pct;
+  }
   $('mnCur').textContent = mmss(mAudio.currentTime);
   if (d && !S.musicCur?.duration) $('mnDur').textContent = mmss(d);
   syncMusicLyrics();
@@ -29777,13 +29895,13 @@ mAudio.addEventListener('ended', () => {
   }
   musicNext(true);
 });
-mAudio.addEventListener('play', () => { document.body.classList.remove('musicPaused'); setPlayIcon(true); nativeMusicSession(true); });
+mAudio.addEventListener('play', () => { document.body.classList.remove('musicPaused'); setPlayIcon(true); nativeMusicSession(true); if (typeof updateAbMini === 'function') updateAbMini(); });
 // The fail-streak must reset on 'playing' (media actually rendering), NOT 'play'.
 mAudio.addEventListener('playing', () => { S.musicFailStreak = 0; });
 mAudio.addEventListener('timeupdate', () => {
   if (mAudio.currentTime > 0.2) { S._musicPlayedAny = true; if (S.musicCur) S.musicCur._tokenRetried = false; }
 });
-mAudio.addEventListener('pause', () => { document.body.classList.add('musicPaused'); setPlayIcon(false); nativeMusicSession(false); });
+mAudio.addEventListener('pause', () => { document.body.classList.add('musicPaused'); setPlayIcon(false); nativeMusicSession(false); if (typeof updateAbMini === 'function') updateAbMini(); });
 mAudio.addEventListener('error', () => {
   if (!S.musicCur || S.musicLoadFailed) return;
   // MEDIA_ERR_ABORTED (code 1) fires when we change src to the next track.
@@ -29905,9 +30023,16 @@ function clearMusicMediaSession() {
 // controls once it isn't paused. No-op in the browser / on non-Android clients.
 function nativeMusicSession(playing) {
   try {
+    const t = S.musicCur || {};
+    if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
+      const dur = Number(mAudio.duration || t.duration || 0);
+      const pos = Math.max(0, Number(mAudio.currentTime || 0));
+      if (Number.isFinite(dur) && dur > 0) {
+        try { navigator.mediaSession.setPositionState({ duration: dur, playbackRate: mAudio.playbackRate || 1, position: Math.min(dur, pos) }); } catch {}
+      }
+    }
     if (!(window.TriboonTV && TriboonTV.musicSession)) return;
     window.__tvAudioOwner = 'music'; // whoever pushed last owns the lock-screen session (music vs audiobook)
-    const t = S.musicCur || {};
     TriboonTV.musicSession(JSON.stringify({
       playing: !!playing,
       title: t.title || 'Music',
@@ -30115,7 +30240,7 @@ function renderMusicBrowse() {
     addTile(yours, { title: 'Couldn’t load your playlists', sub: 'Tap to retry — reconnect in Preferences → Connections if it keeps failing', grad: 'mGrad1', icon: 'music' }, 'mCard mConnect',
       () => { S.ytmPlaylists = undefined; loadMusic(); });
   } else {
-    addTile(yours, { title: 'Connect YouTube Music', sub: 'Add your account to show Liked Music and playlists here.', grad: 'mGrad1', icon: 'music', coverFeed: 'liked music playlist' }, 'mCard mConnect',
+    addTile(yours, { title: 'Connect YouTube Music', sub: 'Sign in with Google or browser session for Liked Music & playlists.', grad: 'mGrad1', icon: 'music', coverFeed: 'liked music playlist' }, 'mCard mConnect',
       openMusicConnect);
   }
   if (S.musicHome === null) {
@@ -30243,12 +30368,14 @@ function openMusicNow(opts = {}) {
   updateMusicLikeBtn();
   $('musicNow').classList.add('open');
   S.zone = 'musicNow';
+  if (typeof updateAbMini === 'function') updateAbMini();
   updateMusicNow();
   if (document.body.classList.contains('tv')) applyFocus($('mnPlay'));
   return true;
 }
 function closeMusicNow() {
   $('musicNow').classList.remove('open', 'queueOpen', 'lyricsOpen');
+  if (typeof updateAbMini === 'function') updateAbMini();
   restoreMusicSelection();
 }
 function toggleMusicQueue() {
@@ -32937,7 +33064,8 @@ function syncSearchSuggestPad() {
     const boxBottom = box.getBoundingClientRect().bottom;
     if (boxBottom > edge) edge = boxBottom;
   }
-  const mobile = document.body.classList.contains('mobileShell');
+  const mobile = document.body.classList.contains('mobileShell')
+    || (!document.body.classList.contains('tv') && window.innerWidth <= 600);
   const floor = open ? (mobile ? 204 : 168) : (mobile ? 146 : 110);
   const pad = Math.max(floor, Math.ceil(edge - top + 10));
   browse.style.setProperty('--searchPad', pad + 'px');
@@ -35783,9 +35911,9 @@ function switchView(v, push = true, opts = {}) {
   $('prefs').classList.toggle('open', v === 'prefs');
   $('music').classList.toggle('open', v === 'music');
   $('audiobooks').classList.toggle('open', v === 'audiobooks');
-  // Leaving the Audiobooks section STOPS playback (audiobooks live only on their own page). Position
-  // is saved first, so the book returns under "Continue Listening" and resumes where it left off.
-  if (prevView === 'audiobooks' && v !== 'audiobooks') { $('abDetail').classList.remove('open'); if (typeof stopAudiobook === 'function') stopAudiobook(); }
+  // Background audiobooks stay alive across pages with the global mini-bar + 1-tap Stop button;
+  // only close the detail overlay when navigating away (video/Live TV/trailers stop audio automatically).
+  if (prevView === 'audiobooks' && v !== 'audiobooks') { $('abDetail').classList.remove('open'); }
   if (typeof updateAbMini === 'function') updateAbMini();
   $('searchBar').classList.toggle('show', v === 'search');
   // Leaving an open detail page through the menu: drop its title state as closeDetail does
@@ -39252,9 +39380,21 @@ function startServerVersionWatch(loadedVersion) {
 // AB.asin/book/chapters = the DETAIL view being browsed. AB.now = the currently-PLAYING book
 // (snapshotted at play time) so opening another book's detail while one plays never corrupts the
 // player or the mini-bar. AB.now = { book, author, asin, chapters, curChap, active } | null.
-const AB = { region: 'us', asin: null, book: null, chapters: [], now: null,
-  mountId: null, sessionId: null, speed: 1, sleep: 0, sleepTimer: null, saveTimer: null, loadedFrac: 0 };
 const AB_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const AB_SAVED_SPEED = (() => {
+  try {
+    const v = parseFloat(localStorage.getItem('triboon.abSpeed') || '');
+    return AB_SPEEDS.includes(v) ? v : 1;
+  } catch { return 1; }
+})();
+const AB = { region: 'us', asin: null, book: null, chapters: [], now: null,
+  mountId: null, sessionId: null, speed: AB_SAVED_SPEED, sleep: 0, sleepEndsAt: 0, sleepTimer: null, sleepTick: null, saveTimer: null, loadedFrac: 0 };
+function abPersistSpeed(spd) {
+  AB.speed = AB_SPEEDS.includes(spd) ? spd : 1;
+  try { localStorage.setItem('triboon.abSpeed', String(AB.speed)); } catch {}
+  const btn = $('abSpeed');
+  if (btn) btn.textContent = AB.speed.toFixed(2).replace(/0$/, '') + '×';
+}
 const AB_SLEEPS = [0, 15, 30, 45, 60, -1]; // minutes; -1 = end of chapter
 function abFmt(s) {
   s = Math.max(0, Math.floor(s || 0));
@@ -39377,6 +39517,8 @@ function renderAbGenreBar() {
         b.setAttribute('aria-selected', String(active));
       });
       if (chip.row == null) {
+        const sc = $('abScroll');
+        if (sc && sc.scrollHeight > sc.clientHeight + 4 && sc.scrollTo) sc.scrollTo({ top: 0, behavior: 'smooth' });
         const page = $('audiobooks');
         if (page && page.scrollTo) page.scrollTo({ top: 0, behavior: 'smooth' });
         else window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -39511,7 +39653,7 @@ async function renderAbContinue() {
     // ⋯ is a <span> (not a <button>): .abCard is itself a <button> and nesting buttons is invalid.
     // Hidden on TV (body.tv .cardMenuBtn CSS); TV uses hold-OK instead.
     return `<button class="abCard focusable" data-asin="${abEsc(asin)}">
-      <div class="abCover" ${cover}><div class="abProg"><i style="width:${pct}%"></i></div>
+      <div class="abCover" ${cover}>${pct > 0 ? `<span class="abDurBadge">${pct}%</span>` : ''}<div class="abProg"><i style="width:${pct}%"></i></div>
         <span class="cardMenuBtn abContMenuBtn" role="button" aria-label="More options" title="More options">${CARD_MENU_DOTS}</span></div>
       <div class="abT">${abEsc(m.title || 'Audiobook')}</div><div class="abA">${abEsc(m.author || '')}</div></button>`;
   }).join('');
@@ -39629,10 +39771,12 @@ function abEsc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => 
 
 async function openAbDetail(asin, fallback) {
   const reqId = (AB.detailReq = (AB.detailReq || 0) + 1);
+  const expandChaps = !!AB._expandChapsOnce;
+  AB._expandChapsOnce = false;
   const isPubAsin = String(asin || '').startsWith('pub:');
   AB.asin = asin;
   $('abDetail').classList.add('open');
-  const current = () => reqId === AB.detailReq && S.view === 'audiobooks'
+  const current = () => reqId === AB.detailReq
     && String(AB.asin) === String(asin) && $('abDetail').classList.contains('open');
   updateAbMini(); // mini "now playing" bar rides along on the detail page too
   $('abDwrap').innerHTML = '<div style="grid-column:1/-1;color:#8a8f98">Loading…</div>';
@@ -39666,11 +39810,11 @@ async function openAbDetail(asin, fallback) {
   const coverUrl = book.cover || (fallback && fallback.cover) || '';
   $('abDbg').style.backgroundImage = artBackground(coverUrl, artFallback('audiobook-bg:' + asin, 64));
   const activeChapIdx = isActiveBook ? (AB.now.multi ? AB.now.trackIdx : AB.now.curChap) : -1;
-  // Chapters start COLLAPSED — a long book is a lot of scrolling; the header is a toggle button.
+  // Chapters start COLLAPSED unless opened directly from the player's Chapters button.
   const chev = '<svg class="abChapsChev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
   const chapHtml = chapters.length ? `<div class="abChaps">
-      <button class="abChapsToggle focusable" id="abChapsToggle" aria-expanded="false"><span class="abChapsHead">Chapters <span class="abChapsN">${chapters.length}</span></span>${chev}</button>
-      <div class="abChapList collapsed" id="abChapListEl">${chapters.map((c, i) =>
+      <button class="abChapsToggle focusable${expandChaps ? ' open' : ''}" id="abChapsToggle" aria-expanded="${expandChaps ? 'true' : 'false'}"><span class="abChapsHead">Chapters <span class="abChapsN">${chapters.length}</span></span>${chev}</button>
+      <div class="abChapList${expandChaps ? '' : ' collapsed'}" id="abChapListEl">${chapters.map((c, i) =>
         `<button class="abChap focusable${i === activeChapIdx ? ' playing' : ''}" data-ci="${i}"><span class="abChapTitle">${abEsc(c.title)}</span><span class="abChapT">${abFmt(c.startMs / 1000)}</span></button>`).join('')}</div>
     </div>` : '';
   // Bookmarks saved from the player (localStorage per ASIN). Jump resumes at the saved spot; ✕ deletes.
@@ -39748,12 +39892,21 @@ async function openAbDetail(asin, fallback) {
     }
   });
   const chapTog = $('abChapsToggle');
-  if (chapTog) chapTog.addEventListener('click', () => {
-    const list = $('abChapListEl'); if (!list) return;
-    const nowCollapsed = list.classList.toggle('collapsed');
-    chapTog.classList.toggle('open', !nowCollapsed);
-    chapTog.setAttribute('aria-expanded', String(!nowCollapsed));
-  });
+  if (chapTog) {
+    chapTog.addEventListener('click', () => {
+      const list = $('abChapListEl'); if (!list) return;
+      const nowCollapsed = list.classList.toggle('collapsed');
+      chapTog.classList.toggle('open', !nowCollapsed);
+      chapTog.setAttribute('aria-expanded', String(!nowCollapsed));
+    });
+    if (expandChaps) {
+      requestAnimationFrame(() => {
+        if (!current()) return;
+        const target = $('abChapListEl') && ($('abChapListEl').querySelector('.abChap.playing') || $('abChapsToggle'));
+        if (target && target.scrollIntoView) try { target.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+      });
+    }
+  }
   $('abDwrap').querySelectorAll('.abChap:not(.abBm)').forEach((el) =>
     el.addEventListener('click', () => {
       const ci = +el.dataset.ci;
@@ -39842,6 +39995,7 @@ async function abStartPlay(book, fallback, seekTo) {
   const author = (book.authors || (fallback && fallback.authors) || [])[0] || '';
   // No title: never search usenet or the free libraries with an empty query (it matches any book).
   if (!String(title).trim()) { toast('This book has no title to search for'); return; }
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio('audiobook');
   const playReq = (AB.playReq = (AB.playReq || 0) + 1);
   const current = () => playReq === AB.playReq && S.view === 'audiobooks';
   // Look up saved resume BEFORE /api/audiobook/play so we can pass resumeFrac to warm the right
@@ -39953,6 +40107,7 @@ function abLoadTrack(idx, seekSec) {
 // Play a public-domain book (LibriVox / Internet Archive) — fetch its chapter MP3s and drive the
 // SAME multi-file player with the direct (external) URLs. No usenet mount, no session.
 async function abPlayPubaudio(item) {
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio('audiobook');
   const playReq = (AB.playReq = (AB.playReq || 0) + 1);
   const current = () => playReq === AB.playReq && S.view === 'audiobooks';
   let tracks;
@@ -40009,16 +40164,17 @@ function stopAudiobook() {
   const a = $('abAudio');
   try { a.pause(); a.removeAttribute('src'); a.load(); } catch {}
   clearInterval(AB.saveTimer); AB.saveTimer = null;
-  clearTimeout(AB.sleepTimer); AB.sleep = 0;
+  clearTimeout(AB.sleepTimer); clearInterval(AB.sleepTick); AB.sleep = 0; AB.sleepEndsAt = 0;
+  if ($('abSleep')) { $('abSleep').classList.remove('on'); $('abSleep').textContent = 'Sleep'; }
   AB.now = null; AB.sessionId = null; AB.mountId = null;
   if (sid && typeof releasePlaybackSession === 'function') releasePlaybackSession(sid);
   $('abPlayer').classList.remove('open');
-  window.__tvAudioOwner = null;
-  try { if (window.TriboonTV && TriboonTV.musicStop) TriboonTV.musicStop(); } catch {}
+  if (window.__tvAudioOwner === 'audiobook') window.__tvAudioOwner = null;
+  try { if (window.TriboonTV && TriboonTV.musicStop && !S.musicCur) TriboonTV.musicStop(); } catch {}
   updateAbMini();
 }
-// The mini "now playing" bar: lets the user return to the player after browsing detail/search.
-// Shown whenever a book is playing, we're in the Audiobooks section, and the full player is closed.
+// Unified global mini "now playing" bar: stays visible across all browse/home/settings pages while
+// either an Audiobook OR Music track is active and no full-screen player or auth gate is open.
 function abFmtLeft(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   if (s < 60) return '< 1m left';
@@ -40028,24 +40184,40 @@ function abFmtLeft(sec) {
 }
 function updateAbMini() {
   const mini = $('abMini');
-  const n = AB.now;
-  const show = !!(n && n.book && S.view === 'audiobooks' && !$('abPlayer').classList.contains('open'));
+  if (!mini) return;
+  const n = AB.now && AB.now.book ? AB.now : null;
+  const m = !n && S.musicCur ? S.musicCur : null;
+  const blocked = $('abPlayer').classList.contains('open')
+    || ($('musicNow') && $('musicNow').classList.contains('open'))
+    || ($('player') && $('player').classList.contains('open'))
+    || ($('trailer') && $('trailer').classList.contains('open'))
+    || !!document.querySelector('.gate.open');
+  const show = !!((n || m) && !blocked);
   document.body.classList.toggle('abMiniOpen', show);
   mini.classList.toggle('show', show);
   if (!show) return;
-  $('abMiniCover').style.backgroundImage = artBackground(n.book.cover, artFallback('audiobook-mini:' + (n.asin || n.book.title), 69));
-  $('abMiniTitle').textContent = n.book.title || '';
-  $('abMiniAuthor').textContent = n.author || '';
-  const audio = $('abAudio');
-  const playing = !audio.paused;
+  mini.dataset.kind = n ? 'audiobook' : 'music';
+  let playing = false, d = 0, t = 0;
+  if (n) {
+    $('abMiniCover').style.backgroundImage = artBackground(n.book.cover, artFallback('audiobook-mini:' + (n.asin || n.book.title), 69));
+    $('abMiniTitle').textContent = n.book.title || '';
+    $('abMiniAuthor').textContent = n.author ? `${n.author} · Audiobook` : 'Audiobook';
+    const audio = $('abAudio');
+    playing = !audio.paused;
+    d = audio.duration || 0; t = audio.currentTime || 0;
+  } else if (m) {
+    $('abMiniCover').style.backgroundImage = artBackground(m.thumb, artFallback('music-mini:' + (m.id || m.title), 52));
+    $('abMiniTitle').textContent = m.title || '';
+    $('abMiniAuthor').textContent = m.artist ? `${m.artist} · Music` : 'Music';
+    const audio = $('musicAudio');
+    playing = !!(audio && !audio.paused);
+    d = (audio && audio.duration) || m.duration || 0; t = (audio && audio.currentTime) || 0;
+  }
   $('abMiniPlay').innerHTML = playing
     ? '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
     : '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
   const mp = $('abMiniProgFill');
-  if (mp) {
-    const d = audio.duration || 0, t = audio.currentTime || 0;
-    mp.style.width = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
-  }
+  if (mp) mp.style.width = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
 }
 // Returns { track, offset } for a multi-file resume, or a seconds number for single-file, or 0.
 async function abResumePos(asin) {
@@ -40195,10 +40367,13 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
     if (e.key === 'ArrowRight') { audio.currentTime = Math.min(audio.duration || 1e9, audio.currentTime + 10); e.preventDefault(); e.stopPropagation(); }
     else if (e.key === 'ArrowLeft') { audio.currentTime = Math.max(0, audio.currentTime - 10); e.preventDefault(); e.stopPropagation(); }
   });
+  abPersistSpeed(AB.speed);
   $('abSpeed').addEventListener('click', () => {
     const i = (AB_SPEEDS.indexOf(AB.speed) + 1) % AB_SPEEDS.length;
-    AB.speed = AB_SPEEDS[i]; audio.playbackRate = AB.speed; $('abSpeed').textContent = AB.speed.toFixed(2).replace(/0$/, '') + '×';
+    abPersistSpeed(AB_SPEEDS[i]);
+    audio.playbackRate = AB.speed;
     updateAbRemaining(audio.currentTime || 0, audio.duration || 0);
+    abNativeSession(!audio.paused);
   });
   $('abSleep').addEventListener('click', () => {
     const i = (AB_SLEEPS.indexOf(AB.sleep) + 1) % AB_SLEEPS.length;
@@ -40225,10 +40400,10 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
       e.preventDefault();
       const idx = Math.max(0, AB_SPEEDS.indexOf(AB.speed));
       const next = e.key === ']' ? Math.min(AB_SPEEDS.length - 1, idx + 1) : Math.max(0, idx - 1);
-      AB.speed = AB_SPEEDS[next];
+      abPersistSpeed(AB_SPEEDS[next]);
       audio.playbackRate = AB.speed;
-      $('abSpeed').textContent = AB.speed.toFixed(2).replace(/0$/, '') + '×';
       updateAbRemaining(audio.currentTime || 0, audio.duration || 0);
+      abNativeSession(!audio.paused);
       toast('Speed ' + $('abSpeed').textContent);
     } else if (e.key === 'b' || e.key === 'B') {
       e.preventDefault();
@@ -40249,16 +40424,28 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
     toast('Bookmarked at ' + abFmt(audio.currentTime));
     const btn = $('abBookmark'); btn.classList.add('on'); setTimeout(() => btn && btn.classList.remove('on'), 700);
   });
-  // Chapters button opens the PLAYING book's detail (so its chapter list is what you tapped from).
-  $('abChapList').addEventListener('click', () => { closeAbPlayer(); if (AB.now && AB.now.asin) openAbDetail(AB.now.asin, AB.now.book); });
+  // Chapters button opens the PLAYING book's detail with chapters auto-expanded and scrolled to the active chapter.
+  $('abChapList').addEventListener('click', () => { closeAbPlayer(); if (AB.now && AB.now.asin) { AB._expandChapsOnce = true; openAbDetail(AB.now.asin, AB.now.book); } });
   // Back from the player keeps the audio going (returns to browse); the mini-bar brings you back.
   // On TV, restore D-pad focus to the originating cover after closing (match the Back-KEY path) — else
   // focus is stranded on the now-hidden chevron and the next OK re-opens the book.
   $('abPlayerBack').addEventListener('click', () => { closeAbPlayer(); if (typeof abIsTv === 'function' && abIsTv()) restoreAbSelection(); });
   $('abDetailBack').addEventListener('click', () => { $('abDetail').classList.remove('open'); updateAbMini(); if (typeof abIsTv === 'function' && abIsTv()) restoreAbSelection(); });
-  // Mini "now playing" bar → tap to reopen the player; its button toggles play/pause.
-  $('abMini').addEventListener('click', () => openAbPlayer());
-  $('abMiniPlay').addEventListener('click', (e) => { e.stopPropagation(); audio.paused ? audio.play().catch(() => {}) : audio.pause(); });
+  // Unified mini "now playing" bar → tap to reopen player; play toggles; × stops playback immediately on any page.
+  $('abMini').addEventListener('click', () => {
+    if (AB.now && AB.now.book) openAbPlayer();
+    else if (S.musicCur && typeof openMusicNow === 'function') openMusicNow();
+  });
+  $('abMiniPlay').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (AB.now && AB.now.book) { audio.paused ? audio.play().catch(() => {}) : audio.pause(); }
+    else if (S.musicCur && typeof musicToggle === 'function') musicToggle();
+  });
+  if ($('abMiniStop')) $('abMiniStop').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (AB.now && AB.now.book) stopAudiobook();
+    else if (S.musicCur && typeof closeMusicPlayer === 'function') closeMusicPlayer();
+  });
 })();
 function abJumpChapter(dir) {
   const audio = $('abAudio');
@@ -40284,10 +40471,22 @@ function abJumpChapter(dir) {
 function abSetSleep(mins) {
   AB.sleep = mins;
   clearTimeout(AB.sleepTimer);
+  clearInterval(AB.sleepTick);
+  AB.sleepEndsAt = 0;
   const btn = $('abSleep');
+  if (!btn) return;
   btn.classList.toggle('on', mins !== 0);
-  btn.textContent = mins === 0 ? 'Sleep' : mins === -1 ? 'End of chapter' : mins + ' min';
-  if (mins > 0) AB.sleepTimer = setTimeout(() => { $('abAudio').pause(); abSetSleep(0); }, mins * 60000);
+  if (mins === 0) { btn.textContent = 'Sleep'; return; }
+  if (mins === -1) { btn.textContent = 'End of chapter'; return; }
+  AB.sleepEndsAt = Date.now() + mins * 60000;
+  const paintSleep = () => {
+    const remMs = Math.max(0, AB.sleepEndsAt - Date.now());
+    const remMin = Math.ceil(remMs / 60000);
+    btn.textContent = remMs < 60000 ? '<1m left' : `${remMin}m left`;
+  };
+  paintSleep();
+  AB.sleepTick = setInterval(paintSleep, 15000);
+  AB.sleepTimer = setTimeout(() => { $('abAudio').pause(); abSetSleep(0); }, mins * 60000);
 }
 
 /* ---- Android native integration: ride the same MusicService bridge Music uses, so audiobooks get
@@ -40315,6 +40514,13 @@ function abNativeSession(playing) {
         navigator.mediaSession.setActionHandler('nexttrack', () => abNativeTransport('next'));
         navigator.mediaSession.setActionHandler('seekbackward', () => abNativeTransport('rewind'));
         navigator.mediaSession.setActionHandler('seekforward', () => abNativeTransport('fast_forward'));
+        if (typeof navigator.mediaSession.setPositionState === 'function') {
+          const dur = Number(a.duration || 0);
+          const pos = Math.max(0, Number(a.currentTime || 0));
+          if (Number.isFinite(dur) && dur > 0) {
+            navigator.mediaSession.setPositionState({ duration: dur, playbackRate: AB.speed || 1, position: Math.min(dur, pos) });
+          }
+        }
       } catch {}
     }
     if (!(window.TriboonTV && TriboonTV.musicSession)) return;

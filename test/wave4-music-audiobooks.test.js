@@ -775,3 +775,65 @@ test('audiobooks UI v3.6.3: theme-matched styling, genre chips, runtime badges, 
   assert.strictEqual(helpers.abFmtLeft(750), '13m left');
   assert.strictEqual(helpers.abFmtLeft(4500), '1h 15m left');
 });
+
+test('mobile #burger & safe-area clearance: search, music, audiobooks, mic buttons, Live TV, detail/person Back, and prefs never collide', () => {
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1. Both Android/iPhone shell (body.mobileShell:not(.tv)) and narrow mobile web (@media (max-width:600px))
+  //    clear #burger (top:14px+safeT, height:42px -> 56px+safeT) with >= 12px gap (68px+safeT) on all search/mic views.
+  assert.match(webSrc, /body\.mobileShell:not\(\.tv\) #searchBar\{\s*top:calc\(68px \+ var\(--safeT\)\)!important;\s*left:calc\(16px \+ var\(--safeL\)\)!important;\s*right:calc\(16px \+ var\(--safeR\)\)!important\}/);
+  assert.match(webSrc, /@media \(max-width:600px\)\{[\s\S]*body:not\(\.tv\):not\(\.mobileShell\) #searchBar\{\s*top:calc\(68px \+ var\(--safeT\)\)!important;\s*left:calc\(16px \+ var\(--safeL\)\)!important;\s*right:calc\(16px \+ var\(--safeR\)\)!important\}/);
+
+  // 2. Music, Audiobooks, Home, Discover, Person, Settings/Prefs all clear #burger with safe-area insets
+  assert.match(webSrc, /body\.mobileShell:not\(\.tv\) #music,\s*body\.mobileShell:not\(\.tv\) #audiobooks,[\s\S]*padding-top:calc\(68px \+ var\(--safeT\)\)!important/);
+  assert.match(webSrc, /body:not\(\.tv\):not\(\.mobileShell\) #music,\s*body:not\(\.tv\):not\(\.mobileShell\) #audiobooks,[\s\S]*padding-top:calc\(68px \+ var\(--safeT\)\)!important/);
+
+  // 3. Audiobooks pins .abHead + #abGenres below #burger and scrolls only #abScroll on phones (display:contents on desktop/TV)
+  assert.ok(webSrc.includes('<div id="abScroll">'), '#abScroll wrapper present');
+  assert.ok(webSrc.includes('#abScroll { display:contents; }'), 'desktop/TV layout untouched via display:contents');
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv) #audiobooks { overflow:hidden!important; }'), 'mobileShell pins audiobook search/genres below burger');
+  assert.match(webSrc, /\.abBack \{ position:absolute; top:calc\(16px \+ var\(--safeT\)\); left:calc\(16px \+ var\(--safeL\)\);/);
+
+  // 4. Live TV #chBar, Movie/Show #detail .back, and Cast #person .back all clear #burger horizontally + safe-area
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv) #chBar{padding-left:52px!important}'));
+  assert.ok(webSrc.includes('body:not(.tv):not(.mobileShell) #chBar{padding-left:52px!important}'));
+  assert.match(webSrc, /body\.mobileShell:not\(\.tv\) #detail \.back,\s*body\.mobileShell:not\(\.tv\) #person \.back\{\s*position:fixed;top:calc\(14px \+ var\(--safeT\)\)!important;left:calc\(66px \+ var\(--safeL\)\)!important;z-index:55\}/);
+  assert.match(webSrc, /body:not\(\.tv\):not\(\.mobileShell\) #detail \.back,\s*body:not\(\.tv\):not\(\.mobileShell\) #person \.back\{\s*position:fixed;top:calc\(14px \+ var\(--safeT\)\)!important;left:calc\(66px \+ var\(--safeL\)\)!important;z-index:55\}/);
+
+  // 5. Redundant #appClock hidden on phone shells/widths (OS status bar already shows time; prevents top-right overlap)
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv) #appClock{display:none!important}'));
+  assert.ok(webSrc.includes('body:not(.tv):not(.mobileShell) #appClock{display:none!important}'));
+
+  // 6. JS searchPad floor covers narrow mobile browsers (<= 600px) as well as body.mobileShell
+  assert.match(webSrc, /const mobile = document\.body\.classList\.contains\('mobileShell'\)\s*\|\| \(!document\.body\.classList\.contains\('tv'\) && window\.innerWidth <= 600\);/);
+});
+
+test('v3.6.4 polish: cross-page audio dock + 1-tap Stop, auto-stop on video/trailer, modal burger guard, audiobook UX & perf', () => {
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1. Unified mini-bar works across pages for Music & Audiobooks with a 1-tap Stop button (#abMiniStop)
+  assert.ok(webSrc.includes('id="abMiniStop"'), 'mini-bar exposes 1-tap Stop button');
+  assert.match(webSrc, /if \(\$\('abMiniStop'\)\) \$\('abMiniStop'\)\.addEventListener\('click', \(e\) => \{[\s\S]+stopAudiobook\(\)[\s\S]+closeMusicPlayer\(\)/);
+  assert.match(webSrc, /mini\.dataset\.kind = n \? 'audiobook' : 'music';/);
+  assert.ok(webSrc.includes("body.abMiniOpen #toast { bottom:calc(82px + var(--safeB,0px)); }"), 'toasts lift above active mini-bar');
+
+  // 2. Mutual exclusion & auto-stop on every video/Live TV/trailer entrypoint
+  assert.match(webSrc, /async function openPlayer\([\s\S]+stopAllBackgroundAudio\(\);/);
+  assert.match(webSrc, /async function playLiveSplitChannel\([\s\S]+stopAllBackgroundAudio\(\);/);
+  assert.match(webSrc, /function openTrailer\([\s\S]+stopAllBackgroundAudio\(\);/);
+  assert.match(webSrc, /function playMusic\([\s\S]+stopAllBackgroundAudio\('music'\);/);
+  assert.match(webSrc, /async function abStartPlay\([\s\S]+stopAllBackgroundAudio\('audiobook'\);/);
+  assert.match(webSrc, /async function abPlayPubaudio\([\s\S]+stopAllBackgroundAudio\('audiobook'\);/);
+
+  // 3. Audiobook player polish: auto-expand chapters from player, persisted speed, live sleep countdown, mediaSession position
+  assert.ok(webSrc.includes("localStorage.setItem('triboon.abSpeed'"), 'audiobook playback speed persists across reloads');
+  assert.ok(webSrc.includes('AB._expandChapsOnce = true; openAbDetail(AB.now.asin, AB.now.book);'), 'Chapters button opens detail with chapters expanded');
+  assert.ok(webSrc.includes('AB.sleepEndsAt = Date.now() + mins * 60000;'), 'sleep timer renders live remaining countdown');
+  assert.ok(webSrc.includes("navigator.mediaSession.setPositionState"), 'lock-screen progress scrubber synced via setPositionState');
+
+  // 4. Mobile modal burger guard, safe-area Music Now back, and performance wins
+  assert.ok(webSrc.includes('body:has(:is(#filterMenu,#catModal,#libModal,#matchModal,#plotModal,#updateModal,#prefModal).open) #burger{display:none!important}'));
+  assert.ok(webSrc.includes('.mnCollapse{position:absolute;top:calc(18px + var(--safeT));left:calc(18px + var(--safeL));'));
+  assert.ok(webSrc.includes('loading="lazy" decoding="async"'), 'Live TV logos decode asynchronously');
+  assert.ok(webSrc.includes('.musicShelf,.row { contain:layout style; }'), 'shelves isolate layout/style containment');
+});

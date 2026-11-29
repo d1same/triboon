@@ -128,6 +128,27 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-28, v3.6.4 — Mobile `#burger` & safe-area clearance overhaul, cross-page background Music/Audiobooks dock with 1-tap Stop & auto-stop on video start, audiobook player polish, and rendering containment:
+- What changed:
+  - **Mobile `#burger`, Safe-Area & Modal Clearance (`web/index.html`):**
+    - Unified `calc(68px + var(--safeT))` top clearance (+12px below `#burger`) and `calc(16px + var(--safeL))` / `calc(16px + var(--safeR))` side insets across `#searchBar`, `#music`, `#audiobooks`, `#home`, `#discover`, `#person`, `#settings`, and `#prefs` for both Android/iPhone (`body.mobileShell:not(.tv)`) and mobile web (`@media (max-width:600px)`), preventing `#burger` from overlapping `#micBtn`, `#musicMicBtn`, `#abMicBtn`, or search fields on notched/edge-to-edge phones.
+    - Wrapped Audiobooks shelves in `#abScroll` (`display:contents` on desktop/TV; flex inner scroller on phones) so `.abHead` (`#abSearch` + `#abMicBtn`) and `#abGenres` stay pinned below `#burger` instead of scrolling behind it.
+    - Fixed `#person .back`, `#detail .back`, `#chBar`, `.abBack`, `.abDwrap`, `#trailer .trailerBack`, `#prefMobileBar`, `.mnCollapse`, and `body.mobileNav #railUser` safe-area clearance, hid redundant `#appClock` on phones, and hid `#burger` whenever modal dialogs (`#filterMenu`, `#catModal`, `#libModal`, `#matchModal`, `#plotModal`, `#updateModal`, `#prefModal`) are open.
+  - **Cross-Page Background Music & Audiobooks + 1-Tap Stop + Auto-Stop on Video (`web/index.html`):**
+    - Upgraded `#abMini` into a unified cross-page audio dock showing across browse, Home, Movies, TV, Search, Live TV, Music, Audiobooks, Detail, and Settings while Music or an Audiobook plays, with a 1-tap `#abMiniStop` (`×`) stop button right next to Play/Pause and lifted `#toast` positioning (`body.abMiniOpen #toast`).
+    - Added `stopAllBackgroundAudio(except)` so starting Music stops Audiobooks (and vice versa), and starting ANY movie, episode, local file, Live TV channel (`openPlayer`), Live TV split view (`playLiveSplitChannel`), or trailer (`openTrailer`) automatically stops background Music and Audiobooks.
+  - **Audiobook, Music & Performance Polish (`web/index.html`):**
+    - Auto-expanded `#abChapListEl` and scrolled to the active `.playing` chapter when tapping **Chapters** from `#abPlayer`; persisted `AB.speed` in `localStorage` (`triboon.abSpeed`); added live sleep timer countdown (`15m left`); added `%` badges on Continue Listening covers; synced `navigator.mediaSession.setPositionState` for both Audiobooks and Music; added `decoding="async"` on lazy Live TV logos and `contain: layout style` on `.row`, `.musicShelf`, and `.abRow`.
+- Automated & live visual verification:
+  - **Full Node test suite (`npm.cmd test`, 64 suites):** 1468/1468 passing, 0 failures (1466/1468 on initial full run before keeping `openAbDetail(asin, fallback)` signature via `AB._expandChapsOnce` and preserving the `searchPad` `floor` contract; re-verified `phase4.test.js` failing specs + `wave4-music-audiobooks.test.js` 17/17 + `release-contract.test.js` 11/11 + client version tests 100% green).
+  - **Live mobile browser QA (`http://localhost:7789`, `390×844`):** Verified zero `#burger` overlap across Movies (`.browseHead` at `(68, 14)`), Search (`#searchBar` at `(16, 68)`), Music, Audiobooks (including `300px` scroll inside `#abScroll`), Settings, and Audiobook Detail; verified `#abSpeed` (`1.25×`), live `#abSleep` (`15m left`), auto-expanded Chapters (`25` chapters visible), cross-page `#abMini` across Audiobooks/Home/Settings (`390×67`, zero overflow), and instant 1-tap dismissal via `#abMiniStop`.
+  - **Syntax & diff checks:** `web/index.html` inline script parses clean (`WEB_INLINE_JS_OK`); `git diff --check` clean.
+  - **Android (`3.6.4` / `versionCode 464`):** `gradlew.bat --no-daemon lintDebug testDebugUnitTest assembleDebug` — `BUILD SUCCESSFUL in 33s`.
+  - **Windows client (`triboon-px8` `3.6.4`):** `cargo test --no-default-features` 47/47 passed; `cargo check --features player` compiled with 0 errors.
+- Not run locally on this commit:
+  - Android TV emulator stress (no ADB device/emulator attached during this cut), physical hardware QA on Windows GPU (`hwdec-current`) / ARM64, Roku, Apple tvOS, and local Docker image build (CI builds and publishes all 8 platform pipelines on tag `v3.6.4`).
+- Version contract: `package.json` 3.6.4; Android `versionName` 3.6.4 / `versionCode` 464; Apple `project.yml` `MARKETING_VERSION` 3.6.4 / `CURRENT_PROJECT_VERSION` 464; Roku `manifest` `3.6.4`; LG webOS `appinfo.json` 3.6.4; Samsung Tizen `config.xml` 3.6.4; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.4.
+
 2026-11-28, v3.6.3 — Audiobooks UI overhaul + Free Classics Node 24 crypto fix + Detail Play fix:
 - What changed:
   - **Audiobooks Browse, Detail & Player UI (`web/index.html`):**
