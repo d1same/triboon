@@ -26,6 +26,8 @@ music — is optional and can be added anytime.
 | OpenSubtitles | Free tier | Better subtitle matching (optional) |
 | Trakt | **Free** | Watch-history sync + scrobbling (optional) |
 | IPTV / Live TV | Your own | Live channels (optional) |
+| YouTube Music | **Free** (optional Google OAuth or cookies) | Music search, radio, playlists & likes (optional) |
+| Audiobooks | **Free** classics built-in (+ Usenet for Audible catalog) | Audible charts + LibriVox / Internet Archive (optional) |
 
 ---
 
@@ -159,6 +161,18 @@ Private window** instead so the session lasts **6–12 months**:
    user. Use **Test connection** anytime to verify health.
 
 Treat exported sessions and OAuth secrets like passwords and never share them.
+
+## 8. Audiobooks (optional — built-in Free Classics + Audible catalog)
+
+- **Free Classics (LibriVox & Internet Archive):** Works out of the box with no
+  API keys — browse and stream public-domain audiobooks directly from the
+  **Audiobooks** page.
+- **Full Audible charts & search:** Uses your existing Usenet provider and
+  Newznab indexers (category `3030`) with chapter resume, playback speed memory,
+  sleep timer, and automatic fallback to Free Classics when a classic title is
+  not on Usenet.
+- **Access control:** Admins can toggle Audiobooks on/off or restrict it to
+  selected household accounts under **Settings → Rules → Audiobooks**.
 
 ---
 

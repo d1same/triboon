@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Press Play.</strong> Triboon finds a healthy source, mounts it, and starts streaming.<br>
-  Self-hosted movies, shows, your own library, Live TV, music, subtitles, and Trakt.
+  Self-hosted movies, shows, your own library, Live TV, music, audiobooks, subtitles, and Trakt.
 </p>
 
 <p align="center">
@@ -84,11 +84,19 @@ photos come from TMDB.
   title. Up next works for shows in your own library too.
 - Pause as long as you like. A long pause on a local file resumes where you
   left off.
-- Sensible audio. Triboon never picks an Audio Description copy or soundtrack
-  (the narrator track for blind viewers) when a normal one exists. If you
-  choose one yourself, your choice wins.
+- Sensible audio & **per-series track memory**. Triboon never picks an Audio
+  Description soundtrack when a normal one exists, and remembers your chosen
+  audio and subtitle languages per TV series (per profile) across episodes
+  without changing your global defaults.
+- **Skip Intro / Recap / Credits** & **Sleep timers**. Chapter-aware Skip
+  buttons let you jump past intros, recaps, and end credits (advancing to Next
+  Episode when queued), and built-in sleep timers pause video, Live TV, music,
+  or audiobooks automatically.
 - Subtitles from Wyzie or OpenSubtitles, with automatic timing fixes when the
-  server has `alass`.
+  server has `alass` and live-preview caption sizing across phone, desktop, and
+  4K TV screens.
+- **HD Trailers** preferring direct muxed 1080p MP4 playback with pause/replay,
+  mute, multi-clip switching, fullscreen, and D-pad controls.
 
 **Your own media**
 
@@ -108,9 +116,16 @@ photos come from TMDB.
 
 **People and apps**
 
-- Accounts with profiles, PINs, invites, and per-user quality caps.
+- Accounts with profiles, startup profile picker (with per-device skip toggle),
+  PINs, invites, daily-fresh Kids shelves, and per-user quality caps.
 - Sign in on a TV by scanning a QR code with your phone (Quick Connect).
-- Trakt sync, Music, and Audiobooks.
+- **Music & Audiobooks**: YouTube Music with optional **Google Sign-In**
+  (auto-refreshing `google.com/device` OAuth) or long-lived Incognito browser
+  sessions; Audiobooks with Audible charts, genre filters, built-in **Free
+  Classics** (LibriVox / Internet Archive), chapter & speed resume, lock-screen
+  controls, and a **cross-page mini-player dock** with 1-tap Stop that
+  automatically pauses when you start video, Live TV, or trailers.
+- Trakt two-way sync and scrobbling.
 - Optional Jellyfin app support: the official Jellyfin apps can sign in and
   play from your Triboon server (Settings → Libraries → Jellyfin apps, off by
   default).
@@ -125,12 +140,16 @@ photos come from TMDB.
 **Apps**
 
 - **Web** in any modern browser at `http://<server>:7777`.
-- **Android TV, Fire TV, and Android phones**: one universal APK. TV playback
-  uses native Media3/ExoPlayer for 4K, HDR, surround sound, and Live TV surfing.
-- **Windows**: a native player app built on libmpv with hardware decoding, plus
-  a separate one-click server installer.
-- **Apple iOS / tvOS, Roku, and LG webOS**: dedicated native/TV clients plus
-  optional Jellyfin app compatibility (Swiftfin, Infuse, Roku, Samsung, LG).
+- **Android TV, Amazon Fire TV, and Android phones/tablets**: one universal APK
+  (plus dedicated Google Play AAB and Amazon Appstore builds). Native
+  Media3/ExoPlayer handles 4K, HDR, surround sound, Live TV surfing, and
+  lock-screen audio controls.
+- **Windows**: a native player app built on libmpv with hardware decoding
+  (direct NSIS installer and Microsoft Store MSIX), plus a separate one-click
+  server installer.
+- **Apple iOS / tvOS, Roku, LG webOS, and Samsung Tizen**: dedicated native and
+  smart-TV client packages plus optional Jellyfin app compatibility (Swiftfin,
+  Infuse, Roku, Samsung, LG).
 
 ## Install
 
@@ -173,6 +192,10 @@ server secret and everything Triboon saves. Versioned image tags are on the
 [public container package](https://github.com/d1same/triboon/pkgs/container/triboon).
 
 To build the current checkout instead: `docker compose up --build`.
+
+The container also supports strict **Kubernetes** pod security contexts
+(non-root `568:568`, `readOnlyRootFilesystem: true`, `HOME=/tmp`) and HTTPS
+reverse proxies such as Traefik (`TRIBOON_TRUST_PROXY=1`).
 
 ### Windows
 
@@ -254,7 +277,8 @@ headers.
 ## Security and privacy
 
 - Provider and indexer keys, IPTV logins, Trakt tokens, subtitle keys, and
-  YouTube Music cookie sessions are encrypted (AES-256-GCM) in `/data`.
+  YouTube Music Google OAuth tokens & cookie sessions are encrypted
+  (AES-256-GCM) in `/data`.
   Account names, password hashes, watch history, and library data are stored
   there too but not encrypted, so protect `/data` and its backups.
 - The public image contains only the app: no one's `/data`, keys, signing
