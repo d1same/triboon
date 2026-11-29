@@ -29,4 +29,13 @@ if [ "$(id -u)" = "0" ]; then
   exec su-exec "$PUID:$PGID" "$@"
 fi
 
+# Ensure HOME and XDG cache/config always point to a writable path under readOnlyRootFilesystem
+# and arbitrary non-root UIDs (e.g. Kubernetes / TrueNAS / ElfHosted 568:568).
+if [ -z "${HOME:-}" ] || [ "$HOME" = "/" ] || [ ! -w "$HOME" ]; then
+  export HOME="${TMPDIR:-/tmp}"
+fi
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export PYTHONDONTWRITEBYTECODE="${PYTHONDONTWRITEBYTECODE:-1}"
+
 exec "$@"

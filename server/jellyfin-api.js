@@ -223,14 +223,17 @@ function machineLanHost(port) {
 function clientAddress(ctx) {
   const hdr = (ctx.req && ctx.req.headers) || {};
   const rawHost = firstHeader(hdr.host);
-  if (isLanHost(rawHost)) return `http://${rawHost}`;
-  let proto = firstHeader(hdr['x-forwarded-proto']).toLowerCase();
+  const trustProxy = /^(1|true|yes|on)$/i.test(String(process.env.TRIBOON_TRUST_PROXY || '').trim());
+  const fwdHost = firstHeader(hdr['x-forwarded-host']);
+  const fwdProto = firstHeader(hdr['x-forwarded-proto']).toLowerCase();
+  if (!(trustProxy && (fwdHost || fwdProto === 'https')) && isLanHost(rawHost)) return `http://${rawHost}`;
+  let proto = fwdProto;
   if (proto !== 'https' && proto !== 'http') {
     const match = firstHeader(hdr.forwarded).match(/proto=(https?)/i);
     proto = match ? match[1].toLowerCase() : 'http';
   }
-  let host = firstHeader(hdr['x-forwarded-host']) || rawHost || 'localhost';
-  if (!firstHeader(hdr['x-forwarded-host']) && (isLoopback(host) || isDockerBridge(host))) {
+  let host = fwdHost || rawHost || 'localhost';
+  if (!fwdHost && (isLoopback(host) || isDockerBridge(host))) {
     const lan = machineLanHost(hostPort(rawHost) || hostPort(host));
     if (lan) {
       host = lan;

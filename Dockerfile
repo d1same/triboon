@@ -46,9 +46,16 @@ RUN chmod +x /entrypoint.sh
 # Persistent state (users, settings, watch, verdict cache) lives here — mount a volume.
 # Ownership is taken at runtime by the entrypoint (PUID/PGID, Unraid-style; default 99:100),
 # and 0775 allows non-root --user / Kubernetes / ElfHosted pods with matching GID to write cleanly.
+# HOME/XDG/PYTHONDONTWRITEBYTECODE keep yt-dlp, ytmusicapi, ffmpeg, and alass strictly inside /tmp
+# when running under readOnlyRootFilesystem: true with arbitrary non-root UIDs (e.g. 568:568).
 RUN mkdir -p /data && chmod 0775 /data
-ENV TRIBOON_DATA=/data
-ENV PORT=7777
+ENV TRIBOON_DATA=/data \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    XDG_CACHE_HOME=/tmp/.cache \
+    XDG_CONFIG_HOME=/tmp/.config \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PORT=7777
 EXPOSE 7777
 
 # Container health: the public /api/server endpoint needs no auth (respects custom PORT).
