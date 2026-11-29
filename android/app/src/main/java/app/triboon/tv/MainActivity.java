@@ -532,15 +532,19 @@ public class MainActivity extends Activity {
             boolean immersive = isTvDevice() || phonePlaybackOrientationLocked;
             if (immersive) {
                 v.setPadding(0, 0, 0, 0);
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                return insets;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets bars = insets.getInsets(
                         android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
                 v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-            } else {
-                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                // Consume the system-bar/cutout insets once applied to root so Chromium WebView
+                // does not apply CSS env(safe-area-inset-*) a second time (dead space above #burger).
+                return android.view.WindowInsets.CONSUMED;
             }
-            return insets;
+            v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
         });
         applySystemUiPolicy();
 
@@ -10405,7 +10409,8 @@ public class MainActivity extends Activity {
                 .putExtra("album", j.optString("album", ""))
                 .putExtra("artwork", j.optString("artwork", ""))
                 .putExtra("duration", j.optLong("duration", 0))
-                .putExtra("position", j.optLong("position", 0));
+                .putExtra("position", j.optLong("position", 0))
+                .putExtra("speed", (float) j.optDouble("speed", 1.0));
             if (!musicServiceUp && playing) {
                 // First start happens while the user is in the app (they pressed play), so a
                 // foreground-service start is permitted. Subsequent updates use startService — the

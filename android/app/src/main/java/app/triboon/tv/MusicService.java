@@ -50,7 +50,9 @@ public class MusicService extends Service {
     private String lastTitle = "", lastArtist = "", lastAlbum = "";
     private boolean lastPlaying = false;
     private boolean hasMusicSnapshot = false;
+    private boolean notifPosted = false;
     private long lastDurationMs = 0, lastPositionMs = 0;
+    private float lastSpeed = 1f;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -98,25 +100,40 @@ public class MusicService extends Service {
         }
         if (ACTION_STOP.equals(action)) { stopEverything(); return START_NOT_STICKY; }
         if (ACTION_UPDATE.equals(action)) {
-            hasMusicSnapshot = true;
-            lastPlaying = intent.getBooleanExtra("playing", false);
-            lastTitle = orEmpty(intent.getStringExtra("title"));
-            lastArtist = orEmpty(intent.getStringExtra("artist"));
-            lastAlbum = orEmpty(intent.getStringExtra("album"));
-            lastDurationMs = Math.max(0, intent.getLongExtra("duration", 0)) * 1000L;
-            lastPositionMs = Math.max(0, intent.getLongExtra("position", 0)) * 1000L;
+            boolean nextPlaying = intent.getBooleanExtra("playing", false);
+            String nextTitle = orEmpty(intent.getStringExtra("title"));
+            String nextArtist = orEmpty(intent.getStringExtra("artist"));
+            String nextAlbum = orEmpty(intent.getStringExtra("album"));
+            long nextDurationMs = Math.max(0, intent.getLongExtra("duration", 0)) * 1000L;
+            long nextPositionMs = Math.max(0, intent.getLongExtra("position", 0)) * 1000L;
+            float rawSpeed = intent.getFloatExtra("speed", 1f);
+            float nextSpeed = (Float.isFinite(rawSpeed) && rawSpeed >= 0.25f && rawSpeed <= 4f) ? rawSpeed : 1f;
             String url = orEmpty(intent.getStringExtra("artwork"));
+            boolean metaChanged = !hasMusicSnapshot || !nextTitle.equals(lastTitle) || !nextArtist.equals(lastArtist)
+                || !nextAlbum.equals(lastAlbum) || nextDurationMs != lastDurationMs || !url.equals(artUrl);
+            boolean playChanged = !hasMusicSnapshot || nextPlaying != lastPlaying;
+            hasMusicSnapshot = true;
+            lastPlaying = nextPlaying;
+            lastTitle = nextTitle;
+            lastArtist = nextArtist;
+            lastAlbum = nextAlbum;
+            lastDurationMs = nextDurationMs;
+            lastPositionMs = nextPositionMs;
+            lastSpeed = nextSpeed;
             if (!url.equals(artUrl)) { artUrl = url; art = null; if (!url.isEmpty()) loadArt(url); }
-            applyMetadata();
+            if (metaChanged) applyMetadata();
             applyState();
-            try {
-                startForeground(NOTIF_ID, buildNotification());
-                // Paused: keep the notification but leave the foreground state so it's dismissible
-                // and doesn't hold the process as hard once nothing is playing.
-                if (!lastPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    stopForeground(Service.STOP_FOREGROUND_DETACH);
-                }
-            } catch (Throwable t) { Log.w(TAG, "startForeground failed", t); }
+            if (!notifPosted || metaChanged || playChanged) {
+                try {
+                    startForeground(NOTIF_ID, buildNotification());
+                    notifPosted = true;
+                    // Paused: keep the notification but leave the foreground state so it's dismissible
+                    // and doesn't hold the process as hard once nothing is playing.
+                    if (!lastPlaying && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        stopForeground(Service.STOP_FOREGROUND_DETACH);
+                    }
+                } catch (Throwable t) { Log.w(TAG, "startForeground failed", t); }
+            }
         }
         return START_NOT_STICKY;
     }
@@ -235,7 +252,7 @@ public class MusicService extends Service {
         PlaybackStateCompat state = new PlaybackStateCompat.Builder()
             .setActions(actions)
             .setState(lastPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
-                      lastPositionMs, lastPlaying ? 1f : 0f)
+                      lastPositionMs, lastPlaying ? lastSpeed : 0f)
             .build();
         try { session.setPlaybackState(state); } catch (Throwable ignored) {}
     }

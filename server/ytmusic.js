@@ -494,6 +494,7 @@ function runYtMusicApiRawNow(action, body, { timeoutMs = 12000 } = {}) {
       if (code !== 0) return reject(new Error(String(err || `ytmusicapi exit ${code}`).trim()));
       try { resolve(JSON.parse(out)); } catch { reject(new Error('ytmusicapi returned invalid JSON')); }
     });
+    p.stdin.on('error', () => {});
     p.stdin.end(JSON.stringify({ action, ...body }));
   });
 }
@@ -834,7 +835,11 @@ async function resolveVideoStream(id, { cookiesPath, force = false, site } = {})
       const out = await runJson(args, { cookiesPath: cookies, timeoutMs: 15000, priority: 12 });
       try { return JSON.parse(out); } catch { throw new Error('yt-dlp returned no JSON'); }
     };
-    let j = await load(cookieFile);
+    let j = null;
+    try { j = await load(cookieFile); } catch (e) {
+      if (!cookieFile) throw e;
+      j = await load(null);
+    }
     if ((!j || typeof j !== 'object') && cookieFile) j = await load(null);
     if (!j || typeof j !== 'object') throw new Error('yt-dlp returned no trailer data');
     const picked = pickBestMuxedTrailerFormat(j)
@@ -1230,6 +1235,9 @@ async function googleRateSong(accessToken, videoId, liked = true) {
   if (r.status !== 204 && r.status !== 200) {
     const detail = (r.json && r.json.error && r.json.error.message) || `YouTube rate HTTP ${r.status}`;
     throw new Error(detail);
+  }
+  for (const [k, v] of _lyricsCache) {
+    if (k.endsWith('|' + videoId) && v && v.val) v.val.liked = !!liked;
   }
   return { ok: true, liked: !!liked };
 }

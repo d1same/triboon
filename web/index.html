@@ -5110,6 +5110,41 @@ body.mobileShell:not(.tv).mobileNav #railUser{padding-left:calc(52px + var(--saf
   body:not(.tv):not(.mobileShell) #prefMobileBar{padding:calc(12px + var(--safeT)) calc(16px + var(--safeR)) 10px calc(66px + var(--safeL))!important}
   body:not(.tv):not(.mobileShell).mobileNav #railUser{padding-left:calc(52px + var(--safeL))!important}
 }
+/* Android phone WebView already receives native window-inset padding on its container; zero CSS
+   safe-area vars so OEM WebViews never double-pad #burger or #abMini with dead space. */
+body.androidApp:not(.tv){--safeT:0px;--safeB:0px;--safeL:0px;--safeR:0px}
+/* Mobile Preferences detail sub-page has its own sticky #prefMobileBar — remove the 62px top gap. */
+body.mobileShell:not(.tv) #prefs.mobileDetailOpen{padding-top:calc(12px + var(--safeT))!important}
+body.mobileShell:not(.tv).abMiniOpen #abScroll{padding-bottom:calc(92px + var(--safeB))!important}
+@media (max-width:600px){
+  body:not(.tv):not(.mobileShell) #prefs.mobileDetailOpen{padding-top:calc(12px + var(--safeT))!important}
+  body:not(.tv):not(.mobileShell).abMiniOpen #abScroll{padding-bottom:calc(92px + var(--safeB))!important}
+}
+/* Mobile & TV GPU budget: avoid expensive full-screen 60-90px blurs and infinite compositor animations. */
+body.mobileShell:not(.tv) #musicNow .mnBg,
+body.mobileShell:not(.tv) #musicNow .mnCover{animation:none!important}
+body.mobileShell:not(.tv) #musicNow .mnBg,
+body.mobileShell:not(.tv) .abPbg,
+body.mobileShell:not(.tv) .abDbg{filter:brightness(.36);transform:none}
+body.mobileShell:not(.tv) #abMini{-webkit-backdrop-filter:none;backdrop-filter:none}
+body.tv .pcard.adultBlur .art::before{inset:-20%;filter:blur(22px)}
+/* Chapter-based Skip Intro / Recap / Credits pill inside #player. */
+#skipChapBtn{position:absolute;right:28px;bottom:232px;z-index:8;display:none;align-items:center;gap:8px;
+  height:40px;padding:0 18px;border:1px solid rgba(255,255,255,.22);border-radius:999px;cursor:pointer;
+  background:rgba(16,18,24,.86);color:#fff;font:700 14px/1 "Sora","Albert Sans",sans-serif;
+  letter-spacing:.01em;box-shadow:0 10px 28px rgba(0,0,0,.45);transition:bottom .22s ease,transform .14s ease,background .14s ease}
+#skipChapBtn svg{width:15px;height:15px;flex:none}
+#skipChapBtn.show{display:inline-flex}
+#skipChapBtn:hover,#skipChapBtn:focus,#skipChapBtn.focus{outline:none;background:var(--btnPrimary);color:var(--onAccent);border-color:transparent;box-shadow:0 0 0 2px #fff}
+#player.osdHide #skipChapBtn{bottom:48px}
+#player.live #skipChapBtn{display:none!important}
+body.mobileShell #skipChapBtn{right:12px;bottom:148px;height:36px;padding:0 14px;font-size:13px}
+body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
+@media (max-width:600px){
+  #skipChapBtn{right:12px;bottom:148px;height:36px;padding:0 14px;font-size:13px}
+  #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
+}
+#sleepBtn.on{color:var(--amber)}
 </style>
 </head>
 <body data-theme="graphite" data-spotlight>
@@ -5654,7 +5689,7 @@ body.tv .abRowScroll { padding-left:14px; scroll-padding-left:14px; }
 /* Mini "now playing" bar (return-to-player affordance). */
 /* left carries --overscan (0 off TV) so the bar starts at the rail's right EDGE — plain --rail
    tucked it ~11px under the TV menu, the same class of bug as #detail. */
-#abMini { position:fixed; left:calc(var(--rail) + var(--overscan)); right:0; bottom:0; z-index:30; display:none; align-items:center;
+#abMini { position:fixed; left:calc(var(--rail) + var(--overscan)); right:0; bottom:0; z-index:42; display:none; align-items:center;
   gap:12px; padding:11px 16px calc(11px + var(--safeB)); background:var(--panel); border-top:1px solid var(--line); cursor:pointer;
   -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); }
 body.tv #abMini { -webkit-backdrop-filter:none; backdrop-filter:none; }
@@ -5711,7 +5746,7 @@ body.mobileShell:not(.tv) #abScroll { display:block; flex:1 1 auto; min-height:0
    z-index:9, so the z-index:22 rail expanded over the detail's left side. */
 #abDetail { position:fixed; inset:0; z-index:40; background:var(--ink); overflow-x:hidden; overflow-y:auto;
   display:none; transition:transform .26s cubic-bezier(.22,1,.36,1); }
-#abPlayer { position:fixed; inset:0; z-index:40; background:var(--ink); overflow-y:auto; display:none; }
+#abPlayer { position:fixed; inset:0; z-index:45; background:var(--ink); overflow-y:auto; display:none; }
 #abDetail.open, #abPlayer.open { display:block; }
 /* Blurred-cover backdrop behind the player + detail — mirrors the music now-playing page (.mnBg). */
 .abPbg, .abDbg { position:absolute; inset:0; z-index:0; background-size:cover; background-position:center;
@@ -5937,6 +5972,9 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
         <button class="mnAction mnTog focusable" id="mnQueueToggle" title="Show queue" aria-label="Show queue">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg>
           <span>Queue</span></button>
+        <button class="mnAction mnTog focusable" id="mnSleep" title="Sleep timer" aria-label="Sleep timer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <span id="mnSleepLbl">Sleep</span></button>
       </div>
     </div>
   </div>
@@ -6914,6 +6952,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
     </button>
   </div>
+  <button id="skipChapBtn" class="focusable" type="button" title="Skip chapter" aria-label="Skip intro">
+    <span id="skipChapLbl">Skip Intro</span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 4 10 8-10 8V4z"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+  </button>
   <!-- Subtitles are painted HERE (not by the <track>): WebView's native cue rendering is
        unreliable — cues go active with nothing on screen. -->
   <div id="subOverlay" aria-live="off"></div>
@@ -6967,6 +7009,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
           <button class="cbtn focusable" id="audBtn" title="Audio language" aria-label="Audio language" data-label="Audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></button>
           <button class="cbtn focusable" id="srndBtn" title="Surround sound" style="display:none" data-label="Surround"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></button>
           <button class="cbtn focusable" id="qualBtn" title="Quality" aria-label="Quality" data-label="Quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12H6"/><path d="M10 15V9"/><path d="M14 14.5a.5.5 0 0 0 .5.5h1a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 15.5 9h-1a.5.5 0 0 0-.5.5z"/><path d="M6 15V9"/><rect x="2" y="5" width="20" height="14" rx="2"/></svg></button>
+          <button class="cbtn focusable" id="sleepBtn" title="Sleep timer" aria-label="Sleep timer" data-label="Sleep"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
           <button class="cbtn focusable" id="castBtn" title="Cast to TV" aria-label="Cast to TV" style="display:none" data-label="Cast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a8 8 0 0 1 8 8"/><path d="M2 16a4 4 0 0 1 4 4"/><path d="M2 20h.01"/></svg></button>
           <button class="cbtn focusable" id="airplayBtn" title="AirPlay" aria-label="AirPlay" style="display:none" data-label="AirPlay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7l5-6Z"/></svg></button>
           <div class="volWrap">
@@ -7902,6 +7945,7 @@ function showGate(which) {
     $('gate' + which[0].toUpperCase() + which.slice(1)).classList.add('open');
     requestAnimationFrame(() => signalTvReadyOnce('gate-' + which));
   }
+  if (typeof updateAbMini === 'function') updateAbMini();
 }
 
 /* ============ profiles (who's watching) ============ */
@@ -16180,6 +16224,7 @@ async function openMultiViewFromGuide(seed = null) {
   if (!multiViewCanUseWeb()) return toast('Multiview needs browser Live TV MediaSource support');
   const list = await ensurePlayerGuideChannels();
   if (!list.length) return toast(S.serverInfo && S.serverInfo.iptv ? 'No Live TV channels available' : 'Live TV is not set up');
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
   S.liveList = list;
   const playingVod = S.playing && S.playing.item && S.playing.item.type !== 'live';
   const current = seed || currentLiveChannelItem(0) || list.find((x) => String(x._channel) === String(S.liveCur)) || list[0];
@@ -16759,8 +16804,111 @@ function updatePlayerMeta() {
   $('pQuality').textContent = quality;
   $('pQuality').style.visibility = quality ? 'visible' : 'hidden';
 }
+function resetSkipChapterUi() {
+  const btn = $('skipChapBtn');
+  if (btn) { btn.classList.remove('show'); delete btn.dataset.segKey; }
+}
+function activeSkipSegment(p, pos) {
+  if (!p || !p.tracks || !Array.isArray(p.tracks.skipSegments) || !p.tracks.skipSegments.length) return null;
+  if (p.item && p.item.type === 'live') return null;
+  const t = Number(pos);
+  if (!Number.isFinite(t) || t < 0) return null;
+  for (const seg of p.tracks.skipSegments) {
+    if (!seg || !Number.isFinite(seg.startSec) || !Number.isFinite(seg.endSec)) continue;
+    if (t >= seg.startSec && t < seg.endSec - 1) return seg;
+  }
+  return null;
+}
+function updateSkipChapterBtn(pos) {
+  const btn = $('skipChapBtn');
+  const p = S.playing;
+  if (!btn) return;
+  if (!p || p.usingNative || S.view !== 'player' || ($('upNext') && $('upNext').classList.contains('show'))) {
+    btn.classList.remove('show');
+    return;
+  }
+  const seg = activeSkipSegment(p, pos);
+  if (!seg) { btn.classList.remove('show'); delete btn.dataset.segKey; return; }
+  const key = `${seg.kind}:${Math.round(seg.startSec)}:${Math.round(seg.endSec)}`;
+  if (p._skipUsed && p._skipUsed[key]) { btn.classList.remove('show'); return; }
+  const label = seg.kind === 'recap' ? 'Skip Recap' : (seg.kind === 'credits' ? 'Skip Credits' : 'Skip Intro');
+  if (btn.dataset.segKey !== key) {
+    btn.dataset.segKey = key;
+    const lbl = $('skipChapLbl');
+    if (lbl) lbl.textContent = label;
+    btn.setAttribute('aria-label', label);
+  }
+  btn.classList.add('show');
+}
+function activateSkipChapter() {
+  const p = S.playing;
+  if (!p || p.usingNative) return;
+  const seg = activeSkipSegment(p, currentTime());
+  if (!seg) { resetSkipChapterUi(); return; }
+  const key = `${seg.kind}:${Math.round(seg.startSec)}:${Math.round(seg.endSec)}`;
+  p._skipUsed = p._skipUsed || {};
+  p._skipUsed[key] = true;
+  resetSkipChapterUi();
+  if (seg.kind === 'credits' && $('nextEpBtn') && $('nextEpBtn').style.display !== 'none' && typeof playNextEpisode === 'function') {
+    playNextEpisode();
+    return;
+  }
+  const dur = p.duration || ($('video') && $('video').duration) || 0;
+  const target = dur > 0 ? Math.min(Math.max(0, dur - 2), seg.endSec) : seg.endSec;
+  if (typeof seekTo === 'function') seekTo(target);
+}
+if ($('skipChapBtn')) $('skipChapBtn').addEventListener('click', (e) => { e.stopPropagation(); activateSkipChapter(); });
+
+const VIDEO_SLEEP_STEPS = [0, 15, 30, 45, 60];
+function syncVideoSleepUi() {
+  const btn = $('sleepBtn');
+  if (!btn) return;
+  const active = !!(S._videoSleepMin && S._videoSleepEnd > Date.now());
+  btn.classList.toggle('on', active);
+  if (active) {
+    const left = Math.max(1, Math.ceil((S._videoSleepEnd - Date.now()) / 60000));
+    btn.title = `Sleep timer · ${left}m left`;
+    btn.setAttribute('data-label', `${left}m`);
+  } else {
+    btn.title = 'Sleep timer';
+    btn.setAttribute('data-label', 'Sleep');
+  }
+}
+function clearVideoSleep() {
+  if (S._videoSleepTimer) { clearTimeout(S._videoSleepTimer); S._videoSleepTimer = null; }
+  if (S._videoSleepTick) { clearInterval(S._videoSleepTick); S._videoSleepTick = null; }
+  S._videoSleepMin = 0;
+  S._videoSleepEnd = 0;
+  syncVideoSleepUi();
+}
+function setVideoSleep(min) {
+  clearVideoSleep();
+  const m = Number(min) || 0;
+  if (m <= 0) { toast('Sleep timer off'); return; }
+  S._videoSleepMin = m;
+  S._videoSleepEnd = Date.now() + m * 60000;
+  S._videoSleepTimer = setTimeout(() => {
+    clearVideoSleep();
+    const p = S.playing;
+    if (!p || S.view !== 'player') return;
+    if (p.item && p.item.type === 'live') {
+      closePlayer();
+    } else if (p.usingNative && window.TriboonTV && typeof window.TriboonTV.pauseVideo === 'function') {
+      try { window.TriboonTV.pauseVideo(); } catch {}
+    } else {
+      const v = activePlayerVideo();
+      if (v && !v.paused) { try { v.pause(); } catch {} }
+    }
+    toast('Sleep timer paused playback');
+  }, m * 60000);
+  S._videoSleepTick = setInterval(syncVideoSleepUi, 15000);
+  syncVideoSleepUi();
+  toast(`Sleep timer set for ${m}m`);
+}
+
 async function openPlayer(it, mount, opts = {}) {
   hideToast();
+  resetSkipChapterUi();
   rememberPlayerReturn();
   // Starting video / Live TV playback automatically stops any background Music or Audiobook.
   if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
@@ -16852,7 +17000,10 @@ async function openPlayer(it, mount, opts = {}) {
     clearWebRebufferRecovery(); clearPauseIdleExit(); cancelPauseWarmAhead(); playingRef._pausedAt = 0; playingRef._webResuming = false; playingRef._resumingSince = 0; markVodPlaybackStarted(playingRef);
     bumpPlayClock(playingRef);
     clearReadyFrame(); clearTimeout(S._waitT); $('playerLoader').classList.remove('show'); hideSeekHoldFrame();
-    if (!(playingRef.item && playingRef.item.type === 'live')) renderSubCues();
+    if (!(playingRef.item && playingRef.item.type === 'live')) {
+      renderSubCues();
+      updateSkipChapterBtn(currentTime());
+    }
     runPendingWebSync();
   };
   v.onpause = () => {
@@ -16899,7 +17050,10 @@ async function openPlayer(it, mount, opts = {}) {
     if (playingRef.item && playingRef.item.type === 'live' && v.readyState >= 2) clearReadyFrame();
     if ($('playerLoader').classList.contains('show')) { clearTimeout(S._waitT); $('playerLoader').classList.remove('show'); }
     hideSeekHoldFrame();
-    if (!(playingRef.item && playingRef.item.type === 'live')) renderSubCues();
+    if (!(playingRef.item && playingRef.item.type === 'live')) {
+      renderSubCues();
+      updateSkipChapterBtn(currentTime());
+    }
     runPendingWebSync();
   };
   // A finished movie closes the player itself. Episodes keep the Up Next card on screen even
@@ -17821,7 +17975,8 @@ function isAudioDescriptionTrack(t) {
 function preferredAudioTrackForPlayer(p) {
   const audio = p && p.tracks && Array.isArray(p.tracks.audio) ? p.tracks.audio : [];
   if (audio.length <= 1) return null;
-  const wantA = audioLangKey(prefAudioLang());
+  const seriesA = typeof loadSeriesTrackPref === 'function' ? audioLangKey(loadSeriesTrackPref(p && p.item, 'audio')) : '';
+  const wantA = seriesA || audioLangKey(prefAudioLang());
   const cur = selectedPlayerAudioTrack(p);
   const curPlain = !!cur && !isAudioDescriptionTrack(cur);
   if (wantA && curPlain && audioLangKey(cur.lang) === wantA) return null;
@@ -18774,10 +18929,16 @@ window.__tvNativeOtherVersion = (pickKey, pos, dur, token) => {
   if (!row || p._sourceAdvancePending) return;
   autoAdvance({ allowMidstreamAdvance: true, nativePreferred: true, pickKey: row.pickKey, reason: 'viewer picked another version' });
 };
+function rememberNativeAudioPref(p, index) {
+  const audio = p && p.tracks && Array.isArray(p.tracks.audio) ? p.tracks.audio : [];
+  const want = audio.find((a) => a && a.rel === +index);
+  if (want && want.lang && typeof saveSeriesTrackPref === 'function') saveSeriesTrackPref(p.item, 'audio', want.lang);
+}
 window.__tvNativeVideoAudio = (index, pos, dur, token) => {
   const p = S.playing;
   if (!p || !p.usingNative || !nativePlaybackCallbackMatches(p, token)) return;
   window.__tvNativeVideoProgress(pos, dur, token);
+  rememberNativeAudioPref(p, index);
   const kind = currentPlayerKind(p);
   if (kind === 'direct' && nativeDirectPickNeedsRemux(p, index)) return switchNativeDirectAudioToRemux(p, index);
   if (kind === 'direct') return;
@@ -18821,6 +18982,7 @@ window.__tvNativeSubtitleSelect = (rel, pos, dur, token) => {
       savePrefLang('slang', 'off');
       saveSubChoice(null);
     }
+    if (typeof saveSeriesTrackPref === 'function') saveSeriesTrackPref(p.item, 'sub', 'off');
   } else {
     p.subTrack = rel;
     p._subAutoPick = ''; // a hand pick on the TV or phone
@@ -18828,6 +18990,7 @@ window.__tvNativeSubtitleSelect = (rel, pos, dur, token) => {
     p._subtitleDisabledThisSession = false;
     const lang = subtitleLangForRel(rel);
     if (lang) savePrefLang('slang', lang);
+    if (lang && typeof saveSeriesTrackPref === 'function') saveSeriesTrackPref(p.item, 'sub', lang);
     saveSubChoice(rel, subtitleDisplayName(rel));
     // Brief 137 step 5: a track from the file is kept as its intent, so another release maps it.
     const fileSub = typeof rel === 'string' && rel.startsWith('fs:') ? fileSubForRel(rel, p) : null;
@@ -21189,6 +21352,8 @@ async function localContinueDetailTarget(item) {
   return null;
 }
 async function closePlayer(opts = {}) {
+  resetSkipChapterUi();
+  clearVideoSleep();
   // Invalidate any IN-FLIGHT play attempt (search/mount/probe still running): its continuation
   // checks this ticket and must not resurrect playback after the user backed out of the loader.
   S._playTicket = (S._playTicket || 0) + 1;
@@ -21551,7 +21716,7 @@ function playerOverlayAwayClick(e) {
   const onStats = !!e.target.closest('#playerStats');
   const onStatsBtn = !!e.target.closest('#statsBtn');
   const onTrack = !!e.target.closest('#trackMenu');
-  const onTrackBtn = !!e.target.closest('#ccBtn,#audBtn,#qualBtn,#srndBtn');
+  const onTrackBtn = !!e.target.closest('#ccBtn,#audBtn,#qualBtn,#srndBtn,#sleepBtn');
   // A click on the picture, or anywhere outside the sheet, puts it away.
   // The button that opened it is left to its own toggle.
   if ($('playerStats').classList.contains('open') && !onStats && !onStatsBtn) {
@@ -22082,10 +22247,51 @@ function savePrefCcStyle(value) {
   try { localStorage.setItem(profilePrefKey('ccStyle'), value === 'sdh' ? 'sdh' : 'dialogue'); } catch {}
   syncProfilePrefsUp();
 }
+// Per-series audio & subtitle language memory (per profile). Remembers the user's track choice
+// across episodes of the same TV show without overriding their global default for other titles.
+function seriesTrackKey(item) {
+  if (!item || item.type === 'live') return '';
+  const ep = typeof episodeKeyParts === 'function' ? episodeKeyParts(item) : null;
+  const isSeries = item.type === 'tv' || item.type === 'episode' || !!(ep && ep.episode > 0);
+  if (!isSeries) return '';
+  const id = item.showTmdbId || item.seriesTmdbId || item.tmdbId || '';
+  if (id) return 'tv:' + String(id).trim();
+  const rawTitle = String(item.seriesTitle || item.showTitle || item.title || '').replace(/\s*S\d{1,2}E\d{1,3}.*$/i, '').trim().toLowerCase();
+  const norm = rawTitle.replace(/[^a-z0-9]+/g, ' ').trim();
+  return norm ? 'show:' + norm : '';
+}
+function loadSeriesTrackPref(item, kind) {
+  try {
+    const key = seriesTrackKey(item);
+    if (!key) return '';
+    const raw = localStorage.getItem(profilePrefKey('seriesTrack:' + key));
+    if (!raw) return '';
+    const obj = JSON.parse(raw);
+    return (obj && typeof obj[kind] === 'string') ? obj[kind] : '';
+  } catch { return ''; }
+}
+function saveSeriesTrackPref(item, kind, value) {
+  try {
+    const key = seriesTrackKey(item);
+    if (!key || !kind) return;
+    const storeKey = profilePrefKey('seriesTrack:' + key);
+    let obj = {};
+    try { obj = JSON.parse(localStorage.getItem(storeKey) || '{}') || {}; } catch { obj = {}; }
+    if (!value) delete obj[kind];
+    else obj[kind] = value === 'off' ? 'off' : (langCode(value) || String(value).trim().toLowerCase());
+    if (!Object.keys(obj).length) localStorage.removeItem(storeKey);
+    else localStorage.setItem(storeKey, JSON.stringify(obj));
+  } catch {}
+}
 function preferredAutoSubtitleLang() {
+  const curP = typeof S !== 'undefined' ? S.playing : null;
+  const seriesSub = typeof loadSeriesTrackPref === 'function' ? loadSeriesTrackPref(curP && curP.item, 'sub') : '';
+  if (seriesSub === 'off') return '';
+  if (seriesSub) return seriesSub;
   const sub = prefLang('slang');
   if (sub && sub !== 'off') return sub;
-  const audio = prefAudioLang();
+  const seriesA = typeof loadSeriesTrackPref === 'function' ? loadSeriesTrackPref(curP && curP.item, 'audio') : '';
+  const audio = seriesA || prefAudioLang();
   return audioLangKey(audio) || 'en';
 }
 function osLang(c) {
@@ -22268,7 +22474,9 @@ function fileSubForIntent(p, intent) {
 // English text is marked forced is that film's whole subtitle).
 function bestFileSubtitleRel(p) {
   if (!nativeFileSubtitlesOn(p) || (p && p._fileSubFailed)) return '';
-  const pref = prefLang('slang');
+  const seriesSub = typeof loadSeriesTrackPref === 'function' ? loadSeriesTrackPref(p && p.item, 'sub') : '';
+  if (seriesSub === 'off') return '';
+  const pref = seriesSub || prefLang('slang');
   const want = pref && pref !== 'off' ? pref : preferredAutoSubtitleLang();
   if (!want) return '';
   const mine = fileSubChoices(p).filter((sub) => sameSubLang(sub.lang, want));
@@ -22588,6 +22796,7 @@ function bestReleaseSubtitleRel() {
 }
 function autoSubtitleRelFor(p) {
   if (prefSubtitleMode() !== 'always' || !canAutoSubtitle(p)) return '';
+  if (typeof loadSeriesTrackPref === 'function' && loadSeriesTrackPref(p && p.item, 'sub') === 'off') return '';
   // Brief 137 step 5: only a native app on direct play that draws the file's own subtitles waits for
   // the probe, and only until it fails or the deadline passes; then it goes online.
   if (nativeFileSubtitlesOn(p) && p && p.tracksUrl && !p.tracks && !p._fileSubProbeGaveUp) return '';
@@ -22614,6 +22823,7 @@ function startupSubtitleRelFor(p, saved = loadSubChoice()) {
   // Manual mode is truly manual at startup. Always mode can reuse a saved online pick.
   if (prefSubtitleMode() !== 'always') return '';
   if (saved === 'off') return '';
+  if (typeof loadSeriesTrackPref === 'function' && loadSeriesTrackPref(p.item, 'sub') === 'off') return '';
   // A TV episode's file often carries another episode's sidecar, or Amazon
   // captions timed for a different cut. A remembered built-in from last time
   // must not stick. Rank the online subtitle to the episode that is playing.
@@ -22961,7 +23171,7 @@ function openTrackMenu(kind, restore = {}) {
   if (kind === 'cc' && !playerCcCanOpen()) return;
   if (kind === 'audio' && !playerAudioHasOptions()) return;
   if (kind === 'quality' && !playerQualityHasOptions()) return;
-  if (!p.tracks && kind !== 'cc' && kind !== 'quality') return; // CC and Quality work before the track probe finishes
+  if (!p.tracks && kind !== 'cc' && kind !== 'quality' && kind !== 'sleep') return; // CC, Quality & Sleep work before track probe finishes
   closePlayerStats();
   const ccProbePending = nativeFileSubtitlesOn(p) && kind === 'cc' && !p.tracks && !!p.tracksUrl;
   if (ccProbePending) {
@@ -22974,7 +23184,8 @@ function openTrackMenu(kind, restore = {}) {
   m.innerHTML = '';
   S.trackMenuKind = kind;
   const head = document.createElement('div'); head.className = 'tmHead';
-  head.textContent = { cc: 'Subtitles', audio: 'Audio', surround: 'Sound', quality: 'Quality' }[kind] || 'Tracks';
+  const sleepLeft = S._videoSleepMin && S._videoSleepEnd > Date.now() ? Math.max(1, Math.ceil((S._videoSleepEnd - Date.now()) / 60000)) : 0;
+  head.textContent = { cc: 'Subtitles', audio: 'Audio', surround: 'Sound', quality: 'Quality', sleep: sleepLeft ? `Sleep timer · ${sleepLeft}m left` : 'Sleep timer' }[kind] || 'Tracks';
   m.appendChild(head);
   const mkRow = (label, sel, fn, opts = {}) => {
     const b = document.createElement('button');
@@ -23070,6 +23281,11 @@ function openTrackMenu(kind, restore = {}) {
       !p.usingTranscode, () => setQuality('orig'));
     [1080, 720, 480].filter((h) => h <= srcH || h === 480).forEach((h) => {
       mkRow(`${h}p · optimized stream`, p.usingTranscode && p.quality === h, () => setQuality(h));
+    });
+  } else if (kind === 'sleep') {
+    const curMin = S._videoSleepMin || 0;
+    VIDEO_SLEEP_STEPS.forEach((min) => {
+      mkRow(min === 0 ? 'Off' : `${min} minutes`, curMin === min, () => setVideoSleep(min), { key: 'sleep-' + min });
     });
   }
   m.classList.add('open');
@@ -23370,6 +23586,7 @@ async function setSubtitle(rel, opts = {}) {
       saveSubChoice(null);
       if ($('prefSLang')) $('prefSLang').value = 'off';
     }
+    if (manualChoice) saveSeriesTrackPref(p.item, 'sub', 'off');
     clearTimeout(_subPrepT);
     if (p.usingNative && window.TriboonTV && window.TriboonTV.updateActiveSubtitle) {
       try { window.TriboonTV.updateActiveSubtitle(JSON.stringify({ subtitleRel: '', subtitleUrl: '' })); } catch {}
@@ -23501,12 +23718,14 @@ async function setSubtitle(rel, opts = {}) {
     const lang2 = osTrackInfo(rel).lang;
     const saved = LANG_2TO3[lang2] || lang2;
     savePrefLang('slang', saved);
+    saveSeriesTrackPref(p.item, 'sub', saved);
     if ($('prefSLang')) $('prefSLang').value = saved;
   } else if (manualChoice && typeof rel === 'string' && rel.startsWith('rs:')) {
     const sub = releaseSubForRel(rel);
     if (sub && sub.lang) {
       const saved = langCode(sub.lang);
       savePrefLang('slang', saved);
+      saveSeriesTrackPref(p.item, 'sub', saved);
       if ($('prefSLang')) $('prefSLang').value = saved;
     }
   } else if (manualChoice && typeof rel === 'string' && rel.startsWith('em:')) {
@@ -23514,6 +23733,7 @@ async function setSubtitle(rel, opts = {}) {
     if (sub && sub.lang) {
       const saved = langCode(sub.lang);
       savePrefLang('slang', saved);
+      saveSeriesTrackPref(p.item, 'sub', saved);
       if ($('prefSLang')) $('prefSLang').value = saved;
     }
   }
@@ -23864,6 +24084,8 @@ function setAudio(rel) {
   if (p.usingNative && canUseNativeVideoPlayer()) return;
   p._userPickedAudio = true;
   p.audioTrack = rel;
+  const chosenA = p.tracks && Array.isArray(p.tracks.audio) ? p.tracks.audio.find((a) => a && a.rel === rel) : null;
+  if (chosenA && chosenA.lang && typeof saveSeriesTrackPref === 'function') saveSeriesTrackPref(p.item, 'audio', chosenA.lang);
   if (!p.remuxUrl && !p.transcodeUrl) return toast('Audio selection needs ffmpeg on the server');
   startSource(p.usingTranscode ? 'transcode' : 'remux', currentTime(), { quietSeek: true });
   // The gap was measured on the track they just left. Measure the one they hear now.
@@ -23873,7 +24095,7 @@ function setAudio(rel) {
 }
 // Clicking the SAME button again closes; clicking a different one switches menus.
 const tmToggle = (kind) => {
-  const id = { cc: 'ccBtn', audio: 'audBtn', surround: 'srndBtn', quality: 'qualBtn' }[kind];
+  const id = { cc: 'ccBtn', audio: 'audBtn', surround: 'srndBtn', quality: 'qualBtn', sleep: 'sleepBtn' }[kind];
   if (id && ($(id).disabled || $(id).classList.contains('disabled'))) return;
   if ($('trackMenu').classList.contains('open') && S.trackMenuKind === kind) return closeTrackMenu();
   openTrackMenu(kind);
@@ -23882,6 +24104,7 @@ $('ccBtn').addEventListener('click', () => tmToggle('cc'));
 $('audBtn').addEventListener('click', () => tmToggle('audio'));
 $('srndBtn').addEventListener('click', () => tmToggle('surround'));
 $('qualBtn').addEventListener('click', () => tmToggle('quality'));
+if ($('sleepBtn')) $('sleepBtn').addEventListener('click', () => tmToggle('sleep'));
 $('favBtn').addEventListener('click', () => { toggleLiveFavorite(); showOsd(); });
 $('chPrevBtn').addEventListener('click', () => { zapChannel(-1); showOsd(); });
 $('chNextBtn').addEventListener('click', () => { zapChannel(1); showOsd(); });
@@ -24492,7 +24715,10 @@ function startRemoteControlLoop() {
   if (S._remotePollTimer) clearInterval(S._remotePollTimer);
   if (S._remoteTargetsTimer) clearInterval(S._remoteTargetsTimer);
   refreshRemoteTargets().catch(() => {});
-  S._remoteTargetsTimer = setInterval(() => { refreshRemoteTargets().catch(() => {}); }, 25000);
+  S._remoteTargetsTimer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
+    refreshRemoteTargets().catch(() => {});
+  }, 25000);
   S._remotePollTimer = setInterval(() => { pollRemoteCommands().catch(() => {}); }, 2500);
 }
 function stopRemoteControlLoop() {
@@ -28538,6 +28764,7 @@ function okKeyReleased(maxMs = OK_KEY_RELEASE_MAX_MS) {
 }
 async function playChannel(it, list) {
   cancelPendingLiveZap();
+  if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
   if (promotePlayerGuideChannelToFullscreen(it)) return;
   if (liveSplitEnabled() && S.view === 'player' && S.playing && S.playing.item && S.playing.item.type === 'live') {
     const pane = S.liveSplitPickPane === 1 ? 1 : liveSplitActivePane();
@@ -29832,7 +30059,61 @@ function musicPrev() {
   if (mAudio.currentTime > 3 || S.musicIdx === 0) { mAudio.currentTime = 0; return; }
   playMusic(S.musicQueue, S.musicIdx - 1);
 }
+const MUSIC_SLEEP_STEPS = [0, 15, 30, 45, 60, -1];
+function syncMusicSleepUi() {
+  const btn = $('mnSleep');
+  const lbl = $('mnSleepLbl');
+  if (!btn || !lbl) return;
+  const st = S._musicSleep || 0;
+  if (st === -1) {
+    btn.classList.add('on');
+    lbl.textContent = 'End of track';
+  } else if (st > 0 && S._musicSleepEnd > Date.now()) {
+    const left = Math.max(1, Math.ceil((S._musicSleepEnd - Date.now()) / 60000));
+    btn.classList.add('on');
+    lbl.textContent = `${left}m left`;
+  } else {
+    btn.classList.remove('on');
+    lbl.textContent = 'Sleep';
+  }
+}
+function clearMusicSleep() {
+  if (S._musicSleepTimer) { clearTimeout(S._musicSleepTimer); S._musicSleepTimer = null; }
+  if (S._musicSleepTick) { clearInterval(S._musicSleepTick); S._musicSleepTick = null; }
+  S._musicSleep = 0;
+  S._musicSleepEnd = 0;
+  syncMusicSleepUi();
+}
+function setMusicSleep(min) {
+  clearMusicSleep();
+  const m = Number(min) || 0;
+  S._musicSleep = m;
+  if (m === -1) {
+    syncMusicSleepUi();
+    toast('Music will pause after this track');
+    return;
+  }
+  if (m > 0) {
+    S._musicSleepEnd = Date.now() + m * 60000;
+    S._musicSleepTimer = setTimeout(() => {
+      clearMusicSleep();
+      if (!mAudio.paused) mAudio.pause();
+      toast('Sleep timer paused music');
+    }, m * 60000);
+    S._musicSleepTick = setInterval(syncMusicSleepUi, 15000);
+    syncMusicSleepUi();
+    toast(`Music sleep timer set for ${m}m`);
+    return;
+  }
+  toast('Music sleep timer off');
+}
+function cycleMusicSleep() {
+  const idx = MUSIC_SLEEP_STEPS.indexOf(S._musicSleep || 0);
+  const next = MUSIC_SLEEP_STEPS[(idx + 1) % MUSIC_SLEEP_STEPS.length];
+  setMusicSleep(next);
+}
 function closeMusicPlayer() {
+  clearMusicSleep();
   mAudio.pause(); mAudio.removeAttribute('src'); mAudio.load();
   S.musicCur = null;
   S._musicWasPlaying = false;
@@ -29891,6 +30172,11 @@ mAudio.addEventListener('ended', () => {
   if (Date.now() - (S._musicSwapAt || 0) < 400) return;
   if (!S._musicPlayedAny && (mAudio.currentTime || 0) < 0.5) {
     handleMusicTrackFailure();
+    return;
+  }
+  if (S._musicSleep === -1) {
+    clearMusicSleep();
+    toast('Sleep timer paused music');
     return;
   }
   musicNext(true);
@@ -30612,7 +30898,7 @@ function musicNowTransport() {
     .filter((el) => el && el.offsetParent !== null);
 }
 function musicNowExtras() {
-  return [$('mnLike'), $('mnLyrics'), $('mnRadio'), $('mnQueueToggle')]
+  return [$('mnLike'), $('mnLyrics'), $('mnRadio'), $('mnQueueToggle'), $('mnSleep')]
     .filter((el) => el && el.offsetParent !== null);
 }
 function musicNowControls() {
@@ -30637,6 +30923,7 @@ $('mnLike').addEventListener('click', toggleMusicLike);
 $('mnLyrics').addEventListener('click', toggleMusicLyrics);
 $('mnRadio').addEventListener('click', startMusicRadio);
 $('mnQueueToggle').addEventListener('click', toggleMusicQueue);
+if ($('mnSleep')) $('mnSleep').addEventListener('click', cycleMusicSleep);
 // Music seek: pointer events so a touch TAP *or* DRAG scrubs the timeline (the old click-only
 // handler couldn't drag on the phone). setPointerCapture keeps the drag tracking off the thin bar.
 let _mnSeekDrag = false;
@@ -31636,10 +31923,22 @@ async function startGoogleMusicSignIn(box) {
     if (openBtn) openBtn.addEventListener('click', () => window.open(r.url, '_blank', 'noopener'));
     const cancelBtn = box.querySelector('#ytmGoogleCancel');
     if (cancelBtn) cancelBtn.addEventListener('click', () => { stopYtmGooglePoll(); renderYtmBox(); });
+    let polling = false;
+    let pollMs = Math.max(4000, (Number(r.interval) || 5) * 1000);
+    const schedulePoll = () => {
+      stopYtmGooglePoll();
+      ytmGooglePollTimer = setInterval(() => {
+        if (S.view !== 'prefs' || !document.body.contains(box)) { stopYtmGooglePoll(); return; }
+        poll(false);
+      }, pollMs);
+    };
     const poll = async (manual) => {
+      if (polling) return;
+      polling = true;
       try {
         const p = await api('/api/music/google/poll', { method: 'POST', body: {} });
         if (p.state === 'pending') {
+          if (p.slowDown) { pollMs = Math.min(30000, pollMs + 5000); schedulePoll(); }
           if (manual) toast('Not approved yet — finish at ' + r.url + ' then check again');
           return;
         }
@@ -31656,14 +31955,13 @@ async function startGoogleMusicSignIn(box) {
         stopYtmGooglePoll();
         toast(e.message || 'Google sign-in failed');
         renderYtmBox();
+      } finally {
+        polling = false;
       }
     };
     const checkBtn = box.querySelector('#ytmGoogleCheck');
     if (checkBtn) checkBtn.addEventListener('click', () => poll(true));
-    ytmGooglePollTimer = setInterval(() => {
-      if (S.view !== 'prefs' || !document.body.contains(box)) { stopYtmGooglePoll(); return; }
-      poll(false);
-    }, Math.max(4000, (Number(r.interval) || 5) * 1000));
+    schedulePoll();
   } catch (e) {
     toast(e.message || 'Could not start Google sign-in');
   }
@@ -40050,10 +40348,11 @@ async function abStartPlay(book, fallback, seekTo) {
   // after playback starts so ffprobe never blocks audio start by 5-30s.
   let chapters = AB.chapters.slice();
   AB.now = { book, author, asin, chapters, curChap: -1, active: false, tracks, trackIdx: 0, multi };
+  const stillPlayingThis = () => playReq === AB.playReq && !!AB.now;
   if (!multi && !chapters.length && AB.mountId) {
     const mid = AB.mountId;
     api('/api/audiobook/chapters/' + mid).then((c) => {
-      if (!current() || !AB.now || AB.mountId !== mid) return;
+      if (!stillPlayingThis() || AB.mountId !== mid) return;
       const list = (c && c.chapters) || [];
       if (list.length) { AB.now.chapters = list; AB.chapters = list; }
     }).catch(() => {});
@@ -40069,14 +40368,14 @@ async function abStartPlay(book, fallback, seekTo) {
     let idx = 0, off = 0;
     if (seekTo && seekTo.track != null) { idx = seekTo.track; off = seekTo.offset || 0; }
     else if (!seekTo && savedResume && savedResume.track != null) { idx = savedResume.track; off = savedResume.offset || 0; }
-    if (!current()) return;
+    if (!stillPlayingThis()) return;
     abLoadTrack(idx, off);
   } else {
     audio.src = payload.streamUrl;
     const start = (seekTo && typeof seekTo === 'number') ? seekTo : ((typeof savedResume === 'number') ? savedResume : 0);
-    if (!current()) return;
+    if (!stillPlayingThis()) return;
     if (start > 1) {
-      const seekOnce = () => { if (current() && Math.abs((audio.currentTime || 0) - start) > 2) { try { audio.currentTime = start; } catch {} } };
+      const seekOnce = () => { if (stillPlayingThis() && Math.abs((audio.currentTime || 0) - start) > 2) { try { audio.currentTime = start; } catch {} } };
       audio.addEventListener('loadedmetadata', seekOnce, { once: true });
     }
     audio.play().then(() => { if (start > 1 && current() && Math.abs((audio.currentTime || 0) - start) > 2) audio.currentTime = start; }).catch(() => {});
@@ -40284,13 +40583,21 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
       remEl.textContent = '';
     }
   };
+  let _abMiniLastPct = -1;
   audio.addEventListener('timeupdate', () => {
     const d = audio.duration || 0, t = audio.currentTime || 0;
-    const pct = (d ? Math.min(100, (t / d) * 100) : 0) + '%';
-    $('abFill').style.width = pct;
-    const mp = $('abMiniProgFill'); if (mp) mp.style.width = pct;
-    $('abCur').textContent = abFmt(t); $('abDur').textContent = abFmt(d);
-    updateAbRemaining(t, d);
+    const numPct = d ? Math.min(100, (t / d) * 100) : 0;
+    const pct = numPct + '%';
+    const playerOpen = $('abPlayer').classList.contains('open');
+    if (playerOpen) {
+      $('abFill').style.width = pct;
+      $('abCur').textContent = abFmt(t); $('abDur').textContent = abFmt(d);
+      updateAbRemaining(t, d);
+    }
+    if (AB.now && Math.abs(numPct - _abMiniLastPct) >= 0.25) {
+      _abMiniLastPct = numPct;
+      const mp = $('abMiniProgFill'); if (mp) mp.style.width = pct;
+    }
     // Keep the lock-screen/Bluetooth media session position fresh (throttled to ~5s).
     if (!audio.paused && Date.now() - abLastSessionPush > 5000) { abLastSessionPush = Date.now(); abNativeSession(true); }
     const n = AB.now; if (!n) return;
@@ -40528,6 +40835,7 @@ function abNativeSession(playing) {
       playing: !!playing, title: b.title || 'Audiobook', artist: n.author || '',
       album: chap, artwork: b.cover || '',
       duration: Math.round(a.duration || 0), position: Math.round(a.currentTime || 0),
+      speed: Number(AB.speed || 1),
     }));
   } catch {}
 }

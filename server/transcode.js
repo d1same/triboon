@@ -322,7 +322,35 @@ function parseProbeStreams(j) {
         default: probeDisposition(s, 'default') });
     }
   }
+  result.skipSegments = extractSkipSegments(j && j.chapters, result.duration);
   return result;
+}
+
+const SKIP_INTRO_RE = /^(?:intro(?:duction)?|opening(?:\s+(?:credits|theme|song|sequence|titles?))?|main\s+titles?|title\s+sequence|op(?:\s+\d+)?)$/i;
+const SKIP_RECAP_RE = /^(?:previously(?:\s+on.*)?|recap(?:\s+.*)?|last\s+time\s+on.*)$/i;
+const SKIP_CREDITS_RE = /^(?:(?:end\s+|closing\s+)?credits?|outro|ending(?:\s+(?:credits|theme|song))?|ed(?:\s+\d+)?)$/i;
+
+function extractSkipSegments(rawChapters, durationSec = null) {
+  const raw = Array.isArray(rawChapters) ? rawChapters : [];
+  if (!raw.length) return [];
+  const dur = Number(durationSec) > 0 ? Number(durationSec) : 0;
+  const out = [];
+  for (const c of raw) {
+    if (!c) continue;
+    const title = String((c.tags && (c.tags.title || c.tags.TITLE)) || '').trim();
+    if (!title) continue;
+    const startSec = parseFloat(c.start_time);
+    const endSec = parseFloat(c.end_time);
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) continue;
+    const len = endSec - startSec;
+    let kind = '';
+    if (SKIP_RECAP_RE.test(title) && len >= 8 && len <= 240 && startSec < 600) kind = 'recap';
+    else if (SKIP_INTRO_RE.test(title) && len >= 10 && len <= 240 && startSec < 900) kind = 'intro';
+    else if (SKIP_CREDITS_RE.test(title) && len >= 10 && (!dur || startSec >= dur * 0.65)) kind = 'credits';
+    if (!kind) continue;
+    out.push({ kind, title, startSec: Math.round(startSec * 10) / 10, endSec: Math.round(endSec * 10) / 10 });
+  }
+  return out.sort((a, b) => a.startSec - b.startSec);
 }
 
 function probeTracks(url) {
@@ -334,7 +362,7 @@ function probeTracks(url) {
       ? `${url}${url.includes('?') ? '&' : '?'}priority=background`
       : url;
     const p = spawn(fp.path, [
-      '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format',
+      '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', '-show_chapters',
       '-analyzeduration', '8M', '-probesize', '8M', target,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
@@ -956,4 +984,4 @@ function probeCacheKey(name, size) {
   return `p2|${label}|${bytes}`;
 }
 
-module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, decidePlayback, probeTracks, parseProbeStreams, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
+module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, decidePlayback, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };

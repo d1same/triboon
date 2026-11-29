@@ -837,3 +837,77 @@ test('v3.6.4 polish: cross-page audio dock + 1-tap Stop, auto-stop on video/trai
   assert.ok(webSrc.includes('loading="lazy" decoding="async"'), 'Live TV logos decode asynchronously');
   assert.ok(webSrc.includes('.musicShelf,.row { contain:layout style; }'), 'shelves isolate layout/style containment');
 });
+
+test('v3.6.5 chapter skip detector identifies Intro, Recap, and Credits with sane duration/position bounds', () => {
+  const { extractSkipSegments } = require('../server/transcode');
+  const duration = 2700; // 45-minute TV episode
+  const chapters = [
+    { start_time: '0.0', end_time: '45.0', tags: { title: 'Previously On' } },
+    { start_time: '120.0', end_time: '205.0', tags: { title: 'Opening Credits' } },
+    { start_time: '205.0', end_time: '900.0', tags: { title: 'Act 1: The Arrival' } },
+    { start_time: '900.0', end_time: '925.0', tags: { title: 'Intro to Quantum Mechanics' } }, // mid-show: not an intro
+    { start_time: '2520.0', end_time: '2695.0', tags: { title: 'End Credits' } },
+  ];
+  const segs = extractSkipSegments(chapters, duration);
+  assert.strictEqual(segs.length, 3, 'extracts recap, intro, and credits while ignoring story chapters');
+  assert.deepStrictEqual(segs.map((s) => s.kind), ['recap', 'intro', 'credits']);
+  assert.strictEqual(segs[0].startSec, 0);
+  assert.strictEqual(segs[0].endSec, 45);
+  assert.strictEqual(segs[1].startSec, 120);
+  assert.strictEqual(segs[1].endSec, 205);
+  assert.strictEqual(segs[2].startSec, 2520);
+  assert.strictEqual(segs[2].endSec, 2695);
+
+  // Rejects bogus/too-short/too-long chapters
+  const bogus = [
+    { start_time: '0', end_time: '4', tags: { title: 'Intro' } },        // < 10s
+    { start_time: '0', end_time: '400', tags: { title: 'Opening' } },    // > 210s
+    { start_time: '100', end_time: '200', tags: { title: 'Credits' } },  // not near end
+  ];
+  assert.deepStrictEqual(extractSkipSegments(bogus, duration), []);
+});
+
+test('v3.6.5 platform audit fixes & features: Android inset fix, server leaks/perf, Skip Intro, Per-Series Track Memory, Sleep Timers', () => {
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const ytmSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'ytmusic.js'), 'utf8');
+  const mainJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const musicJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MusicService.java'), 'utf8');
+  const winPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.js'), 'utf8');
+
+  // 1. Android phone double safe-area inset fix + MusicService speed & notification rebuild guard
+  assert.ok(mainJava.includes('android.view.WindowInsets.CONSUMED'), 'MainActivity consumes insets so WebView does not double-pad #burger');
+  assert.ok(mainJava.includes('.putExtra("speed"'), 'MainActivity forwards playback speed to MusicService');
+  assert.ok(musicJava.includes('lastSpeed') && musicJava.includes('notifPosted'), 'MusicService applies speed to lock-screen state & skips redundant notification rebuilds');
+  assert.ok(webSrc.includes('body.androidApp:not(.tv){--safeT:0px;--safeB:0px;--safeL:0px;--safeR:0px}'), 'web zeros CSS safe-area vars on Android phone shell');
+
+  // 2. Windows client event-driven gamepad polling (zero idle 90ms polling)
+  assert.ok(winPlayer.includes("window.addEventListener('gamepadconnected'") && winPlayer.includes("window.addEventListener('gamepaddisconnected'"), 'Windows player uses event-driven gamepad polling');
+
+  // 3. Server reliability & leak fixes
+  assert.ok(srvSrc.includes('vf._subFfPipes') && srvSrc.includes('for (const ff of Array.from(vf._subFfPipes))'), 'subtitle ffmpeg children killed on mount release');
+  assert.ok(srvSrc.includes('const catalogFactsSet = (k, v) =>'), 'catalogFactsCache bounded across all season/episode writes');
+  assert.ok(srvSrc.includes('if (Array.isArray(results) && results.length) pubaudioCacheSet('), 'LibriVox search/browse avoids caching empty error responses');
+  assert.ok(srvSrc.includes('const ytGoogleRefreshInflight = new Map();'), 'Google OAuth refresh deduped single-flight per user');
+  assert.ok(srvSrc.includes('fs.existsSync(cur.path)'), 'cookiesFor validates temp cookie file still exists');
+  assert.ok(ytmSrc.includes("p.stdin.on('error', () => {})"), 'ytmusic python stdin handles EPIPE');
+  assert.match(ytmSrc, /try \{ j = await load\(cookieFile\); \} catch \(e\) \{\s*if \(!cookieFile\) throw e;\s*j = await load\(null\);/, 'resolveVideoStream falls back to cookie-free on expired cookie');
+
+  // 4. Web UI audit fixes & GPU/DOM perf
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv) #prefs.mobileDetailOpen{padding-top:calc(12px + var(--safeT))!important}'));
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv).abMiniOpen #abScroll{padding-bottom:calc(92px + var(--safeB))!important}'));
+  assert.ok(webSrc.includes('#abMini { position:fixed; left:calc(var(--rail) + var(--overscan)); right:0; bottom:0; z-index:42;'));
+  assert.ok(webSrc.includes('#abPlayer { position:fixed; inset:0; z-index:45;'));
+  assert.ok(webSrc.includes('const stillPlayingThis = () => playReq === AB.playReq && !!AB.now;'));
+  assert.match(webSrc, /if \(document\.visibilityState === 'hidden'\) return;\s*refreshRemoteTargets\(\)/);
+  assert.ok(webSrc.includes('body.mobileShell:not(.tv) #abMini{-webkit-backdrop-filter:none;backdrop-filter:none}'));
+  assert.ok(webSrc.includes('body.tv .pcard.adultBlur .art::before{inset:-20%;filter:blur(22px)}'));
+  assert.match(webSrc, /async function playChannel\([\s\S]+stopAllBackgroundAudio\(\);/);
+  assert.match(webSrc, /async function openMultiViewFromGuide\([\s\S]+stopAllBackgroundAudio\(\);/);
+
+  // 5. New features: Skip Intro/Recap/Credits, Per-Series Track Memory, Sleep Timers for Music & Video/Live TV
+  assert.ok(webSrc.includes('id="skipChapBtn"') && webSrc.includes('function updateSkipChapterBtn(') && webSrc.includes('function activateSkipChapter('));
+  assert.ok(webSrc.includes('function seriesTrackKey(') && webSrc.includes('function loadSeriesTrackPref(') && webSrc.includes('function saveSeriesTrackPref('));
+  assert.ok(webSrc.includes('id="mnSleep"') && webSrc.includes('function setMusicSleep(') && webSrc.includes('function cycleMusicSleep('));
+  assert.ok(webSrc.includes('id="sleepBtn"') && webSrc.includes('function setVideoSleep(') && webSrc.includes("else if (kind === 'sleep')"));
+});

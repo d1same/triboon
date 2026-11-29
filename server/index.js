@@ -5117,6 +5117,10 @@ function releaseMountResources(vf) {
   }
   closeMountHls(vf);
   closeMountFfmpegPipes(vf);
+  if (vf._subFfPipes && vf._subFfPipes.size) {
+    for (const ff of Array.from(vf._subFfPipes)) { try { ff.kill('SIGKILL'); } catch {} }
+    vf._subFfPipes.clear();
+  }
   // Callers delete the mount right after this; check retired pools once it is gone.
   if (retiredPools.size) setImmediate(() => { try { closeIdleRetiredPools(); } catch {} });
 }
@@ -5601,6 +5605,10 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
     }
     return p;
   };
+  const catalogFactsSet = (k, v) => {
+    if (catalogFactsCache.size > 5000) catalogFactsCache.clear();
+    catalogFactsCache.set(k, v);
+  };
 
   const loadSeason = async () => {
     if (!wantEpisode) return;
@@ -5620,12 +5628,12 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
             name: String(row && row.name || '').trim(),
             runtime: Number(row && row.runtime) || 0,
           })).filter((row) => Number.isInteger(row.n) && row.n > 0);
-          catalogFactsCache.set(seasonKey, rows);
+          catalogFactsSet(seasonKey, rows);
         }
         const order = await releaseOrderFor(id, s, seasonDoc, groupList);
         // A TMDB miss is asked again, but not on every Play while TMDB is down (10 minutes).
-        if (order !== undefined) catalogFactsCache.set(orderKey, order);
-        else catalogFactsCache.set(orderMissKey, Date.now() + 10 * 60 * 1000);
+        if (order !== undefined) catalogFactsSet(orderKey, order);
+        else catalogFactsSet(orderMissKey, Date.now() + 10 * 60 * 1000);
       })().finally(() => {
         if (catalogFactsInflight.get(seasonKey) === p) catalogFactsInflight.delete(seasonKey);
       });
@@ -5654,14 +5662,14 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
     out.seasonEpisodes = rows.filter((row) => row.name).slice(0, 80);
     const ekey = `${key}:s${s}e${e}`;
     if (mine && mine.runtime > 0) {
-      catalogFactsCache.set(ekey, { runtimeMin: mine.runtime });
+      catalogFactsSet(ekey, { runtimeMin: mine.runtime });
       out.runtimeMin = mine.runtime;
     } else {
       if (!catalogFactsCache.has(ekey)) {
         let rt = 0;
         let epOk = false;
         try { const epd = await tmdb.get(`/tv/${id}/season/${s}/episode/${e}`); if (epd) { epOk = true; rt = Number(epd.runtime) || 0; } } catch {}
-        if (epOk) catalogFactsCache.set(ekey, { runtimeMin: rt });
+        if (epOk) catalogFactsSet(ekey, { runtimeMin: rt });
         else return { ...out, runtimeMin: rt };
       }
       out.runtimeMin = (catalogFactsCache.get(ekey) || {}).runtimeMin || 0;
@@ -8189,7 +8197,7 @@ const H = {
     const hit = store.read('pubaudio-cache', {})[cacheKey];
     if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return send(ctx.res, 200, { results: hit.data, cached: true }, { 'cache-control': 'private, max-age=1800' });
     if (throttleUserRoute(ctx, 'pubaudio-search', { max: 40, windowMs: 60000, lockMs: 60000 })) return;
-    try { const results = await pubaudio.search(q); pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=1800' }); }
+    try { const results = await pubaudio.search(q); if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=1800' }); }
     catch (e) { send(ctx.res, e.status || 502, { error: e.message }); }
   },
   pubaudioBrowse: async (ctx) => {
@@ -8199,7 +8207,7 @@ const H = {
     const cacheKey = 'browse:' + genre.toLowerCase();
     const hit = store.read('pubaudio-cache', {})[cacheKey];
     if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return send(ctx.res, 200, { results: hit.data, cached: true }, { 'cache-control': 'private, max-age=3600' });
-    try { const results = await pubaudio.browseLibrivox(genre); pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=3600' }); }
+    try { const results = await pubaudio.browseLibrivox(genre); if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=3600' }); }
     catch (e) { send(ctx.res, e.status || 502, { error: e.message }); }
   },
   // Cheap, 24h-cached "is this book on usenet?" probe so discovery can hide dead-end titles.
@@ -8295,6 +8303,7 @@ const H = {
         for (const k of ['content-length', 'content-range']) if (up.headers[k]) h[k] = up.headers[k];
         ctx.res.writeHead(up.statusCode === 206 ? 206 : 200, h);
         if (isHead) { up.resume(); ctx.res.end(); return; }
+        up.on('error', () => { try { ctx.res.destroy(); } catch {} });
         up.pipe(ctx.res);
       });
       activeUpstream = upstream;
@@ -13575,6 +13584,7 @@ Object.assign(H, {
           for (const k of ['content-length', 'content-range']) if (up.headers[k]) h[k] = up.headers[k];
           ctx.res.writeHead(up.statusCode === 206 ? 206 : 200, h);
           if (isHead) { up.resume(); ctx.res.end(); return; }
+          up.on('error', () => { try { ctx.res.destroy(); } catch {} });
           up.pipe(ctx.res);
         });
         activeUpstream = upstream;
@@ -13845,7 +13855,7 @@ Object.assign(H, {
       });
     };
     let lastErr = null;
-    if (cookies || !hasGoogle) {
+    if (cookies) {
       try {
         const r = await ytmusic.playlistTracks(ctx.m[1], {
           cookiesPath: cookies,
@@ -13859,6 +13869,16 @@ Object.assign(H, {
       try {
         const accessToken = await getValidGoogleMusicAccessToken(ctx.user.id);
         const r = await ytmusic.googlePlaylistTracks(accessToken, ctx.m[1], { limit: limit + 1, offset });
+        return finish(r);
+      } catch (e) { lastErr = e; }
+    }
+    if (!cookies) {
+      try {
+        const r = await ytmusic.playlistTracks(ctx.m[1], {
+          cookiesPath: null,
+          limit: limit + 1,
+          offset,
+        });
         return finish(r);
       } catch (e) { lastErr = e; }
     }
@@ -13889,6 +13909,7 @@ const ytCookieCleanupState = globalThis[YT_COOKIE_CLEANUP_KEY] || (() => {
 })();
 const ytCookieFiles = new Map(); // uid -> { path, hash }
 const ytGooglePending = new Map(); // uid -> { deviceCode, expiresAt, interval }
+const ytGoogleRefreshInflight = new Map(); // uid -> Promise<string>
 ytCookieCleanupState.maps.add(ytCookieFiles);
 function hasGoogleMusicToken(uid) {
   if (!uid) return false;
@@ -13904,19 +13925,26 @@ async function getValidGoogleMusicAccessToken(uid) {
   if (tok.access_token && tok.expires_at && Date.now() < tok.expires_at - 60000) return tok.access_token;
   if (!tok.refresh_token) return tok.access_token;
   if (!s.ytGoogleClientId || !s.ytGoogleClientSecret) throw new Error('Google OAuth client credentials missing');
-  const fresh = await ytmusic.refreshGoogleOAuthToken({
-    clientId: s.ytGoogleClientId,
-    clientSecret: s.ytGoogleClientSecret,
-    refreshToken: tok.refresh_token,
+  if (ytGoogleRefreshInflight.has(uid)) return ytGoogleRefreshInflight.get(uid);
+  const job = (async () => {
+    const fresh = await ytmusic.refreshGoogleOAuthToken({
+      clientId: s.ytGoogleClientId,
+      clientSecret: s.ytGoogleClientSecret,
+      refreshToken: tok.refresh_token,
+    });
+    settings.update((cur) => ({
+      ...cur,
+      ytGoogleTokens: {
+        ...(cur.ytGoogleTokens || {}),
+        [uid]: { ...((cur.ytGoogleTokens || {})[uid] || {}), ...fresh },
+      },
+    }));
+    return fresh.access_token;
+  })().finally(() => {
+    if (ytGoogleRefreshInflight.get(uid) === job) ytGoogleRefreshInflight.delete(uid);
   });
-  settings.update((cur) => ({
-    ...cur,
-    ytGoogleTokens: {
-      ...(cur.ytGoogleTokens || {}),
-      [uid]: { ...((cur.ytGoogleTokens || {})[uid] || {}), ...fresh },
-    },
-  }));
-  return fresh.access_token;
+  ytGoogleRefreshInflight.set(uid, job);
+  return job;
 }
 function cookiesFor(uid) {
   const all = settings.get().ytCookies || {};
@@ -13927,7 +13955,7 @@ function cookiesFor(uid) {
   }
   const hash = require('crypto').createHash('sha1').update(text).digest('hex');
   const cur = ytCookieFiles.get(uid);
-  if (cur && cur.hash === hash) return cur.path;
+  if (cur && cur.hash === hash && fs.existsSync(cur.path)) return cur.path;
   const file = path.join(require('os').tmpdir(), `triboon-ytc-${require('crypto').randomBytes(6).toString('hex')}.txt`);
   fs.writeFileSync(file, text, { mode: 0o600 });
   if (cur) { try { fs.unlinkSync(cur.path); } catch {} }
@@ -14049,6 +14077,11 @@ function ensureSubtitleVtt(vf, track, uid, opts = {}) {
       finish(reject, e);
     };
     try { ff = spawnSubtitleExtract(selfUrl, track); } catch (e) { return fail(e); }
+    if (!vf._subFfPipes) vf._subFfPipes = new Set();
+    vf._subFfPipes.add(ff);
+    const untrackFf = () => { try { if (vf._subFfPipes) vf._subFfPipes.delete(ff); } catch {} };
+    ff.once('close', untrackFf);
+    ff.once('error', untrackFf);
     const chunks = []; let err = '';
     watchdog = setInterval(() => {
       const now = Date.now();

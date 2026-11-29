@@ -128,6 +128,30 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-28, v3.6.5 — Android phone double safe-area inset fix, full-platform audit fixes & performance wins, Chapter-Based Skip Intro/Recap/Credits, Per-Series Audio & Subtitle Language Memory, and Music/Video/Live TV Sleep Timers:
+- What changed:
+  - **Android Phone Double Safe-Area Inset & Native Media Polish (`MainActivity.java`, `MusicService.java`, `web/index.html`):**
+    - Fixed dead space above `#burger` and double bottom pad on Android phones by consuming `WindowInsets` (`WindowInsets.CONSUMED` on API 30+, `consumeSystemWindowInsets()` below 30) in `MainActivity.java` after padding the root container, plus zeroing CSS `--safe*` on `body.androidApp:not(.tv)` so OEM WebViews never double-apply safe-area insets.
+    - Passed audiobook playback `speed` from `abNativeSession()` -> `MainActivity.updateMusicService()` -> `MusicService` (`PlaybackStateCompat.Builder.setState(..., lastSpeed)`) so lock-screen progress never drifts at >1× speed, and guarded `startForeground(NOTIF_ID, buildNotification())` so 5s position heartbeats do not spam notification rebuilds.
+  - **Server & Native Client Audit / Performance Fixes (`server/index.js`, `server/ytmusic.js`, `server/transcode.js`, `clients/windows-px8/ui/player.js`, `web/index.html`):**
+    - Tracked subtitle-extraction `ffmpeg` children in `vf._subFfPipes` and killed them in `releaseMountResources(vf)` to prevent orphaned ffmpeg processes on stop/switch/eviction.
+    - Bounded `catalogFactsCache` via `catalogFactsSet()` across all TV season/order/episode writes; prevented 24h empty-array cache poisoning in `pubaudioSearch`/`pubaudioBrowse`; added single-flight dedupe (`ytGoogleRefreshInflight`) in `getValidGoogleMusicAccessToken()`, `fs.existsSync(cur.path)` guard in `cookiesFor()`, cookie-free fallback in `resolveVideoStream()` when cookies expire, `p.stdin.on('error')` in `ytmusic.js`, and `up.on('error')` before piping in `pubaudioStream`/`proxyResolvedYoutube`.
+    - Fixed Google OAuth-only `musicPlaylist` to fall through to public `ytmusic.playlistTracks` on mixes/radio playlists.
+    - Converted Windows `clients/windows-px8/ui/player.js` `setupGamepad()` to event-driven `gamepadconnected`/`gamepaddisconnected` polling (zero idle 90ms CPU wakeups when no gamepad is connected).
+    - Fixed `#abMini` z-index (`42`) above `#abDetail` (`40`) and below `#abPlayer` (`45`), removed 62px mobile dead top gap on `#prefs.mobileDetailOpen` (`padding-top: calc(12px + var(--safeT))`), added `92px` `#abScroll` bottom padding when `#abMini` is open, called `stopAllBackgroundAudio()` in `playChannel()` and `openMultiViewFromGuide()`, called `updateAbMini()` in `showGate()`, guarded `abStartPlay` post-start callbacks with `stillPlayingThis`, added in-flight + `slowDown` backoff to Google device polling, guarded `refreshRemoteTargets()` when hidden, throttled `abAudio` `timeupdate` DOM writes when `#abPlayer` is closed, and disabled expensive full-screen mobile/TV blurs & infinite animations.
+  - **New Features (`server/transcode.js`, `web/index.html`):**
+    - **Chapter-Based Intro / Recap / Credits Skip:** Added `-show_chapters` to `probeTracks()` + `extractSkipSegments()` in `server/transcode.js` and `#skipChapBtn` floating pill in `#player` (skipping to segment end or triggering Next Episode on Credits).
+    - **Per-Series Audio & Subtitle Language Memory:** Added `seriesTrackKey`, `loadSeriesTrackPref`, and `saveSeriesTrackPref` (per-profile) wired into web & native audio/subtitle selection and startup preference resolution.
+    - **Sleep Timers for Music & Video/Live TV:** Added `#mnSleep` (`Off / 15m / 30m / 45m / 60m / End of track`) inside `#musicNow .mnExtra` and `#sleepBtn` (`Off / 15m / 30m / 45m / 60m`) + `openTrackMenu('sleep')` inside `#player` for both VOD and Live TV.
+  - **Marketing Site (`z:\Projects\triboon-site`):** Updated release fallback & feature cards to `v3.6.5` (`3371bc7`) and verified Vercel production deployment `READY`.
+- Automated verification:
+  - `GITHUB_REF_NAME=v3.6.5 GITHUB_REF_TYPE=tag npm.cmd test`: **1471/1471 passed, 0 failed, 0 skipped** (including new `extractSkipSegments()` and `v3.6.5` platform audit/feature tests in `test/wave4-music-audiobooks.test.js`).
+  - Inline JS & syntax checks (`node --check` + `vm.Script` on all 4 inline `<script>` blocks): passed (`WEB_INLINE_JS_OK 4`).
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug` on mirror): `BUILD SUCCESSFUL in 39s`.
+  - Windows Cargo (`cargo test --no-default-features` -> **47/47 passed**, `cargo check --features player` -> succeeded).
+  - Live Browser QA (`http://localhost:7789`, `1280×800` desktop + `390×844` mobile): 0 uncaught JS errors; confirmed `#abMini` (`z-index: 42`) above `#abDetail` (`40`), `#prefs.mobileDetailOpen` `paddingTop: 12px`, `#abScroll` `92px` bottom clearance, and `#burger` top `14px` with `>= 12px` clearance across Home, Search, Music, and Audiobooks.
+  - Not run locally: physical Android/iOS/Apple TV/Roku/webOS/Tizen/Windows hardware playback smoke; all 8 platform CI release workflows run on tag `v3.6.5`.
+
 2026-11-28, v3.6.4 — Mobile `#burger` & safe-area clearance overhaul, cross-page background Music/Audiobooks dock with 1-tap Stop & auto-stop on video start, audiobook player polish, and rendering containment:
 - What changed:
   - **Mobile `#burger`, Safe-Area & Modal Clearance (`web/index.html`):**

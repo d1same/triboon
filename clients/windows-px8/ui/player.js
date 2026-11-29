@@ -1122,9 +1122,11 @@
       pressed.set(key, down);
       return down && !previous;
     }
-    setInterval(() => {
+    let pollTimer = null;
+    const pollPads = () => {
       if (document.visibilityState !== 'visible' || state.playback === 'idle') return;
       const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+      if (!pads.length) return;
       pads.forEach((pad) => {
         const i = pad.index;
         let hit = false;
@@ -1144,7 +1146,15 @@
         if (edge(i, 15)) { hit = true; moveFocus(1); }
         if (hit) showControls(false);
       });
-    }, 90);
+    };
+    const syncPadPolling = () => {
+      const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+      if (pads.length && !pollTimer) pollTimer = setInterval(pollPads, 90);
+      else if (!pads.length && pollTimer) { clearInterval(pollTimer); pollTimer = null; pressed.clear(); }
+    };
+    window.addEventListener('gamepadconnected', syncPadPolling);
+    window.addEventListener('gamepaddisconnected', syncPadPolling);
+    syncPadPolling();
   }
 
   async function setupNative() {
