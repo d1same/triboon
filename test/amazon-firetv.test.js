@@ -49,9 +49,28 @@ test('Amazon Appstore listing assets and CI workflow match Fire TV requirements'
   const wf = read('.github/workflows/amazon.yml');
   assert.match(wf, /lintAmazonRelease assembleAmazonRelease/);
   assert.match(wf, /OPTIONS_PROVIDER_CLASS_NAME/);
+  assert.match(wf, /upload-amazon\.js/);
+  assert.match(wf, /AMAZON_CLIENT_ID/);
   const usesRefs = [...wf.matchAll(/^\s*-\s+uses:\s+([^\s#]+)/gm)].map((m) => m[1]);
   assert.ok(usesRefs.length > 0);
   for (const ref of usesRefs) {
     assert.ok(/@[0-9a-f]{40}$/.test(ref), `amazon.yml action pinned by full SHA: ${ref}`);
   }
+});
+
+test('Amazon Appstore API uploader: builds LWA token params, parses args, and handles active review states', () => {
+  const uploader = require('../android/amazon-store/upload-amazon.js');
+  const params = uploader.buildLwaTokenParams('amzn1.cid', 'secret123');
+  assert.strictEqual(params.get('grant_type'), 'client_credentials');
+  assert.strictEqual(params.get('scope'), 'appstore::apps:readwrite');
+  assert.strictEqual(params.get('client_id'), 'amzn1.cid');
+  assert.strictEqual(params.get('client_secret'), 'secret123');
+  assert.deepStrictEqual(
+    uploader.parseArgs(['--app-id', 'app123', '--apk', 'a.apk', '--draft', '--release-notes', 'v3.6.2']),
+    { appId: 'app123', apk: 'a.apk', commit: false, releaseNotes: 'v3.6.2' }
+  );
+  assert.strictEqual(uploader.isEditableStatus('IN_PROGRESS'), true);
+  assert.strictEqual(uploader.isEditableStatus('SUBMITTED'), false);
+  assert.strictEqual(uploader.isInReviewError(409, 'An active upcoming version is already in review'), true);
+  assert.strictEqual(uploader.isInReviewError(500, 'Internal error'), false);
 });
