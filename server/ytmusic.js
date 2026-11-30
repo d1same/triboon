@@ -75,6 +75,7 @@ function withYtmApiSlot(fn, { priority = 0 } = {}) {
 let _ytdlp; // { cmd:[...argv prefix], version } | null
 function detectYtdlp() {
   if (_ytdlp !== undefined) return _ytdlp;
+  if (process.env.TRIBOON_MUSIC === '0') { _ytdlp = null; return null; }
   const cands = [];
   if (process.env.YTDLP_PATH) cands.push([process.env.YTDLP_PATH]);
   cands.push(['yt-dlp'], ['yt-dlp.exe']);

@@ -911,3 +911,17 @@ test('v3.6.5 platform audit fixes & features: Android inset fix, server leaks/pe
   assert.ok(webSrc.includes('id="mnSleep"') && webSrc.includes('function setMusicSleep(') && webSrc.includes('function cycleMusicSleep('));
   assert.ok(webSrc.includes('id="sleepBtn"') && webSrc.includes('function setVideoSleep(') && webSrc.includes("else if (kind === 'sleep')"));
 });
+
+test('TRIBOON_MUSIC=0 disables yt-dlp music detection cleanly', () => {
+  const ytmusic = require('../server/ytmusic');
+  const prev = process.env.TRIBOON_MUSIC;
+  try {
+    process.env.TRIBOON_MUSIC = '0';
+    ytmusic._resetDetection();
+    assert.strictEqual(ytmusic.detectYtdlp(), null);
+  } finally {
+    if (prev === undefined) delete process.env.TRIBOON_MUSIC;
+    else process.env.TRIBOON_MUSIC = prev;
+    ytmusic._resetDetection();
+  }
+});
