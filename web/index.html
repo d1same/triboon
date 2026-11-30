@@ -1686,6 +1686,26 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .provSectionHead:first-child{padding-top:2px}
 .provSectionHead .provTag{font:800 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
 .provSectionHead .provSub{font:500 12.5px "Albert Sans";color:var(--muted)}
+.biMasterRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--field)}
+.biMasterRow label{display:inline-flex;align-items:center;gap:10px;font:600 13.5px "Albert Sans";color:var(--text);cursor:pointer;margin:0}
+.biMasterRow input[type=checkbox]{width:16px;height:16px;accent-color:var(--amber);cursor:pointer}
+.biSrcList{display:grid;gap:8px;margin-bottom:6px}
+.biSrcRow{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--field);transition:opacity .15s}
+.biSrcRow.off{opacity:.58}
+.biSrcTop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.biSrcLeft{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.biSrcLeft input[type=checkbox]{width:15px;height:15px;accent-color:var(--amber);cursor:pointer}
+.biSrcName{font:600 13.5px "Albert Sans";color:var(--text)}
+.biScope{font:600 10.5px "JetBrains Mono";padding:2px 7px;border-radius:6px;background:rgba(var(--fg),.07);color:rgba(var(--fg),.82);letter-spacing:.02em}
+.biStatus{font:600 10.5px "JetBrains Mono";padding:2px 7px;border-radius:6px;letter-spacing:.02em}
+.biStatus.ready{background:rgba(46,204,113,.14);color:#7ce6a0}
+.biStatus.cooling{background:rgba(255,198,92,.14);color:var(--amber)}
+.biStatus.blocked{background:rgba(255,107,107,.16);color:#ff9494}
+.biSrcRight{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.biMirrorBox{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:9px;padding-top:9px;border-top:1px solid var(--line)}
+.biMirrorBox[hidden]{display:none}
+.biMirrorBox input{flex:1 1 220px;min-width:160px;font:500 12px "JetBrains Mono";padding:7px 10px}
+.biSrcErr{font:500 11px "JetBrains Mono";color:#ff9494;margin-top:6px;word-break:break-word}
 .hint{font:500 11px "JetBrains Mono";color:rgba(var(--fg),.76);margin-top:10px;word-break:break-all}
 .syncGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:2px 0 14px}
 .syncCard{min-height:70px;border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--field)}
@@ -2114,6 +2134,10 @@ body.tv .detailScroll{scroll-behavior:smooth;padding-bottom:var(--tvCoverBot)}
 .railBtn .rlabel,#rail .rlabel{transition:opacity .06s ease,max-width .22s cubic-bezier(.22,1,.36,1)!important}
 /* Content push animates TRANSFORM (compositor-smooth), synced to the rail's .26s clock. */
 #home,#discover,#browse,#detail,#person,#settings,#searchBar,#detail .back{transition:transform .26s cubic-bezier(.22,1,.36,1)!important}
+/* Android TV: snap the rail width and menu labels open immediately (matches body.tv .railBtn{transition:none})
+   instead of running 15 per-frame max-width/width layout animations over 220-260ms in TV WebView. */
+body.tv #rail,body.tv .railBtn .rlabel,body.tv #rail .rlabel,body.tv #rail .logo .wordmark{transition:none!important}
+body.tv #home,body.tv #discover,body.tv #browse,body.tv #detail,body.tv #person,body.tv #settings,body.tv #prefs,body.tv #music,body.tv #audiobooks,body.tv #searchBar,body.tv #bdInfo,body.tv #detail .back{transition:transform .10s cubic-bezier(.22,1,.36,1)!important}
 /* Profile footer collapses to just the avatar when the rail is collapsed (no stray text). */
 #railUser .rlabel{font-weight:600}
 
@@ -5323,7 +5347,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
               <option value="easydebrid">EasyDebrid</option>
             </select>
           </div>
-          <p style="font-size:12px;color:var(--muted);line-height:1.45;margin:0 0 8px">Streams stay proxied through your Triboon server (single IP, encrypted API key). Pair with a Torznab indexer below.</p>
+          <p style="font-size:12px;color:var(--muted);line-height:1.45;margin:0 0 8px">Streams stay proxied through your Triboon server (single IP, encrypted API key). Built-in Debrid search is already on — no Prowlarr required.</p>
           <div class="obGrid2">
             <div><label for="obDbName">Label (optional)</label><input id="obDbName" placeholder="Real-Debrid / TorBox" autocapitalize="off" spellcheck="false"></div>
             <div><label for="obDbKey">API key / token</label><input id="obDbKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API token"></div>
@@ -5339,7 +5363,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
 
         <div class="obSection">
           <div class="obSecHead">
-            <span class="obSecTitle">Torznab indexer (for Debrid)</span>
+            <span class="obSecTitle">External indexer — Prowlarr / Jackett (optional)</span>
             <select id="obTzPreset" aria-label="Torznab preset">
               <option value="">Preset</option>
               <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
@@ -6717,9 +6741,9 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 
   <div class="provSectionHead">
     <span class="provTag">Debrid</span>
-    <span class="provSub">Single-IP server-proxied streaming + Torznab indexers</span>
+    <span class="provSub">Single-IP proxied streaming, built-in search, and optional Prowlarr / Torznab</span>
   </div>
-  <div class="panel"><h2>Debrid providers</h2>
+  <div class="panel"><h2>Debrid accounts</h2>
     <p>Optional Debrid accounts (encrypted on the server). All streams are proxied through this server's IP so your whole household looks like one IP.</p>
     <div id="dbList" style="margin-bottom:14px"></div>
     <div class="field">
@@ -6738,8 +6762,17 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary focusable" id="dbSave">Add Debrid</button><button type="button" class="btn ghost focusable" id="dbTestNew">Test key</button><span class="srcTestOut" id="dbNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
 
-  <div class="panel"><h2>Debrid indexers (Torznab)</h2>
-    <p>Torznab endpoints (Prowlarr, Jackett, Bitmagnet) that find torrents for your Debrid providers. For Prowlarr, use <code>http://host:9696/&lt;id&gt;/api</code>.</p>
+  <div class="panel"><h2>Built-in Debrid search <span class="chip" style="margin-left:6px;vertical-align:middle">No Prowlarr needed</span></h2>
+    <p>Lightweight, on-demand torrent discovery built right into Triboon — zero extra containers and zero background crawling. Queries run only when you browse or press Play, with automatic backoff if a source is rate-limited or blocked.</p>
+    <div class="biMasterRow">
+      <label for="biDbEnabled"><input type="checkbox" id="biDbEnabled" checked><span>Enable built-in Debrid search</span></label>
+      <span class="hint" id="biDbStatus" style="margin:0">on</span>
+    </div>
+    <div id="biSrcList" class="biSrcList"></div>
+  </div>
+
+  <div class="panel"><h2>External Debrid indexers — Prowlarr / Jackett / Bitmagnet <span class="chip" style="margin-left:6px;vertical-align:middle">Optional</span></h2>
+    <p>Optional Torznab endpoints if you prefer Prowlarr, Jackett, Bitmagnet, or private trackers alongside or instead of built-in search. For Prowlarr, use <code>http://host:9696/&lt;id&gt;/api</code>.</p>
     <div id="tzList" style="margin-bottom:14px"></div>
     <div class="field">
       <select id="tzPreset" style="flex:0 0 auto;min-width:150px;max-width:190px">
@@ -8430,7 +8463,8 @@ function renderHostOnboarding() {
   }
   const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
   const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
-  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && torznabCount > 0);
+  const builtInReady = OB.builtInDebrid !== false;
+  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
   document.querySelectorAll('#gateOnboard [data-ob-jump]').forEach((btn) => {
     const n = Number(btn.dataset.obJump);
     const done = (n === 1 && OB.tmdb) || (n === 2 && sourcesReady);
@@ -8580,11 +8614,13 @@ async function openHostOnboarding() {
     OB.providerNames = provs.map((p) => p && p.host).filter(Boolean);
     OB.debridNames = debrids.map((p) => (p && (p.name || OB_DB_LABELS[p.type] || p.type)) || '').filter(Boolean);
     OB.indexerItems = ixs.map((ix) => ({ name: (ix && (ix.name || ix.url)) || 'Indexer', type: (ix && ix.type) === 'torznab' ? 'torznab' : 'newznab' }));
+    OB.builtInDebrid = !(cfg.builtInDebridSearch && cfg.builtInDebridSearch.enabled === false);
     if (OB.debrids > 0 && OB.providers === 0) OB.sourceTab = 'debrid';
   } catch {}
   const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
   const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
-  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && torznabCount > 0);
+  const builtInReady = OB.builtInDebrid !== false;
+  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
   OB.step = !OB.tmdb ? 1 : (!sourcesReady ? 2 : 3);
   if ($('obErr1')) $('obErr1').textContent = '';
   if ($('obErr2')) $('obErr2').textContent = '';
@@ -8813,7 +8849,7 @@ if ($('obAddDb')) {
       OB.debridNames.push(name);
       OB.debrids = OB.debridNames.length;
       $('obDbName').value = ''; $('obDbKey').value = '';
-      setObStatus('obDbStatus', 'ok', `✓ ${name} added (encrypted) — add a Torznab indexer below.`);
+      setObStatus('obDbStatus', 'ok', `✓ ${name} added (encrypted) — built-in Debrid search is ready! Click Continue, or optionally add Prowlarr below.`);
       renderHostOnboarding();
       toast('Debrid provider saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save Debrid provider'; }
@@ -29304,12 +29340,6 @@ function zapChannel(dir) {
   S._zapList = list;
   S._zapTargetIdx = targetIdx;
   updateLiveZapButtons(targetIdx);
-  const label = `${targetIdx + 1}/${list.length} · ${liveChannelShortName(target)}`;
-  if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.playerToast === 'function') {
-    try { window.TriboonTV.playerToast(label); } catch {}
-  } else {
-    toast(label, 1800);
-  }
   if (S._zapTimer) clearTimeout(S._zapTimer);
   S._zapTimer = setTimeout(() => {
     const pickList = S._zapList || list;
@@ -35296,13 +35326,160 @@ async function refreshSettings(opts = {}) {
       }).join('')
         : '<div class="hint">no debrid providers yet — optional, pick a provider below</div>';
     }
+    const biCfg = s.builtInDebridSearch || { enabled: true, sources: [] };
+    const biEnabled = biCfg.enabled !== false;
+    const biSources = Array.isArray(biCfg.sources) ? biCfg.sources : [];
+    const biActiveCount = biEnabled ? biSources.filter((src) => src && src.enabled !== false).length : 0;
     if ($('dbIndexerTip')) {
+      const hasDebrid = debrids.some((d) => d.enabled !== false);
       const hasTorznab = (s.indexers || []).some((x) => x.type === 'torznab');
-      const showTip = debrids.some((d) => d.enabled !== false) && !hasTorznab;
-      $('dbIndexerTip').style.display = showTip ? '' : 'none';
-      $('dbIndexerTip').textContent = showTip
-        ? 'Add a Torznab indexer below (e.g. Prowlarr http://host:9696/<id>/api or Jackett) so Triboon can find torrents for Debrid.'
-        : '';
+      if (hasDebrid && biActiveCount > 0 && !hasTorznab) {
+        $('dbIndexerTip').style.display = '';
+        $('dbIndexerTip').style.color = '#7ce6a0';
+        $('dbIndexerTip').textContent = '✓ Built-in Debrid search is on — ready to play without Prowlarr.';
+      } else if (hasDebrid && biActiveCount === 0 && !hasTorznab) {
+        $('dbIndexerTip').style.display = '';
+        $('dbIndexerTip').style.color = '';
+        $('dbIndexerTip').textContent = 'Enable Built-in Debrid search below or add an optional Torznab indexer (Prowlarr / Jackett) so Triboon can find torrents.';
+      } else {
+        $('dbIndexerTip').style.display = 'none';
+        $('dbIndexerTip').textContent = '';
+      }
+    }
+    if ($('biDbEnabled')) {
+      $('biDbEnabled').checked = biEnabled;
+      if ($('biDbStatus')) {
+        $('biDbStatus').textContent = biEnabled ? `${biActiveCount} of ${biSources.length} active` : 'off';
+      }
+      if (!$('biDbEnabled').dataset.wired) {
+        $('biDbEnabled').dataset.wired = '1';
+        $('biDbEnabled').addEventListener('change', async () => {
+          const on = $('biDbEnabled').checked;
+          try {
+            await api('/api/settings', { method: 'POST', body: { builtInDebridSearch: { enabled: on } } });
+            toast(on ? 'Built-in Debrid search enabled' : 'Built-in Debrid search disabled');
+            refreshSettings({ force: true });
+          } catch (e) {
+            $('biDbEnabled').checked = !on;
+            toast(e.message || 'Could not update setting');
+          }
+        });
+      }
+    }
+    if ($('biSrcList')) {
+      const statusLabel = (h = {}) => {
+        if (h.state === 'blocked') return { cls: 'blocked', text: h.cooldownRemainingSec ? `Blocked (${Math.ceil(h.cooldownRemainingSec / 60)}m)` : 'Blocked' };
+        if (h.state === 'cooling') return { cls: 'cooling', text: h.cooldownRemainingSec ? `Cooling (${Math.ceil(h.cooldownRemainingSec / 60)}m)` : 'Cooling' };
+        return { cls: 'ready', text: 'Ready' };
+      };
+      $('biSrcList').innerHTML = biSources.map((src) => {
+        const st = statusLabel(src.health || {});
+        const customUrl = src.url || '';
+        const errLine = (src.health && src.health.lastError && src.health.state !== 'ready')
+          ? `<div class="biSrcErr">${esc(src.health.lastError)}</div>` : '';
+        return `<div class="biSrcRow${(!biEnabled || src.enabled === false) ? ' off' : ''}" data-bi-row="${esc(src.id)}">
+          <div class="biSrcTop">
+            <label class="biSrcLeft">
+              <input type="checkbox" data-bi-tg="${esc(src.id)}" ${src.enabled !== false ? 'checked' : ''} ${biEnabled ? '' : 'disabled'}>
+              <span class="biSrcName">${esc(src.name)}</span>
+              <span class="biScope">${esc(src.scopeLabel || '')}</span>
+              <span class="biStatus ${st.cls}" data-bi-st="${esc(src.id)}">${esc(st.text)}</span>
+              ${customUrl ? '<span class="chip">mirror</span>' : ''}
+            </label>
+            <div class="biSrcRight">
+              <button type="button" class="testBtn focusable" data-bi-test="${esc(src.id)}" title="Test ${esc(src.name)}">test</button>
+              <button type="button" class="testBtn focusable" data-bi-mir="${esc(src.id)}" title="Custom mirror URL">mirror</button>
+            </div>
+          </div>
+          ${errLine}
+          <div class="biMirrorBox" data-bi-box="${esc(src.id)}" hidden>
+            <input type="url" data-bi-url="${esc(src.id)}" value="${esc(customUrl)}" placeholder="${esc(src.defaultUrl || '')}" aria-label="${esc(src.name)} mirror URL">
+            <button type="button" class="btn primary focusable" data-bi-save="${esc(src.id)}" style="padding:7px 12px;font-size:12px">Save</button>
+            <button type="button" class="btn ghost focusable" data-bi-reset="${esc(src.id)}" style="padding:7px 10px;font-size:12px">Reset</button>
+          </div>
+        </div>`;
+      }).join('');
+      $('biSrcList').querySelectorAll('[data-bi-tg]').forEach((cb) => cb.addEventListener('change', async () => {
+        const id = cb.dataset.biTg;
+        const on = cb.checked;
+        try {
+          await api('/api/settings', { method: 'POST', body: { builtInDebridSearch: { sources: { [id]: { enabled: on } } } } });
+          toast(`${id.toUpperCase()} ${on ? 'enabled' : 'disabled'}`);
+          refreshSettings({ force: true });
+        } catch (e) { cb.checked = !on; toast(e.message || 'Save failed'); }
+      }));
+      $('biSrcList').querySelectorAll('[data-bi-mir]').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const id = btn.dataset.biMir;
+        const box = $('biSrcList').querySelector(`[data-bi-box="${id}"]`);
+        if (!box) return;
+        box.hidden = !box.hidden;
+        if (!box.hidden) {
+          const inp = box.querySelector('input');
+          if (inp) inp.focus();
+        }
+      }));
+      $('biSrcList').querySelectorAll('[data-bi-save]').forEach((btn) => btn.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const id = btn.dataset.biSave;
+        const inp = $('biSrcList').querySelector(`[data-bi-url="${id}"]`);
+        const url = inp ? inp.value.trim() : '';
+        btn.disabled = true;
+        try {
+          await api('/api/settings', { method: 'POST', body: { builtInDebridSearch: { sources: { [id]: { url } } } } });
+          toast(url ? 'Mirror URL saved' : 'Reset to default URL');
+          refreshSettings({ force: true });
+        } catch (err) { toast(err.message || 'Invalid mirror URL'); }
+        finally { btn.disabled = false; }
+      }));
+      $('biSrcList').querySelectorAll('[data-bi-reset]').forEach((btn) => btn.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const id = btn.dataset.biReset;
+        btn.disabled = true;
+        try {
+          await api('/api/settings', { method: 'POST', body: { builtInDebridSearch: { sources: { [id]: { url: '' } } } } });
+          toast('Reset to default URL');
+          refreshSettings({ force: true });
+        } catch (err) { toast(err.message || 'Reset failed'); }
+        finally { btn.disabled = false; }
+      }));
+      $('biSrcList').querySelectorAll('[data-bi-test]').forEach((btn) => btn.addEventListener('click', async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const id = btn.dataset.biTest;
+        const rowEl = $('biSrcList').querySelector(`[data-bi-row="${id}"]`);
+        const inp = $('biSrcList').querySelector(`[data-bi-url="${id}"]`);
+        const url = inp ? inp.value.trim() : '';
+        btn.textContent = '…'; btn.disabled = true; btn.classList.remove('ok', 'bad');
+        try {
+          const r = await api('/api/test/builtin-torrent', { method: 'POST', body: { source: id, ...(url ? { url } : {}) } });
+          btn.textContent = r.ok ? `✓ ${r.ms}ms` : '✕ failed';
+          btn.classList.add(r.ok ? 'ok' : 'bad');
+          const stEl = $('biSrcList').querySelector(`[data-bi-st="${id}"]`);
+          if (stEl && r.health) {
+            const st = statusLabel(r.health);
+            stEl.className = `biStatus ${st.cls}`;
+            stEl.textContent = st.text;
+          }
+          if (rowEl) {
+            let errEl = rowEl.querySelector('.biSrcErr');
+            if (!r.ok && r.error) {
+              if (!errEl) {
+                errEl = document.createElement('div');
+                errEl.className = 'biSrcErr';
+                const mirBox = rowEl.querySelector('.biMirrorBox');
+                rowEl.insertBefore(errEl, mirBox || null);
+              }
+              errEl.textContent = r.error;
+            } else if (errEl) {
+              errEl.remove();
+            }
+          }
+          toast(r.ok ? `${r.name}: ${r.hits} results in ${r.ms}ms` : `${r.name || id}: ${r.error || 'Test failed'}`);
+        } catch (err) {
+          btn.textContent = '✕ failed'; btn.classList.add('bad');
+          toast(`Test failed: ${(err && err.message) || 'error'}`);
+        } finally { btn.disabled = false; }
+      }));
     }
     if ($('srcPriority')) {
       $('srcPriority').value = s.sourcePriority || 'auto';
@@ -35324,9 +35501,9 @@ async function refreshSettings(opts = {}) {
       const editAttr = x.type === 'torznab' ? `data-edtz="${i}"` : `data-edi="${i}"`;
       return `<div class="kv"><span>${esc(x.name)} ${x.apikey ? '<span style="color:var(--amber)">· key ✓</span>' : '<span style="color:#ff8d8d">· no key</span>'}<span style="color:var(--muted)">${esc(lim)}</span>${ixHealth.text ? `<span class="ixHealth" style="color:${ixHealth.bad ? '#ff8d8d' : 'var(--muted)'}">${esc(ixHealth.text)}</span>` : ''}</span>
        <span>${esc(x.url.replace(/^https?:\/\//, '').slice(0, 30))}
-       <button class="testBtn" data-ti="${i}" title="Test search">test</button>
-       <button class="rm" ${editAttr} title="Edit" style="color:var(--amber);margin-left:8px">✎</button>
-       <button class="rm" data-rmi="${i}" title="Remove" style="color:#ff8d8d;margin-left:8px">✕</button></span></div>`;
+       <button type="button" class="testBtn" data-ti="${i}" title="Test search">test</button>
+       <button type="button" class="rm" ${editAttr} title="Edit" style="color:var(--amber);margin-left:8px">✎</button>
+       <button type="button" class="rm" data-rmi="${i}" title="Remove" style="color:#ff8d8d;margin-left:8px">✕</button></span></div>`;
     };
     $('ixList').innerHTML = newznabIxs.length
       ? newznabIxs.map(renderIxRow).join('')
@@ -35373,9 +35550,11 @@ async function refreshSettings(opts = {}) {
       $('dbKey').placeholder = 'API key (blank = keep saved)';
       $('dbName').focus();
     }));
-    document.querySelectorAll('[data-rmi]').forEach((b) => b.addEventListener('click', async () => {
+    document.querySelectorAll('[data-rmi]').forEach((b) => b.addEventListener('click', async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      b.disabled = true;
       try { await api('/api/settings', { method: 'POST', body: { removeIndexer: +b.dataset.rmi } }); }
-      catch (e) { return toast(e.message); }
+      catch (err) { b.disabled = false; return toast(err.message); }
       S.editingIndexer = null; S.editingTorznab = null;
       if ($('ixSave')) $('ixSave').textContent = 'Add Newznab indexer';
       if ($('ixKey')) $('ixKey').placeholder = 'API key';

@@ -18,7 +18,8 @@ const { getSegmentDisk } = require('./segment-cache');
 const { runByteCheck } = require('./byte-check');
 const episodeOrder = require('./episode-order');
 const { HttpRangeVfs } = require('./http-vfs');
-const { checkDebridCachedDetailed, searchTorBox, resolveDebridCandidate } = require('./debrid');
+const { checkDebridCachedDetailed, searchTorBox, searchDebridCloud, resolveDebridCandidate } = require('./debrid');
+const { searchBuiltInTorrents, hasEnabledBuiltInSource, normalizeBuiltInTorrentConfig } = require('./torrents');
 
 // ---- title verification ----
 // Catalog titles carry accents (Shōgun, Amélie, Léon); scene names never do (Shogun, Amelie). The
@@ -403,7 +404,39 @@ function mergeQualifiedResults(results, extraResults, qualifies) {
   const verified = (extraResults || []).filter(qualifies);
   if (!verified.length) return results;
   const seen = new Set(results.map((r) => r.nzbUrl || r.guid || r.name));
+  const byHash = new Map();
+  for (const r of results) {
+    if (r && r.sourceKind === 'debrid' && r.infoHash) {
+      byHash.set(String(r.infoHash).toLowerCase(), r);
+    }
+  }
   for (const r of verified) {
+    if (r && r.sourceKind === 'debrid' && r.infoHash) {
+      const h = String(r.infoHash).toLowerCase();
+      const prev = byHash.get(h);
+      if (prev) {
+        const srcs = new Set([
+          ...(Array.isArray(prev.sources) ? prev.sources : [prev.builtInSource || prev.indexer || 'debrid']),
+          ...(Array.isArray(r.sources) ? r.sources : [r.builtInSource || r.indexer || 'debrid']),
+        ].filter(Boolean));
+        prev.sources = [...srcs];
+        prev.sourceCount = Math.max(Number(prev.sourceCount) || 1, Number(r.sourceCount) || 1, srcs.size);
+        prev.seeders = Math.max(Number(prev.seeders) || 0, Number(r.seeders) || 0);
+        prev.sizeBytes = Math.max(Number(prev.sizeBytes) || 0, Number(r.sizeBytes) || 0);
+        if (r.cached) prev.cached = true;
+        if (r.fromMemory) prev.fromMemory = true;
+        if (r.fromCloud) prev.fromCloud = true;
+        if (r.rememberedPack) prev.rememberedPack = true;
+        if (r.rememberedProvider && !prev.rememberedProvider) prev.rememberedProvider = r.rememberedProvider;
+        if (r.debridHint && !prev.debridHint) prev.debridHint = r.debridHint;
+        if (r._cachedOn instanceof Set) {
+          if (!(prev._cachedOn instanceof Set)) prev._cachedOn = new Set();
+          for (const pt of r._cachedOn) prev._cachedOn.add(pt);
+        }
+        continue;
+      }
+      byHash.set(h, r);
+    }
     const k = r.nzbUrl || r.guid || r.name;
     if (!seen.has(k)) { seen.add(k); results.push(r); }
   }
@@ -1933,6 +1966,7 @@ class Pipeline {
   constructor({
     pool, verdicts, mounts, indexers = () => [], usage = {}, performance = () => null,
     debridProviders = () => [], sourcePriority = () => 'auto', validateDebridUrl = null, debridHttpFn = null,
+    builtInTorrentConfig = null, debridMemory = null, torrentHttpFn = null,
     enforceFeatureSize = false, mountDeadlineMs = MOUNT_DEADLINE_MS, totalMemMb = TOTAL_MEM_MB,
     maxAdvanceMs = MAX_ADVANCE_MS,
     indexerTimeoutMs = INDEXER_SEARCH_MS, secondChanceTimeoutMs = SECOND_CHANCE_MS,
@@ -1945,6 +1979,9 @@ class Pipeline {
     this.sourcePriority = sourcePriority;   // () => 'auto' | 'usenet_first' | 'debrid_first'
     this.validateDebridUrl = typeof validateDebridUrl === 'function' ? validateDebridUrl : null;
     this.debridHttpFn = typeof debridHttpFn === 'function' ? debridHttpFn : undefined;
+    this.builtInTorrentConfig = builtInTorrentConfig; // () => { enabled, sources } | null
+    this.debridMemory = debridMemory || null;         // DebridMemory instance (tiny JSON store)
+    this.torrentHttpFn = typeof torrentHttpFn === 'function' ? torrentHttpFn : undefined;
     // Post-mount feature-size floor (reject a 220MB file masquerading as a 2160p movie). OFF by
     // default so the KB-scale mount/seek test fixtures aren't all flagged as stubs; the HTTP server
     // turns it ON for real playback, where releases are GB-scale and a tiny mount IS junk.
@@ -2593,6 +2630,9 @@ class Pipeline {
   }
 
   _armStandby(params, policy = {}, mountOpts = {}, playable = [], primaryPickKey, resumeFrac = 0, primary = null, attempt = 0) {
+    // When the active stream is Debrid, don't speculatively open Usenet NNTP backup mounts —
+    // cached Debrid failover resolves in <1s on demand and avoids pointless 430 noise on Usenet.
+    if (primary && primary.sourceKind === 'debrid') return;
     const next = this._pickStandbyCandidate(playable, primaryPickKey, primary, (c) => this._diedForTitle(params, c));
     if (!next) return;
     const existing = this._findTitleStandby(params, policy);
@@ -3245,13 +3285,41 @@ class Pipeline {
     return (v === 'usenet_first' || v === 'debrid_first') ? v : 'auto';
   }
 
+  _builtInTorrentConfig() {
+    if (!this.builtInTorrentConfig) return null;
+    const raw = typeof this.builtInTorrentConfig === 'function' ? this.builtInTorrentConfig() : this.builtInTorrentConfig;
+    if (raw === null || raw === false) return null;
+    return normalizeBuiltInTorrentConfig(raw);
+  }
+
+  hasBuiltInDebridSearch() {
+    if (!this._enabledDebridProviders().length) return false;
+    const cfg = this._builtInTorrentConfig();
+    return !!(cfg && hasEnabledBuiltInSource(cfg));
+  }
+
+  hasSources() {
+    const ixs = this.indexers() || [];
+    const enabledDebrid = this._enabledDebridProviders();
+    const hasNewznab = ixs.some((ix) => (ix.type || 'newznab') !== 'torznab');
+    const hasTorznab = enabledDebrid.length > 0 && ixs.some((ix) => ix.type === 'torznab');
+    const hasTorboxSearch = enabledDebrid.some((p) => p.type === 'torbox' && p.useSearch !== false && !!(this.debridHttpFn || p.searchBase));
+    return hasNewznab || hasTorznab || hasTorboxSearch || this.hasBuiltInDebridSearch();
+  }
+
   _applySourcePriority(candidates) {
-    // Give verified cached Debrid releases a small tie-breaker boost among equally-scored releases.
+    // Give verified cached Debrid releases, remembered cached packs/cloud items, and
+    // cross-source consensus releases modest tie-breaker boosts among equally-scored releases.
     const scored = candidates.map((c) => {
-      if (c.sourceKind === 'debrid' && c.cached && c.score > -5000) {
-        return { ...c, score: c.score + 120 };
-      }
-      return c;
+      if (c.sourceKind !== 'debrid' || c.score <= -5000) return c;
+      let bonus = 0;
+      if (c.cached) bonus += 120;
+      if (c.fromMemory || c.fromCloud) bonus += 90;
+      const sc = Number(c.sourceCount) || 1;
+      const seeds = Number(c.seeders) || 0;
+      if (sc >= 3 && seeds >= 10) bonus += 55;
+      else if (sc >= 2 && seeds >= 5) bonus += 35;
+      return bonus ? { ...c, score: c.score + bonus } : c;
     });
     scored.sort((a, b) => b.score - a.score);
     const mode = this._currentSourcePriority();
@@ -3270,6 +3338,8 @@ class Pipeline {
     const usenetIxs = (ixs || []).filter((ix) => (ix.type || 'newznab') !== 'torznab');
     const torznabIxs = enabledDebrid.length ? (ixs || []).filter((ix) => ix.type === 'torznab') : [];
     const activeIxs = [...usenetIxs, ...torznabIxs];
+    const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
+    const useBuiltIn = !!(builtInCfg && hasEnabledBuiltInSource(builtInCfg));
     const torboxSearchProv = (this.debridHttpFn || enabledDebrid.some((p) => p.type === 'torbox' && p.searchBase))
       ? (enabledDebrid.find((p) => p.type === 'torbox' && p.useSearch !== false && (this.debridHttpFn || p.searchBase)) || null)
       : null;
@@ -3311,6 +3381,31 @@ class Pipeline {
           .catch(() => ({ results: [], errors: [] }))
         : this._fanoutMeasured(torznabIxs, params, { timeoutMs: torznabTimeout }))
       : Promise.resolve({ results: [], errors: [] });
+    // Featherweight built-in Debrid torrent discovery + tiny Debrid cloud lookup:
+    // Run in parallel with a hard ~2s per-source budget. Under usenet_first with Usenet indexers,
+    // use an AbortController so Usenet startup pays ~0ms extra once Usenet returns hits.
+    const builtInT0 = Date.now();
+    const builtInCtrl = (deferSlowTorznab && (useBuiltIn || enabledDebrid.length)) ? new AbortController() : null;
+    const builtInSearchP = useBuiltIn
+      ? searchBuiltInTorrents(builtInCfg, params, {
+        timeoutMs: Math.min(2200, Math.max(1200, Number(timeoutMs) || 2000)),
+        signal: builtInCtrl ? builtInCtrl.signal : null,
+        httpFn: this.torrentHttpFn,
+      }).catch((e) => ({ results: [], errors: [{ indexer: 'Built-in Debrid', error: (e && e.message) || 'search failed' }], cached: false, sourcesQueried: [] }))
+      : null;
+    // Fast bounded Debrid cloud lookup (60s per-provider cache, ≤1.2s): only run when built-in
+    // search is enabled or in Debrid-active setups (skips cleanly in tests without cloud routes).
+    const cloudSearchP = (enabledDebrid.length && useBuiltIn)
+      ? searchDebridCloud(enabledDebrid, {
+        timeoutMs: 1200,
+        signal: builtInCtrl ? builtInCtrl.signal : null,
+        httpFn: this.debridHttpFn,
+      }).catch(() => [])
+      : null;
+    // Instant local memory lookup (0ms, zero network): remembered cached movies & season packs!
+    const memoryRows = (enabledDebrid.length && this.debridMemory)
+      ? this.debridMemory.lookup({ imdbId: params.imdbid, season: params.season, ep: params.ep })
+      : [];
     let torboxSearchP = null;
     if (torboxSearchProv) {
       const tbTimeout = (usenetIxs.length && prio === 'usenet_first')
@@ -3423,6 +3518,42 @@ class Pipeline {
         if (tz.errors && tz.errors.length) errors = errors.concat(tz.errors);
       }
     }
+    if (memoryRows.length) {
+      noteNamed(memoryRows);
+      results = mergeQualifiedResults(results, memoryRows, qualifies);
+    }
+    if (builtInSearchP || cloudSearchP) {
+      let bi = null;
+      let cl = null;
+      if (deferSlowTorznab && results.some((r) => r.sourceKind !== 'debrid')) {
+        // Usenet already delivered healthy hits: collect built-in/cloud ONLY if ready within 150ms,
+        // otherwise abort immediately so usenet_first pays ~0ms extra latency.
+        let graceTimer = null;
+        const pair = await Promise.race([
+          Promise.all([builtInSearchP || Promise.resolve(null), cloudSearchP || Promise.resolve(null)]),
+          new Promise((resolve) => { graceTimer = setTimeout(() => resolve(null), 150); }),
+        ]);
+        clearTimeout(graceTimer);
+        if (pair) { [bi, cl] = pair; }
+        else if (builtInCtrl) {
+          builtInCtrl.abort();
+          debug.log('debrid', `built-in search deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length} ms=${Date.now() - builtInT0}`);
+        }
+      } else {
+        [bi, cl] = await Promise.all([builtInSearchP || Promise.resolve(null), cloudSearchP || Promise.resolve(null)]);
+      }
+      if (bi) {
+        noteNamed(bi.results);
+        const biQualified = (bi.results || []).filter(qualifies);
+        debug.log('debrid', `built-in q="${params.q || ''}" imdb=${params.imdbid || '-'} raw=${(bi.results || []).length} qualified=${biQualified.length} cached=${!!bi.cached} errs=${(bi.errors || []).length} ms=${Date.now() - builtInT0}`);
+        results = mergeQualifiedResults(results, bi.results, qualifies);
+        if (bi.errors && bi.errors.length) errors = errors.concat(bi.errors);
+      }
+      if (Array.isArray(cl) && cl.length) {
+        noteNamed(cl);
+        results = mergeQualifiedResults(results, cl, qualifies);
+      }
+    }
     if (torboxSearchP) {
       const tb = await torboxSearchP;
       noteNamed(tb.results);
@@ -3525,7 +3656,8 @@ class Pipeline {
     const hasNewznab = ixs.some((ix) => (ix.type || 'newznab') !== 'torznab');
     const hasTorznab = enabledDebrid.length > 0 && ixs.some((ix) => ix.type === 'torznab');
     const hasTorboxSearch = enabledDebrid.some((p) => p.type === 'torbox' && p.useSearch !== false && !!(this.debridHttpFn || p.searchBase));
-    if (!hasNewznab && !hasTorznab && !hasTorboxSearch) throw new Error('no indexers configured');
+    const hasBuiltInDebrid = this.hasBuiltInDebridSearch();
+    if (!hasNewznab && !hasTorznab && !hasTorboxSearch && !hasBuiltInDebrid) throw new Error('no indexers configured');
     // Scene names never carry punctuation — "Tom Clancy's Jack Ryan: Ghost War" must reach
     // the indexer as "Tom Clancys Jack Ryan Ghost War" or it finds nothing. Hyphens split into
     // spaces too: "Spider-Noir" found nothing while "Spider Noir" matched 30 releases.
@@ -4134,6 +4266,18 @@ class Pipeline {
         provider: resolved.provider,
       };
       this._recordVerdict(candidate, 'ok', { streamClass: 'flat' });
+      if (this.debridMemory && candidate.infoHash) {
+        const we = mountOpts && mountOpts.wantedEpisode;
+        this.debridMemory.record({
+          hash: candidate.infoHash,
+          name: candidate.name || vf.name,
+          size: Number(candidate.sizeBytes || vf.size) || 0,
+          provider: resolved.provider,
+          imdbId: (mountOpts && mountOpts.imdbId) || candidate.imdb || '',
+          season: we ? we.s : null,
+          ep: we ? we.e : null,
+        });
+      }
       debug.log('debrid', `mount ok provider=${resolved.provider} name="${vf.name}" size=${vf.size} subs=${(resolved.releaseSubs || []).length} ms=${mountMs}`);
       return { vf };
     } catch (e) {
@@ -4587,11 +4731,23 @@ class Pipeline {
       if (!explicitPick && this._currentSourcePriority() === 'usenet_first' && !playable.some((c) => c.sourceKind === 'debrid')) {
         const enabledDebrid = this._enabledDebridProviders();
         const torznabIxs = enabledDebrid.length ? (this.indexers() || []).filter((ix) => ix.type === 'torznab') : [];
-        if (torznabIxs.length) {
+        const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
+        const useBuiltIn = !!(builtInCfg && hasEnabledBuiltInSource(builtInCfg));
+        if (torznabIxs.length || useBuiltIn) {
           const rzT0 = Date.now();
-          const tzHit = await fanout(torznabIxs, params, { timeoutMs: 6000, signal: mountOpts.signal }).catch(() => ({ results: [], errors: [] }));
+          const [tzHit, biHit, clHit] = await Promise.all([
+            torznabIxs.length ? fanout(torznabIxs, params, { timeoutMs: 6000, signal: mountOpts.signal }).catch(() => ({ results: [], errors: [] })) : Promise.resolve({ results: [] }),
+            useBuiltIn ? searchBuiltInTorrents(builtInCfg, params, { timeoutMs: 2200, signal: mountOpts.signal, httpFn: this.torrentHttpFn }).catch(() => ({ results: [] })) : Promise.resolve({ results: [] }),
+            useBuiltIn ? searchDebridCloud(enabledDebrid, { timeoutMs: 1200, signal: mountOpts.signal, httpFn: this.debridHttpFn }).catch(() => []) : Promise.resolve([]),
+          ]);
+          const memHit = this.debridMemory ? this.debridMemory.lookup({ imdbId: params.imdbid, season: params.season, ep: params.ep }) : [];
           const wanted = parseWantedTitle(String(params.q || ''), params.year);
-          let rescued = (tzHit.results || []).filter((r) => releaseQualifies(r, wanted, params));
+          const qualifies = (r) => releaseQualifies(r, wanted, params);
+          let rescued = [];
+          rescued = mergeQualifiedResults(rescued, memHit, qualifies);
+          rescued = mergeQualifiedResults(rescued, clHit, qualifies);
+          rescued = mergeQualifiedResults(rescued, biHit.results || [], qualifies);
+          rescued = mergeQualifiedResults(rescued, tzHit.results || [], qualifies);
           if (rescued.length) {
             const cacheCheckProvs = enabledDebrid.filter((p) => p.type === 'torbox' || p.type === 'premiumize' || p.type === 'easydebrid');
             if (cacheCheckProvs.length) {
@@ -5076,7 +5232,10 @@ class Pipeline {
         if (this._inflightAdvances >= 3) width = 1;
         else if (this._inflightAdvances === 2) width = Math.min(width, 2);
       }
-      return await this._advanceBody(session, mountOpts, { width });
+      const withImdb = (session && session.query && session.query.imdbid && !mountOpts.imdbId)
+        ? { ...mountOpts, imdbId: session.query.imdbid }
+        : mountOpts;
+      return await this._advanceBody(session, withImdb, { width });
     } finally {
       this._inflightAdvances = Math.max(0, this._inflightAdvances - 1);
       this._startingPlays = Math.max(0, this._startingPlays - 1);

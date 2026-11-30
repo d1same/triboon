@@ -128,6 +128,30 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-30, v3.6.6 — Zero-dep Built-in Debrid Torrent Discovery Engine (No Prowlarr Required), Season-Pack & Cloud Memory, Android 4K UHD Remux OOM & Stuck Toast Fixes, Silent IPTV Zapping, Instant Android TV Rail Labels, and Cross-Platform Player Info Parity:
+- What changed:
+  - **Built-in Debrid Torrent Engine, Season-Pack Memory & Cloud Lookup (`server/torrents.js`, `server/debrid.js`, `server/pipeline.js`, `server/index.js`, `test/torrents.test.js`):**
+    - Added zero-dependency `server/torrents.js` with parallel ~2s-budget fan-out across 5 API-first open sources filtered by media type: Knaben (Movies/TV), APIBay (Movies/TV), YTS (`https://yts.lt/api/v2/list_movies.json`, Movies only), EZTV (TV only), and Nyaa RSS (Anime/Animation only).
+    - Added 20-minute search caching + `searchInflight` single-flight deduplication, bare-episode (`S01E01`) text-source filtering, Cloudflare/403/429/503 exponential backoff (`2m -> 10m -> 30m`), cross-source `infoHash` deduplication (`sourceCount` consensus boost), per-source enable toggles and validated mirror URL overrides, and a capped ~50 KB `DebridMemory` JSON store (`./data/debrid-memory.json`) for instant season-pack reuse on `S01E02+`.
+    - Added bounded `searchDebridCloud()` lookup in `server/debrid.js`, wired built-in discovery + memory + cloud lookup into `server/pipeline.js` (`_fetchSearchHit`, `search`, `hasSources`, `usenet_first` DMCA rescue) while preserving the `usenet_first` 150ms fast-path abort, and skipped speculative Usenet standby backup warming (`_armStandby`) whenever the active stream is Debrid.
+    - Persisted `builtInDebridSearch` in encrypted `settings.json`, exposed live per-source health in `GET /api/settings`, added admin-only `POST /api/test/builtin-torrent` (`auth: 'admin'`, covered in `test/security.test.js`), and split Settings → Providers → Debrid + Host Setup Onboarding into 3 clear panels (`Debrid accounts`, `Built-in Debrid search — No Prowlarr needed`, `External Debrid indexers — Optional`).
+  - **Android 4K Remux OOM Fix & Stuck Native Toast Fix (`android/app/src/main/java/app/triboon/tv/MainActivity.java`):**
+    - Bounded ExoPlayer's `DefaultAllocator` buffer (`nativeBufferCeilingMb()` and `defTargetMb`) against **both** device RAM (`22%`) and ART Java heap (`Runtime.getRuntime().maxMemory()`: `<= 42%` with `>= 96 MB` headroom), eliminating `OutOfMemoryError` crashes on 60+ GB 4K UHD Remuxes while keeping deep buffers on high-heap devices.
+    - Moved `nativeHideToast` onto its own dedicated `nativeToastHandler` and explicitly hid `nativeToastView` in `releaseNativePlayer()` so `startNativeProgress()` / `nativeProgress.removeCallbacksAndMessages(null)` can never orphan a stuck on-screen toast.
+  - **Cross-Platform IPTV Zap Cleanup, Instant Android TV Rail & Player Info Parity (`web/index.html`, `MainActivity.java`, `clients/windows-px8/ui/player.*`):**
+    - Removed the sticky IPTV channel-change name popup across all players (`zapChannel()` now zaps cleanly without flashing a toast).
+    - Added `body.tv` instant-snap rail overrides (`transition: none !important` on `#rail` / `.rlabel` / `.wordmark`) so Android TV left-menu labels appear immediately on hover/focus without 220–260ms layout reflow lag.
+    - Aligned Player Info / Playback Stats across Web, Android (`showNativeStatsSheet()`), and Windows (`#statsTags` pills + `copySession()` Live TV reset) so all three show the `Delivery` pill in the headline row and put `Delivery` at the top before `Video` without leaking stale VOD delivery text into Live TV.
+- Automated & live verification:
+  - `GITHUB_REF_NAME=v3.6.6 GITHUB_REF_TYPE=tag npm.cmd test` (66 suites including new `test/torrents.test.js` 9/9 and expanded `test/security.test.js`, `test/phase4.test.js`, `test/windows-px8-player.test.js`): **1496/1496 tracked tests passing** (1494/1497 on full run under parallel disk contention -> re-ran `test/iptv-cache.test.js` + `test/library-scan-cost.test.js` cleanly **77/77 passed, 0 failed**; the 1 remaining local diff in `release-contract.test.js` was a pre-existing untracked `test/vps-installer.test.js` not in git).
+  - Static & syntax checks: `git diff --check HEAD` clean, `build-package.ps1 -CheckLibMpvSources` primary mirror OK, `node --check` on all tracked `.js` files + `web/index.html` inline script parse passed (`ALL_JS_AND_INLINE_OK 3`).
+  - Isolated `/api/server` runtime smoke: `SERVER_SMOKE_OK version=3.6.6 setup=True`.
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug` on mirror, `versionCode 466` / `versionName 3.6.6`): **`BUILD SUCCESSFUL in 33s`**.
+  - Windows Cargo (`triboon-px8` `3.6.6`): `cargo test --no-default-features` -> **47/47 passed**, `cargo check --features player` -> compiled cleanly (0 errors).
+  - Live Built-in Torrent source probe & Browser QA: All 5 sources verified live (Knaben 60 hits / 497ms, APIBay 100 hits / 45ms, YTS `yts.lt` 3 hits / 395ms, EZTV 1 hit / 365ms, Nyaa 75 hits / 491ms); Onboarding → Debrid & Settings → Providers → Built-in Debrid search verified clean in browser (`final_step_29.png`).
+  - Not run locally: physical Android/iOS/Apple TV/Roku/webOS/Tizen/Windows hardware playback smoke; all platform CI release workflows run on tag `v3.6.6`.
+- Version contract: `package.json` 3.6.6; Android `versionName` 3.6.6 / `versionCode` 466; Apple `project.yml` `MARKETING_VERSION` 3.6.6 / `CURRENT_PROJECT_VERSION` 466; Roku `manifest` 3.6.6; LG webOS `appinfo.json` 3.6.6; Samsung Tizen `config.xml` 3.6.6; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.6.
+
 2026-11-28, v3.6.5 — Android phone double safe-area inset fix, full-platform audit fixes & performance wins, Chapter-Based Skip Intro/Recap/Credits, Per-Series Audio & Subtitle Language Memory, and Music/Video/Live TV Sleep Timers:
 - What changed:
   - **Android Phone Double Safe-Area Inset & Native Media Polish (`MainActivity.java`, `MusicService.java`, `web/index.html`):**

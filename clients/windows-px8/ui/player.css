@@ -200,6 +200,10 @@ body.controls-hidden .controls { opacity: 0; transform: translateY(18px); pointe
 .episode-art-wrap { position: relative; flex: 0 0 auto; }
 .episode-art { width: 72px; aspect-ratio: 16/9; display: block; border-radius: 6px; object-fit: cover; background: #21182e; }
 .episode-watched { position: absolute; top: 4px; right: 4px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: #2bbb6a; color: #fff; font: 800 10px/1 sans-serif; }
+.stats-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.stats-tags:empty { display: none; }
+.stats-tags span { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; color: #edeff3; background: rgba(255,255,255,.1); }
+.stats-tags span.on { color: #14161a; background: #edeff3; }
 .stats dl, .stats dl div { margin: 0; }
 .stats dl { overflow: auto; display: grid; gap: 0; }
 .stats dl div { display: grid; grid-template-columns: minmax(115px,.8fr) minmax(0,1.4fr); gap: 14px; padding: 10px 2px; border-bottom: 0; } /* 3.5.1 option A: no lines, like web and Android */

@@ -5,6 +5,7 @@
   const state = {
     token: 0,
     mode: 'vod',
+    kind: 'direct',
     title: 'Triboon',
     episodeLabel: '',
     source: '',
@@ -338,6 +339,8 @@
     const session = data.session && typeof data.session === 'object' ? data.session : data;
     state.token = finite(session.playbackToken ?? session.token, state.token);
     state.mode = sessionMode(session, state.mode);
+    if (session.kind) state.kind = text(session.kind, 24);
+    else if (state.mode === 'live') state.kind = 'direct';
     state.title = text(session.title || state.title, 300);
     state.episodeLabel = text(session.episodeLabel ?? session.episode ?? state.episodeLabel, 180);
     state.source = text(session.source ?? state.source, 260);
@@ -376,12 +379,14 @@
       ['hwdec', 'hwdec'], ['videoCodec', 'videoCodec'], ['audioCodec', 'audioCodec'],
       ['width', 'width'], ['height', 'height'], ['fps', 'fps'],
       ['droppedFrames', 'droppedFrames'], ['bitrate', 'bitrate'],
-      ['bufferedSeconds', 'buffered'], ['size', 'sourceSize'], ['delivery', 'delivery'],
+      ['bufferedSeconds', 'buffered'], ['size', 'sourceSize'],
     ]) {
       if (session[source] !== undefined && session[source] !== '' && session[source] !== null) {
         snapshotStats[target] = session[source];
       }
     }
+    if (session.isLive) snapshotStats.delivery = '';
+    else if (session.delivery !== undefined) snapshotStats.delivery = text(session.delivery || '', 80);
     if (session.hwdec || finite(session.width) > 0) snapshotStats.hwdecActive = !!session.hwdecActive;
     mergeStats(snapshotStats);
     document.body.classList.toggle('guide-pip', !!session.guide);
@@ -805,7 +810,28 @@
     const active = stats.hwdecActive === true || (!!decoder && !/^(no|none|software)$/i.test(decoder));
     const width = finite(stats.width || stats.videoWidth);
     const height = finite(stats.height || stats.videoHeight);
-    const delivery = text(stats.delivery || '', 80);
+    const delivery = state.mode === 'live' ? '' : text(stats.delivery || '', 80);
+    const modeTag = state.mode === 'live'
+      ? 'Live TV'
+      : (state.kind && !/^direct$/i.test(state.kind)
+        ? state.kind.charAt(0).toUpperCase() + state.kind.slice(1)
+        : 'Direct play');
+    const sizeText = formatBytes(stats.size || stats.fileSize);
+    const tagValues = [
+      modeTag,
+      ...(delivery ? [delivery] : []),
+      ...(state.qualityLabel ? [state.qualityLabel] : []),
+      ...(sizeText ? [sizeText] : []),
+    ];
+    const tagsEl = $('statsTags');
+    if (tagsEl) {
+      tagsEl.replaceChildren(...tagValues.map((val, idx) => {
+        const span = document.createElement('span');
+        if (idx === 0) span.className = 'on';
+        span.textContent = val;
+        return span;
+      }));
+    }
     const rows = [
       ...(delivery ? [['Delivery', delivery]] : []),
       ['Decoder', active ? `GPU - ${decoder || 'hardware'}` : (decoder ? 'CPU fallback' : 'Checking')],

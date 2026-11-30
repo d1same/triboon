@@ -676,12 +676,12 @@ test('Desktop Live TV: Browser and Windows players expose Ch-/Ch+ buttons, [/] s
     (h) => { if (h) h.cleared = true; },
   );
 
-  // 3 rapid Ch+ clicks: previews 2/4, 3/4, 4/4 and tunes ONLY #13 once the timer fires
+  // 3 rapid Ch+ clicks: advances target silently (no sticky channel-name popup) and tunes ONLY #13 once the timer fires
   api.zapChannel(1);
   api.zapChannel(1);
   api.zapChannel(1);
   assert.strictEqual(tuned.length, 0, 'rapid clicks must not tune intermediate channels');
-  assert.deepStrictEqual(toasts, ['2/4 · FOX NEWS', '3/4 · ESPN', '4/4 · HBO']);
+  assert.deepStrictEqual(toasts, [], 'channel zapping must not pop up a channel-name toast');
   assert.strictEqual(timers.filter((t) => !t.cleared).length, 1, 'only one surf timer remains active');
   timers.find((t) => !t.cleared).fn();
   assert.deepStrictEqual(tuned, [13], 'debounce tunes the final landed channel once');
@@ -689,9 +689,34 @@ test('Desktop Live TV: Browser and Windows players expose Ch-/Ch+ buttons, [/] s
   // Wrap backwards from index 0 -> last channel (#13), and cancelPendingLiveZap prevents tune
   S.liveCur = 10;
   api.zapChannel(-1);
-  assert.strictEqual(toasts[toasts.length - 1], '4/4 · HBO');
+  assert.strictEqual(S._zapTargetIdx, 3, 'wrapping backwards targets the last channel');
+  assert.deepStrictEqual(toasts, [], 'backward zap also stays silent without a channel-name popup');
   api.cancelPendingLiveZap();
   assert.strictEqual(timers.filter((t) => !t.cleared).length, 0, 'cancelPendingLiveZap clears pending tune');
+
+  // Android native toast must use its own Handler (not nativeProgress) and clear on release so no toast can stick
+  const androidJava = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
+  assert.match(androidJava, /nativeToastHandler\.postDelayed\(nativeHideToast/,
+    'Android native player toast uses a dedicated Handler so startNativeProgress cannot cancel its hide timer');
+  assert.match(androidJava, /nativeToastHandler\.removeCallbacks\(nativeHideToast\);\s*if \(nativeToastView != null\) nativeToastView\.setVisibility\(View\.GONE\);/,
+    'Android releaseNativePlayer hides any visible player toast');
+
+  // Android TV rail labels snap immediately instead of crawling through 220-260ms width/max-width reflows
+  assert.match(webHtml, /body\.tv #rail,body\.tv \.railBtn \.rlabel,body\.tv #rail \.rlabel,body\.tv #rail \.logo \.wordmark\{transition:none!important\}/,
+    'Android TV left menu labels appear instantly without slow width/max-width transitions');
+
+  // Player Info / Stats delivery parity across Web, Android, and Windows (Usenet / Debrid / Local)
+  assert.match(webHtml, /delivery:\s*typeof playerDeliveryLabel === 'function' \? playerDeliveryLabel\(p\) : ''/,
+    'Web passes formatted Delivery label to native Android and Windows players');
+  assert.match(androidJava, /else if \(nativePlaybackDelivery != null && !nativePlaybackDelivery\.isEmpty\(\)\) tags\.add\(nativePlaybackDelivery\);[\s\S]+if \(nativePlaybackDelivery != null && !nativePlaybackDelivery\.isEmpty\(\)\) \{\s*nativeStatsLine\("Delivery"\)\.setText\(nativePlaybackDelivery\);\s*\}\s*nativeStatsVideoLine = nativeStatsLine\("Video"\);/,
+    'Android Player Info shows Delivery in both headline tags and the top detail row');
+  const winPlayerHtml = read('clients/windows-px8/ui/player.html');
+  assert.match(winPlayerHtml, /<div id="statsTags" class="stats-tags"><\/div>/,
+    'Windows Player Info renders headline tags matching Web and Android');
+  assert.match(winJs, /if \(session\.isLive\) snapshotStats\.delivery = '';\s*else if \(session\.delivery !== undefined\) snapshotStats\.delivery = text\(session\.delivery \|\| '', 80\);/,
+    'Windows Player Info clears stale delivery labels when switching to Live TV');
+  assert.match(winJs, /const tagValues = \[[\s\S]+modeTag,[\s\S]+\.\.\.\(delivery \? \[delivery\] : \[\]\),[\s\S]+\$\('statsTags'\)/,
+    'Windows Player Info displays Delivery in both headline tags and the top detail row');
 });
 
 test('Platform UX & performance polish contracts hold across Web, Android, and Windows', () => {

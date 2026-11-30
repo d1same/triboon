@@ -230,6 +230,7 @@ public class MainActivity extends Activity {
     private ImageButton nativeRewBtn;
     private ImageButton nativeFwdBtn;
     private TextView nativeToastView;
+    private final Handler nativeToastHandler = new Handler(Looper.getMainLooper());
     private final Runnable nativeHideToast = () -> {
         if (nativeToastView != null) nativeToastView.setVisibility(View.GONE);
     };
@@ -6054,8 +6055,8 @@ public class MainActivity extends Activity {
         nativeToastView.setText(clean);
         nativeToastView.setVisibility(View.VISIBLE);
         nativeToastView.bringToFront();
-        nativeProgress.removeCallbacks(nativeHideToast);
-        nativeProgress.postDelayed(nativeHideToast, isErr ? 3600L : 2400L);
+        nativeToastHandler.removeCallbacks(nativeHideToast);
+        nativeToastHandler.postDelayed(nativeHideToast, isErr ? 3600L : 2400L);
     }
 
     private void zapNativeLiveChannel(int dir) {
@@ -7030,11 +7031,11 @@ public class MainActivity extends Activity {
         // cheap box stays small — it scales with the setting AND the device instead of a hard-coded
         // constant. Falls back to a device-tier default when the goal/duration is unknown (older
         // server, live, or not-yet-probed). maxMs follows the same goal.
-        int defTargetMb = video ? (conservative ? (heavyVod ? 72 : 24) : (heavyVod ? 384 : 96)) : (conservative ? 24 : 48);
+        int ceilMb = nativeBufferCeilingMb(conservative, heavyVod);
+        int defTargetMb = Math.min(ceilMb, video ? (conservative ? (heavyVod ? 72 : 24) : (heavyVod ? 384 : 96)) : (conservative ? 24 : 48));
         int targetMb = defTargetMb;
         if (video && nativeBufferGoalSec > 0) {
-            int ceilMb = nativeBufferCeilingMb(conservative, heavyVod);
-            int floorMb = conservative ? 24 : 48;
+            int floorMb = Math.min(ceilMb, conservative ? 24 : 48);
             if (nativePlaybackDurationSec > 0 && nativePlaybackSizeBytes > 0) {
                 double bytesPerSec = nativePlaybackSizeBytes / nativePlaybackDurationSec;
                 long goalMb = (long) (nativeBufferGoalSec * bytesPerSec / (1024.0 * 1024.0));
@@ -7050,6 +7051,7 @@ public class MainActivity extends Activity {
             }
             maxMs = (int) Math.max(30000L, Math.min(conservative ? 120000L : 300000L, nativeBufferGoalSec * 1000L));
         }
+        targetMb = Math.max(16, Math.min(ceilMb, targetMb));
         // Time-priority ignores targetBytes until maxMs is filled. 4K at a 120–300s goal
         // can grow past the RAM ceiling and reboot a Shield. Size wins on heavy VOD.
         if (heavyVod && !conservative) maxMs = Math.min(maxMs, 90000);
@@ -7060,12 +7062,15 @@ public class MainActivity extends Activity {
         boolean steadyRead = video && nativeServerSeekMode();
         if (steadyRead) minMs = maxMs;
         int targetBytes = (int) Math.min(Integer.MAX_VALUE, (long) targetMb * 1024 * 1024); // long math: no overflow if a future tier raises the ceiling past 2047MB
-        int backBufferMs = video ? (conservative ? (heavyVod ? 6000 : 3000) : (heavyVod ? 12000 : 8000)) : 3000;
+        int backBufferMs = video ? (conservative ? (heavyVod ? 4000 : 3000) : (heavyVod ? (ceilMb <= 140 ? 4000 : 8000) : 8000)) : 3000;
         if (video) {
+            long maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L);
             Log.i(TAG, "Native VOD buffer profile quality=" + nativeQualityLabel
                     + " sizeMB=" + nativePlaybackSizeBytes / (1024 * 1024)
                     + " conservative=" + conservative
                     + " goalSec=" + nativeBufferGoalSec
+                    + " maxHeapMB=" + maxHeapMb
+                    + " ceilMB=" + ceilMb
                     + " targetMB=" + targetMb
                     + " maxMs=" + maxMs
                     + " steadyRead=" + steadyRead
@@ -7079,9 +7084,9 @@ public class MainActivity extends Activity {
                 .build();
     }
 
-    // Safe upper bound for the on-device video buffer: ~22% of THIS device's RAM, capped per tier
-    // so a setting like 300s deepens the buffer on a roomy box (Shield) but a cheap/low-RAM device
-    // never over-commits memory. Pairs with the owner's read-ahead-goal setting in nativeLoadControl.
+    // Safe upper bound for the on-device video buffer: bounded by BOTH device RAM (~22%) AND
+    // the ART Java heap limit (DefaultAllocator allocates its 64KB chunks on the Java heap, NOT
+    // native RAM — ignoring maxMemory() caused OutOfMemoryError on fast 60GB+ 4K remuxes).
     private int nativeBufferCeilingMb(boolean conservative, boolean heavyVod) {
         long totalRamMb = 2048;
         try {
@@ -7092,10 +7097,19 @@ public class MainActivity extends Activity {
                 if (mi.totalMem > 0) totalRamMb = mi.totalMem / (1024 * 1024);
             }
         } catch (Exception ignored) { }
+        long maxHeapBytes = Runtime.getRuntime().maxMemory();
+        long maxHeapMb = (maxHeapBytes > 0 && maxHeapBytes < (16L * 1024L * 1024L * 1024L))
+                ? (maxHeapBytes / (1024L * 1024L))
+                : 256L;
         long byRam = totalRamMb * 22 / 100;
-        int tierCap = conservative ? (heavyVod ? 96 : 48) : (heavyVod ? 768 : 256);
-        int floor = conservative ? 48 : 96;
-        return (int) Math.max(floor, Math.min(tierCap, byRam));
+        // Leave >=96MB of Java heap headroom for WebView, UI bitmaps, extractors, and GC;
+        // also keep ExoPlayer's chunk pool <=42% of the ART heap cap so 64KB chunk allocation
+        // never hits OOM mid-remux.
+        long byHeap = Math.min((maxHeapMb * 42L) / 100L, Math.max(24L, maxHeapMb - 96L));
+        int tierCap = conservative ? (heavyVod ? 96 : 48) : (heavyVod ? 384 : 200);
+        int cap = (int) Math.min(tierCap, Math.min(byRam, byHeap));
+        int floor = conservative ? 24 : 32;
+        return Math.max(floor, cap);
     }
 
     private boolean nativeLikelyHeavyVod() {
@@ -9339,14 +9353,14 @@ public class MainActivity extends Activity {
             used += w;
         }
 
+        if (nativePlaybackDelivery != null && !nativePlaybackDelivery.isEmpty()) {
+            nativeStatsLine("Delivery").setText(nativePlaybackDelivery);
+        }
         nativeStatsVideoLine = nativeStatsLine("Video");
         nativeStatsAudioLine = nativeStatsLine("Audio");
         nativeStatsSizeLine = nativeStatsLine("File size");
         nativeStatsBufferLine = nativeStatsLine("Buffered");
         nativeStatsBandwidthLine = nativeStatsLine("Bandwidth");
-        if (nativePlaybackDelivery != null && !nativePlaybackDelivery.isEmpty()) {
-            nativeStatsLine("Delivery").setText(nativePlaybackDelivery);
-        }
         nativeStatsLine("Player").setText("ExoPlayer (Android)");
         updateNativeStatsLines();
 
@@ -9619,6 +9633,8 @@ public class MainActivity extends Activity {
 
     private void releaseNativePlayer(boolean notifyClosed, boolean preserveGuideMode, boolean keepLoading) {
         nativeProgress.removeCallbacksAndMessages(null);
+        nativeToastHandler.removeCallbacks(nativeHideToast);
+        if (nativeToastView != null) nativeToastView.setVisibility(View.GONE);
         nativeSubtitleHandler.removeCallbacksAndMessages(null);
         nativeSeekHandler.removeCallbacks(nativeServerSeekFlush);
         nativeSeekHandler.removeCallbacks(nativeRemuxInPlaceResumeCheck);

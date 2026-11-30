@@ -40,7 +40,16 @@ const { AudibleProxy } = require('./audible');
 const pubaudio = require('./pubaudio');
 const { Trakt } = require('./trakt');
 const { MkvSubtitleTap } = require('./mkvsubs');
-const { normalizeDebridProviders, testDebridProvider, SUPPORTED_DEBRID_TYPES, debridLabel } = require('./debrid');
+const { normalizeDebridProviders, testDebridProvider, clearDebridCloudCache, SUPPORTED_DEBRID_TYPES, debridLabel } = require('./debrid');
+const {
+  BUILTIN_TORRENT_SOURCES,
+  normalizeBuiltInTorrentConfig,
+  getBuiltInTorrentSettings,
+  testBuiltInSource,
+  clearBuiltInSearchCache,
+  validateSourceUrlOrThrow,
+  DebridMemory,
+} = require('./torrents');
 const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn: spawnResumePad } = require('child_process');
 let resumePadReady = null;
@@ -121,6 +130,7 @@ store.flushIntervals = {
   watchStats: 3000,        // finish ledger for the Settings Dashboard
   activityHistory: 10000,  // diagnostics
   verdicts: 10000,         // 6h-TTL health cache
+  'debrid-memory': 10000,  // tiny capped (~50KB) cached-hash & season-pack memory
   'tmdb-cache': 15000,     // pure proxy cache
   iptvcaches: 30000,       // channel lineups (8000+ channels), refreshed from the provider
   iptvcache: 30000,        // legacy single-source fallback
@@ -1341,12 +1351,17 @@ async function validateDebridStreamUrl(rawUrl) {
   return pinned;
 }
 
+const debridMemory = new DebridMemory(store);
 const pipeline = new Pipeline({
   pool: getPool, verdicts, mounts,
   performance: streamingRuntimeProfile,
   debridProviders: () => normalizeDebridProviders(settings.get().debridProviders || []).filter((p) => p.enabled !== false),
   sourcePriority: () => settings.get().sourcePriority || 'auto',
   validateDebridUrl: validateDebridStreamUrl,
+  builtInTorrentConfig: () => (process.env.TRIBOON_DISABLE_BUILTIN_TORRENTS === '1'
+    ? { enabled: false, sources: {} }
+    : settings.get().builtInDebridSearch),
+  debridMemory,
   // real playback: a sub-300MB "2160p" mount is junk, never auto-play it. (Tests disable via env —
   // their mount fixtures are intentionally KB-scale; the guard's logic is unit-tested directly.)
   enforceFeatureSize: process.env.TRIBOON_FEATURE_SIZE_GUARD !== '0',
@@ -5554,6 +5569,8 @@ function playSearchParams(src = {}) {
     // keep the TMDB number from the request body; subtitles use the file's (subtitleEpisodeFor).
     ep: releaseEpisodeOf(src) || src.ep,
     epTo: releaseEpisodeToOf(src),
+    ...(src.mediaType ? { mediaType: src.mediaType } : {}),
+    ...(src.isAnime ? { isAnime: true } : {}),
     aliases: aliases.length ? aliases : undefined,
   };
 }
@@ -5617,6 +5634,7 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
           next.year = parseCatalogYear(String((d && (d.release_date || d.first_air_date)) || '').slice(0, 4));
           if (d) {
             next.originCountry = sceneCountryFromTmdb(type === 'tv' ? d.origin_country : d.production_countries);
+            next.isAnime = !!(Array.isArray(d.genres) && d.genres.some((g) => g && Number(g.id) === 16));
             const imdbRaw = type === 'movie' ? d.imdb_id : (d.external_ids && d.external_ids.imdb_id);
             if (imdbRaw && /^tt\d+$/i.test(String(imdbRaw).trim())) next.imdbid = String(imdbRaw).trim();
             const tvdbRaw = d.external_ids && d.external_ids.tvdb_id;
@@ -5764,6 +5782,7 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
   out.akaTitles = facts.akaTitles;
   out.otherYears = facts.otherYears;
   out.originCountry = facts.originCountry || '';
+  if (facts.isAnime) out.isAnime = true;
   if (typeof facts.hasDominantSibling === 'boolean') out.hasDominantSibling = facts.hasDominantSibling;
   out.articleSiblings = facts.articleSiblings || [];
   out.runtimeMin = facts.runtimeMin || 0;
@@ -11566,6 +11585,7 @@ Object.assign(H, {
         id: p.id, type: p.type, name: p.name, apiKey: p.apiKey ? '•••' : '',
         enabled: p.enabled !== false, useSearch: p.useSearch !== false,
       })),
+      builtInDebridSearch: getBuiltInTorrentSettings(s.builtInDebridSearch),
       sourcePriority: (s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto',
       indexers: (s.indexers || []).map((i) => ({
         name: i.name, url: i.url, apikey: i.apikey ? '•••' : '',
@@ -11801,6 +11821,30 @@ Object.assign(H, {
     }
   },
 
+  testBuiltInTorrent: async (ctx) => {
+    const b = await readJson(ctx.req).catch(() => ({}));
+    const sourceId = String(b.source || '').trim().toLowerCase();
+    if (!BUILTIN_TORRENT_SOURCES.some((s) => s.id === sourceId)) {
+      return send(ctx.res, 400, { ok: false, error: 'Choose a valid built-in source.' });
+    }
+    let url = '';
+    if (b.url !== undefined && String(b.url).trim()) {
+      try { url = validateSourceUrlOrThrow(b.url); }
+      catch (e) { return send(ctx.res, 400, { ok: false, error: e.message || 'Invalid mirror URL' }); }
+    } else {
+      const saved = normalizeBuiltInTorrentConfig(settings.get().builtInDebridSearch);
+      url = (saved.sources[sourceId] && saved.sources[sourceId].url) || '';
+    }
+    try {
+      const res = await testBuiltInSource(sourceId, { url });
+      debug.log('builtin', `test ${sourceId} -> ok=${res.ok} hits=${res.hits || 0} ms=${res.ms || 0}${res.error ? ` err=${res.error}` : ''}`);
+      send(ctx.res, 200, res);
+    } catch (e) {
+      debug.log('builtin', `test ${sourceId} -> err=${(e && e.message) || 'failed'}`);
+      send(ctx.res, 200, { ok: false, source: sourceId, error: (e && e.message) || 'Source test failed' });
+    }
+  },
+
   settingsSet: async (ctx) => {
     const b = await readJson(ctx.req);
     // Validate a NEW TMDB key against TMDB before saving: a wrong key used to save fine and read
@@ -11838,6 +11882,22 @@ Object.assign(H, {
         }
       }
     }
+    // Validate any custom mirror URLs for built-in Debrid search before writing settings.
+    if (b.builtInDebridSearch !== undefined) {
+      const rawBi = b.builtInDebridSearch;
+      if (!rawBi || typeof rawBi !== 'object' || Array.isArray(rawBi)) {
+        return send(ctx.res, 400, { error: 'builtInDebridSearch must be an object' });
+      }
+      if (rawBi.sources && typeof rawBi.sources === 'object') {
+        for (const [sid, sc] of Object.entries(rawBi.sources)) {
+          if (!sc || typeof sc !== 'object') continue;
+          if (sc.url !== undefined && String(sc.url).trim()) {
+            try { validateSourceUrlOrThrow(sc.url); }
+            catch (e) { return send(ctx.res, 400, { error: `${sid}: ${e.message}` }); }
+          }
+        }
+      }
+    }
     // Ops merge server-side so the UI never needs the decrypted secrets back:
     //   addProvider / removeProvider (index) · addIndexer / removeIndexer (index)
     // Wholesale replacement (providers:/indexers:) still works for tests/automation.
@@ -11852,6 +11912,28 @@ Object.assign(H, {
         debridProviders: b.debridProviders !== undefined
           ? normalizeDebridProviders(b.debridProviders)
           : normalizeDebridProviders(s.debridProviders || []),
+        builtInDebridSearch: b.builtInDebridSearch !== undefined
+          ? (() => {
+            const cur = normalizeBuiltInTorrentConfig(s.builtInDebridSearch);
+            const inc = b.builtInDebridSearch || {};
+            const mergedSources = { ...cur.sources };
+            if (inc.sources && typeof inc.sources === 'object') {
+              for (const def of BUILTIN_TORRENT_SOURCES) {
+                if (inc.sources[def.id] && typeof inc.sources[def.id] === 'object') {
+                  mergedSources[def.id] = {
+                    ...mergedSources[def.id],
+                    ...(inc.sources[def.id].enabled !== undefined ? { enabled: inc.sources[def.id].enabled !== false } : {}),
+                    ...(inc.sources[def.id].url !== undefined ? { url: String(inc.sources[def.id].url || '').trim() } : {}),
+                  };
+                }
+              }
+            }
+            return normalizeBuiltInTorrentConfig({
+              enabled: inc.enabled !== undefined ? inc.enabled !== false : cur.enabled,
+              sources: mergedSources,
+            });
+          })()
+          : normalizeBuiltInTorrentConfig(s.builtInDebridSearch),
         sourcePriority: b.sourcePriority !== undefined
           ? ((b.sourcePriority === 'usenet_first' || b.sourcePriority === 'debrid_first') ? b.sourcePriority : 'auto')
           : ((s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto'),
@@ -12148,11 +12230,14 @@ Object.assign(H, {
     // Indexer/provider changes invalidate cached searches — otherwise a freshly added
     // indexer is invisible (and tests of a replaced one read stale results) for 60s.
     pipeline.searchCache.clear();
+    clearBuiltInSearchCache();
+    clearDebridCloudCache();
     if (!viewerGeolocationEnabled()) {
       geoCache.clear();
       geoInflight.clear();
     }
     applyTranscode4kPolicy();
+    debug.log('settings', `saved ops=[${Object.keys(b || {}).join(',')}] indexers=${(settings.peek().indexers || []).length} debrid=${(settings.peek().debridProviders || []).length}`);
     send(ctx.res, 200, {
       ok: true,
       viewerGeolocationEnabled: viewerGeolocationEnabled(),
@@ -14580,6 +14665,7 @@ const ROUTES = [
   { m: 'POST', re: /^\/api\/test\/provider-speed$/, auth: 'admin', h: H.testProviderSpeed },
   { m: 'POST', re: /^\/api\/test\/indexer$/, auth: 'admin', h: H.testIndexer },
   { m: 'POST', re: /^\/api\/test\/debrid$/, auth: 'admin', h: H.testDebrid },
+  { m: 'POST', re: /^\/api\/test\/builtin-torrent$/, auth: 'admin', h: H.testBuiltInTorrent },
   { m: 'POST', re: /^\/api\/invites$/, auth: 'admin', h: H.inviteCreate },
   { m: 'GET', re: /^\/api\/invites$/, auth: 'admin', h: H.invitesList },
   { m: 'GET', re: /^\/api\/users$/, auth: 'admin', h: H.users },

@@ -7252,11 +7252,11 @@ test('Android native player: direct source and native chrome stay out of the web
     'every Android TV that is not a Shield must use the small buffer, not Shield-sized 4K RAM');
   assert.match(android, /private DefaultLoadControl nativeLoadControlForMode\(String mode\) \{[\s\S]+nativeConservativePlaybackDevice\(\)[\s\S]+setBufferDurationsMs\(minMs, maxMs, startMs, rebufferMs\)/,
     'native ExoPlayer should use a conservative buffer profile on Onn-class devices without slowing Shield');
-  assert.match(android, /boolean heavyVod = video && nativeLikelyHeavyVod\(\)[\s\S]+int defTargetMb = video[\s\S]+conservative \? \(heavyVod \? 72 : 24\) : \(heavyVod \? 384 : 96\)[\s\S]+int backBufferMs = video \? \(conservative \? \(heavyVod \? 6000 : 3000\) : \(heavyVod \? 12000 : 8000\)\)/,
-    'device-tier defaults remain (capable 4K 384MB, low-power 72/24MB) as the fallback when no server goal is provided');
+  assert.match(android, /boolean heavyVod = video && nativeLikelyHeavyVod\(\)[\s\S]+int ceilMb = nativeBufferCeilingMb\(conservative, heavyVod\);[\s\S]+int defTargetMb = Math\.min\(ceilMb, video \? \(conservative \? \(heavyVod \? 72 : 24\) : \(heavyVod \? 384 : 96\)\) : \(conservative \? 24 : 48\)\);[\s\S]+int backBufferMs = video \? \(conservative \? \(heavyVod \? 4000 : 3000\) : \(heavyVod \? \(ceilMb <= 140 \? 4000 : 8000\) : 8000\)\) : 3000;/,
+    'device-tier defaults remain bounded by the device RAM + Java heap ceiling even when no server goal is provided');
   // The player buffer is DERIVED from the server-sent read-ahead goal (Streaming-performance
-  // setting) × the file bitrate, clamped to a device-RAM-safe ceiling — not a hard-coded constant.
-  assert.match(android, /if \(video && nativeBufferGoalSec > 0\) \{[\s\S]+nativeBufferCeilingMb\(conservative, heavyVod\)[\s\S]+nativePlaybackSizeBytes \/ nativePlaybackDurationSec[\s\S]+maxMs = \(int\) Math\.max\(30000L, Math\.min\(conservative \? 120000L : 300000L, nativeBufferGoalSec \* 1000L\)\)/,
+  // setting) × the file bitrate, clamped to a device-RAM + Java-heap-safe ceiling — not a hard-coded constant.
+  assert.match(android, /int ceilMb = nativeBufferCeilingMb\(conservative, heavyVod\);[\s\S]+if \(video && nativeBufferGoalSec > 0\) \{[\s\S]+nativePlaybackSizeBytes \/ nativePlaybackDurationSec[\s\S]+maxMs = \(int\) Math\.max\(30000L, Math\.min\(conservative \? 120000L : 300000L, nativeBufferGoalSec \* 1000L\)\)/,
     'the on-device buffer scales with the owner read-ahead-goal setting and the file bitrate');
   assert.match(android, /if \(heavyVod && !conservative\) maxMs = Math\.min\(maxMs, 90000\);[\s\S]+setPrioritizeTimeOverSizeThresholds\(!heavyVod && !steadyRead\)/,
     '4K/heavy VOD must honor the RAM byte ceiling so Shield cannot grow a 300s buffer past device memory');
@@ -7264,8 +7264,8 @@ test('Android native player: direct source and native chrome stay out of the web
   // socket idle ~70s after every fill, and home networks dropped it (code 2001 every 90-120s).
   assert.match(android, /boolean steadyRead = video && nativeServerSeekMode\(\);\s*if \(steadyRead\) minMs = maxMs;[\s\S]+setBufferDurationsMs\(minMs, maxMs, startMs, rebufferMs\)[\s\S]+setTargetBufferBytes\(targetBytes\)/,
     'native remux/transcode keeps reading at the top of the buffer so the unresumable stream never sits idle');
-  assert.match(android, /private int nativeBufferCeilingMb\(boolean conservative, boolean heavyVod\) \{[\s\S]+getMemoryInfo\(mi\)[\s\S]+totalRamMb \* 22 \/ 100[\s\S]+conservative \? \(heavyVod \? 96 : 48\) : \(heavyVod \? 768 : 256\)/,
-    'the buffer ceiling is a safe share of THIS device RAM, capped per tier so cheap boxes never over-commit');
+  assert.match(android, /private int nativeBufferCeilingMb\(boolean conservative, boolean heavyVod\) \{[\s\S]+getMemoryInfo\(mi\)[\s\S]+Runtime\.getRuntime\(\)\.maxMemory\(\)[\s\S]+totalRamMb \* 22 \/ 100[\s\S]+byHeap[\s\S]+conservative \? \(heavyVod \? 96 : 48\) : \(heavyVod \? 384 : 200\)/,
+    'the buffer ceiling is bounded by BOTH device RAM and the ART Java heap so fast 4K remuxes never OOM ExoPlayer');
   assert.match(android, /int bufferGoalSec = Math\.max\(0, j\.optInt\("bufferGoalSec", 0\)\)[\s\S]+nativeBufferGoalSec = bufferGoalSec/,
     'native player reads the server-sent bufferGoalSec for this stream');
   assert.match(server, /const bufferGoalSec = \(streamIsUhd\(vf\) \? __prof\.buffer4kSec : __prof\.buffer1080Sec\) \|\| 0/,

@@ -1401,8 +1401,8 @@ async function resolveDebridCandidate(providers, candidate, { wantedEpisode = nu
     throw e;
   }
   const ordered = [
-    ...eligible.filter((p) => (cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint)),
-    ...eligible.filter((p) => !((cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint))),
+    ...eligible.filter((p) => (cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint) || (candidate.rememberedProvider && p.type === candidate.rememberedProvider)),
+    ...eligible.filter((p) => !((cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint) || (candidate.rememberedProvider && p.type === candidate.rememberedProvider))),
   ];
 
   let lastErr = null;
@@ -1434,6 +1434,142 @@ async function resolveDebridCandidate(providers, candidate, { wantedEpisode = nu
   throw lastErr || new Error('debrid resolve failed');
 }
 
+// ---- Lightweight, bounded Debrid cloud lookup (user's own already-ready cloud torrents) ----
+const CLOUD_CACHE_TTL_MS = 60 * 1000;
+const cloudListCache = new Map();
+
+function clearDebridCloudCache() {
+  cloudListCache.clear();
+}
+
+function cloudCacheKey(prov) {
+  const crypto = require('crypto');
+  const kh = crypto.createHash('sha256').update(String(prov.apiKey || '')).digest('hex').slice(0, 12);
+  return `${prov.type}|${prov.apiBase || ''}|${kh}`;
+}
+
+async function listProviderCloudTorrents(prov, { timeoutMs = 1200, signal = null, httpFn = null } = {}) {
+  if (!prov || prov.enabled === false || !prov.apiKey) return [];
+  const type = String(prov.type || '').toLowerCase();
+  if (!['realdebrid', 'torbox', 'alldebrid', 'debridlink'].includes(type)) return [];
+  const key = cloudCacheKey(prov);
+  const now = Date.now();
+  const hit = cloudListCache.get(key);
+  if (hit && (now - hit.at) < CLOUD_CACHE_TTL_MS) return hit.rows;
+
+  const doHttp = httpFn || httpJson;
+  const rows = [];
+  const label = `${prov.name || debridLabel(type)} Cloud`;
+  try {
+    if (type === 'realdebrid') {
+      const base = (prov.apiBase || DEFAULT_ENDPOINTS.realdebrid).replace(/\/+$/, '');
+      const r = await doHttp(`${base}/torrents?limit=100`, {
+        headers: { Authorization: `Bearer ${prov.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      if (r.status === 200 && Array.isArray(r.json)) {
+        for (const item of r.json) {
+          if (!item || String(item.status || '').toLowerCase() !== 'downloaded') continue;
+          const h = extractInfoHash(item.hash);
+          const name = stripSubjectWrapper(String(item.filename || '').trim());
+          if (!h || !name) continue;
+          rows.push({ hash: h, name, sizeBytes: Number(item.bytes) || 0, type, label });
+        }
+      }
+    } else if (type === 'torbox') {
+      const base = (prov.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
+      const r = await doHttp(`${base}/torrents/mylist?bypass_cache=false`, {
+        headers: { Authorization: `Bearer ${prov.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      const list = (r.json && Array.isArray(r.json.data)) ? r.json.data : [];
+      for (const item of list) {
+        if (!item || (item.download_present === false && !item.cached)) continue;
+        const h = extractInfoHash(item.hash);
+        const name = stripSubjectWrapper(String(item.name || '').trim());
+        if (!h || !name) continue;
+        rows.push({ hash: h, name, sizeBytes: Number(item.size) || 0, type, label });
+      }
+    } else if (type === 'alldebrid') {
+      const base = (prov.apiBase || DEFAULT_ENDPOINTS.alldebrid).replace(/\/+$/, '');
+      const r = await doHttp(`${base}/v4/magnet/status?agent=Triboon`, {
+        headers: { Authorization: `Bearer ${prov.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      const mags = (r.json && r.json.data && r.json.data.magnets) || [];
+      const list = Array.isArray(mags) ? mags : (mags && typeof mags === 'object' ? Object.values(mags) : []);
+      for (const item of list) {
+        if (!item || (Number(item.statusCode) !== 4 && String(item.status || '').toLowerCase() !== 'ready')) continue;
+        const h = extractInfoHash(item.hash);
+        const name = stripSubjectWrapper(String(item.filename || '').trim());
+        if (!h || !name) continue;
+        rows.push({ hash: h, name, sizeBytes: Number(item.size) || 0, type, label });
+      }
+    } else if (type === 'debridlink') {
+      const base = (prov.apiBase || DEFAULT_ENDPOINTS.debridlink).replace(/\/+$/, '');
+      const r = await doHttp(`${base}/seedbox/list?perPage=100`, {
+        headers: { Authorization: `Bearer ${prov.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      const list = (r.json && Array.isArray(r.json.value)) ? r.json.value : [];
+      for (const item of list) {
+        if (!item || Number(item.downloadPercent) < 100) continue;
+        const h = extractInfoHash(item.hashString || item.hash);
+        const name = stripSubjectWrapper(String(item.name || '').trim());
+        if (!h || !name) continue;
+        rows.push({ hash: h, name, sizeBytes: Number(item.totalSize) || 0, type, label });
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  cloudListCache.delete(key);
+  while (cloudListCache.size >= 32) cloudListCache.delete(cloudListCache.keys().next().value);
+  cloudListCache.set(key, { at: Date.now(), rows });
+  return rows;
+}
+
+async function searchDebridCloud(providers = [], { timeoutMs = 1200, signal = null, httpFn = null } = {}) {
+  const list = (Array.isArray(providers) ? providers : []).filter((p) => p && p.enabled !== false && p.apiKey);
+  if (!list.length) return [];
+  const all = await Promise.all(list.map((p) => listProviderCloudTorrents(p, { timeoutMs, signal, httpFn }).catch(() => [])));
+  const out = [];
+  const seen = new Set();
+  for (const rows of all) {
+    for (const row of rows) {
+      const k = `${row.type}|${row.hash}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const magnet = buildMagnet(row.hash, row.name);
+      out.push({
+        name: row.name,
+        guid: `cloud:${row.type}:${row.hash}`,
+        nzbUrl: magnet,
+        magnet,
+        infoHash: row.hash,
+        sizeBytes: row.sizeBytes || 0,
+        seeders: 100,
+        peers: 0,
+        indexer: row.label,
+        sourceKind: 'debrid',
+        builtInSource: 'cloud',
+        sources: ['cloud'],
+        sourceCount: 1,
+        cached: true,
+        fromCloud: true,
+        debridHint: row.type,
+        _cachedOn: new Set([row.type]),
+      });
+    }
+  }
+  return out;
+}
+
 module.exports = {
   SUPPORTED_DEBRID_TYPES,
   DEBRID_LABELS,
@@ -1450,6 +1586,8 @@ module.exports = {
   checkDebridCached,
   checkDebridCachedDetailed,
   searchTorBox,
+  searchDebridCloud,
+  clearDebridCloudCache,
   resolveDebridCandidate,
   httpJson,
   fetchDebridBuffer,

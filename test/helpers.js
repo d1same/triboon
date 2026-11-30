@@ -76,6 +76,11 @@ async function bootServer(env = {}) {
   } else if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL')) {
     delete process.env.TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL;
   }
+  // Keep unit/integration tests deterministic and offline — disable live internet built-in
+  // torrent endpoints unless a test explicitly enables them with local mock servers.
+  if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_DISABLE_BUILTIN_TORRENTS')) {
+    process.env.TRIBOON_DISABLE_BUILTIN_TORRENTS = '1';
+  }
   // KB-scale mount fixtures are not real features — disable the post-mount feature-size guard for
   // the in-process server unless a test explicitly opts in (the guard's logic is unit-tested directly).
   if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_FEATURE_SIZE_GUARD')) {

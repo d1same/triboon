@@ -215,7 +215,7 @@ test('security: deny-by-default — every route declares auth; unknown routes 40
     ['GET', '/api/watch'], ['GET', '/api/watch/next'], ['GET', '/api/watch-stats'], ['POST', '/api/watch'], ['GET', '/api/activity'], ['POST', '/api/activity'], ['POST', '/api/presence'], ['GET', '/api/remote/targets'], ['POST', '/api/remote/send'], ['GET', '/api/remote/poll?deviceId=d1'], ['GET', '/api/mounts'],
     ['GET', '/api/health/abc'], ['POST', '/api/mount'], ['GET', '/api/settings'], ['POST', '/api/settings/side-copy/dismiss'],
     ['GET', '/api/me/iptv/sources'], ['POST', '/api/me/iptv/sources'], ['PATCH', '/api/me/iptv/sources/abc'], ['DELETE', '/api/me/iptv/sources/abc'],
-    ['POST', '/api/settings'], ['POST', '/api/streaming/recommend'], ['POST', '/api/test/tmdb'], ['POST', '/api/invites'], ['GET', '/api/invites'],
+    ['POST', '/api/settings'], ['POST', '/api/streaming/recommend'], ['POST', '/api/test/tmdb'], ['POST', '/api/test/debrid'], ['POST', '/api/test/builtin-torrent'], ['POST', '/api/invites'], ['GET', '/api/invites'],
     ['GET', '/api/users'], ['GET', '/api/libraries/search?q=x'], ['GET', '/api/libraries/local-lookup?key=tmdb:movie:1'], ['GET', '/api/stream/abc'], ['GET', '/api/remux/abc'], ['GET', '/api/filesub/abc/0?fs=abcdef'],
     ['GET', '/api/transcode/abc'], ['GET', '/api/hls/abc'], ['GET', '/api/hls/abc/seg00001.m4s'],
     ['GET', '/api/iptv/status'], ['POST', '/api/iptv/refresh'], ['GET', '/api/iptv/sources'], ['POST', '/api/iptv/sources'], ['PATCH', '/api/iptv/sources/abc'], ['DELETE', '/api/iptv/sources/abc'],
@@ -245,7 +245,7 @@ test('security: role separation — user tokens cannot reach admin routes', asyn
 
   for (const [m, p] of [['GET', '/api/settings'], ['POST', '/api/settings'], ['POST', '/api/settings/side-copy/dismiss'], ['POST', '/api/invites'],
     ['GET', '/api/invites'], ['GET', '/api/users'], ['POST', '/api/mount'],
-    ['POST', '/api/libraries'], ['DELETE', '/api/libraries/abc'], ['POST', '/api/streaming/recommend'], ['POST', '/api/test/tmdb'],
+    ['POST', '/api/libraries'], ['DELETE', '/api/libraries/abc'], ['POST', '/api/streaming/recommend'], ['POST', '/api/test/tmdb'], ['POST', '/api/test/debrid'], ['POST', '/api/test/builtin-torrent'],
     ['GET', '/api/iptv/status'], ['POST', '/api/iptv/refresh'],
     ['POST', '/api/me/totp/setup'], ['POST', '/api/me/totp/enable'], ['POST', '/api/me/totp/disable'], ['POST', '/api/me/totp/recovery']]) {
     assert.strictEqual((await httpJson(srv.port, m, p, {}, user)).status, 403, `user → ${m} ${p}`);
