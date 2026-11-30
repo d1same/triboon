@@ -1,0 +1,4 @@
+*.sh text eol=lf
+appbox-installed-callback text eol=lf
+Dockerfile text eol=lf
+appbox.yml text eol=lf

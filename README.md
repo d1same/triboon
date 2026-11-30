@@ -191,7 +191,16 @@ Then open `http://localhost:7777`. Keep the named volume: `/data` holds the
 server secret and everything Triboon saves. Versioned image tags are on the
 [public container package](https://github.com/d1same/triboon/pkgs/container/triboon).
 
-To build the current checkout instead: `docker compose up --build`.
+To build the current checkout instead: `docker compose up --build`, or download
+the standalone [`docker-compose.yml`](https://triboon-site.vercel.app/docker-compose.yml).
+
+### Appbox.co (1-Click Cloud)
+
+An official Appbox.co 1-click app package (`appbox.yml`, UID-1000 wrapper
+`Dockerfile`, automated admin setup, and `/moduser.sh` password recovery) lives
+in [`appbox/`](appbox/README.md).
+
+### Kubernetes / Reverse Proxies
 
 The container also supports strict **Kubernetes** pod security contexts
 (non-root `568:568`, `readOnlyRootFilesystem: true`, `HOME=/tmp`) and HTTPS

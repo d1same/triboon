@@ -15662,6 +15662,10 @@ if (require.main === module) {
   for (const sig of ['SIGTERM', 'SIGINT']) {
     process.on(sig, () => { console.log(`[${sig}] shutting down`); shutdown().then(() => process.exit(0)); });
   }
+  // Allow out-of-band password recovery scripts (e.g. Appbox /moduser.sh) to refresh users.json in-place.
+  if (process.platform !== 'win32') {
+    try { process.on('SIGHUP', () => { store.dirty.delete('users'); store.cache.delete('users'); console.log('[SIGHUP] reloaded users cache'); }); } catch {}
+  }
 }
 
 async function shutdown() {
