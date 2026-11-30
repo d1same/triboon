@@ -1,0 +1,15 @@
+{$TRIBOON_DOMAIN} {
+	# Zero-latency streaming for VOD remux/HLS, Live TV, and SSE progress events.
+	reverse_proxy triboon:7777 {
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}

@@ -50,7 +50,7 @@ const {
   validateSourceUrlOrThrow,
   DebridMemory,
 } = require('./torrents');
-const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
+const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn: spawnResumePad } = require('child_process');
 let resumePadReady = null;
 function ensureResumePad() {
@@ -178,8 +178,12 @@ try {
 function transcode4kHardwareOnly(s = settings.get()) {
   return s.transcode4kHardwareOnly !== false;
 }
+function videoTranscodeAllowedSetting(s = settings.get()) {
+  return !videoTranscodeEnvDisabled() && s.videoTranscodeEnabled !== false;
+}
 function applyTranscode4kPolicy(s = settings.get()) {
   setAllowSoftware4k(!transcode4kHardwareOnly(s));
+  setVideoTranscodeEnabled(s.videoTranscodeEnabled !== false);
 }
 applyTranscode4kPolicy();
 const verdicts = new VerdictCache(store);
@@ -6353,6 +6357,8 @@ function playEpisodePart(body, playParams, candidate) {
 }
 function mountPayload(vf, uid, extra = {}) {
   const st = auth.streamToken(uid, vf.id);
+  const ownerUser = uid ? auth.getUser(uid) : null;
+  const userAllowsTranscode = !(ownerUser && ownerUser.policy && ownerUser.policy.allowTranscode === false);
   const sourceKind = vf.sourceKind || (vf._local ? 'local' : 'usenet');
   const provider = vf.provider || null;
   const sourceLabel = vf._local
@@ -6370,7 +6376,7 @@ function mountPayload(vf, uid, extra = {}) {
     // pipe, but plays HLS natively (each fMP4 segment is a rangeable file). The web player uses this only
     // for iOS (iosWebkitVideo()); every other client sticks to direct/remux/transcode.
     hlsUrl: detectFfmpeg() ? `/api/hls/${vf.id}?t=${st}` : null,
-    transcodeUrl: (detectEncoder() && (!/\b(2160p|4k|uhd)\b/i.test(String(vf.name || '')) || canTranscode4k()))
+    transcodeUrl: (videoTranscodeEnabled() && userAllowsTranscode && detectEncoder() && (!/\b(2160p|4k|uhd)\b/i.test(String(vf.name || '')) || canTranscode4k()))
       ? `/api/transcode/${vf.id}?t=${st}` : null,
     encoder: detectEncoder() ? detectEncoder().kind : null,
     encoderHardware: encoderIsHardware(),
@@ -8284,6 +8290,12 @@ const H = {
       body.encoder = detectEncoder() ? detectEncoder().kind : null;
       body.encoderHardware = encoderIsHardware();
       body.transcode4kHardwareOnly = transcode4kHardwareOnly();
+      body.videoTranscodeEnabled = videoTranscodeEnabled();
+      body.videoTranscodeEnvDisabled = videoTranscodeEnvDisabled();
+      body.activeVideoTranscodes = activeVideoTranscodes();
+      body.maxVideoTranscodes = maxVideoTranscodes();
+      body.ffmpegThreads = ffmpegThreads();
+      body.hlsMaxSegments = hlsMaxSegments();
       body.ytdlp = ytmusic.detectYtdlp() ? ytmusic.detectYtdlp().version : null;
       body.device = {
         os: `${os.type()} ${os.release()}`, arch: process.arch,
@@ -8577,6 +8589,8 @@ const H = {
           ...playSearchParams(body),
           pick: body.pick, pickKey: body.pickKey,
           pinnedResume: !!body.pinnedResume,
+          sourceSort: /^(largest|smallest|best)$/i.test(String(body.sourceSort || ''))
+            ? String(body.sourceSort).toLowerCase() : undefined,
           resumeFrac: resumeFracFromBody(body),
           _signal: prepAc.signal,
         },
@@ -9760,7 +9774,10 @@ const H = {
     // upstream). Browser/WebView2 clients on a non-H.264 channel get an H.264 transcode; native + H.264
     // keep the cheap copy. Cached per channel, so only the first-ever browser play of a channel probes.
     let transcodeVideo = false;
-    if (iptvRequestIsBrowser(ctx) && availableTargets.length && !ctx.res.destroyed) {
+    const liveTranscodeAllowed = videoTranscodeEnabled()
+      && !(user && user.policy && user.policy.allowTranscode === false)
+      && (maxVideoTranscodes() === 0 || activeVideoTranscodes() < maxVideoTranscodes());
+    if (liveTranscodeAllowed && iptvRequestIsBrowser(ctx) && availableTargets.length && !ctx.res.destroyed) {
       try { transcodeVideo = await iptvBrowserNeedsVideoTranscode(ch, availableTargets[0], ctx); } catch {}
       if (transcodeVideo) console.log(`[iptv codec] "${ch.name}" non-H.264 source → transcoding to H.264 for the web player`);
     }
@@ -9825,24 +9842,30 @@ const H = {
         if (liveSlot.closed || ctx.res.destroyed) { liveSlot.done('client closed'); return; }
       }
       let ff;
+      let useLiveTranscode = false;
+      if (transcodeVideo && videoTranscodeEnabled() && tryAcquireVideoTranscodeSlot()) {
+        useLiveTranscode = true;
+      }
       try {
         // A playlist decides what ffmpeg opens next. For a viewer who is not an admin, ffmpeg reads it
         // from this server, so an address inside it passes the same check as the channel.
         ff = user.role !== 'admin'
-          ? spawnLiveRemux(`http://127.0.0.1:${server.address().port}${iptvMediaUriFor(ctx, user, ch)(target.url)}`, { hlsFriendly, transcodeVideo })
+          ? spawnLiveRemux(`http://127.0.0.1:${server.address().port}${iptvMediaUriFor(ctx, user, ch)(target.url)}`, { hlsFriendly, transcodeVideo: useLiveTranscode })
           : spawnLiveRemux(iptvRemuxInputHref(pin, target.url), {
             hlsFriendly,
             headers: pin.hostHeader ? { Host: pin.hostHeader } : undefined,
-            transcodeVideo,
+            transcodeVideo: useLiveTranscode,
           });
       }
       catch (e) {
+        if (useLiveTranscode) releaseVideoTranscodeSlot();
         liveSlot.done('spawn failed');
         console.error('[iptv]', sanitizeIptvFfmpegError(e.message));
         if (!ctx.res.headersSent) send(ctx.res, 502, { error: 'live stream unavailable' });
         else try { ctx.res.destroy(); } catch {}
         return;
       }
+      if (useLiveTranscode) trackVideoTranscodeProcess(ff);
       // This ffmpeg holds one provider connection of the source until it exits.
       const untrackFfmpeg = trackIptvSourceStream({
         sourceId: ch.sourceId,
@@ -10041,7 +10064,13 @@ const H = {
       };
       const startFfmpeg = () => {
         if (ff) return true;
-        try { ff = spawnLiveRemuxStdin({ transcodeVideo }); } catch (e) { giveUp(`spawn failed (${e.message})`); return false; }
+        let useStdinTranscode = false;
+        if (transcodeVideo && videoTranscodeEnabled() && tryAcquireVideoTranscodeSlot()) {
+          useStdinTranscode = true;
+        }
+        try { ff = spawnLiveRemuxStdin({ transcodeVideo: useStdinTranscode }); }
+        catch (e) { if (useStdinTranscode) releaseVideoTranscodeSlot(); giveUp(`spawn failed (${e.message})`); return false; }
+        if (useStdinTranscode) trackVideoTranscodeProcess(ff);
         ff.on('error', (e) => giveUp(`ffmpeg error (${e.message})`));
         ff.stdin.on('error', () => {}); // EPIPE when ffmpeg is killed mid-write — expected, swallow
         ff.stderr.on('data', (d) => { errBuf = keepFfmpegStderr(errBuf, d); });
@@ -11031,7 +11060,12 @@ async function traktSyncDownRun(uid) {
     await Promise.all(playback.slice(i, i + 6).map(async (p) => {
       try {
         const d = await tmdb.get(`/${p.type === 'movie' ? 'movie' : 'tv'}/${p.tmdbId}`);
-        if (d && d.backdrop_path) art[p.key] = `https://image.tmdb.org/t/p/w1280${d.backdrop_path}`;
+        if (d && (d.backdrop_path || d.poster_path)) {
+          art[p.key] = {
+            ...(d.backdrop_path ? { backdrop: `https://image.tmdb.org/t/p/w1280${d.backdrop_path}` } : {}),
+            ...(d.poster_path ? { poster: `https://image.tmdb.org/t/p/w342${d.poster_path}` } : {}),
+          };
+        }
       } catch {}
     }));
   }
@@ -11071,7 +11105,7 @@ async function traktSyncDownRun(uid) {
       if (anyProfileKnows(p.key)) continue;
       all[prefix + p.key] = { position: 0, duration: 0, traktPct: Math.round(p.pct * 10) / 10, watched: false, fromTrakt: true,
         meta: { ...(cur && cur.meta || {}), title: (cur && cur.meta && cur.meta.title) || p.title, year: p.year,
-          type: p.type === 'movie' ? 'movie' : 'episode', tmdbId: p.tmdbId, ...(art[p.key] ? { backdrop: art[p.key] } : {}) },
+          type: p.type === 'movie' ? 'movie' : 'episode', tmdbId: p.tmdbId, ...(art[p.key] || {}) },
         updatedAt: p.pausedAt || nextStamp() };
       nPlayback++;
     }
@@ -12190,6 +12224,12 @@ Object.assign(H, {
       debugLoggingSaved: s.debugLogging === true,
       debugLoggingEnvForced: debug.envForced(),
       transcode4kHardwareOnly: transcode4kHardwareOnly(s),
+      videoTranscodeEnabled: videoTranscodeAllowedSetting(s),
+      videoTranscodeSavedEnabled: s.videoTranscodeEnabled !== false,
+      videoTranscodeEnvDisabled: videoTranscodeEnvDisabled(),
+      maxVideoTranscodes: maxVideoTranscodes(),
+      ffmpegThreads: ffmpegThreads(),
+      hlsMaxSegments: hlsMaxSegments(),
       encoder: detectEncoder() ? detectEncoder().kind : null,
       encoderHardware: encoderIsHardware(),
       viewerGeolocationEnabled: viewerGeolocationEnabled(),
@@ -12537,6 +12577,9 @@ Object.assign(H, {
         transcode4kHardwareOnly: b.transcode4kHardwareOnly !== undefined
           ? b.transcode4kHardwareOnly === true
           : s.transcode4kHardwareOnly !== false,
+        videoTranscodeEnabled: b.videoTranscodeEnabled !== undefined
+          ? b.videoTranscodeEnabled !== false
+          : s.videoTranscodeEnabled !== false,
         viewerGeolocationEnabled: b.viewerGeolocationEnabled !== undefined
           ? b.viewerGeolocationEnabled === true
           : s.viewerGeolocationEnabled === true,
@@ -12828,6 +12871,8 @@ Object.assign(H, {
       debugLogging: debug.enabled(),
       debugLoggingEnvForced: debug.envForced(),
       transcode4kHardwareOnly: transcode4kHardwareOnly(),
+      videoTranscodeEnabled: videoTranscodeEnabled(),
+      videoTranscodeEnvDisabled: videoTranscodeEnvDisabled(),
       encoder: detectEncoder() ? detectEncoder().kind : null,
       encoderHardware: encoderIsHardware(),
     });
@@ -13229,6 +13274,9 @@ Object.assign(H, {
     const vf = mounts.get(ctx.m[1]);
     if (!vf) return send(ctx.res, 404, { error: 'mount not found' });
     if (!mountAccessOk(ctx, vf)) return send(ctx.res, 404, { error: 'mount not found' });
+    if (!videoTranscodeEnabled()) {
+      return send(ctx.res, 403, { error: 'video transcoding is disabled on this server; Direct Play and audio remux remain available' });
+    }
     // Per-user cap, transcoder half (CLAUDE.md: caps enforced at source first, transcoder second).
     // Default policy allows transcoding; only an explicit admin opt-out blocks it.
     if (ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false) {
@@ -13242,6 +13290,9 @@ Object.assign(H, {
     if (is4kMount && !canTranscode4k()) {
       return send(ctx.res, 403, { error: '4K transcode needs a GPU encoder on this server' });
     }
+    if (!tryAcquireVideoTranscodeSlot()) {
+      return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
+    }
     vf._touched = Date.now();
     // Same idle-timeout disable as /api/remux — a client-paced transcode pipe must not inherit the
     // default 30s socket idle timeout, which killed it mid-buffer and forced a re-mount.
@@ -13254,7 +13305,14 @@ Object.assign(H, {
     const height = parseInt(ctx.url.searchParams.get('height') || '1080', 10);
     const hdr = (vf._tracks && vf._tracks.video && vf._tracks.video[0] && vf._tracks.video[0].hdr) || false;
     const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
-    const ff = spawnTranscode(selfUrl, { startSeconds, audioTrack, height: LADDER[height] ? height : 1080, hdr, safeStereo: forceAudioSafe });
+    let ff;
+    try {
+      ff = spawnTranscode(selfUrl, { startSeconds, audioTrack, height: LADDER[height] ? height : 1080, hdr, safeStereo: forceAudioSafe });
+    } catch (e) {
+      releaseVideoTranscodeSlot();
+      return send(ctx.res, 503, { error: e.message || 'failed to start transcoder' });
+    }
+    trackVideoTranscodeProcess(ff);
     attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
     const audioMode = forceAudioSafe ? 'stereo-aac' : 'aac';
     debug.log('play', `transcode mount=${vf.id} start=${Math.round(startSeconds)}s track=${audioTrack} height=${LADDER[height] ? height : 1080} hdr=${!!hdr} audio=${audioMode}`);
@@ -13305,6 +13363,9 @@ Object.assign(H, {
     const reqHeight = parseInt(ctx.url.searchParams.get('height') || '1080', 10) || 1080;
     const height = LADDER[reqHeight] ? reqHeight : 1080;
     if (transcodeVideo) {
+      if (!videoTranscodeEnabled()) {
+        return send(ctx.res, 403, { error: 'video transcoding is disabled on this server; Direct Play and audio remux remain available' });
+      }
       if (ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false) {
         return send(ctx.res, 403, { error: 'transcoding is disabled for this account' });
       }
@@ -13395,11 +13456,22 @@ Object.assign(H, {
           /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
           || (vid && /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || '')))
         ));
+        const allowVideoEncode = videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
+        const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && allowVideoEncode);
+        let acquiredHlsSlot = false;
+        if (hlsWillEncodeVideo) {
+          if (!tryAcquireVideoTranscodeSlot()) {
+            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+            return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
+          }
+          acquiredHlsSlot = true;
+        }
         let ff;
         // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
         // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
-        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist }); }
-        catch (e) { fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); return send(ctx.res, 503, { error: e.message }); }
+        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist, allowVideoEncode }); }
+        catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); return send(ctx.res, 503, { error: e.message }); }
+        if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, input: selfUrl,
           audioTrack, transcodeAudio, segmentTime: 2, sessionStart, encodeAt: 0,

@@ -1,0 +1,74 @@
+services:
+  triboon:
+    image: ghcr.io/d1same/triboon:${TRIBOON_TAG:-latest}
+    container_name: triboon
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    environment:
+      - HOME=/tmp
+      - TMPDIR=/tmp
+      - PORT=7777
+      - TRIBOON_DATA=/data
+      - TRIBOON_SECRET=${TRIBOON_SECRET:?TRIBOON_SECRET must be set in .env}
+      - TRIBOON_TRUST_PROXY=1
+      - TZ=${TZ:-UTC}
+      # Optional VPS CPU & /tmp guardrails (home/Unraid leave these unset).
+      # Set TRIBOON_DISABLE_VIDEO_TRANSCODE=1 (or turn Video transcoding Off in Settings)
+      # on no-GPU VPSes for pure Direct Play + lightweight audio remux.
+      - TRIBOON_FFMPEG_THREADS=${TRIBOON_FFMPEG_THREADS:-2}
+      - TRIBOON_MAX_TRANSCODES=${TRIBOON_MAX_TRANSCODES:-1}
+      - TRIBOON_DISABLE_VIDEO_TRANSCODE=${TRIBOON_DISABLE_VIDEO_TRANSCODE:-0}
+      - TRIBOON_HLS_MAX_SEGMENTS=${TRIBOON_HLS_MAX_SEGMENTS:-20}
+    volumes:
+      - ./data:/data
+    expose:
+      - "7777"
+    networks:
+      - triboon_internal
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget -qO- http://127.0.0.1:7777/api/server >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 4s
+      start_period: 15s
+      retries: 3
+
+  caddy:
+    image: caddy:2.10.0-alpine
+    container_name: triboon-caddy
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - TRIBOON_DOMAIN=${TRIBOON_DOMAIN:?TRIBOON_DOMAIN must be set in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      triboon:
+        condition: service_healthy
+    networks:
+      - triboon_internal
+
+networks:
+  triboon_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

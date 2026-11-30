@@ -128,6 +128,30 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-30, v3.6.9 — Optional VPS CPU/Transcode Guardrails, Server-Wide & Per-User Transcode Controls, Faster Home & Continue Watching Startup, Pinned Non-Local Resume Preservation, and Users UI Polish:
+- What changed:
+  - **Optional VPS CPU/Transcode Guardrails & Server-Wide / Per-User Transcoding Controls (`server/transcode.js`, `server/index.js`, `web/index.html`, `docs-streaming-performance.md`, `deploy/vps/*`):**
+    - Added opt-in environment guardrails (all default off/unlimited so home/Unraid behavior is unchanged): `TRIBOON_FFMPEG_THREADS` (caps `libx264` `-threads` while leaving stream-copy remux fast), `TRIBOON_MAX_TRANSCODES` (concurrent video-transcode slot cap with single-decrement exit/close/error tracking and `503` rejection), `TRIBOON_DISABLE_VIDEO_TRANSCODE=1` (disables software video transcoding while keeping Direct Play & audio remux working), and `TRIBOON_HLS_MAX_SEGMENTS` (bounds `/tmp` HLS segments even on `holdSegments` clients).
+    - Added persisted server-wide **Video transcoding** mode in Settings → Performance (`On — GPU only for 4K`, `On — allow software 4K`, `Off — Direct Play & audio remux only`, locked when `TRIBOON_DISABLE_VIDEO_TRANSCODE=1`), enforced across `mountPayload`, `H.transcode`, `H.hls`, and `H.iptvStream`.
+    - Added **Allow transcoding** toggle in Settings → Users → Invite a user (`POST /api/invites` `allowTranscode`), matching the existing per-user `Transcode` toggle in People rows.
+    - Hardened `deploy/vps/docker-compose.yml` (`/tmp` tmpfs bumped `256m` → `512m` + safe OVHcloud/VPS defaults) and documented guardrails in `deploy/vps/README.md` and `docs-streaming-performance.md`.
+  - **Faster Home & Continue Watching Loading, Pinned Resume & Prepare Reuse (`server/index.js`, `web/index.html`):**
+    - Overlapped `/api/watch/next` right off `loadWatchState()` during the boot logo hold (`holdHeavyBootWorkForLogo`) and prefetched `/api/me` in parallel with `/api/server` when a saved token exists.
+    - Saved TMDB `poster` alongside `backdrop` in `traktSyncDownRun` to eliminate serial `backfillContinueWatchingArt` POST storms and redundant Home repaints.
+    - Prevented local library files from hijacking pinned non-local (Usenet/Debrid) resume across `buildCwItems`, `resumeContinueWatching`, `playStart`, `prefetchSources`, and `preparePlaybackSource`, and enforced `localPlaybackFitsQuality` in `resumeContinueWatching`.
+    - Preserved matching pinned `meta.source` across early pauses/exits (<30s) or rewinds in `saveWatch`.
+    - Cleared `atSeconds` after metadata direct-play resume seek (`applyDirectResume`) to eliminate post-`play()` double-seek + redundant Range requests.
+    - Debounced pointer-hover `/api/prepare` (`220ms`) while keeping TV D-pad focus instant (`0ms`), and forwarded `sourceSort` in `H.prepare` so Largest/Smallest sorting joins prepared mounts on Play.
+    - Sized `.userCardTools .iconBtn` (`Reset password` / `Delete user`) to compact `34×34` with `focusable` for clean row alignment and TV D-pad navigation.
+- Automated & live verification:
+  - `npm.cmd test` (68 suites including new `test/vps-throttle.test.js` 5/5, `test/vps-installer.test.js` 2/2, `test/release-contract.test.js` 11/11, `test/phase4.test.js`, `test/wave4-music-audiobooks.test.js` 21/21): **1512/1512 passed, 0 failures** (1511/1512 on full pass + 1 static regex fix in `web/index.html` immediately re-verified 39/39 across `wave4`, `release-contract`, `vps-installer`, `vps-throttle` + `phase4` quality-toggle & 3.6.9 contracts).
+  - Client & version-alignment suites with `GITHUB_REF_NAME=v3.6.9 GITHUB_REF_TYPE=tag`: **65/65 passed** across Amazon Fire TV, Apple, Google Play, Microsoft Store, Samsung Tizen, LG webOS, release-contract, and Windows client/installer; `git diff --check` clean; `node --check` + `web/index.html` inline JS parse (`WEB_INLINE_JS_OK 3`) clean.
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug` on local temp mirror, `versionCode 469` / `versionName 3.6.9`): **`BUILD SUCCESSFUL in 41s`**.
+  - Windows Cargo (`triboon-px8` `3.6.9`): `cargo test --no-default-features` -> **47/47 passed**, `cargo check --features player` -> compiled cleanly (0 errors).
+  - Browser Visual QA (`http://localhost:7778`, Desktop `1280x900` & Mobile `390x844`): Home + Continue Watching, `#/prefs/performance` (**Video transcoding**), and `#/prefs/users` (**Invite a user → Allow transcoding** + **People** `34×34` action buttons aligned at `x=1142..1220`, `0px` horizontal overflow) all passed (`final_step_139.png`).
+  - Not run locally: physical Android/iOS/Apple TV/Roku/webOS/Tizen/Windows hardware playback smoke (no ADB device connected locally); all platform CI release workflows run on tag `v3.6.9`.
+- Version contract: `package.json` 3.6.9; Android `versionName` 3.6.9 / `versionCode` 469; Apple `project.yml` `MARKETING_VERSION` 3.6.9 / `CURRENT_PROJECT_VERSION` 469; Roku `manifest` 3.6.9; LG webOS `appinfo.json` 3.6.9; Samsung Tizen `config.xml` 3.6.9; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.9.
+
 2026-11-30, v3.6.8 — Parental Controls & Multi-Profile Security Hardening, Manual Usenet/Debrid Source Picking & CW Replacement, A–Z Performance/Speed Audit, RiffTrax Scoring Guard, and Settings/Live TV/Sources UI Polish:
 - What changed:
   - **Parental Controls, Per-Profile Permissions & Server-Side Admin Enforcement (`server/auth.js`, `server/index.js`, `server/tmdb.js`, `web/index.html`):**

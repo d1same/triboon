@@ -933,6 +933,17 @@ For real production confidence, also run a multi-user playback stress pass with
 several 1080p and 4K starts/seeks at once, while watching that a new start does
 not wait behind background read-ahead.
 
+## Optional VPS CPU, Transcode & `/tmp` Guardrails
+
+Home/Unraid/Windows installs leave these unset (`0`) so default behavior is unchanged. On shared-vCPU / no-GPU cloud VPSes (e.g. OVHcloud, BuyVM, Netcup, Hetzner):
+
+| Setting / Env var | Default | Runtime effect |
+| --- | --- | --- |
+| `TRIBOON_DISABLE_VIDEO_TRANSCODE=1` (or **Settings → Performance → Video transcoding → Off**) | On (`0`) | Disables server-wide video transcoding while keeping Direct Play and lightweight audio-only remux working. Per-user `allowTranscode` can also be set at invite time or toggled in **Settings → Users**. |
+| `TRIBOON_FFMPEG_THREADS` | Unset (`0`) | Passes `-threads N` to `libx264` video encodes (`spawnTranscode`, `spawnHls`, `liveVideoArgs`) so software transcoding cannot peg every vCPU; stream-copy remux is untouched. |
+| `TRIBOON_MAX_TRANSCODES` | Unlimited (`0`) | Caps concurrent video transcode child processes (returning `503` when full, freeing slots on `exit`/`close`/`error`). |
+| `TRIBOON_HLS_MAX_SEGMENTS` | Unset (`0`) | Caps `-hls_list_size` and forces `delete_segments` on `spawnHls` so `/tmp` stays strictly bounded on read-only tmpfs containers. |
+
 ## What Not To Reintroduce
 
 - Do not hardcode "16 warm connections" as the runtime rule. That was a useful

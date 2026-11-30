@@ -168,12 +168,55 @@ function encoderIsHardware(enc = detectEncoder()) {
   return !!(enc && enc.hardware);
 }
 
-// Software libx264 of a 4K file melts a CPU box (Unraid without a GPU) and the
-// picture drops. Default is hardware-only; admin can allow software 4K transcode.
+// Software libx264 of a 4K file melts a CPU box (Unraid/VPS without a GPU) and the
+// picture drops. Default is hardware-only; admin can allow software 4K transcode, OR
+// disable all video transcoding server-wide (Direct Play & audio remux remain available).
 let _allowSoftware4k = false;
+let _videoTranscodeEnabled = true;
+let _activeVideoTranscodes = 0;
+
+function parsePositiveEnvInt(name, max = 64) {
+  const raw = String(process.env[name] || '').trim();
+  if (!raw) return 0;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+}
+function videoTranscodeEnvDisabled() {
+  const raw = String(process.env.TRIBOON_DISABLE_VIDEO_TRANSCODE || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+function ffmpegThreads() { return parsePositiveEnvInt('TRIBOON_FFMPEG_THREADS', 64); }
+function libx264ThreadArgs() { const n = ffmpegThreads(); return n > 0 ? ['-threads', String(n)] : []; }
+function maxVideoTranscodes() { return parsePositiveEnvInt('TRIBOON_MAX_TRANSCODES', 64); }
+function hlsMaxSegments() {
+  const n = parsePositiveEnvInt('TRIBOON_HLS_MAX_SEGMENTS', 500);
+  return n > 0 ? Math.max(3, n) : 0;
+}
+function setVideoTranscodeEnabled(on) { _videoTranscodeEnabled = on !== false; }
+function videoTranscodeEnabled() { return !videoTranscodeEnvDisabled() && _videoTranscodeEnabled; }
+function activeVideoTranscodes() { return _activeVideoTranscodes; }
+function tryAcquireVideoTranscodeSlot() {
+  const cap = maxVideoTranscodes();
+  if (cap > 0 && _activeVideoTranscodes >= cap) return false;
+  _activeVideoTranscodes++;
+  return true;
+}
+function releaseVideoTranscodeSlot() {
+  if (_activeVideoTranscodes > 0) _activeVideoTranscodes--;
+}
+function trackVideoTranscodeProcess(child) {
+  let released = false;
+  const done = () => { if (released) return; released = true; releaseVideoTranscodeSlot(); };
+  if (!child || typeof child.once !== 'function') { done(); return done; }
+  child.once('exit', done);
+  child.once('close', done);
+  child.once('error', done);
+  return done;
+}
 function setAllowSoftware4k(on) { _allowSoftware4k = !!on; }
 function allowSoftware4k() { return _allowSoftware4k; }
 function canTranscode4k() {
+  if (!videoTranscodeEnabled()) return false;
   const enc = detectEncoder();
   if (!enc) return false;
   return !!(enc.hardware || _allowSoftware4k);
@@ -523,7 +566,7 @@ function spawnTranscode(streamUrl, { startSeconds = 0, audioTrack = 0, height = 
   if (hdr) filters.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
   filters.push(`scale=-2:'min(${lad.h},ih)'`, isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
   const encArgs = enc.name === 'libx264'
-    ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', lad.maxb, '-bufsize', '24M']
+    ? ['-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-crf', '21', '-maxrate', lad.maxb, '-bufsize', '24M']
     : ['-c:v', enc.name, '-b:v', lad.vb, '-maxrate', lad.maxb];
   const args = [
     '-hide_banner', '-loglevel', 'error',
@@ -650,10 +693,12 @@ function spawnRemux(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudi
 // to a temp dir and the /api/hls route serves the playlist + segments over HTTP Range. hls_flags
 // delete_segments keeps the on-disk footprint bounded (a rolling window) even for a long movie; the
 // route re-spawns from a seek offset when the player seeks past the retained window.
-function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, startNumber = 0, initName = 'init.mp4', tsOffset = 0 } = {}) {
+function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, allowVideoEncode = true, startNumber = 0, initName = 'init.mp4', tsOffset = 0 } = {}) {
   const ff = detectFfmpeg();
   if (!ff) throw new Error('ffmpeg not available');
   if (!outDir) throw new Error('spawnHls requires an output directory');
+  const hlsCap = hlsMaxSegments();
+  const effectiveHold = holdSegments && hlsCap === 0;
   let vaapiPre = [];
   let tcVideoArgs = ['-c:v', 'copy'];
   if (!holdSegments && transcodeVideo) {
@@ -666,7 +711,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     if (hdr) filters.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
     filters.push(`scale=-2:'min(${lad.h},ih)'`, isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
     const encArgs = enc.name === 'libx264'
-      ? ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-level:v', '4.1', '-maxrate', lad.maxb, '-bufsize', '24M']
+      ? ['-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-crf', '21', '-profile:v', 'high', '-level:v', '4.1', '-maxrate', lad.maxb, '-bufsize', '24M']
       : ['-c:v', enc.name, '-b:v', lad.vb, '-maxrate', lad.maxb];
     tcVideoArgs = [
       '-vf', filters.join(','),
@@ -677,10 +722,18 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
   const seekArgs = startSeconds > 0
     ? (transcodeVideo && !holdSegments ? ['-ss', String(startSeconds)] : ['-noaccurate_seek', '-ss', String(startSeconds)])
     : [];
+  const defaultListSize = holdSegments ? '0' : '10';
+  const listSize = hlsCap > 0 ? String(Math.min(holdSegments ? hlsCap : 10, hlsCap)) : defaultListSize;
+  const holdVideoArgs = holdSegments ? [
+    '-vf', "scale=-2:'min(720,ih)',format=yuv420p",
+    '-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-tune', 'zerolatency',
+    '-profile:v', 'high', '-level:v', '4.1', '-pix_fmt', 'yuv420p',
+    '-force_key_frames', 'expr:gte(t,n_forced*2)',
+    '-b:v', '2500k', '-maxrate', '3000k', '-bufsize', '3000k',
+  ] : tcVideoArgs;
   // A rolling window is right for a live-style player that stays on the newest
   // pieces. Jellyfin's player seeks to a clock time, so it needs every piece
-  // from the start kept until the watch is over. Throwing the start away makes
-  // the picture stay black at 0:00.
+  // from the start kept until the watch is over (unless TRIBOON_HLS_MAX_SEGMENTS caps /tmp).
   const args = [
     '-hide_banner', '-loglevel', 'error',
     ...vaapiPre,
@@ -690,13 +743,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     // The phone asks for one piece at a time. A copied piece is about as big as
     // a slow link can move in those two seconds, so the next piece is late and
     // the spinner shows. A smaller picture arrives early. iOS keeps the copy.
-    ...(holdSegments ? [
-      '-vf', "scale=-2:'min(720,ih)',format=yuv420p",
-      '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
-      '-profile:v', 'high', '-level:v', '4.1', '-pix_fmt', 'yuv420p',
-      '-force_key_frames', 'expr:gte(t,n_forced*2)',
-      '-b:v', '2500k', '-maxrate', '3000k', '-bufsize', '3000k',
-    ] : tcVideoArgs),
+    ...(holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs),
     ...(transcodeAudio || transcodeVideo
       ? ['-c:a', 'aac', '-ar', '48000', '-b:a', safeStereo ? '192k' : '384k', '-ac', safeStereo ? '2' : '6']
       : ['-c:a', 'copy']),
@@ -707,9 +754,9 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     ...(tsOffset > 0 ? ['-output_ts_offset', String(tsOffset), '-hls_segment_options', 'movflags=+frag_discont'] : []),
     '-f', 'hls',
     '-hls_time', String(segmentTime),
-    '-hls_list_size', holdSegments ? '0' : '10',
-    ...(holdSegments ? ['-hls_playlist_type', 'event'] : []),
-    '-hls_flags', holdSegments ? 'independent_segments+temp_file' : 'delete_segments+independent_segments+temp_file',
+    '-hls_list_size', listSize,
+    ...(effectiveHold ? ['-hls_playlist_type', 'event'] : []),
+    '-hls_flags', effectiveHold ? 'independent_segments+temp_file' : 'delete_segments+independent_segments+temp_file',
     '-hls_segment_type', 'fmp4',                            // fMP4 segments (AirPlay + CAF friendly)
     '-hls_fmp4_init_filename', initName,
     '-hls_segment_filename', `${outDir.replace(/\\/g, '/')}/seg%05d.m4s`,
@@ -774,7 +821,7 @@ function ffmpegHeaderLines(headers = {}) {
 function liveVideoArgs(transcodeVideo) {
   if (!transcodeVideo) return ['-c:v', 'copy'];
   return [
-    '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
+    '-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-tune', 'zerolatency',
     '-profile:v', 'high', '-pix_fmt', 'yuv420p',
     '-vf', "scale=-2:'min(1080,ih)'",
     '-g', '60', '-sc_threshold', '0',
@@ -986,4 +1033,4 @@ function probeCacheKey(name, size) {
   return `p2|${label}|${bytes}`;
 }
 
-module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, decidePlayback, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
+module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };

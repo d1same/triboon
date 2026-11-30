@@ -1771,6 +1771,8 @@ body[data-spotlight] .userNameBtn.focusable.focus,body[data-spotlight] .userName
 .userCardTools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .userCardTools .catRow{margin:0;gap:6px;flex:none;white-space:nowrap;border-bottom:0;padding:4px 6px}
 .userCardTools .cgN{font-size:12px}
+.userCardTools .iconBtn{width:34px;height:34px;flex:none}
+.userCardTools .iconBtn svg{width:15px;height:15px}
 .userRecent{display:flex;gap:16px;overflow-x:auto;padding:12px 2px 2px}
 .userRecent .dashRecentItem{flex:0 0 132px}
 .userRecent .dashRecentTitle{display:block;-webkit-line-clamp:unset;overflow:visible;white-space:normal;
@@ -6596,14 +6598,15 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
     <button class="btn primary" id="szSave">Save size limit</button>
     <div class="hint" id="szStatus"></div>
-    <h3 style="font:800 15px 'Sora';margin:22px 0 2px;color:var(--text)">4K transcode</h3>
-    <p>A 4K re-encode on the CPU makes the picture stutter and the server go slow. Leave this on unless this box has a working GPU encoder.</p>
+    <h3 style="font:800 15px 'Sora';margin:22px 0 2px;color:var(--text)">Video transcoding</h3>
+    <p>Control server-wide video transcoding. Turning it off keeps Direct Play and lightweight audio remux working while preventing CPU spikes on VPS or no-GPU servers.</p>
     <div class="field">
-      <select id="transcode4kMode" style="max-width:420px">
-        <option value="hw">GPU only — never software-transcode 4K</option>
-        <option value="sw">Allow software 4K transcode (CPU, last resort)</option>
+      <select id="transcode4kMode" style="max-width:440px" aria-label="Server video transcoding policy">
+        <option value="hw">On — GPU only for 4K (default)</option>
+        <option value="sw">On — allow software 4K transcode (CPU, last resort)</option>
+        <option value="off">Off — Direct Play &amp; audio remux only (best for VPS / no GPU)</option>
       </select>
-      <button class="btn primary focusable" id="transcode4kSave">Save 4K transcode</button>
+      <button class="btn primary focusable" id="transcode4kSave">Save transcoding</button>
     </div>
     <div class="hint" id="transcode4kStatus"></div>
   </div>
@@ -7049,6 +7052,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <select id="invMat" aria-label="Invite max maturity rating">
         <option value="4" selected>Rating: No limit</option><option value="3">Rating: R cap</option><option value="2">Rating: PG-13 cap</option><option value="1">Rating: PG cap</option><option value="0">Rating: G cap</option>
       </select>
+      <label class="profileAdminOpt" title="Allow this invited user to use server video transcoding (off = Direct Play &amp; audio remux only)"><input type="checkbox" id="invTranscode" checked><span>Allow transcoding</span></label>
       <button class="btn primary" id="invGo">Create invite</button>
     </div>
     <div class="hint" id="invLink"></div>
@@ -10030,7 +10034,7 @@ function buildCwItems(cw) {
     };
     item = attachLocalWatchContext(item, w.key);
     const loc = localPlaybackForItem(item);
-    if (loc && loc.streamUrl) {
+    if (loc && loc.streamUrl && !hasPinnedNonLocalResume(item, qualityRankForItem(item), w)) {
       item._local = { streamUrl: loc.streamUrl, playUrl: loc.playUrl, name: loc.name };
     }
     return item;
@@ -11342,7 +11346,11 @@ function makeCard(it, poster, onFocus) {
     if (it._channel !== undefined) return playChannel(it);
     openDetail(it);
   });
-  c.addEventListener('mouseenter', () => pointerHover() && onFocus && onFocus());
+  c.addEventListener('mouseenter', () => {
+    if (!pointerHover() || !onFocus) return;
+    S._pointerHoverFocus = true;
+    try { onFocus(); } finally { S._pointerHoverFocus = false; }
+  });
   return c;
 }
 function cardArtValue(it, posterMode) {
@@ -11697,7 +11705,7 @@ function prefetchSources(it, delay = 700) {
   if (it.type === 'tv' && !episodeKeyParts(it)) return;
   if (!queryFor(it)) return;
   const qRank = qualityRankForItem(it);
-  if (localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank)) return;
+  if (!(typeof hasPinnedNonLocalResume === 'function' && hasPinnedNonLocalResume(it, qRank)) && localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank)) return;
   if (detailEpisodeFocusWarm) delay = Math.max(delay, DETAIL_EPISODE_FOCUS_WARM_MS);
   // The Stremio trick: search/triage warms server-side while the user reads the title,
   // so pressing Play skips the indexer fan-out entirely (~1s perceived start).
@@ -11847,7 +11855,7 @@ function preparePlaybackSource(it, delay = 900) {
   if (it.type === 'tv' && !episodeKeyParts(it)) return;
   if (!queryFor(it)) return; // title not known yet — /api/prepare would 400 and waste a connection slot
   const qRank = qualityRankForItem(it);
-  if (localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank)) return;
+  if (!(typeof hasPinnedNonLocalResume === 'function' && hasPinnedNonLocalResume(it, qRank)) && localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank)) return;
   startLocalPlaybackLookup(it);
   // A folder title with no TMDB match has nothing an indexer could find; searching it only
   // logged "no releases found on 4 indexers" for every Persian episode someone focused.
@@ -11859,6 +11867,7 @@ function preparePlaybackSource(it, delay = 900) {
   const sent = S._prepareSent && S._prepareSent[prepareTargetKey(it, qRank)];
   const upgrade = !!(sent && !sent.strong && strong);
   if (detailEpisodeFocusWarm) delay = Math.max(delay, DETAIL_EPISODE_FOCUS_WARM_MS);
+  if (S._pointerHoverFocus) delay = Math.max(delay, 220);
   clearTimeout(prepareTimer);
   prepareTimer = null;
   if (!upgrade && playbackIsWarmed(it, qRank)) return;
@@ -12269,6 +12278,13 @@ function shouldReplayResumePin(src, it, qRank) {
   if (tapped && S.qualityPref != null) return sourceFitsQualityPref(src, S.qualityPref);
   return true;
 }
+function hasPinnedNonLocalResume(it, qRank = qualityRankForItem(it), watchRow = null) {
+  if (!it || !it.key || !(Number(it.resume) > 0) || it._startOver) return false;
+  const w = watchRow || (S.watchMap && S.watchMap[it.key]);
+  const src = w && w.meta && w.meta.source;
+  if (!src || src.sourceKind === 'local') return false;
+  return shouldReplayResumePin(src, it, qRank);
+}
 function applyExternalIds(it, d) {
   if (!it || !d) return it;
   const ext = d.external_ids || {};
@@ -12653,9 +12669,13 @@ function localCopiesForTmdbKey(tmdbKey) {
 }
 async function resumeContinueWatching(it) {
   if (!it) return;
+  it = resolvePlaybackResume(it);
   it = enrichLibraryEpisodeContext(it);
-  const loc = localPlaybackForItem(it);
-  if (loc && loc.streamUrl) return playLocal({ ...it, _local: loc });
+  const qRank = qualityRankForItem(it);
+  const loc = hasPinnedNonLocalResume(it, qRank) ? null : localPlaybackForItem(it);
+  if (loc && loc.streamUrl && (isAttachedLibraryItem(it) || !it.tmdbId || localPlaybackFitsQuality({ ...it, _local: loc }, qRank))) {
+    return playLocal({ ...it, _local: loc });
+  }
   // Do not await local-lookup here. play() already covers Home with the branded
   // loader, then looks up the disk file. A cold /api/libraries/local-lookup used
   // to freeze Home for several seconds before Preparing appeared.
@@ -12824,10 +12844,12 @@ async function playStart(it, pick, opts, playIntent) {
   const preferredRank = pickRank !== null ? pickRank : preferredQualityRankForItem(it);
   const qRank = pickRank !== null ? pickRank : qualityRankForItem(it);
   // Local-first: if this exact title/episode exists in a scanned library, play the file on
-  // disk instead of searching usenet, unless the user explicitly picked a release in Sources.
+  // disk instead of searching usenet, unless the user explicitly picked a release in Sources
+  // or is resuming a pinned non-local (Usenet/Debrid) release.
+  const skipLocal = !!picked || hasPinnedNonLocalResume(it, qRank);
   const localNow = !picked ? localPlaybackForItem(it) : null;
   if (localNow && (!it.tmdbId || isAttachedLibraryItem(it) || playingFromLibraryFolder(it))) {
-    return playLocal({ ...it, _local: localNow }, { directHandoff: !!opts.directHandoff });
+    if (!skipLocal) return playLocal({ ...it, _local: localNow }, { directHandoff: !!opts.directHandoff });
   }
   const btns = [$('btnPlay'), $('dPlay')];
   btns.forEach((b) => { b.disabled = true; });
@@ -12836,7 +12858,7 @@ async function playStart(it, pick, opts, playIntent) {
   // loading surface instead of looking frozen on details.
   // Begin that transition BEFORE the local-library lookup: the lookup is normally fast, but a
   // busy disk/server must never turn into ten seconds visibly parked on the show details page.
-  const localReady = !picked && localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank);
+  const localReady = !skipLocal && localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank);
   const { nativeFirst, playTicket, stopP } = beginPlaybackTransition(it, {
     ...opts,
     hot: !picked && (playbackIsWarmed(it, qRank) || localReady),
@@ -12847,7 +12869,7 @@ async function playStart(it, pick, opts, playIntent) {
   armPlayStartWatchdog(it, playTicket);
   let localExact = null;
   try {
-    if (!picked && !it._local) {
+    if (!skipLocal && !it._local) {
       startLocalPlaybackLookup(it);
       const loc = it._localLookupComplete
         ? (it._local || null)
@@ -12859,7 +12881,7 @@ async function playStart(it, pick, opts, playIntent) {
     }
     localExact = !picked && localPlaybackForItem(it) ? { ...it, _local: localPlaybackForItem(it) } : null;
     if (localExact && (isAttachedLibraryItem(it) || localPlaybackFitsQuality(localExact, qRank))) {
-      return await playLocal(localExact, { replacementStarted: true, nativeFirst, playTicket });
+      if (!skipLocal) return await playLocal(localExact, { replacementStarted: true, nativeFirst, playTicket });
     }
     if (!picked && isPersonalLibraryWatchItem(it) && !localExact) {
       closePlayer();
@@ -17824,6 +17846,7 @@ function startSourceMedia(p, v, kind, seekStart, serverSeek, atSeconds) {
     const applyDirectResume = () => {
       if (S.playing !== p || p.usingRemux || p.usingTranscode) return;
       try { if (Math.abs((v.currentTime || 0) - atSeconds) > 1.5) v.currentTime = atSeconds; } catch {}
+      atSeconds = 0; // already applied on metadata; prevent post-play() double-seek
     };
     if (v.readyState >= 1) applyDirectResume();
     else v.addEventListener('loadedmetadata', applyDirectResume, { once: true });
@@ -21809,6 +21832,13 @@ async function saveWatch(final, opts = {}) {
       pickKey: p.sourcePickKey || undefined,
       sourceKind: p.sourceKind || undefined,
     };
+  } else if (!p._resumeSourceOk && cachedRow && cachedRow.meta && cachedRow.meta.source) {
+    // Keep the pinned source across early pauses/exits (<30s) or rewinds so Continue Watching
+    // does not lose a chosen release; only drop it when recovery moved to a different source.
+    const prevSrc = cachedRow.meta.source;
+    const samePin = (prevSrc.pickKey && p.sourcePickKey && prevSrc.pickKey === p.sourcePickKey)
+      || (prevSrc.name && p.name && prevSrc.name === p.name);
+    if (samePin || (!p.name && !p.sourcePickKey)) meta.source = prevSrc;
   }
   const payload = {
     key: p.item.key, position: Math.floor(pos), duration: Math.floor(d || 0),
@@ -35487,9 +35517,9 @@ function paintAdminUsers(users, s = {}) {
          `<option value="${v}" ${String(u.policy.maxMaturityLevel ?? 4) === v ? 'selected' : ''}>${l}</option>`).join('')}
        </select>
        <label class="catRow" title="Allow this user to use server transcoding (off = direct/remux only). 4K still needs a GPU unless you turned on software 4K in Engine."><input type="checkbox" data-utr="${esc(u.id)}" ${u.policy.allowTranscode === false ? '' : 'checked'}><span class="cgN">Transcode</span></label>`}${u.role === 'admin' ? '' :
-       `<button class="iconBtn" data-upw="${esc(u.id)}" data-uname="${esc(u.name)}" title="Reset password">
+       `<button class="iconBtn focusable" data-upw="${esc(u.id)}" data-uname="${esc(u.name)}" title="Reset password">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></button>
-        <button class="iconBtn" data-udel="${esc(u.id)}" data-uname="${esc(u.name)}" title="Delete user">
+        <button class="iconBtn focusable" data-udel="${esc(u.id)}" data-uname="${esc(u.name)}" title="Delete user">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-9 0 1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/></svg></button>`}
      </div></div>
      ${isSelf ? '' : `<div class="userRecent" data-user-recent="${esc(u.id)}"></div>`}
@@ -35981,18 +36011,31 @@ async function refreshSettings(opts = {}) {
         ? 'on — extra [debug] Play / prepare / sweep lines in the server log'
         : 'off — server log stays quiet';
     if ($('transcode4kMode')) {
-      $('transcode4kMode').value = s.transcode4kHardwareOnly === false ? 'sw' : 'hw';
+      const vtOff = s.videoTranscodeEnabled === false || s.videoTranscodeEnvDisabled === true;
+      $('transcode4kMode').value = vtOff ? 'off' : (s.transcode4kHardwareOnly === false ? 'sw' : 'hw');
+      $('transcode4kMode').disabled = s.videoTranscodeEnvDisabled === true;
     }
+    if ($('transcode4kSave')) $('transcode4kSave').disabled = s.videoTranscodeEnvDisabled === true;
     if ($('transcode4kStatus')) {
       const enc = s.encoder || st.encoder;
       const hw = s.encoderHardware === true || st.encoderHardware === true;
-      $('transcode4kStatus').textContent = enc
-        ? (hw
-          ? `GPU encoder: ${enc} — 4K transcode allowed`
-          : (s.transcode4kHardwareOnly === false
-            ? `software encoder: ${enc} — 4K transcode allowed (CPU)`
-            : `software encoder: ${enc} — 4K transcode off (pick 1080 instead)`))
-        : 'no H.264 encoder — transcode off';
+      const envOff = s.videoTranscodeEnvDisabled === true;
+      const vtOff = envOff || s.videoTranscodeEnabled === false;
+      const extras = [];
+      if (Number(s.ffmpegThreads) > 0) extras.push(`threads=${s.ffmpegThreads}`);
+      if (Number(s.maxVideoTranscodes) > 0) extras.push(`max=${s.maxVideoTranscodes}`);
+      const extraSuffix = extras.length ? ` (${extras.join(', ')})` : '';
+      $('transcode4kStatus').textContent = envOff
+        ? 'Locked off by TRIBOON_DISABLE_VIDEO_TRANSCODE — Direct Play & audio remux only'
+        : vtOff
+          ? 'Video transcoding off for all users — Direct Play & audio remux only'
+          : (enc
+            ? (hw
+              ? `GPU encoder: ${enc} — 4K transcode allowed${extraSuffix}`
+              : (s.transcode4kHardwareOnly === false
+                ? `software encoder: ${enc} — 4K transcode allowed (CPU)${extraSuffix}`
+                : `software encoder: ${enc} — 4K transcode off (pick 1080 instead)${extraSuffix}`))
+            : 'no H.264 encoder — transcode off');
     }
     if ($('viewerGeoMode')) {
       $('viewerGeoMode').value = s.viewerGeolocationEnabled ? 'on' : 'off';
@@ -37159,20 +37202,30 @@ $('sec2faDisable').addEventListener('click', async () => {
   } catch (e) { $('sec2faMsg').textContent = e.message; }
 });
 $('transcode4kSave').addEventListener('click', async () => {
-  const hwOnly = $('transcode4kMode').value !== 'sw';
+  const mode = $('transcode4kMode').value;
+  const videoEnabled = mode !== 'off';
+  const hwOnly = mode !== 'sw';
   try {
-    const result = await api('/api/settings', { method: 'POST', body: { transcode4kHardwareOnly: hwOnly } });
-    $('transcode4kMode').value = result.transcode4kHardwareOnly === false ? 'sw' : 'hw';
+    const result = await api('/api/settings', { method: 'POST', body: { videoTranscodeEnabled: videoEnabled, transcode4kHardwareOnly: hwOnly } });
+    const envOff = result.videoTranscodeEnvDisabled === true;
+    const vtOff = envOff || result.videoTranscodeEnabled === false;
+    $('transcode4kMode').value = vtOff ? 'off' : (result.transcode4kHardwareOnly === false ? 'sw' : 'hw');
+    $('transcode4kMode').disabled = envOff;
+    $('transcode4kSave').disabled = envOff;
     const enc = result.encoder;
     const hw = result.encoderHardware === true;
-    $('transcode4kStatus').textContent = enc
-      ? (hw
-        ? `GPU encoder: ${enc} — 4K transcode allowed`
-        : (result.transcode4kHardwareOnly === false
-          ? `software encoder: ${enc} — 4K transcode allowed (CPU)`
-          : `software encoder: ${enc} — 4K transcode off (pick 1080 instead)`))
-      : 'no H.264 encoder — transcode off';
-    toast(result.transcode4kHardwareOnly === false ? 'Software 4K transcode on' : '4K transcode GPU-only');
+    $('transcode4kStatus').textContent = envOff
+      ? 'Locked off by TRIBOON_DISABLE_VIDEO_TRANSCODE — Direct Play & audio remux only'
+      : vtOff
+        ? 'Video transcoding off for all users — Direct Play & audio remux only'
+        : (enc
+          ? (hw
+            ? `GPU encoder: ${enc} — 4K transcode allowed`
+            : (result.transcode4kHardwareOnly === false
+              ? `software encoder: ${enc} — 4K transcode allowed (CPU)`
+              : `software encoder: ${enc} — 4K transcode off (pick 1080 instead)`))
+          : 'no H.264 encoder — transcode off');
+    toast(vtOff ? 'Video transcoding disabled (Direct Play & remux only)' : (result.transcode4kHardwareOnly === false ? 'Software 4K transcode on' : '4K transcode GPU-only'));
   } catch (e) { $('transcode4kStatus').textContent = 'Save failed: ' + e.message; }
 });
 $('debugLoggingSave').addEventListener('click', async () => {
@@ -37236,7 +37289,8 @@ $('viewerGeoSave').addEventListener('click', async () => {
 });
 $('invGo').addEventListener('click', async () => {
   const mat = $('invMat') ? parseInt($('invMat').value, 10) : 4;
-  const r = await api('/api/invites', { method: 'POST', body: { policy: { maxResolutionRank: parseInt($('invCap').value, 10), maxMaturityLevel: mat } } });
+  const allowTranscode = $('invTranscode') ? !!$('invTranscode').checked : true;
+  const r = await api('/api/invites', { method: 'POST', body: { policy: { maxResolutionRank: parseInt($('invCap').value, 10), maxMaturityLevel: mat, allowTranscode } } });
   const link = `${location.origin}/?invite=${r.token}`;
   $('invLink').textContent = link;
   navigator.clipboard && navigator.clipboard.writeText(link).then(() => toast('Invite link copied')).catch(() => {});
@@ -40683,13 +40737,25 @@ async function holdHeavyBootWorkForLogo() {
   const loader = $('appLoader');
   const logo = loader && loader._logoDone;
   if (!logo || loader.classList.contains('hide') || loader._logoDoneAt) return;
-  try { loadWatchState().catch(() => {}); } catch {}
+  try {
+    loadWatchState().then((cw) => {
+      if (cw && cw.length) prepareHomeTvNext(cw, 0);
+    }).catch(() => {});
+  } catch {}
   try { if (S.serverInfo && S.serverInfo.tmdb) refreshHomeCatalogRows(); } catch {}
   await Promise.race([logo, new Promise((r) => setTimeout(r, 2500))]);
 }
 async function restoreSavedSession() {
   try {
-    S.user = await api('/api/me');
+    const pre = S._bootMePrefetch;
+    S._bootMePrefetch = null;
+    if (pre) {
+      const res = await pre;
+      if (!res.ok) throw res.e;
+      S.user = res.u;
+    } else {
+      S.user = await api('/api/me');
+    }
   } catch (e) {
     if (e && e.status === 401) {
       tokenStore.set(null);
@@ -40808,6 +40874,10 @@ function startServerVersionWatch(loadedVersion) {
   primeBootSound(); // decode the intro sound while the screen is still blank
   requestAnimationFrame(() => requestAnimationFrame(startBootLogo)); // the code has loaded: build the logo now
   const invite = new URLSearchParams(location.search).get('invite');
+  const savedToken = !invite ? tokenStore.get() : null;
+  S._bootMePrefetch = savedToken
+    ? api('/api/me').then((u) => ({ ok: true, u }), (e) => ({ ok: false, e }))
+    : null;
   let info;
   try { info = await api('/api/server'); } catch {
     const canSwitch = !!(window.TriboonTV && typeof window.TriboonTV.changeServer === 'function');

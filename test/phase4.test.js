@@ -13201,3 +13201,49 @@ test('Settings & Admin icons are unique, Apps separates Jellyfin/Trakt from Libr
     && ui.includes('body.mobileShell.mobileNav #railUser .rlabel{max-width:146px;flex:1 1 auto;min-width:0;text-align:left}'),
     'open mobile drawer left-aligns the user profile name beside the avatar instead of centering it');
 });
+
+test('3.6.9 fast-loading, pinned resume, Trakt CW art, hover prepare, and People row contracts', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+
+  // 1. Boot overlaps /api/watch/next during logo hold and fires /api/me alongside /api/server.
+  const holdFn = ui.slice(ui.indexOf('async function holdHeavyBootWorkForLogo()'), ui.indexOf('async function restoreSavedSession('));
+  assert.match(holdFn, /loadWatchState\(\)\.then\(\(cw\) => \{\s*if \(cw && cw\.length\) prepareHomeTvNext\(cw, 0\);/,
+    'logo hold chains /api/watch/next immediately once /api/watch resolves');
+  const bootFn = ui.slice(ui.indexOf('(async function boot()'), ui.indexOf('</script>', ui.indexOf('(async function boot()')));
+  assert.match(bootFn, /S\._bootMePrefetch = savedToken[\s\S]{0,200}api\('\/api\/me'\)[\s\S]+restoreSavedSession\(\)/,
+    'cold boot with a saved token starts /api/me in parallel with /api/server');
+
+  // 2. Trakt sync saves poster alongside backdrop so Home does not trigger serial art backfill.
+  assert.match(srv, /if \(d && \(d\.backdrop_path \|\| d\.poster_path\)\) \{[\s\S]{0,300}poster: `https:\/\/image\.tmdb\.org\/t\/p\/w342\$\{d\.poster_path\}`/,
+    'Trakt continue-watching import stores both backdrop and poster');
+
+  // 3. Pinned non-local (Usenet/Debrid) resume is not hijacked by local library files.
+  assert.match(ui, /function hasPinnedNonLocalResume\(it, qRank = qualityRankForItem\(it\), watchRow = null\) \{[\s\S]{0,400}src\.sourceKind === 'local'[\s\S]{0,120}shouldReplayResumePin\(src, it, qRank\)/);
+  const rcw = ui.slice(ui.indexOf('async function resumeContinueWatching(it)'), ui.indexOf('function localPlaybackRankForItem('));
+  assert.match(rcw, /hasPinnedNonLocalResume\(it, qRank\) \? null : localPlaybackForItem\(it\)/);
+  assert.match(rcw, /localPlaybackFitsQuality\(\{ \.\.\.it, _local: loc \}, qRank\)/,
+    'Continue Watching respects quality class before choosing a local copy');
+  const pStart = ui.slice(ui.indexOf('async function playStart('), ui.indexOf('const body = playbackRequestBody(it, picked, qRank);'));
+  assert.match(pStart, /const skipLocal = !!picked \|\| hasPinnedNonLocalResume\(it, qRank\);/,
+    'playStart skips local-first hijack when resuming a pinned non-local source');
+
+  // 4. Early pause/exit (<30s) or rewind preserves a matching pinned meta.source.
+  const saveFn = ui.slice(ui.indexOf('if (p._userPickedSource) p._resumeSourceOk = true;'), ui.indexOf('const payload = {', ui.indexOf('if (p._userPickedSource) p._resumeSourceOk = true;')));
+  assert.match(saveFn, /else if \(!p\._resumeSourceOk && cachedRow && cachedRow\.meta && cachedRow\.meta\.source\) \{[\s\S]{0,500}if \(samePin \|\| \(!p\.name && !p\.sourcePickKey\)\) meta\.source = prevSrc;/,
+    'saveWatch keeps matching pinned meta.source on early pause/rewind');
+
+  // 5. Web direct-play resume clears atSeconds once applied on metadata so post-play() does not double-seek.
+  assert.match(ui, /const applyDirectResume = \(\) => \{[\s\S]{0,220}atSeconds = 0;/);
+
+  // 6. Pointer hover debounces /api/prepare while D-pad focus stays instant, and H.prepare forwards sourceSort.
+  assert.match(ui, /if \(S\._pointerHoverFocus\) delay = Math\.max\(delay, 220\);/);
+  const prepIdx = srv.indexOf('prepare: async (ctx) => {');
+  const prepSlice = srv.slice(prepIdx, prepIdx + 1200);
+  assert.match(prepSlice, /sourceSort: \/\^\(largest\|smallest\|best\)\$\/i\.test/,
+    'H.prepare forwards sourceSort so Largest/Smallest joins prepared mounts on Play');
+
+  // 7. People row icon buttons are compact (34x34) and D-pad focusable.
+  assert.ok(ui.includes('.userCardTools .iconBtn{width:34px;height:34px;flex:none}'));
+  assert.match(ui, /<button class="iconBtn focusable" data-upw=[\s\S]{0,400}<button class="iconBtn focusable" data-udel=/);
+});

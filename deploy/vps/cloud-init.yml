@@ -1,0 +1,16 @@
+#cloud-config
+# Paste this entire file into your VPS provider's "Cloud-Init / User Data" box
+# (OVHcloud, Hetzner, DigitalOcean, Vultr, Oracle Cloud, etc.) on Ubuntu 24.04 / Debian 12.
+#
+# Optional: to use your own domain instead of automatic <ip>.sslip.io HTTPS,
+# replace the runcmd line with:
+#   - [bash, -c, "TRIBOON_DOMAIN=tv.yourdomain.com curl -fsSL https://raw.githubusercontent.com/d1same/triboon/main/deploy/vps/install.sh | bash"]
+
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+  - ufw
+
+runcmd:
+  - [bash, -c, "curl -fsSL https://raw.githubusercontent.com/d1same/triboon/main/deploy/vps/install.sh | bash"]
