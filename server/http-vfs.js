@@ -1,0 +1,362 @@
+'use strict';
+// HTTP Range-backed VirtualFile for proxied Debrid / remote HTTPS streams.
+// Implements the same vf contract as NNTP/archive VirtualFiles so /api/stream/:id,
+// ffprobe, ffmpeg remux/transcode, alass subtitle sync, and all clients work identically
+// while keeping raw upstream URLs and API keys strictly on the Triboon server (single IP).
+
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+
+const MAX_REDIRECTS = 5;
+const DEFAULT_CONNECT_TIMEOUT_MS = 12000;
+const DEFAULT_IDLE_TIMEOUT_MS = 20000;
+const REFRESH_COOLDOWN_MS = 30000;
+const MAX_RETRY_ATTEMPTS = 2;
+
+const httpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 24,
+  maxFreeSockets: 6,
+});
+httpsAgent.on('free', (sock) => {
+  if (sock && typeof sock.unref === 'function') sock.unref();
+});
+
+function abortErr(signal) {
+  if (signal && signal.reason instanceof Error) return signal.reason;
+  const e = new Error('request aborted');
+  e.code = 'ABORT_ERR';
+  return e;
+}
+
+function urlHost(raw) {
+  try { return new URL(raw).host || 'upstream'; } catch { return 'upstream'; }
+}
+
+function parseContentRangeTotal(header) {
+  const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(String(header || ''));
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+async function openUpstreamRequest(rawUrl, { method = 'GET', headers = {}, timeoutMs = DEFAULT_CONNECT_TIMEOUT_MS, signal = null, validateUrl = null, _hops = 0 } = {}) {
+  if (signal && signal.aborted) throw abortErr(signal);
+  if (_hops > MAX_REDIRECTS) throw new Error(`too many redirects: ${urlHost(rawUrl)}`);
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { throw new Error('invalid upstream stream URL'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('unsupported upstream stream protocol');
+  }
+  const validated = typeof validateUrl === 'function' ? await validateUrl(rawUrl) : null;
+  if (signal && signal.aborted) throw abortErr(signal);
+
+  return new Promise((resolve, reject) => {
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const reqOpts = {
+      method,
+      agent: parsed.protocol === 'https:' ? httpsAgent : false,
+      headers: { 'User-Agent': 'Triboon/1.0', ...headers },
+      ...(validated && typeof validated.lookup === 'function' ? { lookup: validated.lookup } : {}),
+    };
+    let settled = false;
+    let onAbort = null;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const req = lib.request(parsed, reqOpts, (res) => {
+      if (settled) { res.resume(); return; }
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        clearTimeout(timer);
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+        res.resume();
+        let nextUrl;
+        try { nextUrl = new URL(res.headers.location, parsed).href; }
+        catch { return finish(new Error(`invalid redirect: ${urlHost(rawUrl)}`)); }
+        const sameOrigin = new URL(nextUrl).origin === parsed.origin;
+        const nextHeaders = { ...headers };
+        if (!sameOrigin) {
+          for (const k of Object.keys(nextHeaders)) {
+            if (k.toLowerCase() === 'authorization') delete nextHeaders[k];
+          }
+        }
+        openUpstreamRequest(nextUrl, {
+          method, headers: nextHeaders, timeoutMs, signal, validateUrl, _hops: _hops + 1,
+        }).then((v) => finish(null, v), (e) => finish(e));
+        return;
+      }
+      finish(null, { req, res, finalUrl: parsed.href });
+    });
+    const timer = setTimeout(() => {
+      const e = new Error(`upstream stream timeout (${timeoutMs}ms): ${urlHost(rawUrl)}`);
+      e.code = 'ETIMEDOUT';
+      req.destroy(e);
+      finish(e);
+    }, timeoutMs);
+    req.on('error', (e) => finish(e));
+    if (signal) {
+      onAbort = () => {
+        const e = abortErr(signal);
+        req.destroy(e);
+        finish(e);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    }
+    req.end();
+  });
+}
+
+class HttpRangeVfs {
+  constructor({
+    id,
+    name,
+    size = 0,
+    url,
+    headers = {},
+    provider = 'debrid',
+    refreshUrl = null,
+    validateUrl = null,
+    releaseSubs = [],
+    readReleaseSub = null,
+    idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+    refreshCooldownMs = REFRESH_COOLDOWN_MS,
+  }) {
+    this.id = id || crypto.randomBytes(6).toString('hex');
+    this.name = String(name || 'stream.mkv');
+    this.size = Math.max(0, Number(size) || 0);
+    this._url = String(url || '');
+    this._headers = headers && typeof headers === 'object' ? { ...headers } : {};
+    this._refreshUrl = typeof refreshUrl === 'function' ? refreshUrl : null;
+    this._validateUrl = typeof validateUrl === 'function' ? validateUrl : null;
+    this._idleTimeoutMs = Math.max(50, Number(idleTimeoutMs) || DEFAULT_IDLE_TIMEOUT_MS);
+    this._refreshCooldownMs = Math.max(0, Number(refreshCooldownMs ?? REFRESH_COOLDOWN_MS));
+    this.provider = provider;
+    this.sourceKind = 'debrid';
+    this.container = 'flat';
+    this.method = 'http-range';
+    this.streamable = true;
+    this.tags = [];
+    this.releaseSubs = Array.isArray(releaseSubs) ? releaseSubs : [];
+    if (typeof readReleaseSub === 'function') this.readReleaseSub = readReleaseSub;
+    this.partSize = 1024 * 1024;
+    this.readAhead = 2;
+    this.health = { verdict: 'verified', state: 'ok', probed: true, checked: 1, failed: 0 };
+    this._closed = false;
+    this._activeReqs = new Set();
+  }
+
+  async triage() {
+    if (!this.size) {
+      try { await this.probe({ timeoutMs: 6000 }); } catch {
+        this.health = { verdict: 'degraded', state: 'degraded', probed: false, checked: 1, failed: 1 };
+      }
+    }
+    return this.health;
+  }
+
+  // Probe content length and Range capability before committing mount.
+  async probe({ signal = null, timeoutMs = 10000 } = {}) {
+    if (this._closed) throw new Error('mount closed');
+    if (!this._url) throw new Error('missing upstream stream URL');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+      if (attempt > 0) {
+        await new Promise((resolve) => {
+          const t = setTimeout(() => { cleanup(); resolve(); }, 250);
+          const onAb = () => { clearTimeout(t); cleanup(); resolve(); };
+          const cleanup = () => { if (signal) signal.removeEventListener('abort', onAb); };
+          if (signal) signal.addEventListener('abort', onAb, { once: true });
+        });
+        if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+        if (lastErr && [400, 403, 404, 410].includes(lastErr.status) && this._refreshUrl) {
+          try {
+            const fresh = await this._refreshUrl();
+            if (fresh) this._url = String(fresh);
+          } catch {}
+        }
+      }
+      // Request bytes=0-1 so servers that disable HEAD still report exact total via Content-Range.
+      const { req, res, finalUrl } = await openUpstreamRequest(this._url, {
+        method: 'GET',
+        headers: { ...this._headers, Range: 'bytes=0-1' },
+        timeoutMs,
+        signal,
+        validateUrl: this._validateUrl,
+      });
+      this._activeReqs.add(req);
+      let reusable = false;
+      try {
+        if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+        if (res.statusCode !== 206 && res.statusCode !== 200) {
+          const e = new Error(`upstream HTTP ${res.statusCode}: ${urlHost(finalUrl)}`);
+          e.status = res.statusCode;
+          lastErr = e;
+          if (attempt === 0 && [400, 403, 404, 410, 502, 503, 504].includes(res.statusCode)) {
+            continue;
+          }
+          throw e;
+        }
+        const total = parseContentRangeTotal(res.headers['content-range'])
+          || (res.statusCode === 200 ? parseInt(res.headers['content-length'] || '0', 10) : 0);
+        if (total > 0) this.size = total;
+        if (!this.size) throw new Error('upstream did not report file size');
+        // Capture better filename from Content-Disposition if caller only had a generic name.
+        const disp = String(res.headers['content-disposition'] || '');
+        const fnM = /filename\*=UTF-8''([^;]+)|filename="([^"]+)"/i.exec(disp);
+        if (fnM && (!this.name || this.name === 'stream.mkv')) {
+          try { this.name = decodeURIComponent(fnM[1] || fnM[2]); } catch { this.name = fnM[1] || fnM[2]; }
+        }
+        const cl = parseInt(res.headers['content-length'] || '', 10);
+        reusable = res.statusCode === 206 && Number.isFinite(cl) && cl >= 0 && cl <= 1024;
+        return { size: this.size, name: this.name, acceptRanges: res.statusCode === 206 || /bytes/i.test(String(res.headers['accept-ranges'] || '')) };
+      } finally {
+        this._activeReqs.delete(req);
+        if (reusable && !this._closed) {
+          try { res.resume(); } catch {}
+        } else {
+          try { res.destroy(); } catch {}
+          try { req.destroy(); } catch {}
+        }
+      }
+    }
+    throw lastErr || new Error('upstream probe failed');
+  }
+
+  async *read(start, end, { signal = null } = {}) {
+    if (this._closed) throw new Error('mount closed');
+    const total = this.size;
+    let pos = Math.max(0, Number(start) || 0);
+    const stopAt = Math.min(total > 0 ? total : Number(end) || 0, Math.max(pos, Number(end) || total));
+    if (stopAt <= pos) return;
+
+    let attempts = 0;
+    let lastRefreshAt = 0;
+    const tryRefresh = async () => {
+      if (!this._refreshUrl) return '';
+      if (lastRefreshAt && Date.now() - lastRefreshAt < this._refreshCooldownMs) return '';
+      lastRefreshAt = Date.now();
+      try {
+        const next = await this._refreshUrl();
+        return next ? String(next) : '';
+      } catch {
+        return '';
+      }
+    };
+
+    while (pos < stopAt) {
+      if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+      let opened;
+      try {
+        opened = await openUpstreamRequest(this._url, {
+          method: 'GET',
+          headers: { ...this._headers, Range: `bytes=${pos}-${stopAt - 1}` },
+          timeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
+          signal,
+          validateUrl: this._validateUrl,
+        });
+      } catch (e) {
+        if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+        const next = await tryRefresh();
+        if (next) { this._url = next; continue; }
+        attempts++;
+        if (attempts <= MAX_RETRY_ATTEMPTS) continue;
+        throw e;
+      }
+
+      const { req, res } = opened;
+      this._activeReqs.add(req);
+      let idleTimer = null;
+      const pauseIdle = () => {
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      };
+      const resetIdle = () => {
+        pauseIdle();
+        idleTimer = setTimeout(() => {
+          const e = new Error(`upstream stream stalled: ${urlHost(this._url)}`);
+          e.code = 'ETIMEDOUT';
+          try { res.destroy(e); } catch {}
+          try { req.destroy(e); } catch {}
+        }, this._idleTimeoutMs);
+      };
+      const onAbort = () => {
+        try { res.destroy(abortErr(signal)); } catch {}
+        try { req.destroy(abortErr(signal)); } catch {}
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        // Expired Debrid download link (403/404/410) after long pause → refresh on cooldown and resume.
+        if ((res.statusCode === 403 || res.statusCode === 404 || res.statusCode === 410)) {
+          res.resume();
+          const next = await tryRefresh();
+          if (next) { this._url = next; continue; }
+        }
+        if (res.statusCode !== 206 && res.statusCode !== 200) {
+          res.resume();
+          const e = new Error(`upstream HTTP ${res.statusCode}: ${urlHost(this._url)}`);
+          e.status = res.statusCode;
+          throw e;
+        }
+        // If upstream ignored Range and returned 200 from byte 0, discard leading bytes cleanly.
+        let skip = res.statusCode === 200 ? pos : 0;
+        resetIdle();
+        for await (const rawChunk of res) {
+          pauseIdle();
+          if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+          let chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+          if (skip > 0) {
+            if (chunk.length <= skip) { skip -= chunk.length; resetIdle(); continue; }
+            chunk = chunk.subarray(skip);
+            skip = 0;
+          }
+          const remain = stopAt - pos;
+          if (chunk.length > remain) chunk = chunk.subarray(0, remain);
+          if (chunk.length > 0) {
+            pos += chunk.length;
+            attempts = 0;
+            yield chunk;
+          }
+          if (pos >= stopAt) break;
+          resetIdle();
+        }
+      } catch (e) {
+        if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+        attempts++;
+        if (attempts <= MAX_RETRY_ATTEMPTS && pos < stopAt) continue;
+        throw e;
+      } finally {
+        pauseIdle();
+        if (signal) signal.removeEventListener('abort', onAbort);
+        this._activeReqs.delete(req);
+        if (res.complete && !this._closed) {
+          try { res.resume(); } catch {}
+        } else {
+          try { res.destroy(); } catch {}
+          try { req.destroy(); } catch {}
+        }
+      }
+    }
+  }
+
+  cancelReadAhead() {
+    // No shared NNTP read-ahead pool; per-request AbortSignals clean up immediately.
+  }
+
+  close() {
+    this._closed = true;
+    for (const req of this._activeReqs) {
+      try { req.destroy(); } catch {}
+    }
+    this._activeReqs.clear();
+  }
+}
+
+module.exports = { HttpRangeVfs, openUpstreamRequest, parseContentRangeTotal };

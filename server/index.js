@@ -40,6 +40,7 @@ const { AudibleProxy } = require('./audible');
 const pubaudio = require('./pubaudio');
 const { Trakt } = require('./trakt');
 const { MkvSubtitleTap } = require('./mkvsubs');
+const { normalizeDebridProviders, testDebridProvider, SUPPORTED_DEBRID_TYPES, debridLabel } = require('./debrid');
 const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn: spawnResumePad } = require('child_process');
 let resumePadReady = null;
@@ -1305,9 +1306,34 @@ function bumpIxUsage(name, field) {
 }
 const ixByName = (name) => (settings.get().indexers || []).find((i) => i.name === name) || {};
 
+async function validateDebridStreamUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '')); } catch { throw new Error('invalid debrid stream URL'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('debrid stream must use http or https');
+  if (process.env.TRIBOON_ALLOW_LOCAL_DEBRID === '1') return { href: u.href };
+  const host = cleanUrlHostForPolicy(u.hostname);
+  if (isPrivateIptvHost(host)) {
+    throw new Error('debrid stream host blocked (private or loopback address)');
+  }
+  const pinned = await validateAndPinIptvUrl(rawUrl, 'Debrid stream URL');
+  if (!pinned.lookup && !net.isIP(host)) {
+    // Even if allowPrivateIptv is enabled for LAN tuners (HDHomeRun), still DNS-validate Debrid CDNs.
+    const addrs = await resolveIptvHost(host);
+    if (!addrs.length || addrs.some((a) => isPrivateIptvHost(a && a.address))) {
+      throw new Error('debrid stream DNS resolves to a private or loopback address');
+    }
+    const pick = addrs.find((a) => a && a.family === 4) || addrs[0];
+    return { ...pinned, lookup: pinnedIptvLookup(pick.address, pick.family) };
+  }
+  return pinned;
+}
+
 const pipeline = new Pipeline({
   pool: getPool, verdicts, mounts,
   performance: streamingRuntimeProfile,
+  debridProviders: () => normalizeDebridProviders(settings.get().debridProviders || []).filter((p) => p.enabled !== false),
+  sourcePriority: () => settings.get().sourcePriority || 'auto',
+  validateDebridUrl: validateDebridStreamUrl,
   // real playback: a sub-300MB "2160p" mount is junk, never auto-play it. (Tests disable via env —
   // their mount fixtures are intentionally KB-scale; the guard's logic is unit-tested directly.)
   enforceFeatureSize: process.env.TRIBOON_FEATURE_SIZE_GUARD !== '0',
@@ -5121,6 +5147,7 @@ function releaseMountResources(vf) {
     for (const ff of Array.from(vf._subFfPipes)) { try { ff.kill('SIGKILL'); } catch {} }
     vf._subFfPipes.clear();
   }
+  if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
   // Callers delete the mount right after this; check retired pools once it is gone.
   if (retiredPools.size) setImmediate(() => { try { closeIdleRetiredPools(); } catch {} });
 }
@@ -5131,9 +5158,10 @@ function beginMountPlayerRead(vf, now = Date.now()) {
   vf._preparedOnly = false;
   vf._playbackTouched = now;
   vf._activeStreamReads = (Number(vf._activeStreamReads) || 0) + 1;
-  // Disk add-ins do not use NNTP. Rebalancing them used to steal sockets from a
-  // live Usenet Play. Keep them off the connection share entirely.
+  // Disk add-ins and Debrid HTTP mounts do not use NNTP. Rebalancing them used to steal sockets
+  // from a live Usenet Play. Keep them off the connection share entirely.
   if (vf._local) return true;
+  if (vf.sourceKind === 'debrid') return true;
   // Every inactive→active transition must join fair-share accounting immediately. The 1s throttle
   // applies only to additional ranges from a mount already represented in the active set.
   if (!wasActive || now - _lastStreamRebalance > 1000) {
@@ -5437,6 +5465,7 @@ function playSearchParams(src = {}) {
   return {
     q: src.q,
     imdbid: src.imdbid || undefined,
+    ...(src.tmdbId ? { tmdbId: src.tmdbId } : {}),
     tvdbid: src.tvdbid || undefined,
     season: src.season,
     // TMDB and release numbering differ for this show (catalogFactsFor): the indexer and the
@@ -5502,11 +5531,15 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
         const next = { year: null, akaTitles: [], otherYears: [], articleSiblings: [], runtimeMin: 0, originCountry: '' };
         let ok = false;
         try {
-          const d = await tmdb.get(`/${type}/${id}${type === 'movie' ? '?append_to_response=alternative_titles' : ''}`);
+          const d = await tmdb.get(`/${type}/${id}?append_to_response=${type === 'movie' ? 'alternative_titles' : 'external_ids'}`);
           if (d) ok = true;
           next.year = parseCatalogYear(String((d && (d.release_date || d.first_air_date)) || '').slice(0, 4));
           if (d) {
             next.originCountry = sceneCountryFromTmdb(type === 'tv' ? d.origin_country : d.production_countries);
+            const imdbRaw = type === 'movie' ? d.imdb_id : (d.external_ids && d.external_ids.imdb_id);
+            if (imdbRaw && /^tt\d+$/i.test(String(imdbRaw).trim())) next.imdbid = String(imdbRaw).trim();
+            const tvdbRaw = d.external_ids && d.external_ids.tvdb_id;
+            if (tvdbRaw && /^\d+$/.test(String(tvdbRaw).trim())) next.tvdbid = String(tvdbRaw).trim();
           }
           // Film runtime feeds the post-probe "is this even the same film" check (runtimeMismatch).
           if (type === 'movie' && d && Number.isFinite(Number(d.runtime)) && Number(d.runtime) > 0) next.runtimeMin = Number(d.runtime);
@@ -5645,6 +5678,8 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
   // Run show/movie facts AND season episode-order facts in parallel (saves a full TMDB RTT on cold TV Play).
   const [facts] = await Promise.all([loadBase(), loadSeason()]);
   if (!out.year && facts.year) out.year = facts.year;
+  if (facts.imdbid) out.imdbid = facts.imdbid;
+  if (facts.tvdbid) out.tvdbid = facts.tvdbid;
   out.akaTitles = facts.akaTitles;
   out.otherYears = facts.otherYears;
   out.originCountry = facts.originCountry || '';
@@ -7683,6 +7718,7 @@ const H = {
       pipeline: pipeline.metricsSnapshot(),
       playback: playbackRuntimeStats(),
       indexers: (settings.get().indexers || []).length,
+      debrid: normalizeDebridProviders(settings.get().debridProviders || []).filter((p) => p.enabled !== false).length,
       tmdb: !!settings.get().tmdbKey,
     };
     // Provider host/port + host OS/CPU/Node fingerprint are admin-only operational detail (the
@@ -7736,7 +7772,7 @@ const H = {
     // A stall check only needs the verdict already in memory. triage() STATs usenet and would
     // steal lines while the picture is waiting. The player calls this when the picture has
     // already waited, and switches releases only if a piece was already marked dead.
-    if (ctx.url.searchParams.get('cached') === '1') {
+    if (ctx.url.searchParams.get('cached') === '1' || typeof vf.triage !== 'function') {
       return send(ctx.res, 200, vf.health || { verdict: 'unverified' });
     }
     send(ctx.res, 200, await vf.triage());
@@ -7759,8 +7795,9 @@ const H = {
       playSearchParams({
         q,
         releaseEpisodes: facts.releaseEpisodes,
-        imdbid: ctx.url.searchParams.get('imdbid') || undefined,
-        tvdbid: ctx.url.searchParams.get('tvdbid') || undefined,
+        imdbid: ctx.url.searchParams.get('imdbid') || facts.imdbid || undefined,
+        tmdbId: ctx.url.searchParams.get('tmdbId') || undefined,
+        tvdbid: ctx.url.searchParams.get('tvdbid') || facts.tvdbid || undefined,
         season: ctx.url.searchParams.get('season') || undefined,
         ep: ctx.url.searchParams.get('ep') || undefined,
         originalTitle: ctx.url.searchParams.get('originalTitle') || undefined,
@@ -7789,6 +7826,8 @@ const H = {
       candidates: visible.map((c) => ({
         name: c.name, pickKey: c.pickKey, sizeBytes: c.sizeBytes, indexer: c.indexer, score: c.score,
         reasons: c.reasons, attributes: c.attributes, streamClass: c.streamClass, health: c.health,
+        ...(c.sourceKind ? { sourceKind: c.sourceKind } : {}),
+        ...(c.cached ? { cached: true } : {}),
         ...(c.runtimeMismatch ? { runtimeMismatch: c.runtimeMismatch } : {}),
       })),
     });
@@ -7873,7 +7912,12 @@ const H = {
       vf._lastPlayOkAt = Date.now();
       send(ctx.res, 200, mountPayload(vf, ctx.user.id, {
         sessionId: session.id, mountMs,
-        candidate: { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer, reasons: candidate.reasons, attributes: candidate.attributes },
+        candidate: {
+          name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer,
+          reasons: candidate.reasons, attributes: candidate.attributes,
+          ...(candidate.sourceKind ? { sourceKind: candidate.sourceKind } : {}),
+          ...(candidate.cached ? { cached: true } : {}),
+        },
         attempts,
         relaxedResolution: relaxedResolution || undefined,
         bufferGoalSec,
@@ -8076,7 +8120,7 @@ const H = {
       trimUserMounts(ctx.user.id, vf.id);
       send(ctx.res, 200, mountPayload(vf, ctx.user.id, {
         sessionId: session.id, mountMs: Date.now() - t0,
-        candidate: { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer, attributes: candidate.attributes },
+        candidate: { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer, sourceKind: candidate.sourceKind || 'usenet', cached: !!candidate.cached, attributes: candidate.attributes },
         attempts,
       }));
     } catch (e) {
@@ -8358,7 +8402,12 @@ const H = {
       trimUserMounts(ctx.user.id, vf.id);
       send(ctx.res, 200, mountPayload(vf, ctx.user.id, {
         sessionId: session.id, mountMs: Date.now() - t0,
-        candidate: { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer, reasons: candidate.reasons, attributes: candidate.attributes },
+        candidate: {
+          name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer,
+          reasons: candidate.reasons, attributes: candidate.attributes,
+          ...(candidate.sourceKind ? { sourceKind: candidate.sourceKind } : {}),
+          ...(candidate.cached ? { cached: true } : {}),
+        },
         attempts,
       }));
     } catch (e) {
@@ -11343,8 +11392,14 @@ Object.assign(H, {
     const primaryIptv = iptvSources[0] || legacyIptvSource(s) || {};
     send(ctx.res, 200, { // secrets redacted — the UI shows presence, not values
       providers: (s.providers || []).map((p) => ({ host: p.host, port: p.port, tls: !!p.tls, user: p.user ? '•••' : '', connections: p.connections || 16, backup: p.backup === true })),
+      debridProviders: normalizeDebridProviders(s.debridProviders || []).map((p) => ({
+        id: p.id, type: p.type, name: p.name, apiKey: p.apiKey ? '•••' : '',
+        enabled: p.enabled !== false, useSearch: p.useSearch !== false,
+      })),
+      sourcePriority: (s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto',
       indexers: (s.indexers || []).map((i) => ({
         name: i.name, url: i.url, apikey: i.apikey ? '•••' : '',
+        type: i.type === 'torznab' ? 'torznab' : 'newznab',
         apiDayLimit: i.apiDayLimit || null, grabDayLimit: i.grabDayLimit || null,
         usage: ixUsageToday().byIndexer[i.name] || { api: 0, grabs: 0 },
         // Brief 148: how this indexer answered the searches of the last 24 hours (since the server
@@ -11530,9 +11585,10 @@ Object.assign(H, {
       const url = String(b.indexer.url || '').trim();
       const apikey = String(b.indexer.apikey ?? b.indexer.apiKey ?? '').trim();
       const name = String(b.indexer.name || 'Indexer').trim().slice(0, 30) || 'Indexer';
+      const type = b.indexer.type === 'torznab' ? 'torznab' : 'newznab';
       if (!url || !/^https?:\/\//i.test(url)) return send(ctx.res, 200, { ok: false, error: 'Enter a valid http:// or https:// indexer URL.' });
       if (!apikey) return send(ctx.res, 200, { ok: false, error: 'Enter the indexer API key first.' });
-      ix = { name, url, apikey };
+      ix = { name, url, apikey, type };
     } else {
       ix = (settings.get().indexers || [])[b.index];
       if (!ix) return send(ctx.res, 400, { error: 'no indexer at that index' });
@@ -11542,9 +11598,36 @@ Object.assign(H, {
     try {
       if (isSaved) bumpIxUsage(ix.name, 'api'); // a test search is a real API hit — count it honestly
       const items = await searchIndexer(ix, { q: 'test', limit: 5 }, { timeoutMs: 8000 });
-      send(ctx.res, 200, { ok: true, ms: Date.now() - t0, items: items.length, name: ix.name });
+      const detectedType = items.some((it) => it && it.sourceKind === 'debrid') ? 'torznab' : (ix.type || 'newznab');
+      send(ctx.res, 200, { ok: true, ms: Date.now() - t0, items: items.length, name: ix.name, detectedType });
     } catch (e) {
       send(ctx.res, 200, { ok: false, error: e.message, name: ix.name });
+    }
+  },
+
+  testDebrid: async (ctx) => {
+    const b = await readJson(ctx.req).catch(() => ({}));
+    let prov = null;
+    if (b.provider && typeof b.provider === 'object') {
+      const type = String(b.provider.type || '').trim().toLowerCase();
+      const apiKey = String(b.provider.apiKey || '').trim();
+      const name = String(b.provider.name || '').trim().slice(0, 40);
+      if (!SUPPORTED_DEBRID_TYPES.has(type)) {
+        return send(ctx.res, 200, { ok: false, error: 'Choose a supported Debrid provider.' });
+      }
+      if (!apiKey) return send(ctx.res, 200, { ok: false, error: 'Enter the API key first.' });
+      prov = { type, apiKey, name: name || debridLabel(type) };
+    } else {
+      const list = normalizeDebridProviders(settings.get().debridProviders || []);
+      prov = list[b.index];
+      if (!prov) return send(ctx.res, 400, { error: 'no debrid provider at that index' });
+    }
+    const t0 = Date.now();
+    try {
+      const info = await testDebridProvider(prov);
+      send(ctx.res, 200, { ok: true, ms: Date.now() - t0, ...info, name: prov.name });
+    } catch (e) {
+      send(ctx.res, 200, { ok: false, error: e.message || 'Debrid check failed', name: prov.name });
     }
   },
 
@@ -11596,6 +11679,12 @@ Object.assign(H, {
         // below still override, so admin behavior is unchanged; only the unlisted state survives.
         ...s,
         providers: b.providers !== undefined ? normalizeProviders(b.providers) : normalizeProviders(s.providers || []),
+        debridProviders: b.debridProviders !== undefined
+          ? normalizeDebridProviders(b.debridProviders)
+          : normalizeDebridProviders(s.debridProviders || []),
+        sourcePriority: b.sourcePriority !== undefined
+          ? ((b.sourcePriority === 'usenet_first' || b.sourcePriority === 'debrid_first') ? b.sourcePriority : 'auto')
+          : ((s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto'),
         indexers: b.indexers !== undefined ? b.indexers : [...(s.indexers || [])],
         tmdbKey: b.tmdbKey !== undefined ? b.tmdbKey : s.tmdbKey,
         openSubsKey: b.openSubsKey !== undefined ? (b.openSubsKey || null) : (s.openSubsKey ?? null),
@@ -11817,10 +11906,36 @@ Object.assign(H, {
           backup: e.backup !== undefined ? e.backup === true : cur.backup === true,
         };
       }
+      if (b.addDebridProvider && typeof b.addDebridProvider === 'object') {
+        const type = String(b.addDebridProvider.type || '').trim().toLowerCase();
+        const apiKey = String(b.addDebridProvider.apiKey || '').trim();
+        if (SUPPORTED_DEBRID_TYPES.has(type) && apiKey) {
+          next.debridProviders.push({
+            id: `db_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            type,
+            name: String(b.addDebridProvider.name || debridLabel(type)).trim().slice(0, 40),
+            apiKey,
+            enabled: b.addDebridProvider.enabled !== false,
+            useSearch: b.addDebridProvider.useSearch !== false,
+          });
+        }
+      }
+      if (Number.isInteger(b.removeDebridProvider)) next.debridProviders.splice(b.removeDebridProvider, 1);
+      if (b.editDebridProvider && Number.isInteger(b.editDebridProvider.index) && next.debridProviders[b.editDebridProvider.index]) {
+        const e = b.editDebridProvider, cur = next.debridProviders[e.index];
+        next.debridProviders[e.index] = {
+          ...cur,
+          name: e.name !== undefined && String(e.name).trim() ? String(e.name).trim().slice(0, 40) : cur.name,
+          apiKey: e.apiKey && String(e.apiKey).trim() ? String(e.apiKey).trim() : cur.apiKey,
+          enabled: e.enabled !== undefined ? e.enabled !== false : cur.enabled !== false,
+          useSearch: e.useSearch !== undefined ? e.useSearch !== false : cur.useSearch !== false,
+        };
+      }
       if (b.addIndexer && b.addIndexer.url) {
         next.indexers.push({
           name: String(b.addIndexer.name || 'indexer').slice(0, 30),
           url: String(b.addIndexer.url), apikey: String(b.addIndexer.apikey || ''),
+          type: b.addIndexer.type === 'torznab' ? 'torznab' : 'newznab',
           // Optional daily limits (most indexer tiers cap API hits + NZB grabs per day).
           apiDayLimit: parseInt(b.addIndexer.apiDayLimit, 10) > 0 ? parseInt(b.addIndexer.apiDayLimit, 10) : null,
           grabDayLimit: parseInt(b.addIndexer.grabDayLimit, 10) > 0 ? parseInt(b.addIndexer.grabDayLimit, 10) : null,
@@ -11834,6 +11949,7 @@ Object.assign(H, {
           name: e.name ? String(e.name).slice(0, 30) : cur.name,
           url: e.url ? String(e.url) : cur.url,
           apikey: e.apikey ? String(e.apikey) : cur.apikey,
+          type: e.type !== undefined ? (e.type === 'torznab' ? 'torznab' : 'newznab') : (cur.type === 'torznab' ? 'torznab' : 'newznab'),
           apiDayLimit: e.apiDayLimit !== undefined
             ? (parseInt(e.apiDayLimit, 10) > 0 ? parseInt(e.apiDayLimit, 10) : null) : (cur.apiDayLimit ?? null),
           grabDayLimit: e.grabDayLimit !== undefined
@@ -14261,6 +14377,7 @@ const ROUTES = [
   { m: 'POST', re: /^\/api\/test\/provider$/, auth: 'admin', h: H.testProvider },
   { m: 'POST', re: /^\/api\/test\/provider-speed$/, auth: 'admin', h: H.testProviderSpeed },
   { m: 'POST', re: /^\/api\/test\/indexer$/, auth: 'admin', h: H.testIndexer },
+  { m: 'POST', re: /^\/api\/test\/debrid$/, auth: 'admin', h: H.testDebrid },
   { m: 'POST', re: /^\/api\/invites$/, auth: 'admin', h: H.inviteCreate },
   { m: 'GET', re: /^\/api\/invites$/, auth: 'admin', h: H.invitesList },
   { m: 'GET', re: /^\/api\/users$/, auth: 'admin', h: H.users },

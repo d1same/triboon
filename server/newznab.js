@@ -166,7 +166,7 @@ function fetchUrl(url, opts = {}) {
 
 function attr(block, name) {
   const esc = String(name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const tagRe = /<newznab:attr\b([^>]*)\/?>/gi;
+  const tagRe = /<(?:newznab|torznab):attr\b([^>]*)\/?>/gi;
   const nameRe = new RegExp(`\\bname=["']${esc}["']`, 'i');
   const valRe = /\bvalue=["']([^"']*)["']/i;
   let m;
@@ -177,6 +177,15 @@ function attr(block, name) {
     }
   }
   return null;
+}
+
+function extractTorznabHash(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^[a-f0-9]{40}$/i.test(s)) return s.toLowerCase();
+  const btih = /btih:([a-f0-9]{40}|[a-z2-7]{32})/i.exec(s);
+  if (btih) return btih[1].toLowerCase();
+  return '';
 }
 
 function decodeEntities(s) {
@@ -209,7 +218,9 @@ function stripSubjectWrapper(name) {
   return s || String(name || '').trim();
 }
 
-function parseNewznabRss(xml, indexerName) {
+function parseNewznabRss(xml, indexerName, opts = {}) {
+  const isTorznab = String(opts.type || '').toLowerCase() === 'torznab'
+    || /<torznab:attr\b|type=["']application\/x-bittorrent["']/i.test(String(xml || ''));
   const items = [];
   const re = /<item>([\s\S]*?)<\/item>/g;
   let m;
@@ -221,8 +232,46 @@ function parseNewznabRss(xml, indexerName) {
     let url = (/<enclosure[^>]*url="([^"]+)"/.exec(b) || [])[1] || (/<link>([^<]+)<\/link>/.exec(b) || [])[1];
     const size = +((/<enclosure[^>]*length="(\d+)"/.exec(b) || [])[1] || attr(b, 'size') || 0);
     const pubDate = (/<pubDate>([^<]+)<\/pubDate>/.exec(b) || [])[1] || null;
+    if (url) url = decodeEntities(url);
+
+    if (isTorznab) {
+      const guid = decodeEntities(((/<guid[^>]*>([^<]+)<\/guid>/.exec(b) || [])[1] || '').trim());
+      const magnetAttr = attr(b, 'magneturl');
+      let magnetUrl = magnetAttr ? decodeEntities(magnetAttr) : '';
+      if (!magnetUrl && url && /^magnet:/i.test(url)) magnetUrl = url;
+      if (!magnetUrl && guid && /^magnet:/i.test(guid)) magnetUrl = guid;
+      const infoHash = extractTorznabHash(attr(b, 'infohash'))
+        || extractTorznabHash(magnetUrl)
+        || extractTorznabHash(url)
+        || extractTorznabHash(guid);
+      const torrentUrl = (url && /^https?:/i.test(url)) ? url : '';
+      if (!title || (!infoHash && !magnetUrl && !torrentUrl)) continue;
+      const seeders = Math.max(0, parseInt(attr(b, 'seeders') || '0', 10) || 0);
+      const peers = Math.max(0, parseInt(attr(b, 'peers') || '0', 10) || 0);
+      if (!magnetUrl && infoHash) {
+        magnetUrl = `magnet:?xt=urn:btih:${infoHash}&dn=${encodeURIComponent(title)}`;
+      }
+      items.push({
+        name: title,
+        sizeBytes: size,
+        nzbUrl: infoHash ? `debrid://torznab/${infoHash}` : (magnetUrl || torrentUrl),
+        indexer: indexerName,
+        sourceKind: 'debrid',
+        infoHash,
+        magnetUrl,
+        torrentUrl,
+        seeders,
+        peers,
+        pubDate,
+        poster: '',
+        usenetDate: '',
+        imdb: attr(b, 'imdbid') || attr(b, 'imdb'),
+        tvdbid: attr(b, 'tvdbid'),
+      });
+      continue;
+    }
+
     if (!title || !url) continue;
-    url = decodeEntities(url);
     items.push({
       name: title, sizeBytes: size, nzbUrl: url, indexer: indexerName,
       pubDate, poster: attr(b, 'poster') || '',
@@ -281,21 +330,34 @@ async function searchIndexer(indexer, params, { timeoutMs = 2000, signal = null 
     if (code === '500' || code === '501' || isIndexerRateLimitedMessage(msg)) markIndexerLimited(indexer.name);
     throw new Error(msg);
   }
-  return parseNewznabRss(body, indexer.name);
+  return parseNewznabRss(body, indexer.name, { type: indexer.type || 'newznab' });
 }
 
 function normTitle(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '');
 }
 
-// Dedupe: same normalized title AND size within 2% window → one row (indexer order).
-// The twin's download link rides along as a spare, so a dead link on the first
-// indexer falls back to the second instead of losing the release.
+// Dedupe: same sourceKind + normalized title AND size within 2% window → one row (indexer order).
+// Debrid items with the same infoHash also collapse into one row, keeping cached/seeders metadata.
+// Usenet twins ride along as mirrors so a dead NZB link falls back to the second indexer.
 function dedupe(results) {
   const out = [];
   const buckets = new Map();
+  const hashMap = new Map();
   for (const r of results) {
-    const key = normTitle(r.name);
+    const kind = r.sourceKind || 'usenet';
+    if (kind === 'debrid' && r.infoHash) {
+      const hKey = String(r.infoHash).toLowerCase();
+      const existing = hashMap.get(hKey);
+      if (existing) {
+        if (r.cached) existing.cached = true;
+        if ((r.seeders || 0) > (existing.seeders || 0)) existing.seeders = r.seeders;
+        if (!existing.magnetUrl && r.magnetUrl) existing.magnetUrl = r.magnetUrl;
+        if (!existing.sizeBytes && r.sizeBytes) existing.sizeBytes = r.sizeBytes;
+        continue;
+      }
+    }
+    const key = `${kind}:${normTitle(r.name)}`;
     const bucket = buckets.get(key) || [];
     const dup = bucket.find((o) =>
       (!r.sizeBytes || !o.sizeBytes || Math.abs(o.sizeBytes - r.sizeBytes) <= Math.max(o.sizeBytes, r.sizeBytes) * 0.02));
@@ -303,6 +365,12 @@ function dedupe(results) {
       out.push(r);
       bucket.push(r);
       buckets.set(key, bucket);
+      if (kind === 'debrid' && r.infoHash) hashMap.set(String(r.infoHash).toLowerCase(), r);
+    } else if (kind === 'debrid') {
+      if (r.cached) dup.cached = true;
+      if ((r.seeders || 0) > (dup.seeders || 0)) dup.seeders = r.seeders;
+      if (!dup.infoHash && r.infoHash) dup.infoHash = r.infoHash;
+      if (!dup.magnetUrl && r.magnetUrl) dup.magnetUrl = r.magnetUrl;
     } else if (r.nzbUrl && r.nzbUrl !== dup.nzbUrl) {
       dup.mirrors = dup.mirrors || [];
       if (dup.mirrors.length < 3 && !dup.mirrors.some((m) => m.url === r.nzbUrl)) {

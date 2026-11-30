@@ -1680,8 +1680,12 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 @media (max-width:860px){.jfCovers{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .kv{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--line);font-size:13.5px}
 .kv span:last-child{font-family:"JetBrains Mono";color:rgba(var(--fg),.76);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#npList .kv,#ixList .kv{flex-wrap:wrap;gap:6px 12px;align-items:center}
-#npList .kv>span:last-child,#ixList .kv>span:last-child{max-width:none;overflow:visible;white-space:normal;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+#npList .kv,#ixList .kv,#dbList .kv,#tzList .kv{flex-wrap:wrap;gap:6px 12px;align-items:center}
+#npList .kv>span:last-child,#ixList .kv>span:last-child,#dbList .kv>span:last-child,#tzList .kv>span:last-child{max-width:none;overflow:visible;white-space:normal;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.provSectionHead{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:18px 2px 4px;border-bottom:1px solid var(--line);margin-bottom:-4px}
+.provSectionHead:first-child{padding-top:2px}
+.provSectionHead .provTag{font:800 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
+.provSectionHead .provSub{font:500 12.5px "Albert Sans";color:var(--muted)}
 .hint{font:500 11px "JetBrains Mono";color:rgba(var(--fg),.76);margin-top:10px;word-break:break-all}
 .syncGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:2px 0 14px}
 .syncCard{min-height:70px;border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--field)}
@@ -4479,31 +4483,36 @@ body.tv #bdInfo .bdiT{font-size:var(--ctBackdropTitle)}
 }
 
 /* ===== Host Onboarding & TRaSH Scoring Manager (theme-agnostic base) ===== */
-#gateOnboard{place-items:center;padding:16px;background:rgba(10,11,15,.92)}
-#gateOnboard .gateCard{margin:0 auto;width:min(620px,100%);max-height:92vh;overflow-y:auto;overflow-x:hidden;text-align:left;padding:24px 26px 22px;border-radius:14px}
+#gateOnboard{place-items:center;padding:16px;background:rgba(7,8,12,.94);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+#gateOnboard .gateCard{margin:0 auto;width:min(640px,100%);max-height:min(88vh,780px);overflow-y:auto;overflow-x:hidden;text-align:left;padding:26px 28px 24px;border-radius:16px;background:#14161f;border:1px solid rgba(255,255,255,.11);box-shadow:0 24px 64px rgba(0,0,0,.72);scrollbar-gutter:stable}
 #gateOnboard .gateCard label{display:block;font:600 12px "Albert Sans",system-ui,sans-serif;letter-spacing:.01em;text-transform:none;color:var(--muted);margin:8px 0 5px}
-#gateOnboard .gateCard input{width:100%;min-height:40px;height:40px;padding:8px 12px;font:500 14px "Albert Sans",system-ui,sans-serif;border-radius:8px;box-shadow:inset 0 0 0 1px var(--line)}
+#gateOnboard .gateCard input{width:100%;min-height:40px;height:40px;padding:8px 12px;font:500 14px "Albert Sans",system-ui,sans-serif;border-radius:8px;background:#10121a;border:1px solid rgba(255,255,255,.12);box-shadow:none;color:var(--text)}
+#gateOnboard .gateCard input:focus{border-color:rgba(193,59,214,.75);outline:none}
 #gateOnboard .gateCard .btn{min-height:40px;height:40px;margin-top:0;font-size:13.5px;padding:0 16px;border-radius:8px;box-shadow:none}
-#gateOnboard .gateCard select{appearance:none!important;-webkit-appearance:none!important;-moz-appearance:none!important;min-width:136px;max-width:190px;width:auto;height:36px;padding:4px 32px 4px 10px;font:500 12.5px/1.2 "Albert Sans",system-ui,sans-serif;border-radius:8px}
+#gateOnboard .gateCard select{appearance:none!important;-webkit-appearance:none!important;-moz-appearance:none!important;min-width:136px;max-width:210px;width:auto;height:38px;padding:4px 32px 4px 10px;font:500 13px/1.2 "Albert Sans",system-ui,sans-serif;border-radius:8px;background-color:#10121a;border:1px solid rgba(255,255,255,.12);color:var(--text)}
 #gateOnboard .obBrand{display:inline-flex;align-items:center;gap:8px;font:700 12px "Sora",system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:8px}
 #gateOnboard .obBrandDot{width:8px;height:8px;border-radius:2px;background:#C13BD6}
 #gateOnboard .obStepper{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:12px 0 14px}
-#gateOnboard .obStepBtn{display:flex;align-items:center;gap:8px;width:100%;height:auto;min-height:40px;padding:9px 12px;border-radius:8px;background:rgba(var(--fg),.04);border:1px solid var(--line);color:var(--muted);font:600 13px "Albert Sans",system-ui,sans-serif;text-align:left;justify-content:flex-start}
-#gateOnboard .obStepBtn.on{background:rgba(193,59,214,.14);border-color:rgba(193,59,214,.45);color:var(--text)}
-#gateOnboard .obStepBtn.done{border-color:rgba(46,204,113,.35);color:#7be3a4}
+#gateOnboard .obStepBtn{display:flex;align-items:center;gap:8px;width:100%;height:auto;min-height:40px;padding:9px 12px;border-radius:8px;background:#1b1e29;border:1px solid rgba(255,255,255,.09);color:var(--muted);font:600 13px "Albert Sans",system-ui,sans-serif;text-align:left;justify-content:flex-start}
+#gateOnboard .obStepBtn.on{background:rgba(193,59,214,.18);border-color:rgba(193,59,214,.55);color:var(--text)}
+#gateOnboard .obStepBtn.done{border-color:rgba(46,204,113,.38);color:#7be3a4}
 #gateOnboard .obStepBtn.focus,#gateOnboard .obStepBtn:focus-visible{background:var(--btnHover);color:var(--btnFocusText);border-color:var(--focus)}
-#gateOnboard .obStepNum{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:4px;font:700 11px "JetBrains Mono",monospace;background:rgba(var(--fg),.08);color:inherit;flex:0 0 auto}
+#gateOnboard .obStepNum{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:4px;font:700 11px "JetBrains Mono",monospace;background:rgba(var(--fg),.09);color:inherit;flex:0 0 auto}
 #gateOnboard .obStepBtn.on .obStepNum{background:#C13BD6;color:#fff}
 #gateOnboard .obStepBtn.done .obStepNum{background:rgba(46,204,113,.22);color:#7be3a4}
-#gateOnboard .obSection{background:rgba(var(--fg),.03);border:1px solid var(--line);border-radius:10px;padding:14px 14px 12px;margin-bottom:12px}
+#gateOnboard .obModeTabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;padding:4px;border-radius:10px;background:#10121a;border:1px solid rgba(255,255,255,.08)}
+#gateOnboard .obModeTab{display:flex;align-items:center;justify-content:center;gap:7px;height:38px;min-height:38px;padding:0 12px;border-radius:7px;background:transparent;border:1px solid transparent;color:var(--muted);font:600 13px "Albert Sans",system-ui,sans-serif;cursor:pointer}
+#gateOnboard .obModeTab.on{background:#232736;border-color:rgba(193,59,214,.45);color:var(--text)}
+#gateOnboard .obModeTab:focus-visible,#gateOnboard .obModeTab.focus{outline:2px solid var(--focus);outline-offset:1px}
+#gateOnboard .obSection{background:#1b1e29;border:1px solid rgba(255,255,255,.09);border-radius:10px;padding:15px 16px 14px;margin-bottom:12px}
 #gateOnboard .obSecHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap}
 #gateOnboard .obSecTitle{font:600 13.5px "Sora",system-ui,sans-serif;color:var(--text)}
 #gateOnboard .obAddedList{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
-#gateOnboard .obAddedChip{display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;border-radius:6px;font:600 12px "Albert Sans",system-ui,sans-serif;background:rgba(46,204,113,.12);border:1px solid rgba(46,204,113,.28);color:#8be7b0;max-width:100%}
-#gateOnboard .obAddedChip.bad{background:rgba(235,87,87,.12);border-color:rgba(235,87,87,.32);color:#ff9b9b}
+#gateOnboard .obAddedChip{display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;border-radius:6px;font:600 12px "Albert Sans",system-ui,sans-serif;background:rgba(46,204,113,.14);border:1px solid rgba(46,204,113,.32);color:#8be7b0;max-width:100%}
+#gateOnboard .obAddedChip.bad{background:rgba(235,87,87,.14);border-color:rgba(235,87,87,.34);color:#ff9b9b}
 #gateOnboard .obChipLbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:210px}
 #gateOnboard .obChipMeta{font:600 11px "JetBrains Mono",monospace;opacity:.85}
-#gateOnboard .obChipAct{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border-radius:4px;font:600 11px "Albert Sans",system-ui,sans-serif;background:rgba(var(--fg),.1);color:var(--text);cursor:pointer}
+#gateOnboard .obChipAct{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 6px;border-radius:4px;font:600 11px "Albert Sans",system-ui,sans-serif;background:rgba(var(--fg),.12);color:var(--text);cursor:pointer}
 #gateOnboard .obChipAct:hover,#gateOnboard .obChipAct.focus,#gateOnboard .obChipAct:focus-visible{background:var(--btnHover);color:var(--btnFocusText)}
 #gateOnboard .obGrid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #gateOnboard .obRow{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
@@ -4514,18 +4523,32 @@ body.tv #bdInfo .bdiT{font-size:var(--ctBackdropTitle)}
 #gateOnboard .obConnWrap{display:inline-flex;align-items:center;gap:8px;margin:0;white-space:nowrap;font-size:12.5px}
 #gateOnboard .obConnWrap input{width:72px;margin:0;padding:6px 10px;height:38px;min-height:38px}
 #gateOnboard .obAddBtn,#gateOnboard .obTestBtn{width:auto;flex:0 0 auto;white-space:nowrap;padding:0 15px;height:40px;min-height:40px}
-#gateOnboard .obTestBtn{background:rgba(var(--fg),.06);border:1px solid var(--line);color:var(--text)}
+#gateOnboard .obTestBtn{background:#232736;border:1px solid rgba(255,255,255,.12);color:var(--text)}
 #gateOnboard .obTestStatus{font:500 12.5px/1.4 "Albert Sans",system-ui,sans-serif;margin-top:8px;color:var(--muted)}
 #gateOnboard .obTestStatus:empty{display:none}
 #gateOnboard .obTestStatus.ok{color:#7be3a4}
 #gateOnboard .obTestStatus.bad{color:#ff9b9b}
-#gateOnboard .obExtra{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;width:100%;height:auto;min-height:0;padding:12px 14px;text-align:left;background:rgba(var(--fg),.04);border:1px solid var(--line)}
-#gateOnboard .obExtra strong{font:600 14px "Sora",system-ui,sans-serif;color:inherit}
-#gateOnboard .obExtra small{font:400 12px/1.35 "Albert Sans",system-ui,sans-serif;color:var(--muted)}
-#gateOnboard .obExtra:hover small,#gateOnboard .obExtra.focus small{color:inherit;opacity:.78}
+#gateOnboard .gateCard .obExtra{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;width:100%;height:auto;min-height:70px;padding:13px 15px;text-align:left;white-space:normal;line-height:1.35;background:#1b1e29;border:1px solid rgba(255,255,255,.09)}
+#gateOnboard .gateCard .obExtra strong{font:600 14px/1.25 "Sora",system-ui,sans-serif;color:inherit}
+#gateOnboard .gateCard .obExtra small{font:400 12px/1.4 "Albert Sans",system-ui,sans-serif;color:var(--muted)}
+#gateOnboard .gateCard .obExtra:hover small,#gateOnboard .gateCard .obExtra.focus small{color:inherit;opacity:.78}
 #gateOnboard .obActions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap;align-items:center}
 #gateOnboard .obActions .btn{width:auto;flex:0 1 auto}
 #gateOnboard #obStepPill{white-space:nowrap;flex-shrink:0}
+body[data-light="1"] #gateOnboard{background:rgba(241,243,248,.92)}
+body[data-light="1"] #gateOnboard .gateCard{background:#ffffff;border:1px solid rgba(15,23,42,.12);box-shadow:0 24px 64px rgba(15,23,42,.18)}
+body[data-light="1"] #gateOnboard .obSection,body[data-light="1"] #gateOnboard .obStepBtn,body[data-light="1"] #gateOnboard .gateCard .obExtra{background:#f4f6fa;border-color:rgba(15,23,42,.1)}
+body[data-light="1"] #gateOnboard .obModeTabs{background:#eceff5;border-color:rgba(15,23,42,.1)}
+body[data-light="1"] #gateOnboard .obModeTab.on{background:#ffffff;border-color:rgba(193,59,214,.4)}
+body[data-light="1"] #gateOnboard .gateCard input,body[data-light="1"] #gateOnboard .gateCard select{background-color:#ffffff;border-color:rgba(15,23,42,.16)}
+body[data-light="1"] #gateOnboard .obTestBtn{background:#eef1f6;border-color:rgba(15,23,42,.14)}
+@media (max-width:560px){
+  #gateOnboard{padding:10px}
+  #gateOnboard .gateCard{padding:18px 16px 18px;max-height:92vh}
+  #gateOnboard .obGrid2{grid-template-columns:1fr}
+  #gateOnboard .obStepper{gap:4px}
+  #gateOnboard .obStepBtn{padding:8px 8px;font-size:12px}
+}
 .scToolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 .scToolbar input{flex:1 1 220px;min-width:0;height:40px;padding:8px 12px;border-radius:8px}
 .scFilterMeta{font:500 12px "JetBrains Mono",monospace;color:var(--muted);white-space:nowrap}
@@ -5219,65 +5242,124 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
     </div>
 
     <div id="obStep2" hidden>
-      <p style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 12px">Add a Usenet provider + Newznab/Prowlarr indexer for instant press-play streaming, or jump straight to local media folders. Test each source before or after saving.</p>
+      <p style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 12px">Add Usenet, Debrid, or both for instant press-play streaming — or skip straight to local media folders. Test each source before or after saving.</p>
       <div id="obAddedList" class="obAddedList" hidden></div>
-      <div class="obSection">
-        <div class="obSecHead">
-          <span class="obSecTitle">Usenet provider</span>
-          <select id="obProvPreset" aria-label="Usenet provider preset">
-            <option value="">Preset</option>
-            <option value="news.newshosting.com|563">Newshosting</option>
-            <option value="news.eweka.nl|563">Eweka</option>
-            <option value="news.easynews.com|563">Easynews</option>
-            <option value="news.usenetserver.com|563">UsenetServer</option>
-            <option value="news.newsdemon.com|563">NewsDemon</option>
-            <option value="eunews.frugalusenet.com|563">Frugal Usenet</option>
-            <option value="news.usenetexpress.com|563">UsenetExpress</option>
-          </select>
-        </div>
-        <div class="obGrid2">
-          <div><label for="obProvHost">Host</label><input id="obProvHost" placeholder="news.example.com" autocapitalize="off" spellcheck="false"></div>
-          <div><label for="obProvPort">Port</label><input id="obProvPort" type="number" value="563"></div>
-          <div><label for="obProvUser">Username</label><input id="obProvUser" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-          <div><label for="obProvPass">Password</label><input id="obProvPass" type="password" autocomplete="off"></div>
-        </div>
-        <div class="obRow">
-          <label class="obCheck"><input id="obProvTls" type="checkbox" checked> SSL/TLS</label>
-          <label class="obConnWrap">Connections <input id="obProvConn" type="number" value="20" min="1" max="150"></label>
-          <div class="obBtnGroup">
-            <button type="button" class="btn focusable obTestBtn" id="obTestProv">Test</button>
-            <button type="button" class="btn focusable obAddBtn" id="obAddProv">Add provider</button>
-          </div>
-        </div>
-        <div class="obTestStatus" id="obProvStatus" role="status" aria-live="polite"></div>
+      <div class="obModeTabs" role="tablist" aria-label="Streaming source type">
+        <button type="button" class="obModeTab on focusable" id="obTabUsenet" role="tab" aria-selected="true">Usenet (NNTP)</button>
+        <button type="button" class="obModeTab focusable" id="obTabDebrid" role="tab" aria-selected="false">Debrid (Cached)</button>
       </div>
 
-      <div class="obSection">
-        <div class="obSecHead">
-          <span class="obSecTitle">Newznab / Prowlarr indexer</span>
-          <select id="obIxPreset" aria-label="Indexer preset">
-            <option value="">Preset</option>
-            <option value="NZBgeek|https://api.nzbgeek.info">NZBgeek</option>
-            <option value="NZBFinder|https://nzbfinder.ws">NZBFinder</option>
-            <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug</option>
-            <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet</option>
-            <option value="NinjaCentral|https://ninjacentral.co.za">NinjaCentral</option>
-            <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
-            <option value="NZBHydra|http://localhost:5076/api">NZBHydra2 (local)</option>
-          </select>
-        </div>
-        <div class="obGrid2">
-          <div><label for="obIxName">Name</label><input id="obIxName" placeholder="NZBgeek / Prowlarr" autocapitalize="off" spellcheck="false"></div>
-          <div><label for="obIxUrl">URL</label><input id="obIxUrl" placeholder="https://api.example.com" autocapitalize="off" spellcheck="false"></div>
-        </div>
-        <div class="obRowEnd">
-          <div style="flex:1 1 180px;min-width:0"><label for="obIxKey">API key</label><input id="obIxKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key"></div>
-          <div class="obBtnGroup">
-            <button type="button" class="btn focusable obTestBtn" id="obTestIx">Test</button>
-            <button type="button" class="btn focusable obAddBtn" id="obAddIx">Add indexer</button>
+      <div id="obPaneUsenet">
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Usenet provider</span>
+            <select id="obProvPreset" aria-label="Usenet provider preset">
+              <option value="">Preset</option>
+              <option value="news.newshosting.com|563">Newshosting</option>
+              <option value="news.eweka.nl|563">Eweka</option>
+              <option value="news.easynews.com|563">Easynews</option>
+              <option value="news.usenetserver.com|563">UsenetServer</option>
+              <option value="news.newsdemon.com|563">NewsDemon</option>
+              <option value="eunews.frugalusenet.com|563">Frugal Usenet</option>
+              <option value="news.usenetexpress.com|563">UsenetExpress</option>
+            </select>
           </div>
+          <div class="obGrid2">
+            <div><label for="obProvHost">Host</label><input id="obProvHost" placeholder="news.example.com" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obProvPort">Port</label><input id="obProvPort" type="number" value="563"></div>
+            <div><label for="obProvUser">Username</label><input id="obProvUser" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obProvPass">Password</label><input id="obProvPass" type="password" autocomplete="off"></div>
+          </div>
+          <div class="obRow">
+            <label class="obCheck"><input id="obProvTls" type="checkbox" checked> SSL/TLS</label>
+            <label class="obConnWrap">Connections <input id="obProvConn" type="number" value="20" min="1" max="150"></label>
+            <div class="obBtnGroup">
+              <button type="button" class="btn focusable obTestBtn" id="obTestProv">Test</button>
+              <button type="button" class="btn focusable obAddBtn" id="obAddProv">Add provider</button>
+            </div>
+          </div>
+          <div class="obTestStatus" id="obProvStatus" role="status" aria-live="polite"></div>
         </div>
-        <div class="obTestStatus" id="obIxStatus" role="status" aria-live="polite"></div>
+
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Newznab / Prowlarr indexer</span>
+            <select id="obIxPreset" aria-label="Indexer preset">
+              <option value="">Preset</option>
+              <option value="NZBgeek|https://api.nzbgeek.info">NZBgeek</option>
+              <option value="NZBFinder|https://nzbfinder.ws">NZBFinder</option>
+              <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug</option>
+              <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet</option>
+              <option value="NinjaCentral|https://ninjacentral.co.za">NinjaCentral</option>
+              <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
+              <option value="NZBHydra|http://localhost:5076/api">NZBHydra2 (local)</option>
+            </select>
+          </div>
+          <div class="obGrid2">
+            <div><label for="obIxName">Name</label><input id="obIxName" placeholder="NZBgeek / Prowlarr" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obIxUrl">URL</label><input id="obIxUrl" placeholder="https://api.example.com" autocapitalize="off" spellcheck="false"></div>
+          </div>
+          <div class="obRowEnd">
+            <div style="flex:1 1 180px;min-width:0"><label for="obIxKey">API key</label><input id="obIxKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key"></div>
+            <div class="obBtnGroup">
+              <button type="button" class="btn focusable obTestBtn" id="obTestIx">Test</button>
+              <button type="button" class="btn focusable obAddBtn" id="obAddIx">Add indexer</button>
+            </div>
+          </div>
+          <div class="obTestStatus" id="obIxStatus" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div id="obPaneDebrid" hidden>
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Debrid account</span>
+            <select id="obDbType" aria-label="Debrid provider">
+              <option value="realdebrid">Real-Debrid</option>
+              <option value="torbox">TorBox</option>
+              <option value="alldebrid">AllDebrid</option>
+              <option value="premiumize">Premiumize</option>
+              <option value="debridlink">Debrid-Link</option>
+              <option value="easydebrid">EasyDebrid</option>
+            </select>
+          </div>
+          <p style="font-size:12px;color:var(--muted);line-height:1.45;margin:0 0 8px">Streams stay proxied through your Triboon server (single IP, encrypted API key). Pair with a Torznab indexer below.</p>
+          <div class="obGrid2">
+            <div><label for="obDbName">Label (optional)</label><input id="obDbName" placeholder="Real-Debrid / TorBox" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obDbKey">API key / token</label><input id="obDbKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API token"></div>
+          </div>
+          <div class="obRow">
+            <div class="obBtnGroup">
+              <button type="button" class="btn focusable obTestBtn" id="obTestDb">Test</button>
+              <button type="button" class="btn focusable obAddBtn" id="obAddDb">Add Debrid</button>
+            </div>
+          </div>
+          <div class="obTestStatus" id="obDbStatus" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Torznab indexer (for Debrid)</span>
+            <select id="obTzPreset" aria-label="Torznab preset">
+              <option value="">Preset</option>
+              <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
+              <option value="Jackett|http://localhost:9117/api/v2.0/indexers/all/results/torznab">Jackett (local)</option>
+              <option value="Bitmagnet|http://localhost:3333/torznab">Bitmagnet (local)</option>
+            </select>
+          </div>
+          <div class="obGrid2">
+            <div><label for="obTzName">Name</label><input id="obTzName" placeholder="Prowlarr / Jackett" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obTzUrl">Torznab URL</label><input id="obTzUrl" placeholder="http://localhost:9696/1/api" autocapitalize="off" spellcheck="false"></div>
+          </div>
+          <div class="obRowEnd">
+            <div style="flex:1 1 180px;min-width:0"><label for="obTzKey">API key</label><input id="obTzKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key"></div>
+            <div class="obBtnGroup">
+              <button type="button" class="btn focusable obTestBtn" id="obTestTz">Test</button>
+              <button type="button" class="btn focusable obAddBtn" id="obAddTz">Add Torznab</button>
+            </div>
+          </div>
+          <div class="obTestStatus" id="obTzStatus" role="status" aria-live="polite"></div>
+        </div>
       </div>
 
       <div class="err" id="obErr2"></div>
@@ -5292,7 +5374,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
       <p style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 14px">Your server is live with TRaSH press-play scoring defaults already enabled. Configure any optional extras now or start watching.</p>
       <div class="obGrid2" style="margin-bottom:16px">
         <button type="button" class="btn focusable obExtra" data-ob-tab="catalog"><strong>Subtitles &amp; TRaSH Scoring</strong><small>Wyzie, OpenSubtitles, trusted/avoid groups &amp; rules</small></button>
-        <button type="button" class="btn focusable obExtra" data-ob-tab="sources"><strong>Providers &amp; Indexers</strong><small>Connection tests, failover &amp; backup block accounts</small></button>
+        <button type="button" class="btn focusable obExtra" data-ob-tab="sources"><strong>Providers &amp; Indexers</strong><small>Usenet, Debrid, source priority &amp; failover tests</small></button>
         <button type="button" class="btn focusable obExtra" data-ob-tab="rules"><strong>Local Libraries</strong><small>Auto-scan local folders &amp; Audiobooks access</small></button>
         <button type="button" class="btn focusable obExtra" data-ob-tab="livetv"><strong>House Live TV</strong><small>M3U / Xtream playlists, EPG sync &amp; channel groups</small></button>
         <button type="button" class="btn focusable obExtra" data-ob-tab="apps"><strong>Jellyfin &amp; Trakt Apps</strong><small>Connect Apple TV, Roku, Swiftfin &amp; Trakt sync</small></button>
@@ -6555,6 +6637,27 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   </div>
 
   <div class="setGrid" data-stab="sources" hidden>
+  <div class="provSectionHead">
+    <span class="provTag">Playback Priority</span>
+    <span class="provSub">Controls how Press-Play chooses between Usenet and Debrid (fallback is always automatic)</span>
+  </div>
+  <div class="panel"><h2>Source priority</h2>
+    <p>Rank Usenet and Debrid together by quality &amp; size limits, or prefer one and use the other as automatic fallback.</p>
+    <div class="field">
+      <select id="srcPriority" style="max-width:360px">
+        <option value="auto">Auto — best quality across Usenet &amp; Debrid</option>
+        <option value="usenet_first">Usenet first, Debrid fallback</option>
+        <option value="debrid_first">Debrid first, Usenet fallback</option>
+      </select>
+      <button class="btn primary focusable" id="srcPrioritySave">Save priority</button>
+    </div>
+    <div class="hint" id="srcPriorityStatus"></div>
+  </div>
+
+  <div class="provSectionHead">
+    <span class="provTag">Usenet</span>
+    <span class="provSub">Direct NNTP streaming + Newznab indexers</span>
+  </div>
   <div class="panel"><h2>Usenet providers</h2>
     <p>Add one or more NNTP providers (encrypted on the server). Missing pieces fail over automatically; mark block plans <b>Backup only</b>.</p>
     <div id="npList" style="margin-bottom:14px"></div>
@@ -6582,12 +6685,12 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary" id="npSave">Add provider</button><button type="button" class="btn ghost focusable" id="npTestNew">Test connection</button><span class="srcTestOut" id="npNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
 
-  <div class="panel"><h2>Indexers</h2>
-    <p>Newznab-compatible indexers — searches fan out to all of them in parallel and results are merged.</p>
+  <div class="panel"><h2>Usenet indexers (Newznab)</h2>
+    <p>Newznab indexers for Usenet NZBs — searches fan out in parallel and merge automatically.</p>
     <div id="ixList" style="margin-bottom:14px"></div>
     <div class="field">
-      <select id="ixPreset" style="flex:0 0 auto;min-width:136px;max-width:170px">
-        <option value="">Indexer</option>
+      <select id="ixPreset" style="flex:0 0 auto;min-width:136px;max-width:176px">
+        <option value="">Preset</option>
         <option value="NZBgeek|https://api.nzbgeek.info">NZBgeek</option>
         <option value="NZBFinder|https://nzbfinder.ws">NZBFinder</option>
         <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug</option>
@@ -6595,19 +6698,64 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
         <option value="NinjaCentral|https://ninjacentral.co.za">NinjaCentral</option>
         <option value="abNZB|https://abnzb.com">abNZB</option>
         <option value="NZB.su|https://api.nzb.su">NZB.su</option>
-        <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
+        <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (Newznab)</option>
         <option value="NZBHydra|http://localhost:5076/api">NZBHydra2 (local)</option>
         <option value="custom">Custom…</option>
       </select>
       <input id="ixName" placeholder="Name" style="flex:1 1 120px;max-width:160px">
-      <input id="ixUrl" placeholder="https://api.example.com" style="flex:2 1 200px">
+    </div>
+    <div class="field">
+      <input id="ixUrl" placeholder="https://api.nzbgeek.info" style="flex:2 1 200px">
       <input id="ixKey" placeholder="API key" style="flex:1 1 160px">
     </div>
     <div class="field">
       <input id="ixApiLim" placeholder="API hits/day" title="your indexer tier's daily API limit (optional)" style="flex:1 1 150px;max-width:200px">
       <input id="ixGrabLim" placeholder="NZB grabs/day" title="your indexer tier's daily download limit (optional)" style="flex:1 1 150px;max-width:200px">
     </div>
-    <div class="settingsActions"><button class="btn primary" id="ixSave">Add indexer</button><button type="button" class="btn ghost focusable" id="ixTestNew">Test indexer</button><span class="srcTestOut" id="ixNewTestOut" role="status" aria-live="polite"></span></div>
+    <div class="settingsActions"><button class="btn primary" id="ixSave">Add Newznab indexer</button><button type="button" class="btn ghost focusable" id="ixTestNew">Test indexer</button><span class="srcTestOut" id="ixNewTestOut" role="status" aria-live="polite"></span></div>
+  </div>
+
+  <div class="provSectionHead">
+    <span class="provTag">Debrid</span>
+    <span class="provSub">Single-IP server-proxied streaming + Torznab indexers</span>
+  </div>
+  <div class="panel"><h2>Debrid providers</h2>
+    <p>Optional Debrid accounts (encrypted on the server). All streams are proxied through this server's IP so your whole household looks like one IP.</p>
+    <div id="dbList" style="margin-bottom:14px"></div>
+    <div class="field">
+      <select id="dbType" style="flex:0 0 auto;min-width:152px;max-width:186px">
+        <option value="realdebrid">Real-Debrid</option>
+        <option value="torbox">TorBox</option>
+        <option value="alldebrid">AllDebrid</option>
+        <option value="premiumize">Premiumize</option>
+        <option value="debridlink">Debrid-Link</option>
+        <option value="easydebrid">EasyDebrid</option>
+      </select>
+      <input id="dbName" placeholder="Label (optional)" style="flex:1 1 120px;max-width:180px">
+      <input id="dbKey" placeholder="API key / token" type="password" style="flex:2 1 180px">
+    </div>
+    <div class="hint" id="dbIndexerTip" style="margin:0 0 10px;display:none"></div>
+    <div class="settingsActions"><button class="btn primary focusable" id="dbSave">Add Debrid</button><button type="button" class="btn ghost focusable" id="dbTestNew">Test key</button><span class="srcTestOut" id="dbNewTestOut" role="status" aria-live="polite"></span></div>
+  </div>
+
+  <div class="panel"><h2>Debrid indexers (Torznab)</h2>
+    <p>Torznab endpoints (Prowlarr, Jackett, Bitmagnet) that find torrents for your Debrid providers. For Prowlarr, use <code>http://host:9696/&lt;id&gt;/api</code>.</p>
+    <div id="tzList" style="margin-bottom:14px"></div>
+    <div class="field">
+      <select id="tzPreset" style="flex:0 0 auto;min-width:150px;max-width:190px">
+        <option value="">Preset</option>
+        <option value="Prowlarr Torznab|http://localhost:9696/1/api">Prowlarr (Torznab)</option>
+        <option value="Jackett Torznab|http://localhost:9117/api/v2.0/indexers/all/results/torznab">Jackett (Torznab)</option>
+        <option value="Bitmagnet|http://localhost:3333/torznab/api">Bitmagnet (Torznab)</option>
+        <option value="custom">Custom…</option>
+      </select>
+      <input id="tzName" placeholder="Name" style="flex:1 1 120px;max-width:160px">
+    </div>
+    <div class="field">
+      <input id="tzUrl" placeholder="http://localhost:9696/1/api" style="flex:2 1 200px">
+      <input id="tzKey" placeholder="API key" style="flex:1 1 160px">
+    </div>
+    <div class="settingsActions"><button class="btn primary focusable" id="tzSave">Add Torznab indexer</button><button type="button" class="btn ghost focusable" id="tzTestNew">Test indexer</button><span class="srcTestOut" id="tzNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
   </div>
 
@@ -8244,7 +8392,8 @@ async function submitOwnerSetup(e) {
 if ($('gateSetupForm')) $('gateSetupForm').addEventListener('submit', submitOwnerSetup);
 else $('suGo').addEventListener('click', submitOwnerSetup);
 
-const OB = { step: 1, tmdb: false, providers: 0, indexers: 0, providerNames: [], indexerNames: [], provTest: {}, ixTest: {} };
+const OB = { step: 1, sourceTab: 'usenet', tmdb: false, providers: 0, debrids: 0, indexers: 0, providerNames: [], debridNames: [], indexerItems: [], provTest: {}, debridTest: {}, ixTest: {} };
+const OB_DB_LABELS = { realdebrid: 'Real-Debrid', torbox: 'TorBox', alldebrid: 'AllDebrid', premiumize: 'Premiumize', debridlink: 'Debrid-Link', easydebrid: 'EasyDebrid' };
 function setObStatus(id, kind, text) {
   const el = $(id);
   if (!el) return;
@@ -8257,9 +8406,22 @@ function renderHostOnboarding() {
   if ($('obStep1')) $('obStep1').hidden = OB.step !== 1;
   if ($('obStep2')) $('obStep2').hidden = OB.step !== 2;
   if ($('obStep3')) $('obStep3').hidden = OB.step !== 3;
+  if ($('obPaneUsenet')) $('obPaneUsenet').hidden = OB.sourceTab !== 'usenet';
+  if ($('obPaneDebrid')) $('obPaneDebrid').hidden = OB.sourceTab !== 'debrid';
+  if ($('obTabUsenet')) {
+    $('obTabUsenet').classList.toggle('on', OB.sourceTab === 'usenet');
+    $('obTabUsenet').setAttribute('aria-selected', OB.sourceTab === 'usenet' ? 'true' : 'false');
+  }
+  if ($('obTabDebrid')) {
+    $('obTabDebrid').classList.toggle('on', OB.sourceTab === 'debrid');
+    $('obTabDebrid').setAttribute('aria-selected', OB.sourceTab === 'debrid' ? 'true' : 'false');
+  }
+  const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
+  const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
+  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && torznabCount > 0);
   document.querySelectorAll('#gateOnboard [data-ob-jump]').forEach((btn) => {
     const n = Number(btn.dataset.obJump);
-    const done = (n === 1 && OB.tmdb) || (n === 2 && OB.providers > 0 && OB.indexers > 0);
+    const done = (n === 1 && OB.tmdb) || (n === 2 && sourcesReady);
     btn.classList.toggle('on', OB.step === n);
     btn.classList.toggle('done', done && OB.step !== n);
     btn.setAttribute('aria-selected', OB.step === n ? 'true' : 'false');
@@ -8267,7 +8429,10 @@ function renderHostOnboarding() {
   const list = $('obChecklist');
   if (list) {
     const badge = (ok, label) => `<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;font:600 12px 'Albert Sans',sans-serif;background:${ok ? 'rgba(46,204,113,.14)' : 'rgba(var(--fg),.06)'};color:${ok ? '#7be3a4' : 'var(--muted)'};border:1px solid ${ok ? 'rgba(46,204,113,.3)' : 'var(--line)'}">${ok ? '✓' : '○'} ${label}</span>`;
-    list.innerHTML = badge(OB.tmdb, 'TMDB') + badge(OB.providers > 0, `Usenet (${OB.providers})`) + badge(OB.indexers > 0, `Indexers (${OB.indexers})`);
+    list.innerHTML = badge(OB.tmdb, 'TMDB')
+      + badge(OB.providers > 0, `Usenet (${OB.providers})`)
+      + badge(OB.debrids > 0, `Debrid (${OB.debrids})`)
+      + badge(OB.indexers > 0, `Indexers (${OB.indexers})`);
   }
   const added = $('obAddedList');
   if (added) {
@@ -8278,11 +8443,18 @@ function renderHostOnboarding() {
         const meta = st ? (st.ok ? `<span class="obChipMeta">${st.ms}ms</span>` : `<span class="obChipMeta" title="${esc(st.error || 'Failed')}">✗</span>`) : '';
         return `<span class="${cls}"><span class="obChipLbl">${st && st.ok === false ? '✗' : '✓'} Usenet · ${esc(n)}</span>${meta}<button type="button" class="obChipAct focusable" data-ob-test-prov="${i}" title="Test provider">Test</button><button type="button" class="obChipAct focusable" data-ob-rm-prov="${i}" aria-label="Remove ${esc(n)}">×</button></span>`;
       }),
-      ...OB.indexerNames.map((n, i) => {
+      ...OB.debridNames.map((n, i) => {
+        const st = OB.debridTest[i];
+        const cls = st && st.ok === false ? 'obAddedChip bad' : 'obAddedChip';
+        const meta = st ? (st.ok ? `<span class="obChipMeta">${st.ms}ms</span>` : `<span class="obChipMeta" title="${esc(st.error || 'Failed')}">✗</span>`) : '';
+        return `<span class="${cls}"><span class="obChipLbl">${st && st.ok === false ? '✗' : '✓'} Debrid · ${esc(n)}</span>${meta}<button type="button" class="obChipAct focusable" data-ob-test-db="${i}" title="Test Debrid">Test</button><button type="button" class="obChipAct focusable" data-ob-rm-db="${i}" aria-label="Remove ${esc(n)}">×</button></span>`;
+      }),
+      ...OB.indexerItems.map((ix, i) => {
         const st = OB.ixTest[i];
         const cls = st && st.ok === false ? 'obAddedChip bad' : 'obAddedChip';
         const meta = st ? (st.ok ? `<span class="obChipMeta">${st.ms}ms</span>` : `<span class="obChipMeta" title="${esc(st.error || 'Failed')}">✗</span>`) : '';
-        return `<span class="${cls}"><span class="obChipLbl">${st && st.ok === false ? '✗' : '✓'} Indexer · ${esc(n)}</span>${meta}<button type="button" class="obChipAct focusable" data-ob-test-ix="${i}" title="Test indexer">Test</button><button type="button" class="obChipAct focusable" data-ob-rm-ix="${i}" aria-label="Remove ${esc(n)}">×</button></span>`;
+        const kindLbl = ix.type === 'torznab' ? 'Torznab' : 'Newznab';
+        return `<span class="${cls}"><span class="obChipLbl">${st && st.ok === false ? '✗' : '✓'} ${kindLbl} · ${esc(ix.name)}</span>${meta}<button type="button" class="obChipAct focusable" data-ob-test-ix="${i}" title="Test indexer">Test</button><button type="button" class="obChipAct focusable" data-ob-rm-ix="${i}" aria-label="Remove ${esc(ix.name)}">×</button></span>`;
       }),
     ];
     added.hidden = !chips.length;
@@ -8302,17 +8474,34 @@ function renderHostOnboarding() {
         renderHostOnboarding();
       });
     });
+    added.querySelectorAll('[data-ob-test-db]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.obTestDb);
+        btn.disabled = true; btn.textContent = '…';
+        try {
+          const r = await api('/api/test/debrid', { method: 'POST', body: { index: idx } });
+          OB.debridTest[idx] = r;
+          setObStatus('obDbStatus', r.ok ? 'ok' : 'bad', r.ok ? `✓ ${r.name || 'Debrid'} connected${r.plan ? ` (${r.plan})` : ''} · ${r.ms}ms` : `✗ ${r.name || 'Debrid'}: ${r.error || 'Key check failed'}`);
+        } catch (e) {
+          OB.debridTest[idx] = { ok: false, error: (e && e.message) || 'Test failed' };
+          setObStatus('obDbStatus', 'bad', `✗ ${(e && e.message) || 'Test failed'}`);
+        }
+        renderHostOnboarding();
+      });
+    });
     added.querySelectorAll('[data-ob-test-ix]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const idx = Number(btn.dataset.obTestIx);
+        const ix = OB.indexerItems[idx];
+        const statusId = ix && ix.type === 'torznab' ? 'obTzStatus' : 'obIxStatus';
         btn.disabled = true; btn.textContent = '…';
         try {
           const r = await api('/api/test/indexer', { method: 'POST', body: { index: idx } });
           OB.ixTest[idx] = r;
-          setObStatus('obIxStatus', r.ok ? 'ok' : 'bad', r.ok ? `✓ ${r.name} reachable (${r.items} results · ${r.ms}ms)` : `✗ ${r.name}: ${r.error || 'Test failed'}`);
+          setObStatus(statusId, r.ok ? 'ok' : 'bad', r.ok ? `✓ ${r.name} reachable (${r.items} results · ${r.ms}ms)` : `✗ ${r.name}: ${r.error || 'Test failed'}`);
         } catch (e) {
           OB.ixTest[idx] = { ok: false, error: (e && e.message) || 'Test failed' };
-          setObStatus('obIxStatus', 'bad', `✗ ${(e && e.message) || 'Test failed'}`);
+          setObStatus(statusId, 'bad', `✗ ${(e && e.message) || 'Test failed'}`);
         }
         renderHostOnboarding();
       });
@@ -8330,13 +8519,26 @@ function renderHostOnboarding() {
         } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not remove provider'; }
       });
     });
+    added.querySelectorAll('[data-ob-rm-db]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.dataset.obRmDb);
+        try {
+          await api('/api/settings', { method: 'POST', body: { removeDebridProvider: idx } });
+          OB.debridNames.splice(idx, 1);
+          OB.debrids = OB.debridNames.length;
+          OB.debridTest = {};
+          renderHostOnboarding();
+          toast('Debrid provider removed');
+        } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not remove Debrid provider'; }
+      });
+    });
     added.querySelectorAll('[data-ob-rm-ix]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const idx = Number(btn.dataset.obRmIx);
         try {
           await api('/api/settings', { method: 'POST', body: { removeIndexer: idx } });
-          OB.indexerNames.splice(idx, 1);
-          OB.indexers = OB.indexerNames.length;
+          OB.indexerItems.splice(idx, 1);
+          OB.indexers = OB.indexerItems.length;
           OB.ixTest = {};
           renderHostOnboarding();
           toast('Indexer removed');
@@ -8353,23 +8555,32 @@ function focusHostOnboardingStep() {
 }
 async function openHostOnboarding() {
   if (!(S.user && S.user.role === 'admin')) return;
-  OB.provTest = {}; OB.ixTest = {};
+  OB.provTest = {}; OB.debridTest = {}; OB.ixTest = {};
   try {
     const cfg = await api('/api/settings');
     OB.tmdb = !!cfg.tmdbKey;
     const provs = Array.isArray(cfg.providers) ? cfg.providers : [];
+    const debrids = (Array.isArray(cfg.debridProviders) ? cfg.debridProviders : []).filter((p) => p && p.enabled !== false);
     const ixs = Array.isArray(cfg.indexers) ? cfg.indexers : [];
     OB.providers = provs.length;
+    OB.debrids = debrids.length;
     OB.indexers = ixs.length;
     OB.providerNames = provs.map((p) => p && p.host).filter(Boolean);
-    OB.indexerNames = ixs.map((ix) => (ix && (ix.name || ix.url)) || '').filter(Boolean);
+    OB.debridNames = debrids.map((p) => (p && (p.name || OB_DB_LABELS[p.type] || p.type)) || '').filter(Boolean);
+    OB.indexerItems = ixs.map((ix) => ({ name: (ix && (ix.name || ix.url)) || 'Indexer', type: (ix && ix.type) === 'torznab' ? 'torznab' : 'newznab' }));
+    if (OB.debrids > 0 && OB.providers === 0) OB.sourceTab = 'debrid';
   } catch {}
-  OB.step = !OB.tmdb ? 1 : ((OB.providers === 0 || OB.indexers === 0) ? 2 : 3);
+  const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
+  const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
+  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && torznabCount > 0);
+  OB.step = !OB.tmdb ? 1 : (!sourcesReady ? 2 : 3);
   if ($('obErr1')) $('obErr1').textContent = '';
   if ($('obErr2')) $('obErr2').textContent = '';
   setObStatus('obTmdbStatus', '', '');
   setObStatus('obProvStatus', '', '');
   setObStatus('obIxStatus', '', '');
+  setObStatus('obDbStatus', '', '');
+  setObStatus('obTzStatus', '', '');
   renderHostOnboarding();
   showGate('onboard');
   focusHostOnboardingStep();
@@ -8544,15 +8755,105 @@ if ($('obAddIx')) {
     $('obErr2').textContent = '';
     $('obAddIx').disabled = true;
     try {
-      await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url, apikey } } });
-      OB.indexers += 1;
-      OB.indexerNames.push(name);
+      await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url, apikey, type: 'newznab' } } });
+      OB.indexerItems.push({ name, type: 'newznab' });
+      OB.indexers = OB.indexerItems.length;
       $('obIxName').value = ''; $('obIxUrl').value = ''; $('obIxKey').value = '';
       setObStatus('obIxStatus', 'ok', `✓ ${name} added — click Test on its chip above anytime.`);
       renderHostOnboarding();
-      toast('Indexer saved');
+      toast('Newznab indexer saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save indexer'; }
     finally { $('obAddIx').disabled = false; }
+  });
+}
+if ($('obTabUsenet')) {
+  $('obTabUsenet').addEventListener('click', () => { OB.sourceTab = 'usenet'; renderHostOnboarding(); });
+}
+if ($('obTabDebrid')) {
+  $('obTabDebrid').addEventListener('click', () => { OB.sourceTab = 'debrid'; renderHostOnboarding(); });
+}
+if ($('obTestDb')) {
+  $('obTestDb').addEventListener('click', async () => {
+    const type = ($('obDbType').value || 'realdebrid').trim();
+    const apiKey = ($('obDbKey').value || '').trim();
+    const name = ($('obDbName').value || '').trim() || (OB_DB_LABELS[type] || 'Debrid');
+    if (!apiKey) { setObStatus('obDbStatus', 'bad', 'Paste your Debrid API key / token first.'); return; }
+    $('obErr2').textContent = '';
+    setObStatus('obDbStatus', '', `Testing ${name}…`);
+    $('obTestDb').disabled = true;
+    try {
+      const r = await api('/api/test/debrid', { method: 'POST', body: { provider: { type, apiKey, name } } });
+      setObStatus('obDbStatus', r.ok ? 'ok' : 'bad', r.ok ? `✓ ${r.username || 'Connected'}${r.plan ? ` (${r.plan})` : ''} · ${r.ms}ms` : `✗ ${r.error || 'Key check failed'}`);
+    } catch (e) { setObStatus('obDbStatus', 'bad', `✗ ${(e && e.message) || 'Key check failed'}`); }
+    finally { $('obTestDb').disabled = false; }
+  });
+}
+if ($('obAddDb')) {
+  $('obAddDb').addEventListener('click', async () => {
+    const type = ($('obDbType').value || 'realdebrid').trim();
+    const apiKey = ($('obDbKey').value || '').trim();
+    const name = ($('obDbName').value || '').trim() || (OB_DB_LABELS[type] || 'Debrid');
+    if (!apiKey) { $('obErr2').textContent = 'Paste your Debrid API key / token first.'; return; }
+    $('obErr2').textContent = '';
+    $('obAddDb').disabled = true;
+    try {
+      await api('/api/settings', { method: 'POST', body: { addDebridProvider: { type, name, apiKey } } });
+      OB.debridNames.push(name);
+      OB.debrids = OB.debridNames.length;
+      $('obDbName').value = ''; $('obDbKey').value = '';
+      setObStatus('obDbStatus', 'ok', `✓ ${name} added (encrypted) — add a Torznab indexer below.`);
+      renderHostOnboarding();
+      toast('Debrid provider saved');
+    } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save Debrid provider'; }
+    finally { $('obAddDb').disabled = false; }
+  });
+}
+if ($('obTzPreset')) {
+  $('obTzPreset').addEventListener('change', () => {
+    const v = $('obTzPreset').value;
+    if (!v) return;
+    const [name, url] = v.split('|');
+    if (name && $('obTzName')) $('obTzName').value = name;
+    if (url && $('obTzUrl')) $('obTzUrl').value = url;
+    $('obTzPreset').value = '';
+    setObStatus('obTzStatus', '', '');
+    if ($('obTzKey')) $('obTzKey').focus();
+  });
+}
+if ($('obTestTz')) {
+  $('obTestTz').addEventListener('click', async () => {
+    const name = ($('obTzName').value || '').trim() || 'Torznab';
+    const url = ($('obTzUrl').value || '').trim();
+    const apikey = ($('obTzKey').value || '').trim();
+    if (!url || !apikey) { setObStatus('obTzStatus', 'bad', 'Enter both Torznab URL and API key first.'); return; }
+    $('obErr2').textContent = '';
+    setObStatus('obTzStatus', '', `Testing ${name}…`);
+    $('obTestTz').disabled = true;
+    try {
+      const r = await api('/api/test/indexer', { method: 'POST', body: { indexer: { name, url, apikey, type: 'torznab' } } });
+      setObStatus('obTzStatus', r.ok ? 'ok' : 'bad', r.ok ? `✓ Reachable (Torznab) · ${r.items} results · ${r.ms}ms` : `✗ ${r.error || 'Torznab test failed'}`);
+    } catch (e) { setObStatus('obTzStatus', 'bad', `✗ ${(e && e.message) || 'Torznab test failed'}`); }
+    finally { $('obTestTz').disabled = false; }
+  });
+}
+if ($('obAddTz')) {
+  $('obAddTz').addEventListener('click', async () => {
+    const name = ($('obTzName').value || '').trim() || 'Torznab';
+    const url = ($('obTzUrl').value || '').trim();
+    const apikey = ($('obTzKey').value || '').trim();
+    if (!url || !apikey) { $('obErr2').textContent = 'Enter both Torznab URL and API key.'; return; }
+    $('obErr2').textContent = '';
+    $('obAddTz').disabled = true;
+    try {
+      await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url, apikey, type: 'torznab' } } });
+      OB.indexerItems.push({ name, type: 'torznab' });
+      OB.indexers = OB.indexerItems.length;
+      $('obTzName').value = ''; $('obTzUrl').value = ''; $('obTzKey').value = '';
+      setObStatus('obTzStatus', 'ok', `✓ ${name} added — click Test on its chip above anytime.`);
+      renderHostOnboarding();
+      toast('Torznab indexer saved');
+    } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save Torznab indexer'; }
+    finally { $('obAddTz').disabled = false; }
   });
 }
 if ($('obNext2')) $('obNext2').addEventListener('click', () => { OB.step = 3; renderHostOnboarding(); focusHostOnboardingStep(); });
@@ -12681,12 +12982,14 @@ async function openSources(it) {
         ].filter(Boolean).join(' · ');
         const chips = [
           isAuto ? '<span class="chip auto">Auto pick</span>' : '',
+          c.sourceKind === 'debrid' ? (c.cached ? '<span class="chip ok">Debrid · Cached</span>' : '<span class="chip">Debrid</span>') : '',
           a.resolution && a.resolution !== 'unknown' ? `<span class="chip">${esc(a.resolution)}</span>` : '',
           `<span class="chip">${esc(gb)}</span>`,
           c.streamClass === 'compressed' ? '<span class="chip warn">Compressed</span>' : '',
           /\b(iso|bdmv)\b|\.7z\b/i.test(c.name || '') ? '<span class="chip warn">Can\'t stream</span>' : '',
           (c.reasons || []).some((r) => String(r).startsWith('over-size-cap')) ? '<span class="chip warn">Over size cap</span>' : '',
           c.health === 'verified' ? '<span class="chip ok">Verified</span>' : '',
+          c.health === 'uncached' ? '<span class="chip warn">Uncached</span>' : '',
           c.health === 'blocked' || c.health === 'mount-failed' ? '<span class="chip warn">' + esc(c.health) + '</span>' : '',
           c.health === 'wrong-runtime' ? `<span class="chip warn">Wrong length${c.runtimeMismatch && c.runtimeMismatch.fileMin ? ` · ${esc(String(c.runtimeMismatch.fileMin))} min` : ''}</span>` : '',
         ].join('');
@@ -25009,9 +25312,11 @@ function canShowScreensaver() {
   // guard never rests on the single S.view string. videoOpen mirrors it on the body class.
   if (S.view === 'player' || S.playing || document.body.classList.contains('videoOpen')
       || $('player').classList.contains('open')) return false;
-  if (document.querySelector('#detail.open,#person.open,#settings.open,#prefs.open,#music.open')) return false;
   if (document.querySelector('.gate.open,#drawer.open,#trailer.open,#libModal.open,#matchModal.open,#updateModal.open,#catModal.open,#filterMenu.open,#cwMenu.open,#trackMenu.open,#musicNow.open,#abPlayer.open')) return false;
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return false;
   if (typeof AB === 'object' && AB && AB.now && $('abAudio') && !$('abAudio').paused) return false;
+  if ($('musicAudio') && !$('musicAudio').paused) return false;
   return true;
 }
 function showScreensaver() {
@@ -34863,6 +35168,7 @@ async function refreshSettings(opts = {}) {
       <div class="kv"><span>Runtime</span><span>Node ${esc(d.node || '?')}</span></div>
       <div class="kv"><span>Usenet</span><span>${st.nntp ? `${st.nntp.providers} provider${st.nntp.providers > 1 ? 's (combined)' : ''} · ×${esc(st.nntp.totalConnections || st.nntp.connections)} connections` : 'not configured'}</span></div>
       <div class="kv"><span>Indexers</span><span>${st.indexers}</span></div>
+      <div class="kv"><span>Debrid</span><span>${st.debrid ? `${st.debrid} active · server-proxied` : 'not configured'}</span></div>
       <div class="kv"><span>TMDB</span><span>${st.tmdb ? 'connected (server-side key)' : 'not configured'}</span></div>
       <div class="kv"><span>ffmpeg (remux)</span><span>${st.ffmpeg ? st.ffmpeg.replace('ffmpeg version ', '').slice(0, 28) : 'not found — direct play & VLC only'}</span></div>
       <div class="kv"><span>H.264 encoder</span><span>${st.encoder ? esc(st.encoder) + (st.encoderHardware ? ' · GPU' : ' · software CPU') : 'none — transcode off'}</span></div>
@@ -34895,25 +35201,109 @@ async function refreshSettings(opts = {}) {
        <button class="rm" data-edp="${i}" title="Edit" style="color:var(--amber);margin-left:8px">✎</button>
        <button class="rm" data-rmp="${i}" title="Remove" style="color:#ff8d8d;margin-left:8px">✕</button></span></div>`).join('')
       : '<div class="hint">no providers yet — add one below</div>';
-    $('ixList').innerHTML = s.indexers.length ? s.indexers.map((x, i) => {
+    const debrids = Array.isArray(s.debridProviders) ? s.debridProviders : [];
+    const DB_LABELS = { realdebrid: 'Real-Debrid', torbox: 'TorBox', alldebrid: 'AllDebrid', premiumize: 'Premiumize', debridlink: 'Debrid-Link', easydebrid: 'EasyDebrid' };
+    if ($('dbList')) {
+      $('dbList').innerHTML = debrids.length ? debrids.map((d, i) => {
+        const typeLabel = DB_LABELS[d.type] || 'Debrid';
+        const extras = [
+          `<span class="chip">${typeLabel}</span>`,
+          d.apiKey ? '<span style="color:var(--amber)">key ✓</span>' : '<span style="color:#ff8d8d">no key</span>',
+          d.enabled === false ? '<span class="chip warn">paused</span>' : '',
+        ].filter(Boolean).join(' · ');
+        return `<div class="kv"><span>${esc(d.name || typeLabel)} ${extras}</span>
+         <span><button class="testBtn" data-tdb="${i}" title="Test key">test</button>
+         <button class="testBtn" data-tgdb="${i}" title="${d.enabled === false ? 'Enable' : 'Pause'}">${d.enabled === false ? 'enable' : 'pause'}</button>
+         <button class="rm" data-eddb="${i}" title="Edit" style="color:var(--amber);margin-left:6px">✎</button>
+         <button class="rm" data-rmdb="${i}" title="Remove" style="color:#ff8d8d;margin-left:6px">✕</button></span></div>`;
+      }).join('')
+        : '<div class="hint">no debrid providers yet — optional, pick a provider below</div>';
+    }
+    if ($('dbIndexerTip')) {
+      const hasTorznab = (s.indexers || []).some((x) => x.type === 'torznab');
+      const showTip = debrids.some((d) => d.enabled !== false) && !hasTorznab;
+      $('dbIndexerTip').style.display = showTip ? '' : 'none';
+      $('dbIndexerTip').textContent = showTip
+        ? 'Add a Torznab indexer below (e.g. Prowlarr http://host:9696/<id>/api or Jackett) so Triboon can find torrents for Debrid.'
+        : '';
+    }
+    if ($('srcPriority')) {
+      $('srcPriority').value = s.sourcePriority || 'auto';
+      const pLabels = {
+        auto: 'saved ✓ — ranking Usenet and Debrid together by quality & score',
+        usenet_first: 'saved ✓ — trying Usenet first, falling back to Debrid automatically',
+        debrid_first: 'saved ✓ — trying Debrid first, falling back to Usenet automatically',
+      };
+      if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = pLabels[$('srcPriority').value] || pLabels.auto;
+    }
+    const allIxs = (s.indexers || []).map((x, idx) => ({ ...x, _idx: idx }));
+    const newznabIxs = allIxs.filter((x) => x.type !== 'torznab');
+    const torznabIxs = allIxs.filter((x) => x.type === 'torznab');
+    const renderIxRow = (x) => {
+      const i = x._idx;
       const lim = (x.apiDayLimit ? ` · api ${x.usage.api}/${x.apiDayLimit}` : '') +
-                  (x.grabDayLimit ? ` · nzb ${x.usage.grabs}/${x.grabDayLimit}` : '');
+                  (x.grabDayLimit ? ` · grabs ${x.usage.grabs}/${x.grabDayLimit}` : '');
       const ixHealth = indexerHealthText(x.health);
+      const editAttr = x.type === 'torznab' ? `data-edtz="${i}"` : `data-edi="${i}"`;
       return `<div class="kv"><span>${esc(x.name)} ${x.apikey ? '<span style="color:var(--amber)">· key ✓</span>' : '<span style="color:#ff8d8d">· no key</span>'}<span style="color:var(--muted)">${esc(lim)}</span>${ixHealth.text ? `<span class="ixHealth" style="color:${ixHealth.bad ? '#ff8d8d' : 'var(--muted)'}">${esc(ixHealth.text)}</span>` : ''}</span>
        <span>${esc(x.url.replace(/^https?:\/\//, '').slice(0, 30))}
        <button class="testBtn" data-ti="${i}" title="Test search">test</button>
-       <button class="rm" data-edi="${i}" title="Edit" style="color:var(--amber);margin-left:8px">✎</button>
+       <button class="rm" ${editAttr} title="Edit" style="color:var(--amber);margin-left:8px">✎</button>
        <button class="rm" data-rmi="${i}" title="Remove" style="color:#ff8d8d;margin-left:8px">✕</button></span></div>`;
-    }).join('')
-      : '<div class="hint">no indexers yet — add one below</div>';
+    };
+    $('ixList').innerHTML = newznabIxs.length
+      ? newznabIxs.map(renderIxRow).join('')
+      : '<div class="hint">no Newznab indexers yet — add one below</div>';
+    if ($('tzList')) {
+      $('tzList').innerHTML = torznabIxs.length
+        ? torznabIxs.map(renderIxRow).join('')
+        : '<div class="hint">no Torznab indexers yet — add Prowlarr or Jackett below</div>';
+    }
     document.querySelectorAll('[data-rmp]').forEach((b) => b.addEventListener('click', async () => {
       try { await api('/api/settings', { method: 'POST', body: { removeProvider: +b.dataset.rmp } }); }
       catch (e) { return toast(e.message); }
+      S.editingProvider = null;
+      if ($('npSave')) $('npSave').textContent = 'Add provider';
+      if ($('npPass')) $('npPass').placeholder = 'password';
+      if ($('npUser')) $('npUser').placeholder = 'username';
       toast('Provider removed'); refreshSettings({ force: true });
+    }));
+    document.querySelectorAll('[data-rmdb]').forEach((b) => b.addEventListener('click', async () => {
+      try { await api('/api/settings', { method: 'POST', body: { removeDebridProvider: +b.dataset.rmdb } }); }
+      catch (e) { return toast(e.message); }
+      S.editingDebrid = null;
+      if ($('dbType')) $('dbType').disabled = false;
+      if ($('dbSave')) $('dbSave').textContent = 'Add Debrid';
+      if ($('dbKey')) $('dbKey').placeholder = 'API key / token';
+      toast('Debrid provider removed'); refreshSettings({ force: true });
+    }));
+    document.querySelectorAll('[data-tgdb]').forEach((b) => b.addEventListener('click', async () => {
+      const idx = +b.dataset.tgdb;
+      const d = debrids[idx]; if (!d) return;
+      try { await api('/api/settings', { method: 'POST', body: { editDebridProvider: { index: idx, enabled: d.enabled === false } } }); }
+      catch (e) { return toast(e.message); }
+      toast(d.enabled === false ? 'Debrid provider enabled' : 'Debrid provider paused');
+      refreshSettings({ force: true });
+    }));
+    document.querySelectorAll('[data-eddb]').forEach((b) => b.addEventListener('click', () => {
+      const d = debrids[+b.dataset.eddb]; if (!d) return;
+      $('dbType').value = d.type || 'realdebrid';
+      $('dbType').disabled = true;
+      $('dbName').value = d.name || '';
+      $('dbKey').value = '';
+      S.editingDebrid = +b.dataset.eddb;
+      $('dbSave').textContent = `Save changes (${d.name || d.type})`;
+      $('dbKey').placeholder = 'API key (blank = keep saved)';
+      $('dbName').focus();
     }));
     document.querySelectorAll('[data-rmi]').forEach((b) => b.addEventListener('click', async () => {
       try { await api('/api/settings', { method: 'POST', body: { removeIndexer: +b.dataset.rmi } }); }
       catch (e) { return toast(e.message); }
+      S.editingIndexer = null; S.editingTorznab = null;
+      if ($('ixSave')) $('ixSave').textContent = 'Add Newznab indexer';
+      if ($('ixKey')) $('ixKey').placeholder = 'API key';
+      if ($('tzSave')) $('tzSave').textContent = 'Add Torznab indexer';
+      if ($('tzKey')) $('tzKey').placeholder = 'API key';
       toast('Indexer removed'); refreshSettings({ force: true });
     }));
     // ✎ edit: prefill the add form (password/key stay blank = keep saved) and save in place.
@@ -34938,6 +35328,14 @@ async function refreshSettings(opts = {}) {
       $('ixKey').placeholder = 'API key (blank = keep saved)';
       $('ixName').focus();
     }));
+    document.querySelectorAll('[data-edtz]').forEach((b) => b.addEventListener('click', () => {
+      const x = s.indexers[+b.dataset.edtz]; if (!x) return;
+      $('tzName').value = x.name; $('tzUrl').value = x.url; $('tzKey').value = '';
+      S.editingTorznab = +b.dataset.edtz;
+      $('tzSave').textContent = `Save changes (${x.name})`;
+      $('tzKey').placeholder = 'API key (blank = keep saved)';
+      $('tzName').focus();
+    }));
     // Connection tests: the button itself becomes the result (✓ 142ms / ✕), details in a toast.
     const wireTest = (sel, url, key) => document.querySelectorAll(sel).forEach((b) => b.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -34946,13 +35344,16 @@ async function refreshSettings(opts = {}) {
         const r = await api(url, { method: 'POST', body: { index: +b.dataset[key] } });
         b.textContent = r.ok ? `✓ ${r.ms}ms` : '✕ failed';
         b.classList.add(r.ok ? 'ok' : 'bad');
-        toast(r.ok ? `${r.host || r.name}: connected in ${r.ms}ms${r.items !== undefined ? ` · ${r.items} results` : ''}`
+        const extra = r.items !== undefined ? ` · ${r.items} results`
+          : (r.username ? ` · ${r.username}${r.plan ? ` (${r.plan})` : ''}` : '');
+        toast(r.ok ? `${r.host || r.name}: connected in ${r.ms}ms${extra}`
                    : `${r.host || r.name}: ${r.error}`);
       } catch (err) { b.textContent = '✕ failed'; b.classList.add('bad'); toast('Test failed: ' + err.message); }
       b.disabled = false;
     }));
     wireTest('[data-tp]', '/api/test/provider', 'tp');
     wireTest('[data-ti]', '/api/test/indexer', 'ti');
+    wireTest('[data-tdb]', '/api/test/debrid', 'tdb');
     $('szMode').value = s.sizeCapMode === 'manual' ? 'manual' : 'auto'; // legacy 'off' ≡ auto
     if (s.sizeCap4kGb) $('sz4k').value = s.sizeCap4kGb;
     if (s.sizeCap1080Gb) $('sz1080').value = s.sizeCap1080Gb;
@@ -35242,25 +35643,89 @@ if ($('npTestNew')) {
     } finally { $('npTestNew').disabled = false; }
   });
 }
+const DB_TYPE_NAMES = { realdebrid: 'Real-Debrid', torbox: 'TorBox', alldebrid: 'AllDebrid', premiumize: 'Premiumize', debridlink: 'Debrid-Link', easydebrid: 'EasyDebrid' };
+if ($('dbSave')) {
+  $('dbSave').addEventListener('click', async () => {
+    const type = ($('dbType').value || 'realdebrid').trim();
+    const apiKey = ($('dbKey').value || '').trim();
+    const editing = Number.isInteger(S.editingDebrid);
+    if (!editing && !apiKey) return toast('Enter an API key');
+    const fields = {
+      type,
+      name: ($('dbName').value || '').trim() || (DB_TYPE_NAMES[type] || 'Debrid'),
+    };
+    if (apiKey) fields.apiKey = apiKey;
+    try {
+      await api('/api/settings', {
+        method: 'POST',
+        body: editing ? { editDebridProvider: { index: S.editingDebrid, ...fields } } : { addDebridProvider: fields },
+      });
+    } catch (e) { return toast(e.message || 'Could not save Debrid provider'); }
+    S.editingDebrid = null;
+    $('dbType').disabled = false;
+    $('dbSave').textContent = 'Add Debrid';
+    $('dbKey').placeholder = 'API key / token';
+    $('dbName').value = ''; $('dbKey').value = '';
+    if ($('dbNewTestOut')) { $('dbNewTestOut').className = 'srcTestOut'; $('dbNewTestOut').textContent = ''; }
+    toast(editing ? 'Debrid provider updated' : 'Debrid provider added (encrypted)');
+    refreshSettings({ force: true });
+  });
+}
+if ($('dbTestNew')) {
+  $('dbTestNew').addEventListener('click', async () => {
+    const type = ($('dbType').value || 'realdebrid').trim();
+    const apiKey = ($('dbKey').value || '').trim();
+    const name = ($('dbName').value || '').trim() || (DB_TYPE_NAMES[type] || 'Debrid');
+    const out = $('dbNewTestOut');
+    if (!apiKey) { if (out) { out.className = 'srcTestOut bad'; out.textContent = 'Enter the API key first.'; } return; }
+    if (out) { out.className = 'srcTestOut'; out.textContent = `Testing ${name}…`; }
+    $('dbTestNew').disabled = true;
+    try {
+      const r = await api('/api/test/debrid', { method: 'POST', body: { provider: { type, apiKey, name } } });
+      if (out) {
+        out.className = 'srcTestOut ' + (r.ok ? 'ok' : 'bad');
+        out.textContent = r.ok
+          ? `✓ ${r.username || 'Connected'}${r.plan ? ` (${r.plan})` : ''} · ${r.ms}ms`
+          : `✗ ${r.error || 'Key check failed'}`;
+      }
+    } catch (e) {
+      if (out) { out.className = 'srcTestOut bad'; out.textContent = `✗ ${(e && e.message) || 'Test failed'}`; }
+    } finally { $('dbTestNew').disabled = false; }
+  });
+}
+if ($('srcPrioritySave')) {
+  $('srcPrioritySave').addEventListener('click', async () => {
+    const mode = ($('srcPriority').value || 'auto').trim();
+    try { await api('/api/settings', { method: 'POST', body: { sourcePriority: mode } }); }
+    catch (e) { return toast(e.message || 'Could not save source priority'); }
+    toast('Source priority saved');
+    refreshSettings({ force: true });
+  });
+}
 $('ixPreset').addEventListener('change', () => {
   const v = $('ixPreset').value;
   if (!v || v === 'custom') { if (v === 'custom') $('ixName').focus(); return; }
-  const [name, url] = v.split('|'); $('ixName').value = name; $('ixUrl').value = url; $('ixKey').focus();
+  const [name, url] = v.split('|');
+  $('ixName').value = name; $('ixUrl').value = url;
+  $('ixKey').focus();
 });
 $('ixSave').addEventListener('click', async () => {
   if (!$('ixUrl').value.trim()) return toast('Enter an indexer URL');
   const fields = {
     name: $('ixName').value.trim() || 'indexer', url: $('ixUrl').value.trim(), apikey: $('ixKey').value.trim(),
+    type: 'newznab',
     apiDayLimit: parseInt($('ixApiLim').value, 10) || null,
     grabDayLimit: parseInt($('ixGrabLim').value, 10) || null,
   };
   const editing = Number.isInteger(S.editingIndexer);
-  await api('/api/settings', { method: 'POST', body: editing
-    ? { editIndexer: { index: S.editingIndexer, ...fields } } : { addIndexer: fields } });
-  S.editingIndexer = null; $('ixSave').textContent = 'Add indexer'; $('ixKey').placeholder = 'API key';
+  try {
+    await api('/api/settings', { method: 'POST', body: editing
+      ? { editIndexer: { index: S.editingIndexer, ...fields } } : { addIndexer: fields } });
+  } catch (e) { return toast(e.message || 'Could not save indexer'); }
+  S.editingIndexer = null; $('ixSave').textContent = 'Add Newznab indexer'; $('ixKey').placeholder = 'API key';
   ['ixName', 'ixUrl', 'ixKey', 'ixApiLim', 'ixGrabLim'].forEach((id) => { $(id).value = ''; }); $('ixPreset').value = '';
   if ($('ixNewTestOut')) { $('ixNewTestOut').className = 'srcTestOut'; $('ixNewTestOut').textContent = ''; }
-  toast(editing ? 'Indexer updated' : 'Indexer added'); refreshSettings({ force: true });
+  toast(editing ? 'Newznab indexer updated' : 'Newznab indexer added'); refreshSettings({ force: true });
 });
 if ($('ixTestNew')) {
   $('ixTestNew').addEventListener('click', async () => {
@@ -35272,14 +35737,67 @@ if ($('ixTestNew')) {
     if (out) { out.className = 'srcTestOut'; out.textContent = `Testing ${name}…`; }
     $('ixTestNew').disabled = true;
     try {
-      const r = await api('/api/test/indexer', { method: 'POST', body: { indexer: { name, url, apikey } } });
+      const r = await api('/api/test/indexer', { method: 'POST', body: { indexer: { name, url, apikey, type: 'newznab' } } });
       if (out) {
         out.className = 'srcTestOut ' + (r.ok ? 'ok' : 'bad');
-        out.textContent = r.ok ? `✓ Reachable · ${r.items} results · ${r.ms}ms` : `✗ ${r.error || 'Test failed'}`;
+        out.textContent = r.ok
+          ? `✓ Reachable${r.detectedType === 'torznab' ? ' (looks like Torznab — add under Debrid instead)' : ''} · ${r.items} results · ${r.ms}ms`
+          : `✗ ${r.error || 'Test failed'}`;
       }
     } catch (e) {
       if (out) { out.className = 'srcTestOut bad'; out.textContent = `✗ ${(e && e.message) || 'Test failed'}`; }
     } finally { $('ixTestNew').disabled = false; }
+  });
+}
+if ($('tzPreset')) {
+  $('tzPreset').addEventListener('change', () => {
+    const v = $('tzPreset').value;
+    if (!v || v === 'custom') { if (v === 'custom') $('tzName').focus(); return; }
+    const [name, url] = v.split('|');
+    $('tzName').value = name; $('tzUrl').value = url;
+    $('tzKey').focus();
+  });
+}
+if ($('tzSave')) {
+  $('tzSave').addEventListener('click', async () => {
+    if (!$('tzUrl').value.trim()) return toast('Enter a Torznab URL');
+    const fields = {
+      name: $('tzName').value.trim() || 'Torznab',
+      url: $('tzUrl').value.trim(),
+      apikey: $('tzKey').value.trim(),
+      type: 'torznab',
+    };
+    const editing = Number.isInteger(S.editingTorznab);
+    try {
+      await api('/api/settings', { method: 'POST', body: editing
+        ? { editIndexer: { index: S.editingTorznab, ...fields } } : { addIndexer: fields } });
+    } catch (e) { return toast(e.message || 'Could not save Torznab indexer'); }
+    S.editingTorznab = null; $('tzSave').textContent = 'Add Torznab indexer'; $('tzKey').placeholder = 'API key';
+    ['tzName', 'tzUrl', 'tzKey'].forEach((id) => { $(id).value = ''; });
+    if ($('tzPreset')) $('tzPreset').value = '';
+    if ($('tzNewTestOut')) { $('tzNewTestOut').className = 'srcTestOut'; $('tzNewTestOut').textContent = ''; }
+    toast(editing ? 'Torznab indexer updated' : 'Torznab indexer added');
+    refreshSettings({ force: true });
+  });
+}
+if ($('tzTestNew')) {
+  $('tzTestNew').addEventListener('click', async () => {
+    const name = ($('tzName').value || '').trim() || 'Torznab';
+    const url = ($('tzUrl').value || '').trim();
+    const apikey = ($('tzKey').value || '').trim();
+    const out = $('tzNewTestOut');
+    if (!url || !apikey) { if (out) { out.className = 'srcTestOut bad'; out.textContent = 'Enter both URL and API key first.'; } return; }
+    if (out) { out.className = 'srcTestOut'; out.textContent = `Testing ${name}…`; }
+    $('tzTestNew').disabled = true;
+    try {
+      const r = await api('/api/test/indexer', { method: 'POST', body: { indexer: { name, url, apikey, type: 'torznab' } } });
+      if (out) {
+        out.className = 'srcTestOut ' + (r.ok ? 'ok' : 'bad');
+        out.textContent = r.ok ? `✓ Reachable (Torznab) · ${r.items} results · ${r.ms}ms` : `✗ ${r.error || 'Test failed'}`;
+      }
+    } catch (e) {
+      if (out) { out.className = 'srcTestOut bad'; out.textContent = `✗ ${(e && e.message) || 'Test failed'}`; }
+    } finally { $('tzTestNew').disabled = false; }
   });
 }
 $('szMode').addEventListener('change', () => {

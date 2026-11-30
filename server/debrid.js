@@ -1,0 +1,1408 @@
+'use strict';
+// Debrid provider adapters (Real-Debrid + TorBox) — zero runtime npm dependencies.
+// All API calls stay strictly server-side; API keys are encrypted in SecureSettings and
+// never returned to clients. Streams are always proxied through HttpRangeVfs so Real-Debrid
+// sees one server IP across the entire household.
+
+const http = require('http');
+const https = require('https');
+const { stripSubjectWrapper } = require('./newznab');
+const { openUpstreamRequest } = require('./http-vfs');
+
+const debridHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 16,
+  maxFreeSockets: 4,
+});
+debridHttpsAgent.on('free', (sock) => {
+  if (sock && typeof sock.unref === 'function') sock.unref();
+});
+
+const SUPPORTED_DEBRID_TYPES = new Set([
+  'realdebrid',
+  'torbox',
+  'alldebrid',
+  'premiumize',
+  'debridlink',
+  'easydebrid',
+]);
+const DEBRID_LABELS = {
+  realdebrid: 'Real-Debrid',
+  torbox: 'TorBox',
+  alldebrid: 'AllDebrid',
+  premiumize: 'Premiumize',
+  debridlink: 'Debrid-Link',
+  easydebrid: 'EasyDebrid',
+};
+const USER_AGENT = 'Triboon/1.0';
+const VIDEO_EXT_RE = /\.(mkv|mp4|m4v|webm|mov|avi|ts|m2ts)$/i;
+const SUB_EXT_RE = /\.(srt|vtt|ass|ssa)$/i;
+const SAMPLE_OR_EXTRA_RE = /\b(sample|trailer|featurette|extras?|bonus|behind[\s._-]*the[\s._-]*scenes|deleted[\s._-]*scenes)\b/i;
+
+const DEFAULT_ENDPOINTS = {
+  realdebrid: 'https://api.real-debrid.com/rest/1.0',
+  torbox: 'https://api.torbox.app/v1/api',
+  torboxSearch: 'https://search-api.torbox.app',
+  alldebrid: 'https://api.alldebrid.com',
+  premiumize: 'https://www.premiumize.me/api',
+  debridlink: 'https://debrid-link.com/api/v2',
+  easydebrid: 'https://easydebrid.com/api/v1',
+};
+
+function debridLabel(type) {
+  return DEBRID_LABELS[String(type || '').toLowerCase()] || 'Debrid';
+}
+
+function sleep(ms, signal = null) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const e = new Error('request aborted');
+      e.code = 'ABORT_ERR';
+      return reject(e);
+    }
+    let onAbort = null;
+    const t = setTimeout(() => {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) {
+      onAbort = () => {
+        clearTimeout(t);
+        const e = new Error('request aborted');
+        e.code = 'ABORT_ERR';
+        reject(e);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function base32ToHex(str) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = String(str || '').toUpperCase().replace(/=+$/, '');
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (let i = 0; i < clean.length; i++) {
+    const idx = alphabet.indexOf(clean[i]);
+    if (idx < 0) return '';
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >>> bits) & 0xff);
+    }
+  }
+  return bytes.length === 20 ? Buffer.from(bytes).toString('hex') : '';
+}
+
+function extractInfoHash(str) {
+  const s = String(str || '').trim();
+  const mag = /xt=urn:btih:([a-f0-9]{40}|[a-z2-7]{32})/i.exec(s);
+  if (mag) {
+    const raw = mag[1];
+    return raw.length === 32 ? base32ToHex(raw) : raw.toLowerCase();
+  }
+  if (/^[a-f0-9]{40}$/i.test(s)) return s.toLowerCase();
+  if (/^[a-z2-7]{32}$/i.test(s)) return base32ToHex(s);
+  return '';
+}
+
+function buildMagnet(infoHash, name = '') {
+  const h = extractInfoHash(infoHash);
+  if (!h) return '';
+  const dn = name ? `&dn=${encodeURIComponent(String(name).slice(0, 160))}` : '';
+  return `magnet:?xt=urn:btih:${h}${dn}`;
+}
+
+function isVideoFile(name) {
+  const n = String(name || '');
+  return VIDEO_EXT_RE.test(n) && !SAMPLE_OR_EXTRA_RE.test(n);
+}
+
+// Pick the right video file from a Debrid multi-file torrent (single movie or TV season pack).
+// files: [{ id, path/name, bytes/size }]
+function pickDebridFile(files, wantedEpisode = null) {
+  const list = (Array.isArray(files) ? files : []).map((f, idx) => ({
+    raw: f,
+    id: f.id != null ? f.id : idx + 1,
+    name: String(f.path || f.name || f.short_name || ''),
+    size: Number(f.bytes != null ? f.bytes : (f.size || 0)) || 0,
+  }));
+  const videos = list.filter((f) => isVideoFile(f.name));
+  const pool = videos.length ? videos : list.filter((f) => VIDEO_EXT_RE.test(f.name));
+  if (!pool.length) return null;
+
+  if (wantedEpisode && Number.isInteger(wantedEpisode.s) && Number.isInteger(wantedEpisode.e)) {
+    const s = wantedEpisode.s;
+    const e = wantedEpisode.e;
+    const s2 = String(s).padStart(2, '0');
+    const e2 = String(e).padStart(2, '0');
+    const patterns = [
+      new RegExp(`\\bS0?${s}\\s*[._-]?\\s*E0?${e}(?!\\d)`, 'i'),
+      new RegExp(`\\b${s}x0?${e}(?!\\d)`, 'i'),
+      new RegExp(`\\bS${s2}E${e2}\\b`, 'i'),
+    ];
+    const matched = pool.filter((f) => patterns.some((re) => re.test(f.name)));
+    if (matched.length) {
+      return matched.sort((a, b) => b.size - a.size)[0];
+    }
+    // Single-file episode torrent whose inner filename omits SxxEyy
+    if (pool.length === 1) return pool[0];
+    return null;
+  }
+
+  return pool.sort((a, b) => b.size - a.size)[0];
+}
+
+function pickDebridSubtitles(files, videoName = '', wantedEpisode = null) {
+  const list = (files || [])
+    .map((f, idx) => ({
+      fileId: f.id ?? idx + 1,
+      path: String(f.path || f.name || f.short_name || ''),
+      size: Number(f.bytes ?? f.size ?? 0),
+    }))
+    .filter((f) => SUB_EXT_RE.test(f.path) && f.size > 0 && f.size <= 5 * 1024 * 1024);
+  if (!list.length) return [];
+  const episodeKey = wantedEpisode && Number.isInteger(wantedEpisode.s) && Number.isInteger(wantedEpisode.e)
+    ? (n) => {
+      const s = wantedEpisode.s;
+      const e = wantedEpisode.e;
+      const se = new RegExp(`\\bS0?${s}\\s*E0?${e}(?!\\d)`, 'i');
+      const xe = new RegExp(`\\b0?${s}x0?${e}(?!\\d)`, 'i');
+      return se.test(n) || xe.test(n);
+    }
+    : null;
+  const anyEpRe = /\b(?:S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{1,3})\b/i;
+  const filtered = episodeKey
+    ? list.filter((f) => episodeKey(f.path) || !anyEpRe.test(f.path))
+    : list;
+  const langOf = (name) => {
+    const n = name.toLowerCase();
+    const tok = (re, code) => (re.test(n) ? code : '');
+    return tok(/(?:^|[.\s_/-])(en|eng|english)(?:[.\s_/-]|$)/, 'eng')
+      || tok(/(?:^|[.\s_/-])(es|spa|spanish)(?:[.\s_/-]|$)/, 'spa')
+      || tok(/(?:^|[.\s_/-])(fr|fre|fra|french)(?:[.\s_/-]|$)/, 'fra')
+      || tok(/(?:^|[.\s_/-])(de|ger|deu|german)(?:[.\s_/-]|$)/, 'deu')
+      || tok(/(?:^|[.\s_/-])(it|ita|italian)(?:[.\s_/-]|$)/, 'ita')
+      || tok(/(?:^|[.\s_/-])(pt|por|portuguese)(?:[.\s_/-]|$)/, 'por')
+      || tok(/(?:^|[.\s_/-])(fa|per|fas|persian|farsi)(?:[.\s_/-]|$)/, 'fas')
+      || tok(/(?:^|[.\s_/-])(ar|ara|arabic)(?:[.\s_/-]|$)/, 'ara')
+      || tok(/(?:^|[.\s_/-])(ja|jpn|japanese)(?:[.\s_/-]|$)/, 'jpn')
+      || tok(/(?:^|[.\s_/-])(ko|kor|korean)(?:[.\s_/-]|$)/, 'kor')
+      || '';
+  };
+  const vBase = String(videoName || '').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+  return filtered.map((f, idx) => {
+    const baseName = f.path.split('/').pop() || f.path;
+    const ext = (SUB_EXT_RE.exec(baseName) || ['', 'srt'])[1].toLowerCase();
+    const lower = f.path.toLowerCase();
+    const forced = /(?:^|[.\s_/-])forced(?:[.\s_/-]|$)/.test(lower);
+    const sdh = /(?:^|[.\s_/-])(sdh|hi|hearing[.\s_-]?impaired)(?:[.\s_/-]|$)/.test(lower);
+    const lang = langOf(f.path);
+    let score = ext === 'srt' ? 60 : ext === 'vtt' ? 55 : 40;
+    if (forced) score -= 8;
+    if (sdh) score -= 4;
+    if (f.size < 6000 && !forced) score -= 35; // avoid tiny promo/stub .srt outranking a full 50KB+ subtitle
+    if (vBase && baseName.toLowerCase().includes(vBase)) score += 40;
+    if (lang === 'eng') score += 15;
+    return {
+      id: `d${idx}`,
+      fileId: f.fileId,
+      name: baseName,
+      ext,
+      lang,
+      forced,
+      sdh,
+      size: f.size,
+      score,
+      source: 'release',
+    };
+  }).sort((a, b) => b.score - a.score).slice(0, 16);
+}
+
+// Low-level JSON/form HTTP helper with hard timeout and abort support.
+function httpJson(rawUrl, { method = 'GET', headers = {}, body = null, timeoutMs = 10000, signal = null } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const e = new Error('request aborted');
+      e.code = 'ABORT_ERR';
+      return reject(e);
+    }
+    let u;
+    try { u = new URL(rawUrl); } catch { return reject(new Error('invalid URL')); }
+    const lib = u.protocol === 'https:' ? https : http;
+    let payload = null;
+    const reqHeaders = { 'User-Agent': 'Triboon/1.0', Accept: 'application/json', ...headers };
+    if (body != null) {
+      if (typeof body === 'string' || Buffer.isBuffer(body)) {
+        payload = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+      } else {
+        payload = Buffer.from(JSON.stringify(body), 'utf8');
+        if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
+      }
+      reqHeaders['Content-Length'] = String(payload.length);
+    }
+    let settled = false;
+    let onAbort = null;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const req = lib.request(u, {
+      method,
+      agent: u.protocol === 'https:' ? debridHttpsAgent : undefined,
+      headers: reqHeaders,
+    }, (res) => {
+      const chunks = [];
+      let len = 0;
+      res.on('data', (c) => {
+        len += c.length;
+        if (len <= 4 * 1024 * 1024) chunks.push(c);
+      });
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        const text = buf.toString('utf8');
+        let json = null;
+        try { json = text ? JSON.parse(text) : null; } catch {}
+        done(null, { status: res.statusCode, json, text, buffer: buf });
+      });
+      res.on('close', () => {
+        if (!res.complete) done(new Error('debrid API connection closed prematurely'));
+      });
+      res.on('error', (e) => done(e));
+    });
+    const timer = setTimeout(() => {
+      const e = new Error(`debrid API timeout after ${timeoutMs}ms`);
+      e.code = 'ETIMEDOUT';
+      req.destroy(e);
+      done(e);
+    }, timeoutMs);
+    req.on('error', (e) => done(e));
+    if (signal) {
+      onAbort = () => {
+        const e = new Error('request aborted');
+        e.code = 'ABORT_ERR';
+        req.destroy(e);
+        done(e);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+// Binary fetch helper for sidecar subtitles: preserves raw bytes (Windows-1256/1252/UTF-16/UTF-8),
+// follows 3xx redirects, enforces SSRF validateUrl, and aborts immediately past maxBytes.
+async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs = 10000, signal = null, validateUrl = null, headers = {} } = {}) {
+  const { req, res } = await openUpstreamRequest(rawUrl, {
+    method: 'GET',
+    headers,
+    timeoutMs,
+    signal,
+    validateUrl,
+  });
+  try {
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.resume();
+      throw new Error(`subtitle download HTTP ${res.statusCode}`);
+    }
+    const chunks = [];
+    let total = 0;
+    for await (const c of res) {
+      const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      total += b.length;
+      if (total > maxBytes) {
+        try { res.destroy(); } catch {}
+        try { req.destroy(); } catch {}
+        throw new Error('subtitle file too large');
+      }
+      chunks.push(b);
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    if (!res.complete) {
+      try { res.destroy(); } catch {}
+      try { req.destroy(); } catch {}
+    }
+  }
+}
+
+function normalizeDebridProviders(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const type = String(raw.type || '').trim().toLowerCase();
+    const apiKey = String(raw.apiKey || '').trim();
+    if (!SUPPORTED_DEBRID_TYPES.has(type) || !apiKey) continue;
+    out.push({
+      id: String(raw.id || `${type}-${out.length + 1}`).slice(0, 40),
+      type,
+      name: String(raw.name || debridLabel(type)).trim().slice(0, 40),
+      apiKey,
+      enabled: raw.enabled !== false,
+      // TorBox offers a built-in search API so a TorBox key works even with zero Torznab indexers.
+      useSearch: type === 'torbox' ? raw.useSearch !== false : false,
+      ...(raw.apiBase ? { apiBase: String(raw.apiBase).trim() } : {}),
+      ...(raw.searchBase ? { searchBase: String(raw.searchBase).trim() } : {}),
+    });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+// ---- Real-Debrid Adapter ----
+async function testRealDebrid(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.realdebrid).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/user`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403) throw new Error('Real-Debrid rejected this API key');
+  if (r.status < 200 || r.status >= 300 || !r.json) {
+    throw new Error((r.json && r.json.error) || `Real-Debrid HTTP ${r.status}`);
+  }
+  const u = r.json;
+  const days = Number(u.premium) > 0 ? Math.max(0, Math.floor(Number(u.premium) / 86400)) : 0;
+  return {
+    ok: true,
+    provider: 'realdebrid',
+    username: String(u.username || ''),
+    plan: u.type === 'premium' ? `Premium (${days}d left)` : String(u.type || 'free'),
+    premium: u.type === 'premium',
+    daysLeft: days,
+  };
+}
+
+async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.realdebrid).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+
+  const form = (obj) => new URLSearchParams(obj).toString();
+  const add = await httpFn(`${base}/torrents/addMagnet`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form({ magnet: mag }),
+    timeoutMs: 8000,
+    signal,
+  });
+  if (add.status < 200 || add.status >= 300 || !add.json || !add.json.id) {
+    const msg = String((add.json && add.json.error) || `Real-Debrid addMagnet HTTP ${add.status}`);
+    const err = new Error(msg);
+    if (/infringing_file/i.test(msg) || add.status === 451) err.uncached = true;
+    throw err;
+  }
+  const tid = String(add.json.id);
+  const cleanupTorrent = () => httpFn(`${base}/torrents/delete/${encodeURIComponent(tid)}`, {
+    method: 'DELETE',
+    headers: authHdr,
+    timeoutMs: 5000,
+  }).catch(() => {});
+
+  try {
+    // Poll briefly until magnet metadata populates files.
+    const deadline = Date.now() + Math.max(1500, waitMs);
+    let info = null;
+    while (Date.now() < deadline) {
+      const r = await httpFn(`${base}/torrents/info/${encodeURIComponent(tid)}`, {
+        headers: authHdr,
+        timeoutMs: 6000,
+        signal,
+      });
+      if (r.status === 401 || r.status === 403 || r.status === 429) {
+        throw new Error((r.json && r.json.error) || `Real-Debrid HTTP ${r.status}`);
+      }
+      if (r.status >= 200 && r.status < 300 && r.json) {
+        info = r.json;
+        if (info.status === 'waiting_files_selection' || info.status === 'downloaded') break;
+        if (/error|dead|virus|magnet_error/i.test(String(info.status || ''))) {
+          throw new Error(`Real-Debrid torrent ${info.status}`);
+        }
+      }
+      await sleep(300, signal);
+    }
+    if (!info) throw new Error('Real-Debrid torrent metadata timed out');
+    if (info.status === 'magnet_conversion' && !(Array.isArray(info.files) && info.files.length)) {
+      const e = new Error('uncached on Real-Debrid');
+      e.uncached = true;
+      throw e;
+    }
+
+    const picked = pickDebridFile(info.files || [], wantedEpisode);
+    if (!picked) throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
+
+    if (info.status === 'waiting_files_selection') {
+      const sel = await httpFn(`${base}/torrents/selectFiles/${encodeURIComponent(tid)}`, {
+        method: 'POST',
+        headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form({ files: String(picked.id) }),
+        timeoutMs: 6000,
+        signal,
+      });
+      if (sel.status < 200 || sel.status >= 300) {
+        throw new Error((sel.json && sel.json.error) || `Real-Debrid selectFiles HTTP ${sel.status}`);
+      }
+    }
+
+    // Wait briefly for instant cache hit; if still downloading/queued, delete & skip so Play never stalls.
+    const pollStart = Date.now();
+    const pollDeadline = pollStart + Math.max(800, waitMs);
+    let finalInfo = info;
+    while (!(finalInfo.status === 'downloaded' && Array.isArray(finalInfo.links) && finalInfo.links.length) && Date.now() < pollDeadline) {
+      const r = await httpFn(`${base}/torrents/info/${encodeURIComponent(tid)}`, {
+        headers: authHdr,
+        timeoutMs: 6000,
+        signal,
+      });
+      if (r.status === 401 || r.status === 403 || r.status === 429) {
+        throw new Error((r.json && r.json.error) || `Real-Debrid HTTP ${r.status}`);
+      }
+      if (r.status >= 200 && r.status < 300 && r.json) {
+        finalInfo = r.json;
+        if (finalInfo.status === 'downloaded' && Array.isArray(finalInfo.links) && finalInfo.links.length) break;
+        if (/error|dead|virus/i.test(String(finalInfo.status || ''))) {
+          throw new Error(`Real-Debrid torrent ${finalInfo.status}`);
+        }
+        // Cached RD torrents flip to 'downloaded' immediately after selectFiles;
+        // 'downloading' / 'queued' with 0% progress after 1.2s is definitively uncached.
+        if ((finalInfo.status === 'downloading' || finalInfo.status === 'queued') && Number(finalInfo.progress || 0) === 0 && Date.now() - pollStart >= 1200) {
+          break;
+        }
+      }
+      await sleep(250, signal);
+    }
+
+    if (finalInfo.status !== 'downloaded' || !Array.isArray(finalInfo.links) || !finalInfo.links.length) {
+      const e = new Error('uncached on Real-Debrid');
+      e.uncached = true;
+      throw e;
+    }
+
+    const selectedFiles = (Array.isArray(finalInfo.files) ? finalInfo.files : []).filter((f) => Number(f.selected) === 1);
+    const linkIdx = selectedFiles.length === finalInfo.links.length
+      ? selectedFiles.findIndex((f) => String(f.id) === String(picked.id))
+      : -1;
+    const hostLink = (linkIdx >= 0 && finalInfo.links[linkIdx]) ? finalInfo.links[linkIdx] : finalInfo.links[0];
+    const unrestrict = async (sig = null) => {
+      const u = await httpFn(`${base}/unrestrict/link`, {
+        method: 'POST',
+        headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form({ link: hostLink }),
+        timeoutMs: 8000,
+        signal: sig,
+      });
+      if (u.status < 200 || u.status >= 300 || !u.json || !u.json.download) {
+        const msg = String((u.json && u.json.error) || `Real-Debrid unrestrict HTTP ${u.status}`);
+        const err = new Error(msg);
+        if (/infringing_file/i.test(msg) || u.status === 451) err.uncached = true;
+        throw err;
+      }
+      return u.json;
+    };
+    const dl = await unrestrict(signal);
+    return {
+      url: String(dl.download),
+      name: String(dl.filename || picked.name.split('/').pop() || name || 'video.mkv'),
+      size: Number(dl.filesize || picked.size || 0),
+      provider: 'realdebrid',
+      refreshUrl: async () => {
+        const fresh = await unrestrict(null);
+        return fresh && fresh.download ? String(fresh.download) : '';
+      },
+    };
+  } catch (e) {
+    // Always remove uncached/failed temporary torrents so we never clutter the user's RD list.
+    await cleanupTorrent();
+    throw e;
+  }
+}
+
+// ---- TorBox Adapter ----
+async function testTorBox(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/user/me`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403) throw new Error('TorBox rejected this API key');
+  if (r.status < 200 || r.status >= 300 || !r.json || r.json.success === false) {
+    throw new Error((r.json && r.json.detail) || `TorBox HTTP ${r.status}`);
+  }
+  const u = r.json.data || {};
+  const planNames = { 0: 'Free', 1: 'Essential', 2: 'Pro', 3: 'Standard' };
+  return {
+    ok: true,
+    provider: 'torbox',
+    username: String(u.email || u.customer || 'TorBox'),
+    plan: planNames[u.plan] || `Plan ${u.plan ?? ''}`.trim(),
+    premium: Number(u.plan) > 0 || !!u.is_subscribed,
+  };
+}
+
+async function checkTorBoxCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1800 } = {}) {
+  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 120);
+  const cached = new Set();
+  if (!clean.length) return cached;
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
+  const batches = [];
+  for (let i = 0; i < clean.length; i += 60) batches.push(clean.slice(i, i + 60));
+  await Promise.all(batches.map(async (batch) => {
+    try {
+      const r = await httpFn(`${base}/torrents/checkcached?hash=${encodeURIComponent(batch.join(','))}&format=object`, {
+        headers: { Authorization: `Bearer ${provider.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.data) {
+        const data = r.json.data;
+        if (Array.isArray(data)) {
+          for (const item of data) {
+            const h = extractInfoHash(item && (item.hash || item));
+            if (h) cached.add(h);
+          }
+        } else if (typeof data === 'object') {
+          for (const [k, v] of Object.entries(data)) {
+            if (v) cached.add(String(k).toLowerCase());
+          }
+        }
+      }
+    } catch {}
+  }));
+  return cached;
+}
+
+// TorBox built-in Search API: allows standalone TorBox playback with zero Torznab indexers.
+async function searchTorBox(provider, params = {}, { httpFn = httpJson, signal = null, timeoutMs = 5500 } = {}) {
+  if (!provider || provider.type !== 'torbox' || provider.useSearch === false) return [];
+  const searchBase = (provider.searchBase || DEFAULT_ENDPOINTS.torboxSearch).replace(/\/+$/, '');
+  const imdb = params.imdbid ? (String(params.imdbid).startsWith('tt') ? String(params.imdbid) : `tt${params.imdbid}`) : '';
+  const tmdb = params.tmdbId ? String(params.tmdbId).replace(/[^\d]/g, '') : '';
+  let url = '';
+  if (imdb) {
+    const u = new URL(`${searchBase}/torrents/imdb:${encodeURIComponent(imdb)}`);
+    u.searchParams.set('check_cache', 'true');
+    u.searchParams.set('check_owned', 'true');
+    if (params.season != null) u.searchParams.set('season', String(params.season));
+    if (params.ep != null) u.searchParams.set('episode', String(params.ep));
+    url = u.href;
+  } else if (tmdb) {
+    const u = new URL(`${searchBase}/torrents/tmdb:${encodeURIComponent(tmdb)}`);
+    u.searchParams.set('check_cache', 'true');
+    u.searchParams.set('check_owned', 'true');
+    if (params.season != null) u.searchParams.set('season', String(params.season));
+    if (params.ep != null) u.searchParams.set('episode', String(params.ep));
+    url = u.href;
+  } else if (params.q) {
+    const u = new URL(`${searchBase}/torrents/search/${encodeURIComponent(String(params.q).trim())}`);
+    u.searchParams.set('check_cache', 'true');
+    url = u.href;
+  } else {
+    return [];
+  }
+  const r = await httpFn(url, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs,
+    signal,
+  });
+  if (r.status < 200 || r.status >= 300 || !r.json || r.json.success === false) {
+    const detail = (r.json && (r.json.detail || r.json.error)) || (r.text ? r.text.slice(0, 120) : '');
+    throw new Error(`TorBox search HTTP ${r.status}${detail ? `: ${detail}` : ''}`);
+  }
+  const rows = Array.isArray(r.json.data)
+    ? r.json.data
+    : ((r.json.data && Array.isArray(r.json.data.torrents)) ? r.json.data.torrents : []);
+  const out = [];
+  for (const row of rows) {
+    const title = stripSubjectWrapper(row.raw_title || row.title || row.name || '');
+    const hash = extractInfoHash(row.hash || row.magnet || '');
+    if (!title || !hash) continue;
+    out.push({
+      name: title,
+      sizeBytes: Number(row.size) || 0,
+      nzbUrl: `debrid://torbox/${hash}`,
+      indexer: provider.name || 'TorBox',
+      sourceKind: 'debrid',
+      debridHint: 'torbox',
+      infoHash: hash,
+      magnetUrl: row.magnet || buildMagnet(hash, title),
+      cached: !!(row.cached || row.owned),
+      seeders: Number(row.last_known_seeders || row.seeders || 0) || 0,
+    });
+  }
+  return out;
+}
+
+async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+
+  const form = new URLSearchParams({ magnet: mag, seed: '1', allow_zip: 'false' }).toString();
+  const add = await httpFn(`${base}/torrents/createtorrent`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form,
+    timeoutMs: 8000,
+    signal,
+  });
+  if (add.status < 200 || add.status >= 300 || !add.json || add.json.success === false) {
+    throw new Error((add.json && add.json.detail) || `TorBox createtorrent HTTP ${add.status}`);
+  }
+  const tid = add.json.data && (add.json.data.torrent_id || add.json.data.id);
+  if (!tid) throw new Error('TorBox did not return a torrent id');
+
+  const cleanupTorrent = () => httpFn(`${base}/torrents/controltorrent`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/json' },
+    body: { torrent_id: tid, operation: 'delete' },
+    timeoutMs: 5000,
+  }).catch(() => {});
+
+  try {
+    const deadline = Date.now() + Math.max(800, waitMs);
+    let item = null;
+    while (Date.now() < deadline) {
+      const r = await httpFn(`${base}/torrents/mylist?id=${encodeURIComponent(String(tid))}&bypass_cache=true`, {
+        headers: authHdr,
+        timeoutMs: 6000,
+        signal,
+      });
+      if (r.status === 401 || r.status === 403 || r.status === 429) {
+        throw new Error((r.json && r.json.detail) || `TorBox HTTP ${r.status}`);
+      }
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.data) {
+        const d = Array.isArray(r.json.data) ? r.json.data[0] : r.json.data;
+        if (d) {
+          item = d;
+          if (d.download_present || d.download_finished || /cached|completed|seeding/i.test(String(d.download_state || ''))) {
+            break;
+          }
+        }
+      }
+      await sleep(250, signal);
+    }
+
+    const ready = item && (item.download_present || item.download_finished || /cached|completed|seeding/i.test(String(item.download_state || '')));
+    if (!ready) {
+      const e = new Error('uncached on TorBox');
+      e.uncached = true;
+      throw e;
+    }
+
+    const picked = pickDebridFile(item.files || [], wantedEpisode);
+    if (!picked) throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
+
+    const requestDl = async (sig = null) => {
+      const u = `${base}/torrents/requestdl?token=${encodeURIComponent(provider.apiKey)}&torrent_id=${encodeURIComponent(String(tid))}&file_id=${encodeURIComponent(String(picked.id))}&zip_link=false`;
+      const dl = await httpFn(u, { timeoutMs: 8000, signal: sig });
+      if (dl.status < 200 || dl.status >= 300 || !dl.json || !dl.json.data) {
+        throw new Error((dl.json && dl.json.detail) || `TorBox requestdl HTTP ${dl.status}`);
+      }
+      return String(dl.json.data);
+    };
+    const dlUrl = await requestDl(signal);
+    const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
+    const releaseSubs = pickDebridSubtitles(item.files || [], pickedName, wantedEpisode);
+    const readReleaseSub = makeDirectSubReader(releaseSubs, async (sub) => {
+      const u = `${base}/torrents/requestdl?token=${encodeURIComponent(provider.apiKey)}&torrent_id=${encodeURIComponent(String(tid))}&file_id=${encodeURIComponent(String(sub.fileId))}&zip_link=false`;
+      const dl = await httpFn(u, { timeoutMs: 8000 });
+      if (dl.status < 200 || dl.status >= 300 || !dl.json || !dl.json.data) {
+        throw new Error((dl.json && dl.json.detail) || `TorBox subtitle requestdl HTTP ${dl.status}`);
+      }
+      return String(dl.json.data);
+    }, { httpFn, validateUrl });
+    return {
+      url: dlUrl,
+      name: pickedName,
+      size: Number(picked.size || 0),
+      provider: 'torbox',
+      refreshUrl: () => requestDl(null),
+      releaseSubs,
+      readReleaseSub,
+    };
+  } catch (e) {
+    await cleanupTorrent();
+    throw e;
+  }
+}
+
+// Helper for direct-URL sidecar subtitle fetch (TorBox, Premiumize, Debrid-Link, EasyDebrid, AllDebrid).
+// Uses binary fetchDebridBuffer (redirects + SSRF validateUrl + raw non-UTF-8 bytes) for production traffic.
+function makeDirectSubReader(releaseSubs, urlById, { httpFn = httpJson, headers = {}, validateUrl = null } = {}) {
+  if (!releaseSubs || !releaseSubs.length) return null;
+  return async (subId, maxBytes = 5 * 1024 * 1024) => {
+    const sub = releaseSubs.find((s) => String(s.id) === String(subId));
+    if (!sub) throw new Error('release subtitle not found');
+    const url = typeof urlById === 'function' ? await urlById(sub) : urlById.get(String(sub.fileId));
+    if (!url) throw new Error('subtitle URL unavailable');
+    if (httpFn === httpJson) {
+      return fetchDebridBuffer(String(url), { maxBytes, timeoutMs: 10000, validateUrl, headers });
+    }
+    const raw = await httpFn(String(url), { headers, timeoutMs: 10000 });
+    if (raw.status < 200 || raw.status >= 300) throw new Error(`subtitle download HTTP ${raw.status}`);
+    const buf = Buffer.isBuffer(raw.buffer) ? raw.buffer : Buffer.from(raw.text || '', 'utf8');
+    if (buf.length > maxBytes) throw new Error('subtitle file too large');
+    return buf;
+  };
+}
+
+// ---- AllDebrid Adapter (API v4 / v4.1) ----
+function flattenAllDebridFiles(entries, prefix = '', out = []) {
+  for (const node of entries || []) {
+    if (!node) continue;
+    const name = String(node.n || node.filename || '');
+    const full = prefix ? `${prefix}/${name}` : name;
+    if (Array.isArray(node.e) && node.e.length) {
+      flattenAllDebridFiles(node.e, full, out);
+    } else if (node.l || node.link) {
+      out.push({
+        id: out.length + 1,
+        path: full,
+        bytes: Number(node.s ?? node.size ?? 0),
+        link: String(node.l || node.link),
+      });
+    }
+  }
+  return out;
+}
+
+async function testAllDebrid(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.alldebrid).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/v4/user?agent=triboon`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403 || (r.json && r.json.status === 'error' && /AUTH/i.test(String(r.json.error && r.json.error.code || '')))) {
+    throw new Error('AllDebrid rejected this API key');
+  }
+  if (r.status < 200 || r.status >= 300 || !r.json || r.json.status !== 'success') {
+    throw new Error((r.json && r.json.error && r.json.error.message) || `AllDebrid HTTP ${r.status}`);
+  }
+  const u = (r.json.data && r.json.data.user) || {};
+  return {
+    ok: true,
+    provider: 'alldebrid',
+    username: String(u.username || 'AllDebrid'),
+    plan: u.isPremium ? 'Premium' : (u.isTrial ? 'Trial' : 'Free'),
+    premium: !!(u.isPremium || u.isTrial),
+  };
+}
+
+async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.alldebrid).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+  const form = (obj) => new URLSearchParams(obj).toString();
+
+  const up = await httpFn(`${base}/v4/magnet/upload?agent=triboon`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form({ 'magnets[]': mag }),
+    timeoutMs: 8000,
+    signal,
+  });
+  const mEntry = up.json && up.json.data && Array.isArray(up.json.data.magnets) ? up.json.data.magnets[0] : null;
+  if (up.status < 200 || up.status >= 300 || !up.json || up.json.status !== 'success' || !mEntry || mEntry.error) {
+    throw new Error((mEntry && mEntry.error && mEntry.error.message) || (up.json && up.json.error && up.json.error.message) || `AllDebrid upload HTTP ${up.status}`);
+  }
+  const mid = mEntry.id;
+  if (!mid) throw new Error('AllDebrid did not return a magnet id');
+
+  const cleanupMagnet = () => httpFn(`${base}/v4/magnet/delete?agent=triboon`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form({ id: String(mid) }),
+    timeoutMs: 5000,
+  }).catch(() => {});
+
+  try {
+    const deadline = Date.now() + Math.max(1500, waitMs);
+    let ready = !!mEntry.ready;
+    while (!ready && Date.now() < deadline) {
+      const st = await httpFn(`${base}/v4.1/magnet/status?agent=triboon`, {
+        method: 'POST',
+        headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form({ id: String(mid) }),
+        timeoutMs: 6000,
+        signal,
+      });
+      if (st.status === 401 || st.status === 403 || st.status === 429) {
+        throw new Error((st.json && st.json.error && st.json.error.message) || `AllDebrid HTTP ${st.status}`);
+      }
+      const magData = st.json && st.json.data && st.json.data.magnets;
+      const item = Array.isArray(magData) ? magData[0] : magData;
+      if (item && Number(item.statusCode) === 4) { ready = true; break; }
+      if (item && Number(item.statusCode) >= 5) throw new Error(`AllDebrid magnet ${item.status || 'failed'}`);
+      await sleep(350, signal);
+    }
+    if (!ready) {
+      const e = new Error('uncached on AllDebrid');
+      e.uncached = true;
+      throw e;
+    }
+
+    const fr = await httpFn(`${base}/v4/magnet/files?agent=triboon`, {
+      method: 'POST',
+      headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form({ 'id[]': String(mid) }),
+      timeoutMs: 8000,
+      signal,
+    });
+    const mFiles = fr.json && fr.json.data && Array.isArray(fr.json.data.magnets) ? fr.json.data.magnets[0] : null;
+    const flat = flattenAllDebridFiles(mFiles && mFiles.files ? mFiles.files : []);
+    const picked = pickDebridFile(flat, wantedEpisode);
+    if (!picked || !picked.raw || !picked.raw.link) {
+      throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
+    }
+
+    const unlockLink = async (hostLink, sig = null) => {
+      const u = await httpFn(`${base}/v4/link/unlock?agent=triboon`, {
+        method: 'POST',
+        headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form({ link: hostLink }),
+        timeoutMs: 8000,
+        signal: sig,
+      });
+      if (u.status < 200 || u.status >= 300 || !u.json || u.json.status !== 'success' || !u.json.data || !u.json.data.link) {
+        throw new Error((u.json && u.json.error && u.json.error.message) || `AllDebrid unlock HTTP ${u.status}`);
+      }
+      return u.json.data;
+    };
+    const unlocked = await unlockLink(picked.raw.link, signal);
+    const pickedName = String(unlocked.filename || picked.name.split('/').pop() || name || 'video.mkv');
+    const releaseSubs = pickDebridSubtitles(flat, pickedName, wantedEpisode);
+    const linkById = new Map(flat.map((f) => [String(f.id), f.link]));
+    const readReleaseSub = makeDirectSubReader(releaseSubs, async (sub) => {
+      const hl = linkById.get(String(sub.fileId));
+      if (!hl) return '';
+      const un = await unlockLink(hl, null);
+      return un && un.link ? String(un.link) : '';
+    }, { httpFn, validateUrl });
+
+    return {
+      url: String(unlocked.link),
+      name: pickedName,
+      size: Number(unlocked.filesize || picked.size || 0),
+      provider: 'alldebrid',
+      refreshUrl: async () => {
+        const fresh = await unlockLink(picked.raw.link, null);
+        return fresh && fresh.link ? String(fresh.link) : '';
+      },
+      releaseSubs,
+      readReleaseSub,
+    };
+  } catch (e) {
+    await cleanupMagnet();
+    throw e;
+  }
+}
+
+// ---- Premiumize Adapter (instant cache check + 1-call DirectDL) ----
+async function testPremiumize(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.premiumize).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/account/info`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403 || (r.json && r.json.status === 'error' && /auth|key/i.test(String(r.json.message || '')))) {
+    throw new Error('Premiumize rejected this API key');
+  }
+  if (r.status < 200 || r.status >= 300 || !r.json || r.json.status !== 'success') {
+    throw new Error((r.json && r.json.message) || `Premiumize HTTP ${r.status}`);
+  }
+  const until = Number(r.json.premium_until || 0);
+  const days = until > Date.now() / 1000 ? Math.floor((until - Date.now() / 1000) / 86400) : 0;
+  return {
+    ok: true,
+    provider: 'premiumize',
+    username: String(r.json.customer_id || 'Premiumize'),
+    plan: days > 0 ? `Premium (${days}d left)` : 'Free',
+    premium: days > 0,
+  };
+}
+
+async function checkPremiumizeCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1500 } = {}) {
+  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 60);
+  const cached = new Set();
+  if (!clean.length) return cached;
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.premiumize).replace(/\/+$/, '');
+  try {
+    const qs = clean.map((h) => `items[]=${encodeURIComponent(h)}`).join('&');
+    const r = await httpFn(`${base}/cache/check?${qs}`, {
+      headers: { Authorization: `Bearer ${provider.apiKey}` },
+      timeoutMs,
+      signal,
+    });
+    if (r.status >= 200 && r.status < 300 && r.json && Array.isArray(r.json.response)) {
+      r.json.response.forEach((ok, idx) => { if (ok && clean[idx]) cached.add(clean[idx]); });
+    }
+  } catch {}
+  return cached;
+}
+
+async function resolvePremiumize(provider, { infoHash, magnet, name = '', wantedEpisode = null }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.premiumize).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+  const form = new URLSearchParams({ src: mag }).toString();
+
+  const callDirectDl = async (sig = null) => {
+    const r = await httpFn(`${base}/transfer/directdl`, {
+      method: 'POST',
+      headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form,
+      timeoutMs: 10000,
+      signal: sig,
+    });
+    if (r.status < 200 || r.status >= 300 || !r.json || r.json.status !== 'success') {
+      const msg = String((r.json && r.json.message) || `Premiumize HTTP ${r.status}`);
+      const e = new Error(msg);
+      if (/not cached|cache|torrent|queue|download/i.test(msg)) e.uncached = true;
+      throw e;
+    }
+    return r.json;
+  };
+
+  const data = await callDirectDl(signal);
+  const content = Array.isArray(data.content) ? data.content : [];
+  if (!content.length && data.location) {
+    return {
+      url: String(data.location),
+      name: String(data.filename || name || 'video.mkv'),
+      size: Number(data.filesize || 0),
+      provider: 'premiumize',
+      refreshUrl: async () => {
+        const fresh = await callDirectDl(null);
+        return fresh && fresh.location ? String(fresh.location) : '';
+      },
+      releaseSubs: [],
+      readReleaseSub: null,
+    };
+  }
+  const files = content.map((f, idx) => ({
+    id: idx + 1,
+    path: String(f.path || f.name || ''),
+    bytes: Number(f.size || 0),
+    link: String(f.link || f.stream_link || ''),
+  }));
+  const picked = pickDebridFile(files, wantedEpisode);
+  if (!picked || !picked.raw || !picked.raw.link) {
+    const e = new Error(files.length ? (wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent') : 'uncached on Premiumize');
+    if (!files.length) e.uncached = true;
+    throw e;
+  }
+  const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
+  const releaseSubs = pickDebridSubtitles(files, pickedName, wantedEpisode);
+  const urlMap = new Map(files.map((f) => [String(f.id), f.link]));
+  const readReleaseSub = makeDirectSubReader(releaseSubs, urlMap, { httpFn, validateUrl });
+  return {
+    url: picked.raw.link,
+    name: pickedName,
+    size: Number(picked.size || 0),
+    provider: 'premiumize',
+    refreshUrl: async () => {
+      const fresh = await callDirectDl(null);
+      const freshFiles = (Array.isArray(fresh.content) ? fresh.content : []).map((f, idx) => ({
+        id: idx + 1, path: String(f.path || f.name || ''), bytes: Number(f.size || 0), link: String(f.link || f.stream_link || ''),
+      }));
+      const re = pickDebridFile(freshFiles, wantedEpisode);
+      return re && re.raw && re.raw.link ? String(re.raw.link) : '';
+    },
+    releaseSubs,
+    readReleaseSub,
+  };
+}
+
+// ---- Debrid-Link Adapter (API v2) ----
+async function testDebridLink(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.debridlink).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/account/infos`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403) throw new Error('Debrid-Link rejected this API key');
+  if (r.status < 200 || r.status >= 300 || !r.json || r.json.success === false) {
+    throw new Error((r.json && r.json.error) || `Debrid-Link HTTP ${r.status}`);
+  }
+  const u = r.json.value || {};
+  const days = Number(u.premiumLeft) > 0 ? Math.floor(Number(u.premiumLeft) / 86400) : 0;
+  return {
+    ok: true,
+    provider: 'debridlink',
+    username: String(u.username || u.email || 'Debrid-Link'),
+    plan: days > 0 ? `Premium (${days}d left)` : (Number(u.accountType) > 0 ? 'Premium' : 'Free'),
+    premium: days > 0 || Number(u.accountType) > 0,
+  };
+}
+
+async function resolveDebridLink(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.debridlink).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+
+  const add = await httpFn(`${base}/seedbox/add`, {
+    method: 'POST',
+    headers: authHdr,
+    body: { url: mag, async: true },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (add.status < 200 || add.status >= 300 || !add.json || add.json.success === false || !add.json.value) {
+    throw new Error((add.json && add.json.error) || `Debrid-Link add HTTP ${add.status}`);
+  }
+  let item = add.json.value;
+  const tid = item.id;
+  if (!tid) throw new Error('Debrid-Link did not return a torrent id');
+
+  const cleanupTorrent = () => httpFn(`${base}/seedbox/${encodeURIComponent(String(tid))}/remove`, {
+    method: 'DELETE',
+    headers: authHdr,
+    timeoutMs: 5000,
+  }).catch(() => {});
+
+  try {
+    const deadline = Date.now() + Math.max(1500, waitMs);
+    while (!(Number(item.downloadPercent) >= 100 || item.files && item.files.some((f) => Number(f.downloadPercent) >= 100 && f.downloadUrl)) && Date.now() < deadline) {
+      const r = await httpFn(`${base}/seedbox/list?ids=${encodeURIComponent(String(tid))}`, {
+        headers: authHdr,
+        timeoutMs: 6000,
+        signal,
+      });
+      if (r.status === 401 || r.status === 403 || r.status === 429) {
+        throw new Error((r.json && r.json.error) || `Debrid-Link HTTP ${r.status}`);
+      }
+      const val = r.json && r.json.value;
+      const found = Array.isArray(val) ? val[0] : val;
+      if (found) item = found;
+      if (Number(item.downloadPercent) >= 100) break;
+      await sleep(350, signal);
+    }
+    const files = (Array.isArray(item.files) ? item.files : []).map((f, idx) => ({
+      id: f.id != null ? f.id : idx + 1,
+      path: String(f.name || f.path || ''),
+      bytes: Number(f.size || 0),
+      link: String(f.downloadUrl || ''),
+      ready: Number(item.downloadPercent) >= 100 || Number(f.downloadPercent) >= 100,
+    }));
+    const picked = pickDebridFile(files, wantedEpisode);
+    if (!picked || !picked.raw || !picked.raw.link || !picked.raw.ready) {
+      const e = new Error('uncached on Debrid-Link');
+      e.uncached = true;
+      throw e;
+    }
+    const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
+    const releaseSubs = pickDebridSubtitles(files, pickedName, wantedEpisode);
+    const urlMap = new Map(files.map((f) => [String(f.id), f.link]));
+    const readReleaseSub = makeDirectSubReader(releaseSubs, urlMap, { httpFn, validateUrl });
+    return {
+      url: picked.raw.link,
+      name: pickedName,
+      size: Number(picked.size || 0),
+      provider: 'debridlink',
+      refreshUrl: async () => {
+        const r = await httpFn(`${base}/seedbox/list?ids=${encodeURIComponent(String(tid))}`, { headers: authHdr, timeoutMs: 8000 });
+        const val = r.json && r.json.value;
+        const found = Array.isArray(val) ? val[0] : val;
+        const match = found && Array.isArray(found.files) ? found.files.find((f) => String(f.id) === String(picked.id)) : null;
+        return match && match.downloadUrl ? String(match.downloadUrl) : '';
+      },
+      releaseSubs,
+      readReleaseSub,
+    };
+  } catch (e) {
+    await cleanupTorrent();
+    throw e;
+  }
+}
+
+// ---- EasyDebrid Adapter (API v1) ----
+async function testEasyDebrid(provider, { httpFn = httpJson, signal = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.easydebrid).replace(/\/+$/, '');
+  const r = await httpFn(`${base}/user/details`, {
+    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    timeoutMs: 8000,
+    signal,
+  });
+  if (r.status === 401 || r.status === 403) throw new Error('EasyDebrid rejected this API key');
+  if (r.status < 200 || r.status >= 300 || !r.json) {
+    throw new Error((r.json && r.json.error) || `EasyDebrid HTTP ${r.status}`);
+  }
+  const u = r.json;
+  const until = Number(u.paid_until || 0);
+  const days = until > Date.now() / 1000 ? Math.floor((until - Date.now() / 1000) / 86400) : 0;
+  return {
+    ok: true,
+    provider: 'easydebrid',
+    username: String(u.id || u.username || 'EasyDebrid'),
+    plan: days > 0 ? `Premium (${days}d left)` : 'Active',
+    premium: days > 0 || !u.paid_until,
+  };
+}
+
+async function checkEasyDebridCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1500 } = {}) {
+  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 60);
+  const cached = new Set();
+  if (!clean.length) return cached;
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.easydebrid).replace(/\/+$/, '');
+  try {
+    const r = await httpFn(`${base}/link/lookup`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${provider.apiKey}` },
+      body: { urls: clean.map((h) => `magnet:?xt=urn:btih:${h}`) },
+      timeoutMs,
+      signal,
+    });
+    const list = r.json && Array.isArray(r.json.cached) ? r.json.cached : [];
+    list.forEach((ok, idx) => { if (ok && clean[idx]) cached.add(clean[idx]); });
+  } catch {}
+  return cached;
+}
+
+async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+  const base = (provider.apiBase || DEFAULT_ENDPOINTS.easydebrid).replace(/\/+$/, '');
+  const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
+  const mag = magnet || buildMagnet(infoHash, name);
+  if (!mag) throw new Error('missing magnet or infohash');
+
+  const generate = async (sig = null) => {
+    const r = await httpFn(`${base}/link/generate`, {
+      method: 'POST',
+      headers: authHdr,
+      body: { url: mag },
+      timeoutMs: 10000,
+      signal: sig,
+    });
+    if (r.status < 200 || r.status >= 300 || !r.json) {
+      const msg = String((r.json && r.json.error) || `EasyDebrid HTTP ${r.status}`);
+      const e = new Error(msg);
+      if (/not cached|unavailable|404/i.test(msg) || r.status === 404) e.uncached = true;
+      throw e;
+    }
+    return r.json;
+  };
+  const data = await generate(signal);
+  const rawFiles = Array.isArray(data.files) ? data.files : [];
+  const files = rawFiles.map((f, idx) => ({
+    id: idx + 1,
+    path: String((Array.isArray(f.directory) && f.directory.length ? `${f.directory.join('/')}/` : '') + (f.filename || f.name || '')),
+    bytes: Number(f.size || 0),
+    link: String(f.url || ''),
+  }));
+  const picked = pickDebridFile(files, wantedEpisode);
+  if (!picked || !picked.raw || !picked.raw.link) {
+    const e = new Error(files.length ? (wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent') : 'uncached on EasyDebrid');
+    if (!files.length) e.uncached = true;
+    throw e;
+  }
+  const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
+  const releaseSubs = pickDebridSubtitles(files, pickedName, wantedEpisode);
+  const urlMap = new Map(files.map((f) => [String(f.id), f.link]));
+  const readReleaseSub = makeDirectSubReader(releaseSubs, urlMap, { httpFn, validateUrl });
+  return {
+    url: picked.raw.link,
+    name: pickedName,
+    size: Number(picked.size || 0),
+    provider: 'easydebrid',
+    refreshUrl: async () => {
+      const fresh = await generate(null);
+      const ff = (Array.isArray(fresh.files) ? fresh.files : []).map((f, idx) => ({
+        id: idx + 1,
+        path: String((Array.isArray(f.directory) && f.directory.length ? `${f.directory.join('/')}/` : '') + (f.filename || f.name || '')),
+        bytes: Number(f.size || 0),
+        link: String(f.url || ''),
+      }));
+      const re = pickDebridFile(ff, wantedEpisode);
+      return re && re.raw && re.raw.link ? String(re.raw.link) : '';
+    },
+    releaseSubs,
+    readReleaseSub,
+  };
+}
+
+// Unified fast instant-cache check across all enabled providers that support cache lookup
+// (TorBox, Premiumize, EasyDebrid). Runs in parallel and returns a Set of cached hashes.
+async function checkDebridCachedDetailed(providers, hashes, opts = {}) {
+  const enabled = normalizeDebridProviders(providers).filter((p) => p.enabled !== false);
+  const cached = new Set();
+  const byProvider = new Map();
+  const checkedTypes = new Set();
+  if (!enabled.length || !hashes || !hashes.length) return { cached, byProvider, checkedTypes };
+  const tasks = [];
+  for (const p of enabled) {
+    if (p.type === 'torbox') {
+      checkedTypes.add('torbox');
+      tasks.push(checkTorBoxCached(p, hashes, opts).then((s) => ['torbox', s]));
+    } else if (p.type === 'premiumize') {
+      checkedTypes.add('premiumize');
+      tasks.push(checkPremiumizeCached(p, hashes, opts).then((s) => ['premiumize', s]));
+    } else if (p.type === 'easydebrid') {
+      checkedTypes.add('easydebrid');
+      tasks.push(checkEasyDebridCached(p, hashes, opts).then((s) => ['easydebrid', s]));
+    }
+  }
+  if (!tasks.length) return { cached, byProvider, checkedTypes };
+  const results = await Promise.all(tasks);
+  for (const [type, set] of results) {
+    const prev = byProvider.get(type) || new Set();
+    for (const h of set) { prev.add(h); cached.add(h); }
+    byProvider.set(type, prev);
+  }
+  return { cached, byProvider, checkedTypes };
+}
+
+async function checkDebridCached(providers, hashes, opts = {}) {
+  return (await checkDebridCachedDetailed(providers, hashes, opts)).cached;
+}
+
+async function testDebridProvider(provider, opts = {}) {
+  const type = String(provider && provider.type || '').toLowerCase();
+  if (!provider || !provider.apiKey) throw new Error('API key required');
+  if (type === 'realdebrid') return testRealDebrid(provider, opts);
+  if (type === 'torbox') return testTorBox(provider, opts);
+  if (type === 'alldebrid') return testAllDebrid(provider, opts);
+  if (type === 'premiumize') return testPremiumize(provider, opts);
+  if (type === 'debridlink') return testDebridLink(provider, opts);
+  if (type === 'easydebrid') return testEasyDebrid(provider, opts);
+  throw new Error(`unsupported debrid provider: ${type || 'unknown'}`);
+}
+
+async function resolveTorrentRedirect(torrentUrl, { timeoutMs = 4000, signal = null, validateUrl = null } = {}) {
+  if (!torrentUrl || !/^https?:/i.test(torrentUrl)) return '';
+  let parsed;
+  try { parsed = new URL(torrentUrl); } catch { return ''; }
+  let validated = null;
+  if (typeof validateUrl === 'function') {
+    try { validated = await validateUrl(torrentUrl); } catch { return ''; }
+  }
+  if (signal && signal.aborted) return '';
+  const mod = parsed.protocol === 'https:' ? https : http;
+  return new Promise((resolve) => {
+    let done = false;
+    let onAbort = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve(v || '');
+    };
+    const req = mod.request(parsed, {
+      method: 'GET',
+      headers: { 'User-Agent': USER_AGENT },
+      ...(validated && typeof validated.lookup === 'function' ? { lookup: validated.lookup } : {}),
+    }, (res) => {
+      const loc = res.headers.location ? String(res.headers.location) : '';
+      res.resume();
+      if (loc && /^magnet:/i.test(loc)) return finish(loc);
+      finish('');
+    });
+    const timer = setTimeout(() => { try { req.destroy(); } catch {} finish(''); }, timeoutMs);
+    req.on('error', () => finish(''));
+    if (signal) {
+      onAbort = () => { try { req.destroy(); } catch {} finish(''); };
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    req.end();
+  });
+}
+
+async function resolveDebridCandidate(providers, candidate, { wantedEpisode = null, waitMs = 4500 } = {}, opts = {}) {
+  const enabled = normalizeDebridProviders(providers).filter((p) => p.enabled !== false);
+  if (!enabled.length) throw new Error('no debrid providers configured');
+  let hash = extractInfoHash(candidate.infoHash || candidate.magnetUrl || candidate.nzbUrl || '');
+  let magnet = candidate.magnetUrl || buildMagnet(hash, candidate.name);
+  if (!hash && !magnet && candidate.torrentUrl) {
+    const redirected = await resolveTorrentRedirect(candidate.torrentUrl, { signal: opts.signal, validateUrl: opts.validateUrl });
+    if (redirected) {
+      magnet = redirected;
+      hash = extractInfoHash(redirected);
+    }
+  }
+  if (!hash && !magnet) throw new Error('candidate has no magnet or infohash');
+
+  // Order providers smartly:
+  // 1. Confirmed-cached providers first (so TorBox runs first when TorBox confirmed a cache hit)
+  // 2. Skip providers whose checkcached API ALREADY proved this hash is NOT cached (0ms vs 5s!)
+  const checkedSet = candidate._cacheChecked instanceof Set ? candidate._cacheChecked : null;
+  const cachedOn = candidate._cachedOn instanceof Set ? candidate._cachedOn : null;
+  const eligible = checkedSet
+    ? enabled.filter((p) => !checkedSet.has(p.type) || (cachedOn && cachedOn.has(p.type)))
+    : enabled;
+  if (!eligible.length) {
+    const e = new Error('uncached on configured debrid providers');
+    e.uncached = true;
+    throw e;
+  }
+  const ordered = [
+    ...eligible.filter((p) => (cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint)),
+    ...eligible.filter((p) => !((cachedOn && cachedOn.has(p.type)) || (candidate.debridHint && p.type === candidate.debridHint))),
+  ];
+
+  let lastErr = null;
+  for (const prov of ordered) {
+    try {
+      if (prov.type === 'realdebrid') {
+        return await resolveRealDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+      if (prov.type === 'torbox') {
+        return await resolveTorBox(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+      if (prov.type === 'alldebrid') {
+        return await resolveAllDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+      if (prov.type === 'premiumize') {
+        return await resolvePremiumize(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+      if (prov.type === 'debridlink') {
+        return await resolveDebridLink(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+      if (prov.type === 'easydebrid') {
+        return await resolveEasyDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+      }
+    } catch (e) {
+      if (e && e.code === 'ABORT_ERR') throw e;
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error('debrid resolve failed');
+}
+
+module.exports = {
+  SUPPORTED_DEBRID_TYPES,
+  DEBRID_LABELS,
+  debridLabel,
+  normalizeDebridProviders,
+  extractInfoHash,
+  buildMagnet,
+  pickDebridFile,
+  pickDebridSubtitles,
+  testDebridProvider,
+  checkTorBoxCached,
+  checkPremiumizeCached,
+  checkEasyDebridCached,
+  checkDebridCached,
+  checkDebridCachedDetailed,
+  searchTorBox,
+  resolveDebridCandidate,
+  httpJson,
+  fetchDebridBuffer,
+};

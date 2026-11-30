@@ -4270,7 +4270,7 @@ test('Android native player: direct source and native chrome stay out of the web
     && ui.includes('body.mobileShell #dBtns #dStartOver{flex:0 0 auto;min-width:126px;max-width:none}')
     && ui.includes('body.mobileShell .qToggle button{height:42px;padding:0 16px;font-size:12px}'),
     'phone and tablet detail Play starts at the left edge with no leftover gutter');
-  assert.ok(ui.includes("if (document.querySelector('#detail.open,#person.open,#settings.open,#prefs.open,#music.open')) return false;")
+  assert.ok(!ui.includes("if (document.querySelector('#detail.open,#person.open,#settings.open,#prefs.open,#music.open')) return false;")
     && ui.includes('#osd .ctl{display:flex;flex-wrap:wrap;grid-template-columns:none;gap:8px;overflow:visible')
     && ui.includes('#player:not(.live) #chGuide{display:none}')
     && ui.includes('#trackMenu{left:12px;right:12px;bottom:84px;width:auto;min-width:0;max-height:calc(100vh - 144px);border-radius:12px}')
