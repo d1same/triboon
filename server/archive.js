@@ -270,13 +270,41 @@ function releaseSubExt(name) {
 
 function releaseSubLanguage(name) {
   const n = String(name || '').toLowerCase();
-  const token = (re, lang) => (re.test(n) ? lang : '');
-  return token(/(?:^|[.\s_-])(en|eng|english)(?:[.\s_-]|$)/, 'eng')
-    || token(/(?:^|[.\s_-])(es|spa|spanish)(?:[.\s_-]|$)/, 'spa')
-    || token(/(?:^|[.\s_-])(fr|fre|fra|french)(?:[.\s_-]|$)/, 'fra')
-    || token(/(?:^|[.\s_-])(de|ger|deu|german)(?:[.\s_-]|$)/, 'deu')
-    || token(/(?:^|[.\s_-])(it|ita|italian)(?:[.\s_-]|$)/, 'ita')
-    || token(/(?:^|[.\s_-])(pt|por|portuguese)(?:[.\s_-]|$)/, 'por')
+  const D = '(?:^|[.\\s_\\-/\\\\()\\[\\]])';
+  const E = '(?:[.\\s_\\-/\\\\()\\[\\]]|$)';
+  const token = (pat, lang) => (new RegExp(`${D}(?:${pat})${E}`).test(n) ? lang : '');
+  return token('en|eng|english', 'eng')
+    || token('es|spa|spanish|espanol|castellano', 'spa')
+    || token('fr|fre|fra|french|francais', 'fra')
+    || token('de|ger|deu|german|deutsch', 'deu')
+    || token('it|ita|italian|italiano', 'ita')
+    || token('pt|por|portuguese|portugues|pt-br|ptbr', 'por')
+    || token('fa|per|fas|persian|farsi', 'fas')
+    || token('ar|ara|arabic', 'ara')
+    || token('ru|rus|russian', 'rus')
+    || token('tr|tur|turkish', 'tur')
+    || token('he|heb|iw|hebrew', 'heb')
+    || token('el|gre|ell|greek', 'ell')
+    || token('pl|pol|polish', 'pol')
+    || token('cs|cze|ces|czech', 'ces')
+    || token('hu|hun|hungarian', 'hun')
+    || token('ro|rum|ron|romanian', 'ron')
+    || token('nl|dut|nld|dutch', 'nld')
+    || token('sv|swe|swedish', 'swe')
+    || token('no|nor|nob|norwegian', 'nor')
+    || token('da|dan|danish', 'dan')
+    || token('fi|fin|finnish', 'fin')
+    || token('ja|jpn|japanese', 'jpn')
+    || token('ko|kor|korean', 'kor')
+    || token('zh|chi|zho|chs|cht|chinese', 'zho')
+    || token('hi|hin|hindi', 'hin')
+    || token('th|tha|thai', 'tha')
+    || token('vi|vie|vietnamese', 'vie')
+    || token('id|ind|indonesian', 'ind')
+    || token('uk|ukr|ukrainian', 'ukr')
+    || token('bg|bul|bulgarian', 'bul')
+    || token('hr|hrv|croatian', 'hrv')
+    || token('sr|srp|serbian', 'srp')
     || '';
 }
 
@@ -896,4 +924,4 @@ function mountFlat(pool, nzb, opts) {
   return vf.mount();
 }
 
-module.exports = { detectContainer, orderVolumes, volumeKey, mountNzb, ArchiveVirtualFile, audioTrackCandidates, audioInnerCandidates };
+module.exports = { detectContainer, orderVolumes, volumeKey, mountNzb, ArchiveVirtualFile, audioTrackCandidates, audioInnerCandidates, releaseSubLanguage };

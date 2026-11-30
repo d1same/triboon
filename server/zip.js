@@ -7,6 +7,7 @@ const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
 const MAX_ZIP_CENTRAL_DIRECTORY = 128 * 1024 * 1024;
 const MAX_ZIP_NAME_EXTRA_COMMENT = 1024 * 1024;
+const MAX_ZIP_ENTRIES = 4096;
 
 async function parseZip(vol) {
   const tailLen = Math.min(vol.size, 66000); // EOCD + max comment
@@ -27,6 +28,7 @@ async function parseZip(vol) {
   const files = [];
   let p = 0;
   while (p + 46 <= cd.length && cd.readUInt32LE(p) === CENTRAL_SIG) {
+    if (files.length >= MAX_ZIP_ENTRIES) throw new Error('zip: too many entries in central directory');
     const flags = cd.readUInt16LE(p + 8);
     const method = cd.readUInt16LE(p + 10);
     const csize = cd.readUInt32LE(p + 20);

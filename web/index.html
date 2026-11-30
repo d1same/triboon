@@ -7358,7 +7358,7 @@ if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('and
       }
       return;
     }
-    const mediaMap = { 415: 'MediaPlay', 19: 'MediaPause', 413: 'MediaStop', 412: 'MediaTrackPrevious', 417: 'MediaTrackNext' };
+    const mediaMap = { 415: 'MediaPlay', 19: 'MediaPause', 413: 'MediaStop', 412: 'MediaTrackPrevious', 417: 'MediaTrackNext', 427: 'ChannelUp', 428: 'ChannelDown' };
     const mapped = mediaMap[code];
     if (mapped && e.key !== mapped) {
       e.preventDefault();
@@ -7553,6 +7553,7 @@ const tokenStore = {
   set: (t) => {
     try { t ? localStorage.setItem('triboon.token', t) : localStorage.removeItem('triboon.token'); } catch {}
     try { t ? sessionStorage.setItem('triboon.token', t) : sessionStorage.removeItem('triboon.token'); } catch {}
+    if (!t) { try { profileProofs.clearAll(); } catch {} }
   },
 };
 // Keep this off window.api. Jellyfin Desktop replaces window.api with its own
@@ -7567,6 +7568,16 @@ const profileProofs = {
     } catch { return ''; }
   },
   set(id, v) { try { if (v) localStorage.setItem(`triboon.proof.${id}`, v); } catch {} },
+  clearAll() {
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith('triboon.proof.') || k === 'triboon.profileSkipPicker')) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {}
+  },
 };
 const api = async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -8194,6 +8205,7 @@ async function uploadProfileAvatar(pr, file) {
 function signOutAccount() {
   try { stopPresence({ keepalive: true }); } catch {}
   tokenStore.set(null);
+  profileProofs.clearAll();
   S._homeLiveFav = undefined;
   S._homeLiveFavRetryAfter = 0;
   try { localStorage.removeItem('triboon.profile'); } catch {}
@@ -9217,7 +9229,8 @@ $('prefChangeServer').addEventListener('click', () => { try { if (window.Triboon
 // Home is reached via its dedicated nav button.)
 
 /* ============ catalog ============ */
-const img = (p, size = 'w1280') => p ? `https://image.tmdb.org/t/p/${size}${p}` : null;
+const img = (p, size = 'w1280') => (typeof p === 'string' && /^\/[A-Za-z0-9._-]+$/.test(p))
+  ? `https://image.tmdb.org/t/p/${size}${p}` : null;
 // TMDB art must be fetched for the rendered slot × the PANEL'S PIXEL RATIO, not the CSS size.
 // Episode stills were the visible offender (owner, 2026-08-06: "thumbnail quality is lower, it
 // feels like a way optimized version"): a ~292px-wide episode card asking for w300 is 1:1 on a
@@ -15090,7 +15103,21 @@ function stopWebVideoElement() {
   try { v.pause(); } catch {}
   v.removeAttribute('src');
   try { v.load(); } catch {}
-  try { for (const tt of [...(v.textTracks || [])]) tt.mode = 'disabled'; } catch {}
+  try {
+    if (S.playing && S.playing._subBlobUrl) {
+      URL.revokeObjectURL(S.playing._subBlobUrl);
+      S.playing._subBlobUrl = '';
+    }
+  } catch {}
+  try {
+    for (const tt of [...(v.textTracks || [])]) {
+      tt.mode = 'disabled';
+      tt.oncuechange = null;
+      if (tt.cues && tt.cues.length) {
+        for (const c of [...tt.cues]) { try { tt.removeCue(c); } catch {} }
+      }
+    }
+  } catch {}
   [...v.querySelectorAll('track')].forEach((t) => t.remove());
   $('subOverlay').innerHTML = '';
 }
@@ -15327,7 +15354,12 @@ function startLiveMseSource(url, opts = {}) {
         if (done) { streamDone = true; pump(); break; }
         q.push(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
         pump();
-        if (q.length > 80) await new Promise((resolve) => sb.addEventListener('updateend', resolve, { once: true }));
+        if (q.length > 80) await new Promise((resolve) => {
+          if (abort.signal.aborted) return resolve();
+          const doneWait = () => { sb.removeEventListener('updateend', doneWait); abort.signal.removeEventListener('abort', doneWait); resolve(); };
+          sb.addEventListener('updateend', doneWait, { once: true });
+          abort.signal.addEventListener('abort', doneWait, { once: true });
+        });
       }
     } catch (e) {
       if (active() && e.name !== 'AbortError') {
@@ -17237,8 +17269,13 @@ async function openPlayer(it, mount, opts = {}) {
     nativeMime: mount.nativeMime || it._nativeMime || '',
     nativeFallbackUrl: mount.nativeFallbackUrl || it._nativeFallbackUrl || '',
     nativeFallbackMime: mount.nativeFallbackMime || it._nativeFallbackMime || '',
-    tracksUrl: mount.tracksUrl, subtitleBase: mount.subtitleBase, streamToken: mount.streamToken,
+    tracksUrl: mount.tracksUrl, subtitleBase: mount.subtitleBase, thumbBase: mount.thumbBase, streamToken: mount.streamToken,
     item: it, name: sourceName, fileName: mount.name, sourceAttributes: mount.candidate && mount.candidate.attributes,
+    sourceKind: mount.sourceKind || (mount.candidate && mount.candidate.sourceKind) || (it._local ? 'local' : 'usenet'),
+    provider: mount.provider || (mount.candidate && mount.candidate.provider) || null,
+    sourceLabel: mount.sourceLabel || '',
+    sourceCached: !!(mount.candidate && mount.candidate.cached),
+    sourceIndexer: (mount.candidate && mount.candidate.indexer) || '',
     sourcePickKey: (mount.candidate && mount.candidate.pickKey) || null,
     _userPickedSource: !!opts.userPicked,
     _resumeSourceOk: !!opts.userPicked,
@@ -17641,6 +17678,14 @@ function startSourceMedia(p, v, kind, seekStart, serverSeek, atSeconds) {
   syncExternalPlayerButton();
   updateAirPlayButton();
   syncTvConnectButtons();
+  if (!serverSeek && atSeconds > 0) {
+    const applyDirectResume = () => {
+      if (S.playing !== p || p.usingRemux || p.usingTranscode) return;
+      try { if (Math.abs((v.currentTime || 0) - atSeconds) > 1.5) v.currentTime = atSeconds; } catch {}
+    };
+    if (v.readyState >= 1) applyDirectResume();
+    else v.addEventListener('loadedmetadata', applyDirectResume, { once: true });
+  }
   requestVideoPlay(v).then(() => { cancelPauseWarmAhead(); hideSeekHoldFrame(); if (!serverSeek && atSeconds) v.currentTime = atSeconds; }).catch(() => showVodPlayPrompt());
   return true;
 }
@@ -18539,6 +18584,7 @@ function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
     title: playerMeta.title || p.item.title || 'Triboon',
     episodeLabel: playerMeta.subline || '',
     source: nativeOverlaySource(p),
+    delivery: typeof playerDeliveryLabel === 'function' ? playerDeliveryLabel(p) : '',
     url: new URL(nativeUrl, location.origin).href,
     // Keep the full candidate chain until after CSS-only placeholders are filtered. Collapsing
     // with `||` first lets an opaque procedural backdrop discard a perfectly valid poster URL.
@@ -19902,12 +19948,18 @@ async function reMountAndResume(reason = '', attempt = 0) {
     if (r.sessionId && r.sessionId !== p.sessionId) stopNamedActivity(p.sessionId);
     // Adopt the new mount (same field set autoAdvance maps), then resume the current source kind.
     p.sessionId = r.sessionId; p.streamUrl = r.streamUrl; p.remuxUrl = r.remuxUrl; p.transcodeUrl = r.transcodeUrl; p.hlsUrl = r.hlsUrl;
-    p.encoder = r.encoder; p.tracksUrl = r.tracksUrl; p.subtitleBase = r.subtitleBase; p.streamToken = r.streamToken;
+    p.encoder = r.encoder; p.tracksUrl = r.tracksUrl; p.subtitleBase = r.subtitleBase; p.thumbBase = r.thumbBase || p.thumbBase; p.streamToken = r.streamToken;
     p.mountId = r.id; p.fileName = r.name; p.sourceAttributes = r.candidate && r.candidate.attributes;
+    p.sourceKind = r.sourceKind || (r.candidate && r.candidate.sourceKind) || p.sourceKind || 'usenet';
+    p.provider = r.provider || (r.candidate && r.candidate.provider) || null;
+    p.sourceLabel = r.sourceLabel || '';
+    p.sourceCached = !!(r.candidate && r.candidate.cached);
+    p.sourceIndexer = (r.candidate && r.candidate.indexer) || '';
     p.sourcePickKey = (r.candidate && r.candidate.pickKey) || p.sourcePickKey || null;
     p.size = r.size || (r.candidate && r.candidate.sizeBytes) || p.size; p.bufferGoalSec = r.bufferGoalSec || 0;
     p.triedRemux = false; p.triedTranscode = false; p.nativeTried = {};
     markPlaybackSourceSwap(p);
+    if (r.id && typeof startHealthPoll === 'function') startHealthPoll(r.id);
     p.nativePos = at;
     p._sameSourceRecoveryKey = null; p._sameSourceRecoveryAt = 0; p._reMounting = false; p._restartToast = false;
     if (kind === 'remux' && typeof forwardRemuxResumeSec === 'function') {
@@ -20048,9 +20100,14 @@ async function autoAdvance(opts = {}) {
     const carriedSubTrack = carrySubtitleAcrossSourceSwap(p, p.subTrack);
     p.streamUrl = r.streamUrl; p.remuxUrl = r.remuxUrl; p.transcodeUrl = r.transcodeUrl; p.hlsUrl = r.hlsUrl;
     p.encoder = r.encoder; p.fileName = r.name; p.sourceAttributes = r.candidate && r.candidate.attributes;
+    p.sourceKind = r.sourceKind || (r.candidate && r.candidate.sourceKind) || 'usenet';
+    p.provider = r.provider || (r.candidate && r.candidate.provider) || null;
+    p.sourceLabel = r.sourceLabel || '';
+    p.sourceCached = !!(r.candidate && r.candidate.cached);
+    p.sourceIndexer = (r.candidate && r.candidate.indexer) || '';
     p.size = r.size || (r.candidate && r.candidate.sizeBytes) || 0; p.bufferGoalSec = r.bufferGoalSec || 0;
     p.triedRemux = false; p.triedTranscode = false; p.usingRemux = false; p.usingTranscode = false; p.mountId = r.id;
-    p.tracksUrl = r.tracksUrl; p.subtitleBase = r.subtitleBase; p.streamToken = r.streamToken;
+    p.tracksUrl = r.tracksUrl; p.subtitleBase = r.subtitleBase; p.thumbBase = r.thumbBase || p.thumbBase; p.streamToken = r.streamToken;
     p.name = r.candidate ? r.candidate.name : r.name;
     p.sourcePickKey = (r.candidate && r.candidate.pickKey) || null; // resume must pin the REPLACEMENT, not the dead source
     p._resumeSourceOk = false; // the replacement re-earns its 30s before it is pinned for resume
@@ -20061,6 +20118,7 @@ async function autoAdvance(opts = {}) {
     p._sameSourceRecoveryKey = null; p._sameSourceRecoveryAt = 0;
     p.tracks = null; p._tracksJob = null; p.subTrack = null; p.audioTrack = 0; p.forceAacRemux = false;
     p.nativeAacAudio = false;
+    p._silentAudioDone = false; p._silentProbe = null;
     p._fileSubFailed = false; // the new release's own file track gets its own chance (second check 3.5.7)
     if (!nativePreferred) p.forceAacRemux = !!(typeof iosWebkitVideo === 'function' && iosWebkitVideo()) || !canUseNativeVideoPlayer();
     p._osVariants = {}; p._osMissingLangs = {}; p._subVttText = ''; p._subVttRel = ''; p._subSyncBase = ''; p._nativeSyncedUrl = '';
@@ -20663,7 +20721,7 @@ function renderPlayerAbout() {
   const plot = $('paPlot');
   const cast = $('paCast');
   if (!poster || !title || !chips || !plot || !cast) return;
-  poster.style.backgroundImage = about.poster ? `url("${about.poster}")` : '';
+  poster.style.backgroundImage = about.poster ? artBackground(about.poster) : '';
   if (kicker) kicker.textContent = about.subline ? 'This episode' : 'About';
   title.textContent = about.title || '';
   if (sub) {
@@ -20674,9 +20732,10 @@ function renderPlayerAbout() {
   chips.innerHTML = bits.map((x) => `<span class="paChip">${esc(x)}</span>`).join('');
   plot.textContent = about.overview || '';
   const people = (about.cast || []).slice(0, ABOUT_CAST_MAX);
-  cast.innerHTML = people.map((c) =>
-    `<div class="paCastItem"><div class="paCastPh" style="background-image:${c.photo ? `url(&quot;${c.photo}&quot;)` : 'none'}"></div><div class="paCastNm">${aboutCastNameHtml(c.name)}</div></div>`
-  ).join('');
+  cast.innerHTML = people.map((c) => {
+    const bg = c.photo ? artBackgroundHtml(c.photo) : '';
+    return `<div class="paCastItem"><div class="paCastPh" style="background-image:${bg || 'none'}"></div><div class="paCastNm">${aboutCastNameHtml(c.name)}</div></div>`;
+  }).join('');
   cast.scrollLeft = 0;
   cast.style.display = people.length ? '' : 'none';
 }
@@ -21438,6 +21497,17 @@ function stopPresence(opts = {}) {
   stopRemoteControlLoop();
   return sendPresence('offline', opts);
 }
+function playerDeliveryLabel(p) {
+  if (!p || (p.item && p.item.type === 'live')) return '';
+  if (p.sourceLabel) {
+    if (p.sourceKind === 'debrid' && p.sourceCached) return `${p.sourceLabel} (Cached)`;
+    if (p.sourceKind === 'usenet' && p.sourceIndexer) return `${p.sourceLabel} · ${p.sourceIndexer}`;
+    return p.sourceLabel;
+  }
+  if (p.sourceKind === 'local' || (p.item && p.item._local)) return 'Local';
+  if (p.sourceKind === 'debrid') return p.sourceCached ? 'Debrid (Cached)' : 'Debrid';
+  return p.sourceIndexer ? `Usenet · ${p.sourceIndexer}` : 'Usenet';
+}
 function collectPlayerStats() {
   const p = S.playing, v = $('video');
   const rows = [];
@@ -21449,7 +21519,9 @@ function collectPlayerStats() {
     if (p.usingNative) buffered = native.bufferedSec || 0;
     else if (v.buffered && v.buffered.length) buffered = Math.max(0, (p.startOffset || 0) + v.buffered.end(v.buffered.length - 1) - currentTime());
   } catch {}
+  const delivery = playerDeliveryLabel(p);
   rows.push(['Player', playerModeLabel(p)]);
+  if (delivery) rows.push(['Delivery', delivery]);
   rows.push(['Quality', playerQualityLabel(p) || native.quality || '—']);
   rows.push(['Source', p.name || '—']);
   rows.push(['File', p.fileName || '—']);
@@ -21457,10 +21529,11 @@ function collectPlayerStats() {
   rows.push(['Position', `${fmt(currentTime())}${totalDuration() ? ' / ' + fmt(totalDuration()) : ''}`]);
   const runtime = S.playbackRuntime || {};
   const streaming = S.streamingRuntime || {};
-  const targetSec = p.item && p.item.type === 'live'
+  const isUsenetVod = !(p.item && p.item.type === 'live') && p.sourceKind !== 'debrid' && p.sourceKind !== 'local' && !(p.item && p.item._local);
+  const targetSec = !isUsenetVod
     ? 0
     : ((p.size || native.size || 0) > 4e9 ? streaming.buffer4kSec : streaming.buffer1080Sec);
-  if (targetSec || runtime.files) {
+  if (isUsenetVod && (targetSec || runtime.files)) {
     rows.push(['Server target', targetSec ? `${targetSec}s read-ahead goal` : '--']);
     rows.push(['Server read-ahead', runtime.files
       ? `${runtime.readAheadCurrentMax || 0}/${runtime.readAheadCeilingMax || 0} articles - ${fmtBytes(runtime.cacheBytes)} hot`
@@ -21477,8 +21550,8 @@ function renderPlayerStats() {
   const box = $('playerStats'); if (!box) return;
   refreshPlayerRuntimeStats().catch(() => {});
   const rows = collectPlayerStats();
-  // 3.5.1 (option A, same as the Android sheet): a row of tags first — how it plays (white), quality, size.
-  const tagVals = ['Player', 'Quality', 'Size'].map((k) => (rows.find((r) => r[0] === k) || [])[1]).filter((v) => v && v !== '—' && v !== '--');
+  // 3.5.1 (option A, same as the Android sheet): a row of tags first — how it plays (white), delivery, quality, size.
+  const tagVals = ['Player', 'Delivery', 'Quality', 'Size'].map((k) => (rows.find((r) => r[0] === k) || [])[1]).filter((v) => v && v !== '—' && v !== '--');
   const tags = tagVals.length ? `<div class="statTags">${tagVals.map((v, i) => `<span class="${i ? '' : 'on'}">${esc(String(v))}</span>`).join('')}</div>` : '';
   box.innerHTML = `<h3>Playback stats</h3>${tags}<div class="statGrid">${
     rows.map(([k, v]) => {
@@ -24294,11 +24367,15 @@ function startFileSideSubtitles(p, rel, seq) {
     } else {
       if (++fails >= 3 || (r && r.status === 404)) {
         p._fileSubFailed = true;
-        notePlaybackIssue('subtitle', 'subtitle in the file not shown in the browser — online instead', 0);
+        notePlaybackIssue('subs', 'subtitle in the file not shown in the browser — online instead', 0);
         const next = fileSubOnlineFallbackRel(p, rel);
-        p.subTrack = next || null;
-        if (!next) $('ccBtn').classList.remove('on');
-        applySubtitleTrack();
+        if (next) {
+          setSubtitle(next, { autoFallback: true });
+        } else {
+          p.subTrack = null;
+          $('ccBtn').classList.remove('on');
+          applySubtitleTrack();
+        }
         return;
       }
     }
@@ -24393,7 +24470,7 @@ function setAudio(rel) {
   startSource(p.usingTranscode ? 'transcode' : 'remux', currentTime(), { quietSeek: true });
   // The gap was measured on the track they just left. Measure the one they hear now.
   if (typeof p.subTrack === 'string' && p.subTrack.startsWith('os:')) {
-    autoSyncSubtitle(p, p.subTrack, subtitleUrlForRel(p, p.subTrack));
+    autoSyncSubtitle(p, p.subTrack, webSubtitleFetchUrl(subtitleUrlForRel(p, p.subTrack)));
   }
 }
 // Clicking the SAME button again closes; clicking a different one switches menus.
@@ -38497,9 +38574,10 @@ document.addEventListener('keydown', (e) => {
   }
   if (inInput && k !== 'Escape') return;
   if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', ' ', 'f', 'F', '2', '3', '4', 'PageUp', 'PageDown', '[', ']',
+    'ChannelUp', 'ChannelDown',
     'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious', 'MediaNextTrack', 'MediaPreviousTrack'].includes(k)) return;
   if ((k === 'f' || k === 'F') && S.view !== 'player') return; // F = fullscreen, player only
-  if ((k === '[' || k === ']') && !(S.view === 'player' && $('player').classList.contains('live'))) return;
+  if ((k === '[' || k === ']' || k === 'ChannelUp' || k === 'ChannelDown') && !(S.view === 'player' && $('player').classList.contains('live'))) return;
   if ($('pwModal').classList.contains('open')) {
     e.preventDefault();
     if (k === 'Escape' || k === 'Backspace') closePwModal(); // Back / Esc = Cancel
@@ -38516,6 +38594,11 @@ document.addEventListener('keydown', (e) => {
     applyFocus(cards[i]); return;
   }
   e.preventDefault();
+  if ((k === 'ChannelUp' || k === 'ChannelDown') && S.view === 'player' && $('player').classList.contains('live')) {
+    zapChannel(k === 'ChannelUp' ? 1 : -1);
+    showOsd();
+    return;
+  }
   if (/^Media(PlayPause|Play|Pause|Stop|TrackNext|TrackPrevious|NextTrack|PreviousTrack)$/.test(k)) {
     if ($('trailer').classList.contains('open')) {
       if (k === 'MediaStop') return closeTrailer();
@@ -38529,6 +38612,38 @@ document.addEventListener('keydown', (e) => {
       }
       if (/Next/.test(k) && $('trailerNextClip') && $('trailerNextClip').style.display !== 'none') return $('trailerNextClip').click();
       return;
+    }
+    if (S.view === 'player' && S.playing) {
+      const v = $('video');
+      const isLive = $('player').classList.contains('live');
+      if (k === 'MediaStop') return closePlayer();
+      if (k === 'MediaPlay') {
+        if (v && v.paused) togglePlay();
+        showOsd();
+        return;
+      }
+      if (k === 'MediaPause') {
+        if (v && !v.paused) togglePlay();
+        showOsd();
+        return;
+      }
+      if (k === 'MediaPlayPause') {
+        togglePlay();
+        showOsd();
+        return;
+      }
+      if (/Next/.test(k)) {
+        if (isLive) zapChannel(1);
+        else seekBy(30);
+        showOsd();
+        return;
+      }
+      if (/Previous/.test(k)) {
+        if (isLive) zapChannel(-1);
+        else seekBy(-10);
+        showOsd();
+        return;
+      }
     }
     return musicTransport(k === 'MediaPlay' ? 'play'
       : k === 'MediaPause' ? 'pause'

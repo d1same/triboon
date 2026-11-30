@@ -93,6 +93,8 @@ pub struct VodPayload {
     episode_label: String,
     #[serde(default)]
     source: String,
+    #[serde(default)]
+    delivery: String,
     url: String,
     #[serde(default)]
     backdrop_url: String,
@@ -447,7 +449,7 @@ pub(crate) fn vod_path_allowed(path: &str) -> bool {
 }
 
 fn subtitle_path_allowed(path: &str) -> bool {
-    ["/api/subtitle/", "/api/releasesub/", "/api/ossubs/"]
+    ["/api/subtitle/", "/api/releasesub/", "/api/ossubs/", "/api/filesub/"]
         .iter()
         .any(|prefix| path.starts_with(prefix))
 }
@@ -724,6 +726,7 @@ struct VodRequest {
     title: String,
     episode_label: String,
     source: String,
+    delivery: String,
     url: String,
     backdrop_url: String,
     start: f64,
@@ -768,6 +771,7 @@ fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String>
         ("title", payload.title.as_str()),
         ("episode label", payload.episode_label.as_str()),
         ("source", payload.source.as_str()),
+        ("delivery", payload.delivery.as_str()),
         ("quality label", payload.quality_label.as_str()),
         ("subtitle label", payload.subtitle_label.as_str()),
     ] {
@@ -802,6 +806,7 @@ fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String>
         title: payload.title,
         episode_label: payload.episode_label,
         source: payload.source,
+        delivery: payload.delivery,
         url,
         backdrop_url: validated_optional_artwork(&payload.backdrop_url, server)?,
         start: finite_seconds(payload.start, "start position")?,
@@ -1353,6 +1358,7 @@ struct PlayerUiState {
     title: String,
     episode_label: String,
     source: String,
+    delivery: String,
     backdrop_url: String,
     is_live: bool,
     playing: bool,
@@ -1406,6 +1412,7 @@ impl Default for PlayerUiState {
             title: "Triboon".into(),
             episode_label: String::new(),
             source: String::new(),
+            delivery: String::new(),
             backdrop_url: String::new(),
             is_live: false,
             playing: false,
@@ -2267,6 +2274,7 @@ impl NativeSession {
             title: request.title,
             episode_label: request.episode_label,
             source: request.source,
+            delivery: request.delivery,
             backdrop_url: request.backdrop_url,
             is_live: false,
             buffering: true,
@@ -3196,7 +3204,7 @@ fn tick_session(
         }
     }
 
-    if eof && session.ready {
+    if eof && session.ready && session.requested_playing {
         flush_progress(app, Some(session));
         if session.mode == SessionMode::Vod {
             session.ended = true;
@@ -3965,6 +3973,12 @@ fn handle_control(
         ControlAction::Retry => {
             active.error_sent = false;
             active.ended = false;
+            if active.mode == SessionMode::Vod
+                && active.last_position > 1.0
+                && active.start_offset <= 0.0
+            {
+                active.start = active.last_position;
+            }
             if let Err(error) = load_session(mpv, active) {
                 notify_error(
                     app,
@@ -4674,6 +4688,7 @@ mod tests {
             title: "Episode".into(),
             episode_label: String::new(),
             source: String::new(),
+            delivery: String::new(),
             url: format!("{}/api/remux/a?t=x", server()),
             backdrop_url: String::new(),
             start: 0.0,

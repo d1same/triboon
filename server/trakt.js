@@ -42,7 +42,14 @@ function request(path, { method = 'POST', body, token, clientId, deadlineMs = 15
       timeout: 10000,
     }, (res) => {
       const chunks = [];
-      res.on('data', (c) => { if (!settled) chunks.push(c); });
+      let totalBytes = 0;
+      const MAX_TRAKT_BYTES = 16 * 1024 * 1024;
+      res.on('data', (c) => {
+        if (settled) return;
+        totalBytes += c.length;
+        if (totalBytes > MAX_TRAKT_BYTES) return stop(new Error('trakt response too large'));
+        chunks.push(c);
+      });
       res.on('end', () => {
         if (settled) return;
         if (!res.complete) return fail(closedEarly());

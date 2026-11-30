@@ -1034,5 +1034,85 @@ test('Pipeline: searchAudiobook/isAvailable ignore Torznab & usenet_first skips 
   }
 });
 
+test('HttpRangeVfs & subtitles: bounded early-EOF failure marks mount blocked, single-flight refresh, 32-lang subs', async () => {
+  const { releaseSubLanguage } = require('../server/archive');
+  // 1. Both archive.js (Usenet) and debrid.js detect folder-delimited & expanded languages
+  assert.equal(releaseSubLanguage('Subs/Persian.srt'), 'fas');
+  assert.equal(releaseSubLanguage('Subs\\Arabic (SDH).srt'), 'ara');
+  assert.equal(releaseSubLanguage('Subs/Movie[Hindi].vtt'), 'hin');
+  const debridSubs = pickDebridSubtitles([
+    { id: 1, path: 'Movie\\Subs\\Persian.srt', size: 35000 },
+    { id: 2, path: 'Movie/Subs/Show.S01E04.Korean.srt', size: 36000 },
+    { id: 3, path: 'Movie/Subs/Hebrew.ass', size: 40000 },
+  ], 'Movie.2024.1080p.mkv', null);
+  assert.deepEqual(debridSubs.map((s) => s.lang).sort(), ['fas', 'heb', 'kor']);
+
+  // 2. Clean 0-byte EOF must NOT spin infinitely; must fail bounded and mark vf.health.verdict === 'blocked'
+  let hits = 0;
+  const zeroSrv = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(206, { 'Content-Range': 'bytes 0-1023/1024', 'Content-Length': '1024' });
+    res.end(); // clean immediate EOF with 0 bytes!
+  });
+  const zeroPort = await listen(zeroSrv);
+  try {
+    const vfs = new HttpRangeVfs({
+      url: `http://127.0.0.1:${zeroPort}/dead.mkv`,
+      name: 'Dead.mkv',
+      size: 1024,
+      idleTimeoutMs: 500,
+    });
+    await assert.rejects(() => readAll(vfs.read(0, 1024)), /ended|reset|abort/i);
+    assert.ok(hits <= 4, `clean 0-byte EOF must stop after bounded retries (got ${hits} hits)`);
+    assert.equal(vfs.health.verdict, 'blocked', 'permanent read failure must mark HttpRangeVfs health blocked');
+    vfs.close();
+  } finally {
+    await closeServer(zeroSrv);
+  }
+
+  // 3. Concurrent 403 reads share a single refreshUrl flight instead of storming Debrid API
+  const data = Buffer.alloc(4096, 0x5a);
+  let tok = 'v1';
+  let refreshCount = 0;
+  const stormSrv = http.createServer((req, res) => {
+    if (!req.url.includes(tok)) { res.writeHead(403); res.end('expired'); return; }
+    res.writeHead(206, { 'Content-Range': `bytes 0-${data.length - 1}/${data.length}`, 'Content-Length': String(data.length) });
+    res.end(data);
+  });
+  const stormPort = await listen(stormSrv);
+  try {
+    const vfs = new HttpRangeVfs({
+      url: `http://127.0.0.1:${stormPort}/f?t=stale`,
+      name: 'Storm.mkv',
+      size: data.length,
+      refreshCooldownMs: 5000,
+      refreshUrl: async () => {
+        refreshCount++;
+        await new Promise((r) => setTimeout(r, 30));
+        return `http://127.0.0.1:${stormPort}/f?t=${tok}`;
+      },
+    });
+    const [a, b, c] = await Promise.all([
+      readAll(vfs.read(0, data.length)),
+      readAll(vfs.read(0, data.length)),
+      readAll(vfs.read(0, data.length)),
+    ]);
+    assert.equal(refreshCount, 1, 'concurrent 403s must coalesce into one single-flight refreshUrl call');
+    assert.equal(a.equals(data) && b.equals(data) && c.equals(data), true);
+    vfs.close();
+  } finally {
+    await closeServer(stormSrv);
+  }
+
+  // 4. normalizeDebridProviders strips apiBase/searchBase by default (SSRF defense)
+  const { normalizeDebridProviders } = require('../server/debrid');
+  const stripped = normalizeDebridProviders([
+    { type: 'torbox', apiKey: 'k1', apiBase: 'http://127.0.0.1:9999', searchBase: 'http://169.254.169.254' },
+  ]);
+  assert.equal(stripped[0].apiBase, undefined, 'custom apiBase must be stripped in production mode');
+  assert.equal(stripped[0].searchBase, undefined, 'custom searchBase must be stripped in production mode');
+});
+
+
 
 

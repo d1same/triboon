@@ -169,33 +169,57 @@ function pickDebridSubtitles(files, videoName = '', wantedEpisode = null) {
     ? (n) => {
       const s = wantedEpisode.s;
       const e = wantedEpisode.e;
-      const se = new RegExp(`\\bS0?${s}\\s*E0?${e}(?!\\d)`, 'i');
+      const se = new RegExp(`\\bS0?${s}\\s*[._-]?\\s*E0?${e}(?!\\d)`, 'i');
       const xe = new RegExp(`\\b0?${s}x0?${e}(?!\\d)`, 'i');
       return se.test(n) || xe.test(n);
     }
     : null;
-  const anyEpRe = /\b(?:S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{1,3})\b/i;
+  const anyEpRe = /\b(?:S\d{1,2}\s*[._-]?\s*E\d{1,3}|\d{1,2}x\d{1,3})\b/i;
   const filtered = episodeKey
     ? list.filter((f) => episodeKey(f.path) || !anyEpRe.test(f.path))
     : list;
+  const D = '(?:^|[.\\s_\\-/\\\\()\\[\\]])';
+  const E = '(?:[.\\s_\\-/\\\\()\\[\\]]|$)';
   const langOf = (name) => {
     const n = name.toLowerCase();
-    const tok = (re, code) => (re.test(n) ? code : '');
-    return tok(/(?:^|[.\s_/-])(en|eng|english)(?:[.\s_/-]|$)/, 'eng')
-      || tok(/(?:^|[.\s_/-])(es|spa|spanish)(?:[.\s_/-]|$)/, 'spa')
-      || tok(/(?:^|[.\s_/-])(fr|fre|fra|french)(?:[.\s_/-]|$)/, 'fra')
-      || tok(/(?:^|[.\s_/-])(de|ger|deu|german)(?:[.\s_/-]|$)/, 'deu')
-      || tok(/(?:^|[.\s_/-])(it|ita|italian)(?:[.\s_/-]|$)/, 'ita')
-      || tok(/(?:^|[.\s_/-])(pt|por|portuguese)(?:[.\s_/-]|$)/, 'por')
-      || tok(/(?:^|[.\s_/-])(fa|per|fas|persian|farsi)(?:[.\s_/-]|$)/, 'fas')
-      || tok(/(?:^|[.\s_/-])(ar|ara|arabic)(?:[.\s_/-]|$)/, 'ara')
-      || tok(/(?:^|[.\s_/-])(ja|jpn|japanese)(?:[.\s_/-]|$)/, 'jpn')
-      || tok(/(?:^|[.\s_/-])(ko|kor|korean)(?:[.\s_/-]|$)/, 'kor')
+    const tok = (pat, code) => (new RegExp(`${D}(?:${pat})${E}`).test(n) ? code : '');
+    return tok('en|eng|english', 'eng')
+      || tok('es|spa|spanish|espanol|castellano', 'spa')
+      || tok('fr|fre|fra|french|francais', 'fra')
+      || tok('de|ger|deu|german|deutsch', 'deu')
+      || tok('it|ita|italian|italiano', 'ita')
+      || tok('pt|por|portuguese|portugues|pt-br|ptbr', 'por')
+      || tok('fa|per|fas|persian|farsi', 'fas')
+      || tok('ar|ara|arabic', 'ara')
+      || tok('ru|rus|russian', 'rus')
+      || tok('tr|tur|turkish', 'tur')
+      || tok('he|heb|iw|hebrew', 'heb')
+      || tok('el|gre|ell|greek', 'ell')
+      || tok('pl|pol|polish', 'pol')
+      || tok('cs|cze|ces|czech', 'ces')
+      || tok('hu|hun|hungarian', 'hun')
+      || tok('ro|rum|ron|romanian', 'ron')
+      || tok('nl|dut|nld|dutch', 'nld')
+      || tok('sv|swe|swedish', 'swe')
+      || tok('no|nor|nob|norwegian', 'nor')
+      || tok('da|dan|danish', 'dan')
+      || tok('fi|fin|finnish', 'fin')
+      || tok('ja|jpn|japanese', 'jpn')
+      || tok('ko|kor|korean', 'kor')
+      || tok('zh|chi|zho|chs|cht|chinese', 'zho')
+      || tok('hi|hin|hindi', 'hin')
+      || tok('th|tha|thai', 'tha')
+      || tok('vi|vie|vietnamese', 'vie')
+      || tok('id|ind|indonesian', 'ind')
+      || tok('uk|ukr|ukrainian', 'ukr')
+      || tok('bg|bul|bulgarian', 'bul')
+      || tok('hr|hrv|croatian', 'hrv')
+      || tok('sr|srp|serbian', 'srp')
       || '';
   };
-  const vBase = String(videoName || '').split('/').pop().replace(/\.[^.]+$/, '').toLowerCase();
+  const vBase = String(videoName || '').split(/[/\\]/).pop().replace(/\.[^.]+$/, '').toLowerCase();
   return filtered.map((f, idx) => {
-    const baseName = f.path.split('/').pop() || f.path;
+    const baseName = f.path.split(/[/\\]/).pop() || f.path;
     const ext = (SUB_EXT_RE.exec(baseName) || ['', 'srt'])[1].toLowerCase();
     const lower = f.path.toLowerCase();
     const forced = /(?:^|[.\s_/-])forced(?:[.\s_/-]|$)/.test(lower);
@@ -299,8 +323,8 @@ function httpJson(rawUrl, { method = 'GET', headers = {}, body = null, timeoutMs
 }
 
 // Binary fetch helper for sidecar subtitles: preserves raw bytes (Windows-1256/1252/UTF-16/UTF-8),
-// follows 3xx redirects, enforces SSRF validateUrl, and aborts immediately past maxBytes.
-async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs = 10000, signal = null, validateUrl = null, headers = {} } = {}) {
+// follows 3xx redirects, enforces SSRF validateUrl, bounds idle & total read time, and aborts past maxBytes.
+async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs = 10000, bodyTimeoutMs = 15000, signal = null, validateUrl = null, headers = {} } = {}) {
   const { req, res } = await openUpstreamRequest(rawUrl, {
     method: 'GET',
     headers,
@@ -308,6 +332,24 @@ async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs
     signal,
     validateUrl,
   });
+  let idleTimer = null;
+  let totalTimer = null;
+  const killWith = (msg, code = 'ETIMEDOUT') => {
+    const e = new Error(msg);
+    e.code = code;
+    try { res.destroy(e); } catch {}
+    try { req.destroy(e); } catch {}
+  };
+  const resetIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => killWith('subtitle body read idle timeout'), timeoutMs);
+  };
+  const onAbort = () => killWith('subtitle download aborted', 'ABORT_ERR');
+  if (signal) {
+    if (signal.aborted) { onAbort(); throw Object.assign(new Error('subtitle download aborted'), { code: 'ABORT_ERR' }); }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+  totalTimer = setTimeout(() => killWith('subtitle body read deadline exceeded'), Math.max(timeoutMs, bodyTimeoutMs));
   try {
     if (res.statusCode < 200 || res.statusCode >= 300) {
       res.resume();
@@ -315,7 +357,9 @@ async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs
     }
     const chunks = [];
     let total = 0;
+    resetIdle();
     for await (const c of res) {
+      resetIdle();
       const b = Buffer.isBuffer(c) ? c : Buffer.from(c);
       total += b.length;
       if (total > maxBytes) {
@@ -327,6 +371,9 @@ async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs
     }
     return Buffer.concat(chunks);
   } finally {
+    clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
+    if (signal) signal.removeEventListener('abort', onAbort);
     if (!res.complete) {
       try { res.destroy(); } catch {}
       try { req.destroy(); } catch {}
@@ -334,7 +381,7 @@ async function fetchDebridBuffer(rawUrl, { maxBytes = 5 * 1024 * 1024, timeoutMs
   }
 }
 
-function normalizeDebridProviders(list) {
+function normalizeDebridProviders(list, { allowCustomBase = false } = {}) {
   if (!Array.isArray(list)) return [];
   const out = [];
   for (const raw of list) {
@@ -350,8 +397,8 @@ function normalizeDebridProviders(list) {
       enabled: raw.enabled !== false,
       // TorBox offers a built-in search API so a TorBox key works even with zero Torznab indexers.
       useSearch: type === 'torbox' ? raw.useSearch !== false : false,
-      ...(raw.apiBase ? { apiBase: String(raw.apiBase).trim() } : {}),
-      ...(raw.searchBase ? { searchBase: String(raw.searchBase).trim() } : {}),
+      ...(allowCustomBase && raw.apiBase ? { apiBase: String(raw.apiBase).trim() } : {}),
+      ...(allowCustomBase && raw.searchBase ? { searchBase: String(raw.searchBase).trim() } : {}),
     });
     if (out.length >= 10) break;
   }
@@ -742,15 +789,15 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
 // Uses binary fetchDebridBuffer (redirects + SSRF validateUrl + raw non-UTF-8 bytes) for production traffic.
 function makeDirectSubReader(releaseSubs, urlById, { httpFn = httpJson, headers = {}, validateUrl = null } = {}) {
   if (!releaseSubs || !releaseSubs.length) return null;
-  return async (subId, maxBytes = 5 * 1024 * 1024) => {
+  return async (subId, maxBytes = 5 * 1024 * 1024, { signal = null } = {}) => {
     const sub = releaseSubs.find((s) => String(s.id) === String(subId));
     if (!sub) throw new Error('release subtitle not found');
     const url = typeof urlById === 'function' ? await urlById(sub) : urlById.get(String(sub.fileId));
     if (!url) throw new Error('subtitle URL unavailable');
     if (httpFn === httpJson) {
-      return fetchDebridBuffer(String(url), { maxBytes, timeoutMs: 10000, validateUrl, headers });
+      return fetchDebridBuffer(String(url), { maxBytes, timeoutMs: 10000, bodyTimeoutMs: 15000, signal, validateUrl, headers });
     }
-    const raw = await httpFn(String(url), { headers, timeoutMs: 10000 });
+    const raw = await httpFn(String(url), { headers, timeoutMs: 10000, signal });
     if (raw.status < 200 || raw.status >= 300) throw new Error(`subtitle download HTTP ${raw.status}`);
     const buf = Buffer.isBuffer(raw.buffer) ? raw.buffer : Buffer.from(raw.text || '', 'utf8');
     if (buf.length > maxBytes) throw new Error('subtitle file too large');
@@ -1326,7 +1373,8 @@ async function resolveTorrentRedirect(torrentUrl, { timeoutMs = 4000, signal = n
 }
 
 async function resolveDebridCandidate(providers, candidate, { wantedEpisode = null, waitMs = 4500 } = {}, opts = {}) {
-  const enabled = normalizeDebridProviders(providers).filter((p) => p.enabled !== false);
+  const allowCustomBase = !!(opts && opts.httpFn) || process.env.TRIBOON_ALLOW_LOCAL_DEBRID === '1';
+  const enabled = normalizeDebridProviders(providers, { allowCustomBase }).filter((p) => p.enabled !== false);
   if (!enabled.length) throw new Error('no debrid providers configured');
   let hash = extractInfoHash(candidate.infoHash || candidate.magnetUrl || candidate.nzbUrl || '');
   let magnet = candidate.magnetUrl || buildMagnet(hash, candidate.name);

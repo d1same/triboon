@@ -294,6 +294,7 @@ public class MainActivity extends Activity {
     private int nativeFallbackIndex = 0;
     private String nativePlaybackTitle = "Triboon";
     private String nativePlaybackSubline = "";
+    private String nativePlaybackDelivery = "";
     private String nativePlaybackBackdropUrl = "";
     private long nativePlaybackSizeBytes = 0L;
     private long nativePlaybackToken = 0L;
@@ -4861,6 +4862,7 @@ public class MainActivity extends Activity {
             }
             nativePlaybackTitle = title == null || title.isEmpty() ? "Triboon" : title;
             nativePlaybackSubline = episodeLabel == null ? "" : episodeLabel;
+            nativePlaybackDelivery = j.optString("delivery", "").trim();
             nativePlaybackBackdropUrl = backdropUrl == null ? "" : backdropUrl;
             nativePlaybackSizeBytes = playbackSizeBytes;
             nativePlaybackToken = playbackToken;
@@ -9302,6 +9304,7 @@ public class MainActivity extends Activity {
         tags.add(kind.isEmpty() || "direct".equalsIgnoreCase(kind) ? "Direct play"
                 : Character.toUpperCase(kind.charAt(0)) + kind.substring(1));
         if ("live".equals(nativeMode)) tags.add("Live TV");
+        else if (nativePlaybackDelivery != null && !nativePlaybackDelivery.isEmpty()) tags.add(nativePlaybackDelivery);
         tags.add(nativeQualityLabel == null || nativeQualityLabel.isEmpty() ? "Auto" : nativeQualityLabel);
         Format vf = nativeSelectedFormat(C.TRACK_TYPE_VIDEO);
         String vcodec = vf == null ? "" : nativeCodecName(vf.sampleMimeType, vf.codecs);
@@ -9341,6 +9344,9 @@ public class MainActivity extends Activity {
         nativeStatsSizeLine = nativeStatsLine("File size");
         nativeStatsBufferLine = nativeStatsLine("Buffered");
         nativeStatsBandwidthLine = nativeStatsLine("Bandwidth");
+        if (nativePlaybackDelivery != null && !nativePlaybackDelivery.isEmpty()) {
+            nativeStatsLine("Delivery").setText(nativePlaybackDelivery);
+        }
         nativeStatsLine("Player").setText("ExoPlayer (Android)");
         updateNativeStatsLines();
 
@@ -9671,7 +9677,11 @@ public class MainActivity extends Activity {
         nativeFallbackIndex = 0;
         nativePlaybackTitle = "Triboon";
         nativePlaybackSubline = "";
+        nativePlaybackDelivery = "";
         nativePlaybackBackdropUrl = "";
+        nativeFileSubtitle = null;
+        nativeFileSubtitleApplied = false;
+        nativeFileSubtitlesActive = false;
         nativePlaybackToken = 0L;
         nativeTriedFallback = false;
         nativeLiveUnhealthySinceMs = 0L;

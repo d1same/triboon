@@ -728,6 +728,8 @@ function spawnLiveHls(inputUrl, { outDir, transcodeVideo = false, segmentTime = 
   if (!outDir) throw new Error('spawnLiveHls requires an output directory');
   const args = [
     '-hide_banner', '-loglevel', 'error',
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto',
+    '-max_redirects', '0',
     '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3',
     '-analyzeduration', '500000', '-probesize', '1000000',
     '-i', inputUrl,
@@ -788,7 +790,7 @@ function probeLiveVideoCodec(url, { headers = null, userAgent = null, signal = n
     if (signal && signal.aborted) return resolve(''); // client already gone → never open the connection
     const fp = detectFfprobe();
     if (!fp) return resolve('');
-    const args = ['-v', 'error', '-analyzeduration', '2000000', '-probesize', '2000000'];
+    const args = ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-max_redirects', '0', '-analyzeduration', '2000000', '-probesize', '2000000'];
     const hl = ffmpegHeaderLines(headers);
     if (hl) args.push('-headers', hl);
     if (userAgent) args.push('-user_agent', userAgent);

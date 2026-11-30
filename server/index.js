@@ -356,7 +356,7 @@ function writeOsSubCache(fileId, lang, vtt) {
 function forgetNoHashSubtitles(vf) {
   if (!vf._osCache) return;
   for (const k of [...vf._osCache.keys()]) {
-    if (String(k).endsWith(':auto:nohash')) vf._osCache.delete(k);
+    if (String(k).endsWith(':auto:nohash') || String(k).endsWith(':nohash')) vf._osCache.delete(k);
   }
 }
 // Compute the OpenSubtitles moviehash on the mounted file (first+last 64KB + size), cached on
@@ -367,14 +367,27 @@ function moviehashForMount(vf) {
   if (vf._moviehash !== undefined) return Promise.resolve(vf._moviehash);
   vf._moviehashJob = (async () => {
     let hash = null;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8000);
+    if (timer.unref) timer.unref();
     try {
       const size = Number(vf.size) || 0;
       if (size >= 131072 && typeof vf.read === 'function') {
-        const head = await collectStream(vf.read(0, 65536, { priority: 'background' }));
-        const tail = await collectStream(vf.read(size - 65536, size, { priority: 'background' }));
+        const readOpts = { priority: 'background', signal: ac.signal };
+        let head, tail;
+        if (vf.sourceKind === 'debrid') {
+          [head, tail] = await Promise.all([
+            collectStream(vf.read(0, 65536, readOpts)),
+            collectStream(vf.read(size - 65536, size, readOpts)),
+          ]);
+        } else {
+          head = await collectStream(vf.read(0, 65536, readOpts));
+          tail = await collectStream(vf.read(size - 65536, size, readOpts));
+        }
         hash = moviehashFromChunks(head, tail, size) || null;
       }
     } catch { hash = null; }
+    finally { clearTimeout(timer); }
     vf._moviehash = hash;
     vf._moviehashJob = null;
     if (hash) forgetNoHashSubtitles(vf);
@@ -1449,8 +1462,11 @@ function normalizeIptvHttpUrl(raw) {
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
   return `http://${s}`;
 }
-function allowPrivateIptvTargets() {
-  return /^(1|true|yes)$/i.test(String(process.env.TRIBOON_ALLOW_PRIVATE_IPTV || ''));
+function allowPrivateIptvTargets({ personal = false } = {}) {
+  const base = /^(1|true|yes)$/i.test(String(process.env.TRIBOON_ALLOW_PRIVATE_IPTV || ''));
+  if (!base) return false;
+  if (personal) return /^(1|true|yes)$/i.test(String(process.env.TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL || ''));
+  return true;
 }
 // Loud startup warning: this env var disables SSRF protection for IPTV/EPG fetches (private/loopback
 // targets become reachable). It's an intentional escape hatch, but the operator must know it's on.
@@ -1619,13 +1635,13 @@ function markIptvPinnedAddressFailure(pin, ttlMs = 60000) {
   const idx = hit.addrs.findIndex((a) => cachedIptvAddressKey(a) === key);
   if (idx >= 0) hit.next = idx + 1;
 }
-async function validateAndPinIptvUrl(raw, label = 'IPTV URL') {
+async function validateAndPinIptvUrl(raw, label = 'IPTV URL', opts = {}) {
   const text = String(raw || '').trim();
   let u;
   try { u = new URL(text); }
   catch { throw iptvPolicyError(label, 'invalid URL'); }
   if (!['http:', 'https:'].includes(u.protocol)) throw iptvPolicyError(label, 'only http/https URLs are supported');
-  if (allowPrivateIptvTargets()) return { href: u.href, pinnedHref: u.href, hostHeader: '' };
+  if (allowPrivateIptvTargets({ personal: !!opts.personal })) return { href: u.href, pinnedHref: u.href, hostHeader: '' };
   const host = cleanUrlHostForPolicy(u.hostname);
   if (isPrivateIptvHost(host)) throw iptvPolicyError(label, 'private, loopback, or link-local hosts are blocked by default');
   let picked = null;
@@ -1667,20 +1683,22 @@ async function validateAndPinIptvUrl(raw, label = 'IPTV URL') {
     onFailure: () => markIptvPinnedAddressFailure({ cacheHost: net.isIP(host) ? '' : host, address: picked && picked.address, family: picked && picked.family }),
   };
 }
-async function assertIptvUrlAllowed(raw, label = 'IPTV URL') {
-  return (await validateAndPinIptvUrl(raw, label)).href;
+async function assertIptvUrlAllowed(raw, label = 'IPTV URL', opts = {}) {
+  return (await validateAndPinIptvUrl(raw, label, opts)).href;
 }
 async function assertIptvSourceAllowed(src = {}) {
+  const opts = { personal: !!(src && src.ownerUserId) };
   if (src.iptvMode === 'xtream') {
-    if (src.xtHost) await assertIptvUrlAllowed(src.xtHost, 'Xtream host');
+    if (src.xtHost) await assertIptvUrlAllowed(src.xtHost, 'Xtream host', opts);
   } else if (src.iptvUrl) {
-    await assertIptvUrlAllowed(src.iptvUrl, 'M3U playlist URL');
+    await assertIptvUrlAllowed(src.iptvUrl, 'M3U playlist URL', opts);
   }
-  if (src.epgUrl) await assertIptvUrlAllowed(src.epgUrl, 'XMLTV EPG URL');
+  if (src.epgUrl) await assertIptvUrlAllowed(src.epgUrl, 'XMLTV EPG URL', opts);
   return src;
 }
 function iptvFetchOptions(opts = {}) {
-  return { ...opts, validateUrl: (url) => validateAndPinIptvUrl(url, 'IPTV upstream URL') };
+  const personal = !!opts.personal;
+  return { ...opts, validateUrl: (url) => validateAndPinIptvUrl(url, 'IPTV upstream URL', { personal }) };
 }
 function iptvSourceName(src = {}) {
   const explicit = String(src.name || '').trim().slice(0, 48);
@@ -2523,74 +2541,109 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       // Before the playlist test below: that test is a loose match, so a hostile type could pass it.
       if (this.headers['content-type']) this.headers['content-type'] = safeMediaType(this.headers['content-type']);
       const playlistBase = String((opts && opts.playlistBase) || '');
-      const isHls = /mpegurl/i.test(String(this.headers['content-type'] || ''));
+      const isHlsHeader = /mpegurl/i.test(String(this.headers['content-type'] || ''))
+        || (/\.m3u8(?:$|\?)/i.test(playlistBase) && !/^video\//i.test(String(this.headers['content-type'] || '')));
       // FINITE bodies (an HLS playlist, a ranged response) are snapshots, not streams: the subs
       // queued during startup all get the same bytes (they arrived milliseconds apart — fine for
       // a playlist), but LATE joins are wrong (live playlists go stale in seconds), so the hub
       // leaves the share map immediately and each later viewer fetches fresh. Continuous TS keeps
       // the hub joinable and drops length headers so late joiners get an unbounded stream.
-      this.finite = !!this.headers['content-length'] || status === 206 || isHls;
+      this.finite = !!this.headers['content-length'] || status === 206 || isHlsHeader;
       if (this.finite) { iptvSharedHubs.delete(this.shareKey); this._untrack(); }
       else { delete this.headers['content-length']; delete this.headers['content-range']; }
-      if (isHls && playlistBase) {
+      if (isHlsHeader && playlistBase) {
         this._serveHlsPlaylist(upstreamRes, status, playlistBase, opts && opts.mediaUri);
         return;
       }
-      for (const sub of [...this.subs]) {
-        try {
-          if (sub.mode === 'pipe') {
-            if (sub.onLive) sub.onLive();
-            this._armStall(sub);
-          } else {
-            sub.res.writeHead(this.status, this.headers);
-            this._armStall(sub);
+      let started = false;
+      const startBinary = (firstChunk) => {
+        if (started || this.closed) return;
+        started = true;
+        for (const sub of [...this.subs]) {
+          try {
+            if (sub.mode === 'pipe') {
+              if (sub.onLive) sub.onLive();
+              this._armStall(sub);
+            } else {
+              sub.res.writeHead(this.status, this.headers);
+              this._armStall(sub);
+            }
+          } catch { this.unsubscribe(sub, 'write failed'); }
+        }
+        const pushChunk = (chunk) => {
+          if (this.closed) return;
+          this.ring.push(chunk);
+          this.ringBytes += chunk.length;
+          while (this.ringBytes > IPTV_SHARE_RING_MAX_BYTES && this.ring.length > 1) {
+            this.ringBytes -= this.ring.shift().length;
           }
-        } catch { this.unsubscribe(sub, 'write failed'); }
-      }
+          for (const sub of [...this.subs]) {
+            if (sub.mode === 'pipe') {
+              try {
+                // Same contract as HTTP: never pause the shared upstream for one slow remux.
+                if (sub.onChunk && sub.onChunk(chunk) !== false) this._armStall(sub);
+              } catch { this.unsubscribe(sub, 'write failed'); }
+              continue;
+            }
+            if (sub.res.destroyed) { this.unsubscribe(sub, 'client closed'); continue; }
+            try {
+              // Never pause the shared upstream for one slow client: its socket buffers (bounded
+              // by the stall watchdog dropping it) while everyone else stays real-time.
+              if (sub.res.write(chunk)) this._armStall(sub);
+            } catch { this.unsubscribe(sub, 'write failed'); }
+          }
+        };
+        if (firstChunk && firstChunk.length) pushChunk(firstChunk);
+        upstreamRes.on('data', pushChunk);
+        upstreamRes.on('end', () => {
+          for (const sub of [...this.subs]) {
+            if (sub.mode === 'pipe') continue;
+            try { if (!sub.res.destroyed) sub.res.end(); } catch {}
+          }
+          this.close('upstream ended');
+        });
+        upstreamRes.on('error', () => this.close('upstream error'));
+      };
       // Headers landed but no bytes ever arrive → tear everyone down; the players re-request
       // (this replaces the solo path's post-headers first-byte timeout).
       const firstByte = setTimeout(() => this.close('no first byte'), IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS);
       if (firstByte.unref) firstByte.unref();
-      upstreamRes.once('data', () => clearTimeout(firstByte));
-      upstreamRes.on('data', (chunk) => {
-        if (this.closed) return;
-        this.ring.push(chunk);
-        this.ringBytes += chunk.length;
-        while (this.ringBytes > IPTV_SHARE_RING_MAX_BYTES && this.ring.length > 1) {
-          this.ringBytes -= this.ring.shift().length;
-        }
-        for (const sub of [...this.subs]) {
-          if (sub.mode === 'pipe') {
-            try {
-              // Same contract as HTTP: never pause the shared upstream for one slow remux.
-              if (sub.onChunk && sub.onChunk(chunk) !== false) this._armStall(sub);
-            } catch { this.unsubscribe(sub, 'write failed'); }
-            continue;
-          }
-          if (sub.res.destroyed) { this.unsubscribe(sub, 'client closed'); continue; }
-          try {
-            // Never pause the shared upstream for one slow client: its socket buffers (bounded
-            // by the stall watchdog dropping it) while everyone else stays real-time.
-            if (sub.res.write(chunk)) this._armStall(sub);
-          } catch { this.unsubscribe(sub, 'write failed'); }
-        }
-      });
-      upstreamRes.on('end', () => {
+      const onPreEnd = () => {
+        clearTimeout(firstByte);
+        if (started || this.closed) return;
+        startBinary(null);
         for (const sub of [...this.subs]) {
           if (sub.mode === 'pipe') continue;
           try { if (!sub.res.destroyed) sub.res.end(); } catch {}
         }
         this.close('upstream ended');
+      };
+      const onPreErr = () => { clearTimeout(firstByte); this.close('upstream error'); };
+      upstreamRes.once('end', onPreEnd);
+      upstreamRes.once('error', onPreErr);
+      upstreamRes.once('data', (firstChunk) => {
+        clearTimeout(firstByte);
+        upstreamRes.off('end', onPreEnd);
+        upstreamRes.off('error', onPreErr);
+        if (this.closed) return;
+        const headText = firstChunk.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+        if (playlistBase && headText.startsWith('#EXTM3U')) {
+          this.finite = true;
+          iptvSharedHubs.delete(this.shareKey);
+          this._untrack();
+          this._serveHlsPlaylist(upstreamRes, status, playlistBase, opts && opts.mediaUri, [firstChunk]);
+          return;
+        }
+        startBinary(firstChunk);
       });
-      upstreamRes.on('error', () => this.close('upstream error'));
     },
     // `mediaUri` is the OPENER's relay choice and is used only for pipe subscribers (browser remux
     // tee). Every http subscriber gets the playlist rewritten with its own `sub.mediaUri`: each
     // relay closure carries that viewer's token and user id, so one shared rewrite would hand a
     // user the admin's raw provider addresses, or the admin a user's relay links (audit S1-1).
-    _serveHlsPlaylist(upstreamRes, status, playlistBase, mediaUri) {
-      const chunks = [];
-      let len = 0;
+    _serveHlsPlaylist(upstreamRes, status, playlistBase, mediaUri, initialChunks = []) {
+      const chunks = Array.isArray(initialChunks) ? [...initialChunks] : [];
+      let len = chunks.reduce((a, b) => a + b.length, 0);
       const firstByte = setTimeout(() => this.close('no first byte'), IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS);
       if (firstByte.unref) firstByte.unref();
       upstreamRes.on('data', (chunk) => {
@@ -2758,7 +2811,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
 
   const open = (rawTarget, hop, pinRetries = 0, uaIndex = 0) => {
     if (done || slot.closed) return;
-    validateAndPinIptvUrl(rawTarget, 'Live stream URL').then((pin) => openAllowed(rawTarget, hop, pin, pinRetries, uaIndex)).catch((e) => {
+    validateAndPinIptvUrl(rawTarget, 'Live stream URL', { personal: !!meta.personal }).then((pin) => openAllowed(rawTarget, hop, pin, pinRetries, uaIndex)).catch((e) => {
       console.error(`[iptv native] ${label} blocked upstream url: ${sanitizeIptvLogError(e)}`);
       fail(e.status || 400, e.message || 'blocked live stream url');
     });
@@ -2966,13 +3019,13 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
 }
 // One playlist item for a viewer who is not an admin. No live slot: a player asks for several of
 // these beside its playlist polls, and each lasts seconds. Every hop passes the address check.
-async function proxyIptvMedia(ctx, rawUrl, mediaUri) {
+async function proxyIptvMedia(ctx, rawUrl, mediaUri, opts = {}) {
   let up = null;
   ctx.res.once('close', () => { try { if (up) up.destroy(); } catch {} });
   let current = rawUrl;
   for (let hop = 0; hop <= 5; hop++) {
     let pin;
-    try { pin = await validateAndPinIptvUrl(current, 'Live stream URL'); }
+    try { pin = await validateAndPinIptvUrl(current, 'Live stream URL', { personal: !!opts.personal }); }
     catch (e) { return send(ctx.res, e.status || 400, { error: e.message || 'blocked live stream url' }); }
     if (ctx.res.destroyed) return undefined;
     const u = new URL(pin.href);
@@ -3009,9 +3062,9 @@ async function proxyIptvMedia(ctx, rawUrl, mediaUri) {
       'x-content-type-options': 'nosniff',
       'x-accel-buffering': 'no',
     };
-    if (/mpegurl/i.test(out['content-type']) || /\.m3u8$/i.test(u.pathname)) {
-      const chunks = [];
-      let len = 0;
+    const serveRewrittenPlaylist = (initialChunks = []) => {
+      const chunks = [...initialChunks];
+      let len = chunks.reduce((a, b) => a + b.length, 0);
       r.on('data', (c) => {
         len += c.length;
         if (len > IPTV_MEDIA_PLAYLIST_MAX) r.destroy(new Error('playlist too large'));
@@ -3024,14 +3077,42 @@ async function proxyIptvMedia(ctx, rawUrl, mediaUri) {
         ctx.res.writeHead(status, { ...out, 'content-length': String(body.length) });
         ctx.res.end(body);
       });
+    };
+    if (/mpegurl/i.test(out['content-type']) || /\.m3u8$/i.test(u.pathname)) {
+      serveRewrittenPlaylist();
       return undefined;
     }
     for (const h of ['content-length', 'content-range', 'accept-ranges']) {
       if (r.headers[h]) out[h] = r.headers[h];
     }
-    ctx.res.writeHead(status, out);
-    r.on('error', () => { try { ctx.res.destroy(); } catch {} });
-    r.pipe(ctx.res);
+    const onEmptyEnd = () => {
+      if (ctx.res.destroyed || ctx.res.headersSent) return;
+      ctx.res.writeHead(status, out);
+      ctx.res.end();
+    };
+    const onPreErr = () => {
+      if (!ctx.res.headersSent) sendIptvNativeError(ctx.res, 502, 'live stream unavailable');
+      else try { ctx.res.destroy(); } catch {}
+    };
+    r.once('end', onEmptyEnd);
+    r.once('error', onPreErr);
+    r.once('data', (firstChunk) => {
+      r.off('end', onEmptyEnd);
+      r.off('error', onPreErr);
+      if (ctx.res.destroyed) { r.resume(); return; }
+      const headText = firstChunk.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+      if (headText.startsWith('#EXTM3U')) {
+        delete out['content-length'];
+        delete out['content-range'];
+        delete out['accept-ranges'];
+        serveRewrittenPlaylist([firstChunk]);
+        return;
+      }
+      ctx.res.writeHead(status, out);
+      ctx.res.write(firstChunk);
+      r.on('error', () => { try { ctx.res.destroy(); } catch {} });
+      r.pipe(ctx.res);
+    });
     return undefined;
   }
   return sendIptvNativeError(ctx.res, 502, 'too many live stream redirects');
@@ -5869,9 +5950,17 @@ function playEpisodePart(body, playParams, candidate) {
 }
 function mountPayload(vf, uid, extra = {}) {
   const st = auth.streamToken(uid, vf.id);
+  const sourceKind = vf.sourceKind || (vf._local ? 'local' : 'usenet');
+  const provider = vf.provider || null;
+  const sourceLabel = vf._local
+    ? 'Local'
+    : (sourceKind === 'debrid'
+        ? (provider ? `Debrid · ${debridLabel(provider)}` : 'Debrid')
+        : 'Usenet');
   return {
     id: vf.id, name: vf.name, size: vf.size, segments: vf.segmentCount,
     container: vf.container, method: vf.method, streamable: vf.streamable, tags: vf.tags,
+    sourceKind, provider, sourceLabel,
     streamUrl: `/api/stream/${vf.id}?t=${st}`,
     remuxUrl: detectFfmpeg() ? `/api/remux/${vf.id}?t=${st}` : null,
     // HLS is the iOS-Safari playback path: Safari's <video> refuses the non-rangeable 200 remux/transcode
@@ -6009,7 +6098,12 @@ function playbackRuntimeStats(now = Date.now()) {
   return out;
 }
 function subtitleReleaseName(vf) {
-  return String((vf && (vf._releaseName || vf._sourceName || vf.name)) || '').trim();
+  const rel = String((vf && (vf._releaseName || vf._sourceName)) || '').trim();
+  const file = String((vf && vf.name) || '').trim();
+  const hasEp = (s) => /\b(?:S\d{1,2}[._\s-]*E\d{1,3}|\d{1,2}x\d{1,3})\b/i.test(s);
+  const looksSeasonPack = (s) => /\bS\d{1,2}\b/i.test(s) && !hasEp(s);
+  if (rel && file && looksSeasonPack(rel) && hasEp(file)) return file;
+  return rel || file;
 }
 function publicReleaseSubs(vf) {
   return (vf && Array.isArray(vf.releaseSubs) ? vf.releaseSubs : []).map((s) => ({
@@ -6025,9 +6119,9 @@ function publicReleaseSubs(vf) {
   }));
 }
 function assTimeToVtt(ts) {
-  const m = /^(\d+):(\d{2}):(\d{2})[.](\d{1,2})$/.exec(String(ts || '').trim());
+  const m = /^(\d+):(\d{2}):(\d{2})[.](\d{1,3})$/.exec(String(ts || '').trim());
   if (!m) return null;
-  return `${String(+m[1]).padStart(2, '0')}:${m[2]}:${m[3]}.${String(m[4]).padEnd(3, '0')}`;
+  return `${String(+m[1]).padStart(2, '0')}:${m[2]}:${m[3]}.${String(m[4]).slice(0, 3).padEnd(3, '0')}`;
 }
 function assTextToPlain(text) {
   return String(text || '')
@@ -6843,11 +6937,55 @@ function tokenizedLocalUrl(raw) {
   } catch { return false; }
 }
 function sanitizeStoredMediaMeta(meta = {}) {
-  const out = { ...(meta && typeof meta === 'object' ? meta : {}) };
+  const src = meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {};
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(src)) {
+    if (count >= 48) break;
+    if (!k || k.length > 64 || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if (v == null) continue;
+    if (typeof v === 'string') {
+      out[k] = v.slice(0, 1024);
+      count++;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[k] = v;
+      count++;
+    } else if (typeof v === 'boolean') {
+      out[k] = v;
+      count++;
+    } else if (Array.isArray(v)) {
+      out[k] = v.slice(0, 32).map((x) => (typeof x === 'string' ? x.slice(0, 128) : (typeof x === 'number' && Number.isFinite(x) ? x : null))).filter((x) => x !== null);
+      count++;
+    } else if (typeof v === 'object') {
+      const sub = {};
+      let sc = 0;
+      for (const [sk, sv] of Object.entries(v)) {
+        if (sc >= 16) break;
+        if (!sk || sk.length > 64 || sk === '__proto__' || sk === 'constructor' || sk === 'prototype' || sv == null) continue;
+        if (typeof sv === 'string') { sub[sk] = sv.slice(0, 512); sc++; }
+        else if (typeof sv === 'number' && Number.isFinite(sv)) { sub[sk] = sv; sc++; }
+        else if (typeof sv === 'boolean') { sub[sk] = sv; sc++; }
+      }
+      if (sc > 0) { out[k] = sub; count++; }
+    }
+  }
   for (const key of ['poster', 'backdrop']) {
     if (tokenizedLocalUrl(out[key])) delete out[key];
   }
   return out;
+}
+const MAX_WATCH_ROWS_PER_USER = 15000;
+function pruneUserWatchRows(all, uid, max = MAX_WATCH_ROWS_PER_USER) {
+  if (!all || !uid) return;
+  const prefix = `${uid}:`;
+  const mine = [];
+  for (const k of Object.keys(all)) {
+    if (k.startsWith(prefix)) mine.push([k, Number(all[k] && all[k].updatedAt) || 0]);
+  }
+  if (mine.length <= max) return;
+  mine.sort((a, b) => a[1] - b[1]);
+  const drop = mine.length - max;
+  for (let i = 0; i < drop; i++) delete all[mine[i][0]];
 }
 function localItemSorter(sort) {
   if (sort === 'title.asc') return (a, b) => String(a.title || '').localeCompare(String(b.title || ''));
@@ -7916,6 +8054,7 @@ const H = {
           name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer,
           reasons: candidate.reasons, attributes: candidate.attributes,
           ...(candidate.sourceKind ? { sourceKind: candidate.sourceKind } : {}),
+          ...(vf.provider ? { provider: vf.provider } : {}),
           ...(candidate.cached ? { cached: true } : {}),
         },
         attempts,
@@ -8120,7 +8259,11 @@ const H = {
       trimUserMounts(ctx.user.id, vf.id);
       send(ctx.res, 200, mountPayload(vf, ctx.user.id, {
         sessionId: session.id, mountMs: Date.now() - t0,
-        candidate: { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer, sourceKind: candidate.sourceKind || 'usenet', cached: !!candidate.cached, attributes: candidate.attributes },
+        candidate: {
+          name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer,
+          sourceKind: candidate.sourceKind || 'usenet', cached: !!candidate.cached, attributes: candidate.attributes,
+          ...(vf.provider ? { provider: vf.provider } : {}),
+        },
         attempts,
       }));
     } catch (e) {
@@ -8406,6 +8549,7 @@ const H = {
           name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer,
           reasons: candidate.reasons, attributes: candidate.attributes,
           ...(candidate.sourceKind ? { sourceKind: candidate.sourceKind } : {}),
+          ...(vf.provider ? { provider: vf.provider } : {}),
           ...(candidate.cached ? { cached: true } : {}),
         },
         attempts,
@@ -8855,12 +8999,14 @@ const H = {
   // EPG now/next for one channel: Xtream short-EPG, or the configured XMLTV guide.
   iptvEpg: async (ctx) => {
     if (throttleUserRoute(ctx, 'iptv-epg', { max: 90, windowMs: 60000, lockMs: 60000 })) return;
-    try { await ensureIptvChannelStateForUser(ctx.user); } catch {}
+    let state;
+    try { state = await ensureIptvChannelStateForUser(ctx.user); } catch { state = { channels: [] }; }
+    const userChans = (state && Array.isArray(state.channels)) ? state.channels : [];
     const idx = parseInt(ctx.m[1], 10);
     const cid = String(ctx.url.searchParams.get('cid') || '').trim().slice(0, 512);
-    let ch = iptvCache.channels && iptvCache.channels[idx];
+    let ch = userChans[idx];
     if (cid && (!ch || String(ch.id) !== cid)) {
-      ch = (iptvCache.channels || []).find((candidate) => candidate && String(candidate.id) === cid) || null;
+      ch = userChans.find((candidate) => candidate && String(candidate.id) === cid) || null;
       if (!ch) return send(ctx.res, 409, { error: 'channel list changed - reopen Live TV' });
     }
     if (!ch || iptvChannelHiddenFor(ctx.user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
@@ -8876,18 +9022,22 @@ const H = {
     const cid = ctx.url.searchParams.get('cid') || '';
     if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
     const user = ctx.user || auth.getUser(ctx.claims.uid);
-    try { await ensureIptvChannelStateForUser(user); } catch {}
-    const ch = iptvCache.channels && iptvCache.channels[idx];
+    if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch) return send(ctx.res, 404, { error: 'channel not found - open Live TV first' });
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
     if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
     const alt = ctx.url.searchParams.get('alt') === '1';
     const target = alt && ch.nativeFallbackUrl ? ch.nativeFallbackUrl : (ch.nativeUrl || ch.url);
     // Only a source someone else set up has a login to keep from this viewer. Their own playlist
-    // keeps going straight to its provider, so it costs the server nothing.
+    // keeps going straight to its provider, so it costs the server nothing. Internal ffmpeg HLS
+    // callers pass proxy=1 so every nested HLS URI stays pinned through /api/iptv/media.
     const src = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
-    const mediaUri = user.role === 'admin' || (src && src.ownerUserId === user.id) ? null : iptvMediaUriFor(ctx, user, ch);
-    return proxyIptvNative(ctx, target, 0, { idx: ch.idx, name: ch.name, alt, mediaUri, sourceId: ch.sourceId });
+    const forceProxy = ctx.url.searchParams.get('proxy') === '1';
+    const mediaUri = (!forceProxy && (user.role === 'admin' || (src && src.ownerUserId === user.id))) ? null : iptvMediaUriFor(ctx, user, ch);
+    return proxyIptvNative(ctx, target, 0, { idx: ch.idx, name: ch.name, alt, mediaUri, sourceId: ch.sourceId, personal: !!(src && src.ownerUserId) });
   },
 
   iptvMedia: async (ctx) => {
@@ -8897,10 +9047,12 @@ const H = {
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     const ref = iptvMediaRefs.get(ctx.m[2]);
     if (!user || !ref || ref.until <= Date.now() || ref.uid !== user.id || ref.idx !== idx) return send(ctx.res, 404, { error: 'stream item expired' });
-    try { await ensureIptvChannelStateForUser(user); } catch {}
-    const ch = iptvCache.channels && iptvCache.channels[idx];
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch || (cid && String(ch.id) !== cid) || iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
-    return proxyIptvMedia(ctx, ref.url, iptvMediaUriFor(ctx, user, ch));
+    const src = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
+    return proxyIptvMedia(ctx, ref.url, iptvMediaUriFor(ctx, user, ch), { personal: !!(src && src.ownerUserId) });
   },
 
   // Rolling Live TV HLS (MPEG-TS segments + stereo AAC) fed from Triboon's local shared IPTV hub.
@@ -8911,8 +9063,9 @@ const H = {
     if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
-    try { await ensureIptvChannelStateForUser(user); } catch {}
-    const ch = iptvCache.channels && iptvCache.channels[idx];
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch) return send(ctx.res, 404, { error: 'channel not found — open Live TV first' });
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
     if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
@@ -8969,7 +9122,7 @@ const H = {
         }
         const channelScope = `iptv:${ch.idx}:${ch.id}`;
         const localToken = auth.streamToken(user.id, channelScope);
-        const selfUrl = `http://127.0.0.1:${server.address().port}/api/iptv/native/${ch.idx}?cid=${encodeURIComponent(ch.id)}&t=${encodeURIComponent(localToken)}`;
+        const selfUrl = `http://127.0.0.1:${server.address().port}/api/iptv/native/${ch.idx}?cid=${encodeURIComponent(ch.id)}&proxy=1&t=${encodeURIComponent(localToken)}`;
         let ff;
         try { ff = spawnLiveHls(selfUrl, { outDir: dir, segmentTime: 2 }); }
         catch (e) {
@@ -9027,9 +9180,13 @@ const H = {
     const cid = ctx.url.searchParams.get('cid') || '';
     if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
     const user = ctx.user || auth.getUser(ctx.claims.uid);
-    try { await ensureIptvChannelStateForUser(user); } catch {}
-    let ch = iptvCache.channels && iptvCache.channels[idx];
+    if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    let ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch) return send(ctx.res, 404, { error: 'channel not found — open Live TV first' });
+    const iptvSrc = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
+    const isPersonalIptv = !!(iptvSrc && iptvSrc.ownerUserId);
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
     if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
     if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg required for Live TV' });
@@ -9096,7 +9253,11 @@ const H = {
       if (overallRemaining() <= 0) return finishLiveStartupTimeout(target);
       beginAttemptBudget(); // each source/retry gets its own first-byte window, bounded by the overall cap
       let pin;
-      try { pin = await validateAndPinIptvUrl(target.url, 'Live stream URL'); }
+      try {
+        pin = isPersonalIptv
+          ? await validateAndPinIptvUrl(target.url, 'Live stream URL', { personal: true })
+          : await validateAndPinIptvUrl(target.url, 'Live stream URL');
+      }
       catch (e) {
         liveSlot.done('blocked upstream');
         console.error(`[iptv] "${ch.name}" blocked remux upstream: ${sanitizeIptvLogError(e)}`);
@@ -9440,7 +9601,7 @@ const H = {
       const openUpstream = (rawUrl, hop) => {
         if (settled || liveSlot.closed || ctx.res.destroyed) return;
         if (hop > 5) return giveUp('too many redirects');
-        validateAndPinIptvUrl(rawUrl, 'Live stream URL').then((pin) => {
+        validateAndPinIptvUrl(rawUrl, 'Live stream URL', { personal: isPersonalIptv }).then((pin) => {
           if (settled || liveSlot.closed || ctx.res.destroyed) return;
           let u;
           try { u = new URL(pin.href); } catch { return giveUp('invalid url'); }
@@ -11009,6 +11170,7 @@ Object.assign(H, {
       // A Trakt percent is the website's Continue Watching bar when no minute is saved yet.
       if (traktPct > 0) all[k].traktPct = traktPct;
       if (prev && prev.fromTrakt) all[k].fromTrakt = true;
+      pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
     if (b.remove) {
@@ -11279,6 +11441,7 @@ Object.assign(H, {
           all[k] = { position: 0, duration: it.duration || 0, watched: true, meta: sanitizeStoredMediaMeta(it.meta), updatedAt: nextStamp() };
         }
       }
+      pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
     for (const it of newly) {
@@ -11321,12 +11484,15 @@ Object.assign(H, {
   prefsSet: async (ctx) => {
     const b = await readJson(ctx.req);
     const profile = String(b.profile || 'default').slice(0, 64);
+    const validProfiles = new Set(['default', ...(Array.isArray(ctx.user && ctx.user.profiles) ? ctx.user.profiles.map((p) => String(p && p.id || '')) : [])]);
+    if (!validProfiles.has(profile)) return send(ctx.res, 400, { error: 'unknown profile' });
     const incoming = (b.prefs && typeof b.prefs === 'object' && !Array.isArray(b.prefs)) ? b.prefs : {};
     // Bound what a client can store: cap key count + key/value lengths so prefs can't bloat ./data.
-    const clean = {};
+    const clean = Object.create(null);
     let n = 0;
     for (const [k, v] of Object.entries(incoming)) {
       if (n++ >= 120 || typeof k !== 'string' || !k || k.length > 64) continue;
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
       if (v === null) { clean[k] = null; continue; }
       const s = String(v);
       if (s.length > 8192) continue;
@@ -11334,8 +11500,12 @@ Object.assign(H, {
     }
     store.update('prefs', {}, (all) => {
       const key = `${ctx.user.id}:${profile}`;
-      const cur = all[key] || {};
-      for (const [k, v] of Object.entries(clean)) { if (v === null) delete cur[k]; else cur[k] = v; }
+      const cur = all[key] && typeof all[key] === 'object' ? { ...all[key] } : {};
+      for (const [k, v] of Object.entries(clean)) {
+        if (v === null) { delete cur[k]; continue; }
+        if (!Object.hasOwn(cur, k) && Object.keys(cur).length >= 120) continue;
+        cur[k] = v;
+      }
       all[key] = cur;
       return all;
     });
@@ -12068,6 +12238,10 @@ Object.assign(H, {
       });
       store.update('iptvfavs', {}, (all) => { delete all[uid]; return all; });
       store.update('iptvgroups', {}, (all) => { delete all[uid]; return all; });
+      store.update('prefs', {}, (all) => {
+        for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
+        return all;
+      });
       store.update('traktOutbox', {}, (all) => { delete all[uid]; return all; });
       if (trakt.status(uid).linked) trakt.unlink(uid);
       traktSyncRetryAfter.delete(uid);
@@ -12538,21 +12712,40 @@ Object.assign(H, {
         const forceAudioSafe = ctx.url.searchParams.get('audioSafe') === '1';
         const transcodeAudio = forceAudioSafe || !audioCopyOk(aud, vf._caps);
         const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
+        const vid = vf._tracks && vf._tracks.video && vf._tracks.video[0];
+        const hdr = !!(transcodeVideo && (
+          /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
+          || (vid && /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || '')))
+        ));
         let ff;
         // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
         // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
-        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist }); }
+        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist }); }
         catch (e) { fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); return send(ctx.res, 503, { error: e.message }); }
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, input: selfUrl,
           audioTrack, transcodeAudio, segmentTime: 2, sessionStart, encodeAt: 0,
-          duration: knownDur,
+          duration: knownDur, exited: false, exitCode: null,
         };
         let err = '';
         ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-        ff.on('error', (e) => { debug.fail('hls', `${vf.id} could not start ffmpeg: ${e.message}`); });
+        ff.on('error', (e) => {
+          sess.exited = true;
+          sess.exitCode = 1;
+          debug.fail('hls', `${vf.id} could not start ffmpeg: ${e.message}`);
+          if (!sess.list && vf._hls && vf._hls.get(key) === sess) {
+            vf._hls.delete(key);
+            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+          }
+        });
         ff.on('close', (codeNum) => {
+          sess.exited = true;
+          sess.exitCode = codeNum == null ? 0 : codeNum;
           if (codeNum) noteFfmpegDeath('hls', vf, codeNum, err, { startSeconds: sessionStart, audio: transcodeAudio ? 'stereo-aac' : 'copy' });
+          if (codeNum && !sess.list && vf._hls && vf._hls.get(key) === sess) {
+            vf._hls.delete(key);
+            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+          }
         });
         vf._hls.set(key, sess);
         // Cap concurrent HLS windows per mount. Drop the one nobody has pulled from the
@@ -12604,6 +12797,7 @@ Object.assign(H, {
         if (jellyfinPlaylist && sessionStart < 1 && i >= 8 && realPieces < minPieces) break;
         if (jellyfinPlaylist && sessionStart < 1 && sess.loadHold && realPieces < minPieces) break;
       } catch {}
+      if (sess.exited && (!raw || !/#EXTINF:/.test(raw))) break;
       if (i + 1 < waitTicks) await new Promise((r) => setTimeout(r, 100));
     }
     const realPieces = raw ? (raw.match(/seg\d+\.m4s/g) || []).length : 0;
@@ -12790,7 +12984,7 @@ Object.assign(H, {
     if (!vf._releaseSubCache.has(id)) {
       if (!vf._releaseSubJobs.has(id)) {
         const work = vf.readReleaseSub(id)
-          .then((buf) => releaseSubtitleToVtt(buf, sub.ext))
+          .then((buf) => releaseSubtitleToVtt(buf, sub.ext, sub.lang || ''))
           .then((vtt) => {
             vf._releaseSubCache.set(id, vtt);
             return vtt;
@@ -13664,7 +13858,9 @@ Object.assign(H, {
         if (v !== undefined && v !== null && !/^host$/i.test(k)) baseHeaders[k] = String(v);
       }
       if (range) baseHeaders.range = range;
-      const requestHop = (rawUrl, hops = 0) => {
+      let initialPrivate = false;
+      try { initialPrivate = isPrivateIptvHost(cleanUrlHostForPolicy(new URL(rec.url).hostname)); } catch {}
+      const requestHop = (rawUrl, hops = 0, prevOrigin = null) => {
         if (closed || ctx.res.destroyed) return;
         if (hops > 5) {
           if (!ctx.res.headersSent) send(ctx.res, 502, { error: 'too many upstream redirects' });
@@ -13674,13 +13870,19 @@ Object.assign(H, {
         try {
           u = new URL(rawUrl);
           if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad protocol');
+          if (!initialPrivate && isPrivateIptvHost(cleanUrlHostForPolicy(u.hostname))) throw new Error('private host');
         } catch {
           if (!ctx.res.headersSent) send(ctx.res, 502, { error: `invalid ${failLabel} url` });
           return;
         }
+        const hopHeaders = { ...baseHeaders };
+        if (prevOrigin && u.origin !== prevOrigin) {
+          delete hopHeaders.cookie;
+          delete hopHeaders.authorization;
+        }
         const client = u.protocol === 'http:' ? http : https;
         // Pin IPv4 to match yt-dlp --force-ipv4 so IP-locked googlevideo URLs never 403 on dual-stack hosts.
-        const reqOpts = { method: isHead ? 'HEAD' : 'GET', headers: baseHeaders, family: 4 };
+        const reqOpts = { method: isHead ? 'HEAD' : 'GET', headers: hopHeaders, family: 4 };
         const upstream = client.request(u, reqOpts, (up) => {
           // Follow 301/302/303/307/308 redirects (googlevideo load-balances via 302) instead of
           // serving a 0-byte 200 OK that makes <audio> fire ended and skip the whole queue.
@@ -13688,7 +13890,7 @@ Object.assign(H, {
             up.resume();
             let nextUrl = '';
             try { nextUrl = new URL(up.headers.location, u).toString(); } catch { nextUrl = ''; }
-            return requestHop(nextUrl, hops + 1);
+            return requestHop(nextUrl, hops + 1, u.origin);
           }
           // Disable idle timeout once headers arrive so pausing a song >25s never tears down the stream.
           try { upstream.setTimeout(0); } catch {}
@@ -14502,9 +14704,17 @@ function jellyfinPrepare(ctx, body) {
   })().catch(() => {});
 }
 
+function jellyfinMountViewerOk(vf, uid) {
+  if (!vf || !uid) return false;
+  if (!vf._ownerUid) return true;
+  if (mountViewerOk(vf, uid)) return true;
+  const u = auth.getUser(uid);
+  return !!(u && u.role === 'admin');
+}
+
 function jellyfinStream(mountId, uid) {
   const vf = mounts.get(String(mountId || ''));
-  if (!vf || !uid) return null;
+  if (!vf || !uid || !jellyfinMountViewerOk(vf, uid)) return null;
   const payload = mountPayload(vf, uid);
   return {
     remuxUrl: payload.remuxUrl || '',
@@ -14515,9 +14725,11 @@ function jellyfinStream(mountId, uid) {
   };
 }
 
-function jellyfinMarkDirect(mountId, on) {
+function jellyfinMarkDirect(mountId, on, uid = null) {
   const vf = mounts.get(String(mountId || ''));
-  if (vf) vf._jellyfinDirect = !!on;
+  if (!vf) return;
+  if (uid && !jellyfinMountViewerOk(vf, uid)) return;
+  vf._jellyfinDirect = !!on;
 }
 
 function jellyfinLocalSearch(ctx, query, limit) {
@@ -14641,7 +14853,7 @@ function jellyfinTracks(mountId, uid) {
 
 async function jellyfinSubtitleStreams(ctx, mountId, startIndex, spec) {
   const vf = mounts.get(String(mountId || ''));
-  if (!vf || !ctx || !ctx.user) return [];
+  if (!vf || !ctx || !ctx.user || !jellyfinMountViewerOk(vf, ctx.user.id)) return [];
   const text = (vf.releaseSubs || []).filter((sub) => sub && JELLYFIN_TEXT_SUB.has(String(sub.ext || '').toLowerCase())).slice(0, 12);
   const streams = [];
   let index = startIndex;
@@ -14718,7 +14930,7 @@ async function jellyfinSubtitleOnPlayerClock(mountId, vtt) {
 
 async function jellyfinSubtitleBody(ctx, mountId, streamIndex) {
   const vf = mounts.get(String(mountId || ''));
-  if (!vf || !ctx || !ctx.user) return null;
+  if (!vf || !ctx || !ctx.user || !jellyfinMountViewerOk(vf, ctx.user.id)) return null;
   const hit = (vf._jellyfinSubMap || []).find((row) => row.index === Number(streamIndex));
   if (!hit) return null;
   if (hit.online) {
@@ -15246,6 +15458,15 @@ function jellyfinLiveLogoCacheSet(url, val, ttlMs) {
   }
 }
 
+function sniffRasterLogoMime(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.length >= 6 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')) return 'image/gif';
+  return null;
+}
+
 async function jellyfinLiveLogo(uuid, idForChannel) {
   const s = settings.peek();
   if (s.jellyfinApps !== true || s.jellyfinLiveTv !== true) return null;
@@ -15253,6 +15474,9 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
   const chans = (iptvCache && iptvCache.channels) || [];
   const ch = jellyfinLiveLogoChannelByUuid(chans, target, idForChannel);
   if (!ch || !ch.logo) return null;
+  // Unauthenticated Jellyfin image endpoint must never expose channels from personal user playlists.
+  const src = iptvSourcesFromSettings(s).find((x) => x.id === ch.sourceId);
+  if (src && src.ownerUserId) return null;
   const logoUrl = String(ch.logo);
   const now = Date.now();
   const cached = jellyfinLiveLogoCache.get(logoUrl);
@@ -15281,7 +15505,7 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
         }, (res) => {
           if (res.statusCode !== 200) { res.resume(); return resolve(null); }
           const type = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-          if (!type.startsWith('image/')) { res.resume(); return resolve(null); }
+          if (!type.startsWith('image/') || type.includes('svg')) { res.resume(); return resolve(null); }
           const chunks = [];
           let bytes = 0;
           res.on('data', (chunk) => {
@@ -15289,7 +15513,12 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
             if (bytes > 2 * 1024 * 1024) { req.destroy(); return resolve(null); }
             chunks.push(chunk);
           });
-          res.on('end', () => resolve({ type, buf: Buffer.concat(chunks) }));
+          res.on('end', () => {
+            const buf = Buffer.concat(chunks);
+            const sniffed = sniffRasterLogoMime(buf);
+            if (!sniffed) return resolve(null);
+            resolve({ type: sniffed, buf });
+          });
           res.on('error', () => resolve(null));
         });
         req.on('timeout', () => { req.destroy(); resolve(null); });
@@ -15536,10 +15765,15 @@ const server = http.createServer(async (req, res) => {
       // Jellyfin names files with a real @. The request still says %40, and the
       // URL parser leaves that encoded, so the lookup missed and the script
       // came back as plain text.
-      try { file = decodeURIComponent(file); } catch {}
+      try { file = decodeURIComponent(file); } catch { return send(res, 400, 'bad path'); }
     }
-    const full = path.join(webRoot, path.normalize(file).replace(/^([.][.][/\\])+/, ''));
-    if (!full.startsWith(webRoot)) return send(res, 403, 'forbidden');
+    if (file.includes('\0') || file.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(file)) {
+      return send(res, 403, 'forbidden');
+    }
+    const rootResolved = path.resolve(webRoot);
+    const full = path.resolve(rootResolved, '.' + (file.startsWith('/') ? file : '/' + file));
+    const rel = path.relative(rootResolved, full);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return send(res, 403, 'forbidden');
     let sst = null;
     try { const s = fs.statSync(full); if (s.isFile()) sst = s; } catch {}
     if (sst) {

@@ -70,6 +70,11 @@ async function bootServer(env = {}) {
   process.env.TRIBOON_DATA = TRIBOON_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-data-'));
   if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV')) {
     process.env.TRIBOON_ALLOW_PRIVATE_IPTV = '1';
+    if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL')) {
+      process.env.TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL = '1';
+    }
+  } else if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL')) {
+    delete process.env.TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL;
   }
   // KB-scale mount fixtures are not real features — disable the post-mount feature-size guard for
   // the in-process server unless a test explicitly opts in (the guard's logic is unit-tested directly).

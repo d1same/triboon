@@ -6041,3 +6041,115 @@ test('security: an invite token must be a real saved invite, never a built-in pr
   }
 });
 
+test('security audit run-1 remediations: SVG logo block, personal IPTV SSRF scope, per-user IPTV isolation, prefs cap, static traversal, opensubs/ytmusic hardening', async () => {
+  const { bootServer, setupAdmin, httpJson } = require('./helpers');
+  const http2 = require('http');
+
+  // 1. ytmusic Netscape cookies must only forward YouTube/Google domains
+  const ytmusic = require('../server/ytmusic');
+  const tmpCookieFile = path.join(require('os').tmpdir(), `triboon-ytm-cookie-${Date.now()}.txt`);
+  fs.writeFileSync(tmpCookieFile, [
+    '# Netscape HTTP Cookie File',
+    '.evil.example\tTRUE\t/\tTRUE\t2147483647\tSECRET_OTHER\tdo-not-leak',
+    '.youtube.com\tTRUE\t/\tTRUE\t2147483647\t__Secure-3PAPISID\tabc123',
+    '.google.com\tTRUE\t/\tTRUE\t2147483647\tSID\txyz789',
+  ].join('\n'));
+  try {
+    const parsedAuth = ytmusic.browserAuthFromCookies(tmpCookieFile);
+    assert.ok(parsedAuth, 'browserAuthFromCookies parses valid YouTube cookie file');
+    assert.match(parsedAuth.cookie, /__Secure-3PAPISID=abc123/);
+    assert.match(parsedAuth.cookie, /SID=xyz789/);
+    assert.doesNotMatch(parsedAuth.cookie, /SECRET_OTHER|do-not-leak/);
+  } finally {
+    try { fs.unlinkSync(tmpCookieFile); } catch {}
+  }
+
+  // 2. opensubs moviehash rejects truncated buffers (< 64KB)
+  const { moviehashFromChunks } = require('../server/opensubs');
+  assert.strictEqual(moviehashFromChunks(Buffer.alloc(100), Buffer.alloc(65536), 200000), null);
+  assert.strictEqual(moviehashFromChunks(Buffer.alloc(65536), Buffer.alloc(100), 200000), null);
+
+  // 3. Personal IPTV playlists must NOT bypass SSRF guard even when admin sets TRIBOON_ALLOW_PRIVATE_IPTV=1
+  const upstream = http2.createServer((req, res) => {
+    if (req.url === '/logo.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' });
+      res.end('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+    res.end(`#EXTM3U\n#EXTINF:-1 tvg-id="c1" tvg-logo="http://127.0.0.1:${upPort}/logo.svg",News 1\nhttp://127.0.0.1:${upPort}/live.ts\n`);
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upPort = upstream.address().port;
+
+  // Boot with TRIBOON_ALLOW_PRIVATE_IPTV=1 (admin LAN opt-in) WITHOUT TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL
+  const s = await bootServer({ NNTP_HOST: null, TMDB_BASE: null, TRIBOON_ALLOW_PRIVATE_IPTV: '1' });
+  try {
+    const adm = await setupAdmin(s.port);
+    const inv = await httpJson(s.port, 'POST', '/api/invites', { policy: {} }, adm);
+    const uRes = await httpJson(s.port, 'POST', '/api/invite/accept', { token: inv.json.token, name: 'bob', password: 'Password123!' });
+    assert.strictEqual(uRes.status, 200);
+    const bob = uRes.json.token;
+
+    // Non-admin personal playlist to 127.0.0.1 must be BLOCKED even with TRIBOON_ALLOW_PRIVATE_IPTV=1
+    const personalBlocked = await httpJson(s.port, 'POST', '/api/me/iptv/sources', {
+      name: 'MyLAN', iptvMode: 'm3u', iptvUrl: `http://127.0.0.1:${upPort}/m3u`,
+    }, bob);
+    assert.strictEqual(personalBlocked.status, 400, 'personal IPTV source must not bypass SSRF guard via TRIBOON_ALLOW_PRIVATE_IPTV=1');
+
+    // Admin adds a LAN source restricted to admin ONLY (excluding bob) + enables Jellyfin Live TV
+    const admUser = (await httpJson(s.port, 'GET', '/api/me', null, adm)).json;
+    const admSrc = await httpJson(s.port, 'POST', '/api/iptv/sources', {
+      name: 'AdminOnly', iptvMode: 'm3u', iptvUrl: `http://127.0.0.1:${upPort}/m3u`, users: [admUser.id],
+    }, adm);
+    assert.strictEqual(admSrc.status, 200);
+    await httpJson(s.port, 'POST', '/api/settings', { jellyfinApps: true, jellyfinLiveTv: true }, adm);
+
+    // Admin loads channels (warming global iptvCache), then excluded user bob requests /api/iptv/epg/0 -> MUST 404!
+    const admCh = await httpJson(s.port, 'GET', '/api/iptv/channels', null, adm);
+    assert.strictEqual(admCh.status, 200);
+    assert.strictEqual(admCh.json.channels.length, 1);
+    const bobEpg = await httpJson(s.port, 'GET', '/api/iptv/epg/0', null, bob);
+    assert.strictEqual(bobEpg.status, 404, 'excluded user must never read admin-warmed global iptvCache');
+
+    // SVG channel logo via Jellyfin unauthenticated image route must be REJECTED (404)
+    const jfAuth = await httpJson(s.port, 'POST', '/Users/AuthenticateByName', { Username: 'owner', Pw: 'hunter22' });
+    const jfTok = jfAuth.json && jfAuth.json.AccessToken;
+    assert.ok(jfTok, 'Jellyfin login succeeds');
+    const jfCh = await httpJson(s.port, 'GET', `/LiveTv/Channels?api_key=${encodeURIComponent(jfTok)}`);
+    const chUuid = jfCh.json && jfCh.json.Items && jfCh.json.Items[0] && jfCh.json.Items[0].Id;
+    assert.ok(chUuid, 'Jellyfin Live TV channel exists');
+    const svgLogo = await new Promise((resolve, reject) => {
+      http2.get(`http://127.0.0.1:${s.port}/Items/${chUuid}/Images/Primary`, (res) => {
+        res.resume();
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+      }).on('error', reject);
+    });
+    assert.strictEqual(svgLogo.status, 404, 'SVG channel logo must be blocked to prevent stored XSS');
+
+    // prefsSet must reject unknown profiles and cap cumulative keys at 120
+    const badProf = await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'forged-profile', prefs: { a: '1' } }, bob);
+    assert.strictEqual(badProf.status, 400, 'prefsSet must reject unknown profile ids');
+    const batch1 = {};
+    const batch2 = {};
+    for (let i = 0; i < 100; i++) { batch1[`k1_${i}`] = 'v'; batch2[`k2_${i}`] = 'v'; }
+    assert.strictEqual((await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'default', prefs: batch1 }, bob)).status, 200);
+    assert.strictEqual((await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'default', prefs: batch2 }, bob)).status, 200);
+    const gotPrefs = await httpJson(s.port, 'GET', '/api/me/prefs?profile=default', null, bob);
+    assert.ok(Object.keys(gotPrefs.json.prefs || {}).length <= 120, 'prefsSet must cap cumulative key count at 120');
+
+    // Encoded Windows backslash / traversal on static route must be refused
+    const trav = await new Promise((resolve, reject) => {
+      http2.get(`http://127.0.0.1:${s.port}/..%5cpackage.json`, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      }).on('error', reject);
+    });
+    assert.ok(trav === 400 || trav === 403 || trav === 404, `static traversal must be rejected (got ${trav})`);
+  } finally {
+    await s.shutdown();
+    upstream.close();
+  }
+});
+
+

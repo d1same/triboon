@@ -28,11 +28,16 @@ function readVint(buf, off) {
 // Block: HEAD_CRC u16 · HEAD_TYPE u8 · HEAD_FLAGS u16 · HEAD_SIZE u16 · fields…
 // File block (0x74) fields: PACK u32 · UNP u32 · HOST u8 · CRC u32 · FTIME u32 · VER u8 ·
 // METHOD u8 · NAMELEN u16 · ATTR u32 · [HIGHPACK u32 · HIGHUNP u32 if 0x100] · NAME
+const MAX_RAR_BLOCKS = 4096;
+const MAX_RAR_EXTRA_RECORDS = 256;
+
 async function walkRar4Volume(vol, volIdx) {
   const entries = [];
   let off = RAR4_SIG.length;
   let headersEncrypted = false;
+  let blocks = 0;
   for (;;) {
+    if (++blocks > MAX_RAR_BLOCKS) throw new Error('rar4: too many blocks in volume');
     const head = await vol.readAt(off, 7);
     if (head.length < 7) break;
     const type = head[2];
@@ -97,7 +102,9 @@ async function walkRar5Volume(vol, volIdx) {
   const entries = [];
   let off = RAR5_SIG.length;
   let headersEncrypted = false;
+  let blocks = 0;
   for (;;) {
+    if (++blocks > MAX_RAR_BLOCKS) throw new Error('rar5: too many blocks in volume');
     const peek = await vol.readAt(off, 16); // crc(4) + size vint (≤3 bytes here) + body start
     if (peek.length < 6) break;
     const [hsize, sizeLen] = readVint(peek, 4);
@@ -137,7 +144,9 @@ async function walkRar5Volume(vol, volIdx) {
       let encrypted = false;
       if (extraSize > 0) {
         let x = headerDataEnd;
+        let extraCount = 0;
         while (x < body.length) {
+          if (++extraCount > MAX_RAR_EXTRA_RECORDS) throw new Error(`rar5: too many extra records at ${off}`);
           const [recSize, rs] = readVint(body, x);
           const [recType] = readVint(body, x + rs);
           if (recType === 1) encrypted = true;

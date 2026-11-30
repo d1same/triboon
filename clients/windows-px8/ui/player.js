@@ -376,7 +376,7 @@
       ['hwdec', 'hwdec'], ['videoCodec', 'videoCodec'], ['audioCodec', 'audioCodec'],
       ['width', 'width'], ['height', 'height'], ['fps', 'fps'],
       ['droppedFrames', 'droppedFrames'], ['bitrate', 'bitrate'],
-      ['bufferedSeconds', 'buffered'], ['size', 'sourceSize'],
+      ['bufferedSeconds', 'buffered'], ['size', 'sourceSize'], ['delivery', 'delivery'],
     ]) {
       if (session[source] !== undefined && session[source] !== '' && session[source] !== null) {
         snapshotStats[target] = session[source];
@@ -805,7 +805,9 @@
     const active = stats.hwdecActive === true || (!!decoder && !/^(no|none|software)$/i.test(decoder));
     const width = finite(stats.width || stats.videoWidth);
     const height = finite(stats.height || stats.videoHeight);
+    const delivery = text(stats.delivery || '', 80);
     const rows = [
+      ...(delivery ? [['Delivery', delivery]] : []),
       ['Decoder', active ? `GPU - ${decoder || 'hardware'}` : (decoder ? 'CPU fallback' : 'Checking')],
       ['Video', [text(stats.videoCodec || stats.vcodec, 50), width && height ? `${width}x${height}` : ''].filter(Boolean).join(' - ') || 'Unknown'],
       ['Audio', [text(stats.audioCodec || stats.acodec, 50), text(stats.audioChannels || stats.channels, 40)].filter(Boolean).join(' - ') || 'Unknown'],

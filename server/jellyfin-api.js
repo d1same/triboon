@@ -220,11 +220,17 @@ function machineLanHost(port) {
 // The address the app should keep using. A phone that opened the house IP
 // keeps pictures and the movie on that IP. Behind Unraid, Caddy, or any
 // proxy, the public https name wins. A direct house connection stays http.
+function validHostAuthority(h) {
+  const s = String(h || '').trim();
+  return !!(s && s.length <= 255 && /^[A-Za-z0-9.\[\]:-]+$/.test(s));
+}
+
 function clientAddress(ctx) {
   const hdr = (ctx.req && ctx.req.headers) || {};
-  const rawHost = firstHeader(hdr.host);
+  const rawHost = validHostAuthority(firstHeader(hdr.host)) ? firstHeader(hdr.host) : '';
   const trustProxy = /^(1|true|yes|on)$/i.test(String(process.env.TRIBOON_TRUST_PROXY || '').trim());
-  const fwdHost = firstHeader(hdr['x-forwarded-host']);
+  const rawFwdHost = firstHeader(hdr['x-forwarded-host']);
+  const fwdHost = validHostAuthority(rawFwdHost) ? rawFwdHost : '';
   const fwdProto = firstHeader(hdr['x-forwarded-proto']).toLowerCase();
   if (!(trustProxy && (fwdHost || fwdProto === 'https')) && isLanHost(rawHost)) return `http://${rawHost}`;
   let proto = fwdProto;
@@ -1444,14 +1450,22 @@ function grantKey(ip, itemId) {
   return `${String(ip || '')}|${internalItemId(String(itemId || '')).toLowerCase()}`;
 }
 
-function issueDirectGrant(ip, uid, epoch, itemId) {
+function issueDirectGrant(ip, uid, epoch, itemId, mountId = '') {
   if (!ip || !uid) return;
   const now = Date.now();
   for (const [key, g] of directGrants) if (g.until <= now) directGrants.delete(key);
   while (directGrants.size >= 1000) directGrants.delete(directGrants.keys().next().value);
   const key = grantKey(ip, itemId);
   directGrants.delete(key);
-  directGrants.set(key, { uid, epoch, until: now + DIRECT_GRANT_MS });
+  directGrants.set(key, { uid, epoch, mountId: String(mountId || ''), until: now + DIRECT_GRANT_MS });
+}
+
+function clearDirectGrantsForUser(uid, itemId = '') {
+  if (!uid) return;
+  const targetSuffix = itemId ? `|${internalItemId(String(itemId)).toLowerCase()}` : '';
+  for (const [key, g] of directGrants) {
+    if (g && g.uid === uid && (!targetSuffix || key.endsWith(targetSuffix))) directGrants.delete(key);
+  }
 }
 
 function directGrantUser(ip, url, itemId) {
@@ -1459,7 +1473,7 @@ function directGrantUser(ip, url, itemId) {
   if (!/^true$/i.test(String(queryField({ url }, null, 'static') || ''))) return null;
   const g = directGrants.get(grantKey(ip, itemId));
   if (!g || g.until <= Date.now()) return null;
-  return { uid: g.uid, epoch: g.epoch };
+  return { uid: g.uid, epoch: g.epoch, mountId: g.mountId || '' };
 }
 
 function jellyfinAppLabel(ctx) {
@@ -3063,7 +3077,7 @@ async function handleKind(kind, ctx) {
   if (kind === 'emptyPage' && ctx.m && ctx.m[1] && !owns(ctx, ctx.m[1])) {
     return send(ctx.res, 403, { error: 'not your shelf' }, cors);
   }
-  if (kind === 'infoPublic') return send(ctx.res, 200, publicInfo(ctx), cors);
+  if (kind === 'infoPublic') return send(ctx.res, 200, publicInfo(ctx), { ...cors, 'cache-control': 'no-store' });
   if (kind === 'info') {
     return send(ctx.res, 200, {
       ...publicInfo(ctx),
@@ -3327,6 +3341,7 @@ async function handleKind(kind, ctx) {
     }
     if (kind === 'stopped') {
       clearResumeOrigin(uid, itemId);
+      clearDirectGrantsForUser(uid, itemId);
       const resolved = reusableMount(uid, itemId, mediaSourceId);
       const stopId = (resolved && resolved.id) || mediaSourceId;
       if (stopId && typeof deps.jellyfinStopPlayback === 'function') deps.jellyfinStopPlayback(ctx, stopId);
@@ -3344,6 +3359,7 @@ async function handleKind(kind, ctx) {
     return ctx.res.end();
   }
   if (kind === 'logout' || kind === 'capabilities' || kind === 'ack') {
+    if (kind === 'logout' && ctx.user && ctx.user.id) clearDirectGrantsForUser(ctx.user.id);
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
   }
@@ -3567,7 +3583,12 @@ async function handleKind(kind, ctx) {
         return true;
       }
       const type = imageMime(imgFile, Math.floor(stat.mtimeMs || 0));
-      ctx.res.writeHead(200, { ...cors, etag, 'content-type': type, 'content-length': stat.size, 'cache-control': 'private, max-age=86400' });
+      ctx.res.writeHead(200, {
+        ...cors, etag, 'content-type': type, 'content-length': stat.size,
+        'cache-control': 'private, max-age=86400',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox; default-src 'none'",
+      });
       if (ctx.req.method === 'HEAD') { ctx.res.end(); return true; }
       const rs = fs.createReadStream(imgFile);
       rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
@@ -3591,6 +3612,8 @@ async function handleKind(kind, ctx) {
         'content-type': logo.type || 'image/png',
         'content-length': String(logo.buf.length),
         'cache-control': 'private, max-age=86400',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox; default-src 'none'",
       });
       return ctx.req.method === 'HEAD' ? ctx.res.end() : ctx.res.end(logo.buf);
     } else if (parsed && parsed.type === 'locallib') {
@@ -3710,7 +3733,7 @@ async function handleKind(kind, ctx) {
     // Direct play: the app wants the original bytes. Hand it our ranged file
     // address, which seeks and reads ahead like our own Android player.
     const uid = ctx.user && ctx.user.id;
-    const sentId = String(queryField(ctx, null, 'MediaSourceId') || ctx.m[1]);
+    const sentId = ctx.directGrant ? ctx.m[1] : String(queryField(ctx, null, 'MediaSourceId') || ctx.m[1]);
     const reused = reusableMount(uid, ctx.m[1], sentId);
     let rel = reused && reused.stream.streamUrl;
     if (!rel) {
@@ -3985,7 +4008,7 @@ async function handleKind(kind, ctx) {
     const askedSub = queryField(ctx, body, 'SubtitleStreamIndex');
     source.DefaultSubtitleStreamIndex = chosenSubtitleIndex(streams, askedSub);
     if (runtimeTicks) source.RunTimeTicks = runtimeTicks;
-    if (direct && typeof deps.directGrantAddress === 'function' && grantAddr) issueDirectGrant(grantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, ctx.m[1]);
+    if (direct && typeof deps.directGrantAddress === 'function' && grantAddr) issueDirectGrant(grantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, ctx.m[1], playedBody.id);
     return send(ctx.res, 200, { PlaySessionId: playedBody.sessionId, MediaSources: [source] }, cors);
   }
   if (kind === 'liveTvInfo') {

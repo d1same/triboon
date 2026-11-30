@@ -457,6 +457,8 @@ function browserAuthFromCookies(cookiesPath) {
     if (!line || line.startsWith('#')) continue;
     const parts = line.split('\t');
     if (parts.length < 7) continue;
+    const domain = String(parts[0] || '').trim().toLowerCase().replace(/^\./, '');
+    if (!/(?:^|\.)(?:youtube|google)\.com$/.test(domain)) continue;
     const name = parts[5];
     const value = parts[6];
     if (!name) continue;

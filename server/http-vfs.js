@@ -150,6 +150,30 @@ class HttpRangeVfs {
     this.health = { verdict: 'verified', state: 'ok', probed: true, checked: 1, failed: 0 };
     this._closed = false;
     this._activeReqs = new Set();
+    this._lastRefreshAt = 0;
+    this._refreshPromise = null;
+  }
+
+  async _tryRefreshUrl() {
+    if (!this._refreshUrl || this._closed) return '';
+    if (this._refreshPromise) return this._refreshPromise;
+    if (this._lastRefreshAt && Date.now() - this._lastRefreshAt < this._refreshCooldownMs) return '';
+    this._lastRefreshAt = Date.now();
+    this._refreshPromise = (async () => {
+      try {
+        const next = await this._refreshUrl();
+        if (next) {
+          this._url = String(next);
+          return this._url;
+        }
+        return '';
+      } catch {
+        return '';
+      } finally {
+        this._refreshPromise = null;
+      }
+    })();
+    return this._refreshPromise;
   }
 
   async triage() {
@@ -238,17 +262,15 @@ class HttpRangeVfs {
     if (stopAt <= pos) return;
 
     let attempts = 0;
-    let lastRefreshAt = 0;
-    const tryRefresh = async () => {
-      if (!this._refreshUrl) return '';
-      if (lastRefreshAt && Date.now() - lastRefreshAt < this._refreshCooldownMs) return '';
-      lastRefreshAt = Date.now();
-      try {
-        const next = await this._refreshUrl();
-        return next ? String(next) : '';
-      } catch {
-        return '';
-      }
+    const markBlocked = (err) => {
+      this.health = {
+        verdict: 'blocked',
+        state: 'blocked',
+        probed: true,
+        checked: 1,
+        failed: 1,
+        reason: String((err && err.message) || 'upstream stream failed').slice(0, 120),
+      };
     };
 
     while (pos < stopAt) {
@@ -264,10 +286,11 @@ class HttpRangeVfs {
         });
       } catch (e) {
         if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
-        const next = await tryRefresh();
-        if (next) { this._url = next; continue; }
+        const next = await this._tryRefreshUrl();
+        if (next) continue;
         attempts++;
         if (attempts <= MAX_RETRY_ATTEMPTS) continue;
+        markBlocked(e);
         throw e;
       }
 
@@ -292,12 +315,13 @@ class HttpRangeVfs {
       };
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
+      let bytesThisReq = 0;
       try {
-        // Expired Debrid download link (403/404/410) after long pause → refresh on cooldown and resume.
-        if ((res.statusCode === 403 || res.statusCode === 404 || res.statusCode === 410)) {
+        // Expired Debrid download link (403/404/410) after long pause → single-flight refresh on cooldown.
+        if (res.statusCode === 403 || res.statusCode === 404 || res.statusCode === 410) {
           res.resume();
-          const next = await tryRefresh();
-          if (next) { this._url = next; continue; }
+          const next = await this._tryRefreshUrl();
+          if (next) continue;
         }
         if (res.statusCode !== 206 && res.statusCode !== 200) {
           res.resume();
@@ -321,16 +345,24 @@ class HttpRangeVfs {
           if (chunk.length > remain) chunk = chunk.subarray(0, remain);
           if (chunk.length > 0) {
             pos += chunk.length;
+            bytesThisReq += chunk.length;
             attempts = 0;
             yield chunk;
           }
           if (pos >= stopAt) break;
           resetIdle();
         }
+        // Guard against infinite loop when an upstream returns 206/200 and closes cleanly with 0 usable bytes.
+        if (pos < stopAt && bytesThisReq === 0) {
+          const e = new Error(`upstream closed early with 0 bytes: ${urlHost(this._url)}`);
+          e.code = 'ECONNRESET';
+          throw e;
+        }
       } catch (e) {
         if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
         attempts++;
         if (attempts <= MAX_RETRY_ATTEMPTS && pos < stopAt) continue;
+        markBlocked(e);
         throw e;
       } finally {
         pauseIdle();

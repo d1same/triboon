@@ -94,9 +94,12 @@ function request(method, url, { key, bearer, body, timeoutMs = 10000, deadlineMs
           next = new URL(res.headers.location, url);
           if (next.protocol !== 'http:' && next.protocol !== 'https:') throw new Error('bad redirect protocol');
         } catch (e) { return reject(new Error(`invalid subtitle redirect: ${e.message}`)); }
-        const sameOrigin = next.origin === new URL(url).origin;
-        const redirectKey = key && subtitleDownloadNeedsAuth(next.href, url) ? key : undefined;
-        const redirectBearer = bearer && (sameOrigin || subtitleDownloadNeedsAuth(next.href, url)) ? bearer : undefined;
+        const prevU = new URL(url);
+        const sameOrigin = next.origin === prevU.origin;
+        const noDowngrade = !(prevU.protocol === 'https:' && next.protocol !== 'https:');
+        const allowAuth = noDowngrade && (sameOrigin || (next.protocol === 'https:' && subtitleDownloadNeedsAuth(next.href, url)));
+        const redirectKey = key && allowAuth ? key : undefined;
+        const redirectBearer = bearer && allowAuth ? bearer : undefined;
         if (redirectKey && !next.searchParams.has('key')) next.searchParams.set('key', redirectKey);
         const keepBody = res.statusCode === 307 || res.statusCode === 308;
         const nextMethod = (!keepBody && (res.statusCode === 301 || res.statusCode === 302 || res.statusCode === 303)) ? 'GET' : method;
@@ -104,8 +107,13 @@ function request(method, url, { key, bearer, body, timeoutMs = 10000, deadlineMs
           { key: redirectKey, bearer: redirectBearer, body: keepBody ? body : undefined, timeoutMs, raw, _deadlineAt: deadlineAt, _hops: _hops + 1 }).then(resolve, reject);
       }
       const chunks = [];
+      let totalBytes = 0;
       let done = false;
-      res.on('data', (c) => { if (chunks.reduce((n, x) => n + x.length, 0) < 8e6) chunks.push(c); });
+      res.on('data', (c) => {
+        totalBytes += c.length;
+        if (totalBytes <= 8e6) chunks.push(c);
+        else req.destroy(new Error(`subs response too large: ${url.split('?')[0]}`));
+      });
       res.on('error', (e) => { if (done) return; done = true; clearTimeout(deadline); reject(e); });
       res.on('close', () => { if (done || res.complete) return; done = true; clearTimeout(deadline); reject(new Error(`subs stream closed early: ${url.split('?')[0]}`)); });
       res.on('end', () => { if (done) return; done = true; clearTimeout(deadline); const buf = Buffer.concat(chunks); resolve({ status: res.statusCode, body: raw ? buf : buf.toString('utf8') }); });
@@ -965,11 +973,12 @@ function dedupeVariantLabels(ranked) {
 // frequently the only correctly-synced option for a given release. If filtering would empty the
 // list (e.g. the provider only returned wrong-episode hits) we return the ranked list unchanged
 // so we degrade to best-effort rather than to a bare "no subtitles".
-function usableVariants(ranked, { releaseName = '', season = null, episode = null } = {}) {
+function usableVariants(ranked, { releaseName = '', season = null, episode = null, convertsAss = true } = {}) {
   const list = Array.isArray(ranked) ? ranked.filter(Boolean) : [];
   const myEpisode = requestedEpisodeKey(releaseName, { season, episode });
+  const fmtRe = convertsAss ? /^(srt|vtt|ass|ssa|)$/i : /^(srt|vtt|)$/i;
   const playable = list.filter((v) => {
-    if (!/^(srt|vtt|)$/i.test(String(v.format || ''))) return false; // bitmap can't render as text
+    if (!fmtRe.test(String(v.format || ''))) return false; // bitmap can't render as text
     const relKeys = episodeKeysIn(subtitleMatchText(v.raw || v));
     if (myEpisode) {
       if (relKeys.length && !relKeys.includes(myEpisode)) return false; // confirmed wrong episode
@@ -1143,6 +1152,7 @@ const OS_MASK = (1n << 64n) - 1n;
 function moviehashFromChunks(headBuf, tailBuf, sizeBytes) {
   const size = Number(sizeBytes) || 0;
   if (size < 131072 || !Buffer.isBuffer(headBuf) || !Buffer.isBuffer(tailBuf)) return null;
+  if (headBuf.length < 65536 || tailBuf.length < 65536) return null;
   let hash = BigInt(size) & OS_MASK;
   const addChunk = (buf) => {
     const n = Math.floor(buf.length / 8) * 8;
@@ -1263,7 +1273,10 @@ async function osLogin({ apiKey, username, password, base = OS_REST_BASE } = {})
   }
   let body; try { body = JSON.parse(res.body); } catch { throw new Error('opensubtitles login non-JSON'); }
   if (!body || !body.token) throw permanent('opensubtitles login returned no token');
-  return { token: body.token, baseUrl: body.base_url ? `https://${body.base_url}/api/v1` : base };
+  const safeHost = body.base_url && /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.opensubtitles\.com$/i.test(String(body.base_url).trim())
+    ? String(body.base_url).trim()
+    : '';
+  return { token: body.token, baseUrl: safeHost ? `https://${safeHost}/api/v1` : base };
 }
 
 // POST /download {file_id} → temporary link, then GET the link → VTT. `quota` reports remaining.
