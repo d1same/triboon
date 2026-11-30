@@ -549,6 +549,7 @@ function parseNyaaRss(xml) {
 // ---- Query planning & execution ----
 function inferMediaType(params = {}) {
   const explicit = String(params.mediaType || params.type || '').toLowerCase();
+  if (explicit === 'audiobook' || explicit === 'audio') return 'audiobook';
   if (explicit === 'anime') return 'anime';
   if (explicit === 'tv' || explicit === 'episode' || explicit === 'series') return 'tv';
   if (explicit === 'movie') return 'movie';
@@ -567,6 +568,7 @@ function isBareEpisodeQuery(q) {
 
 function shouldQuerySource(def, { mediaType, isAnime, imdbId, q }) {
   const bare = isBareEpisodeQuery(q);
+  if (mediaType === 'audiobook') return (def.id === 'knaben' || def.id === 'apibay') && !bare;
   if (def.id === 'yts') return mediaType === 'movie' && (!!imdbId || !bare);
   if (def.id === 'eztv') return (mediaType === 'tv' || mediaType === 'anime') && !!numericImdbId(imdbId);
   if (def.id === 'nyaa') return (mediaType === 'anime' || !!isAnime) && !bare;
@@ -604,27 +606,30 @@ async function queryOneSource(def, urlOverride, params, { timeoutMs = DEFAULT_SO
     let resp;
     let expect = 'json';
     if (def.id === 'knaben') {
+      const kBody = {
+        search_type: '100%',
+        search_field: 'title',
+        query: q,
+        order_by: 'seeders',
+        order_direction: 'desc',
+        from: 0,
+        size: mediaType === 'audiobook' ? 30 : 60,
+        hide_unsafe: true,
+        hide_xxx: true,
+      };
+      if (mediaType === 'audiobook') kBody.categories = [1003000];
       resp = await doHttp(baseUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: {
-          search_type: '100%',
-          search_field: 'title',
-          query: q,
-          order_by: 'seeders',
-          order_direction: 'desc',
-          from: 0,
-          size: 60,
-          hide_unsafe: true,
-          hide_xxx: true,
-        },
+        body: kBody,
         timeoutMs,
         signal,
       });
     } else if (def.id === 'apibay') {
-      // Movies: IMDb ID is exact on APIBay; TV episodes: text query returns exact episode + season packs cleanly
+      // Movies: IMDb ID is exact on APIBay; TV episodes: text query; Audiobooks: cat=102 (Audio Books)
       const term = (mediaType === 'movie' && imdb) ? imdb : q;
-      const url = appendQuery(baseUrl, `q=${encodeURIComponent(term)}&cat=200`);
+      const cat = mediaType === 'audiobook' ? '102' : '200';
+      const url = appendQuery(baseUrl, `q=${encodeURIComponent(term)}&cat=${cat}`);
       resp = await doHttp(url, { method: 'GET', timeoutMs, signal });
     } else if (def.id === 'yts') {
       const term = imdb || q;

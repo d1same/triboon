@@ -128,6 +128,28 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-11-30, v3.6.7 — Source Mode (`Usenet only` / `Debrid only` / `Both`) with automatic Settings panel hiding, stable Debrid Continue Watching & Resume keys, confirmed-uncached ranking demotion, and Built-in Debrid Audiobooks:
+- What changed:
+  - **Source Mode (`Usenet only` / `Debrid only` / `Both`) & Settings UI (`server/pipeline.js`, `server/index.js`, `web/index.html`):**
+    - Extended `sourcePriority` with `usenet_only` and `debrid_only` alongside `auto`, `usenet_first`, and `debrid_first`; `usenet_only` skips all Debrid accounts/discovery/cloud/cache checks (`0` calls) and `debrid_only` skips all Usenet Newznab fan-out (`0` API hits) and stale cross-backend prepared mounts.
+    - Updated **Settings → Providers** (`#srcPriority` → **Source Mode / Streaming sources**) with `[data-prov-group="usenet"]` and `[data-prov-group="debrid"]` + `applyProviderModeVisibility()` + auto-save on dropdown change, immediately hiding unused provider panels without deleting encrypted credentials on disk.
+  - **Debrid Continue Watching / Resume Stability & Smart Ranking (`server/pipeline.js`):**
+    - Keyed Debrid `candidateKey()` on `debrid\0<infoHash>` and normalized magnet `nzbVerdictKey()` to `nzb:btih:<hash>` so Continue Watching `pinnedResume`, source switching, and verdict caching stay locked across Knaben, APIBay, YTS, EZTV, Nyaa, Prowlarr, Debrid Memory, and Debrid Cloud.
+    - Demoted confirmed-uncached Debrid torrents (`-250`, skipping consensus bonus) in `_applySourcePriority()` whenever all enabled Debrid providers support instant cache checks (`TorBox`, `Premiumize`, `EasyDebrid`), ensuring verified cached Debrid and healthy Usenet always win first try.
+    - Verified manual 4K & 1080p max size caps (`sizeCapMode = manual`, `maxSizeGb4k`, `maxSizeGb1080`) enforce equally across both Usenet and Debrid (preserving TV season-pack exemption).
+  - **Built-in Debrid Audiobooks (`server/torrents.js`, `server/debrid.js`, `server/pipeline.js`, `server/index.js`):**
+    - Added `mediaType: 'audiobook'` routing in `server/torrents.js` to Knaben (`categories: [1003000]` Audio/Audiobook) and APIBay (`cat=102`), keeping Torznab untouched.
+    - Extended `pickDebridFile(..., { audiobook: true })` across all 6 Debrid providers to select single `.m4b` or dominant single-file audio (`>= 75%` of total audio bytes) and skip multi-track MP3 chapter folders cleanly.
+    - Wired `searchAudiobook` & `isAvailable` to respect `debrid_only` (`0` Usenet calls) and include built-in Debrid audiobooks with `usenet_first` fast-path deferral and instant cache checks.
+- Automated & live verification:
+  - `GITHUB_REF_NAME=v3.6.7 GITHUB_REF_TYPE=tag npm.cmd test` (66 suites including expanded `test/torrents.test.js` 11/11): **1498/1498 tracked tests passing, 0 failures** (the 1 local diff in `release-contract.test.js` is the pre-existing untracked `test/vps-installer.test.js` not in git).
+  - Static & syntax checks: `node --check` on modified server files + `web/index.html` inline script parse passed (`WEB_INLINE_JS_OK 3`).
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug` on mirror, `versionCode 467` / `versionName 3.6.7`): **`BUILD SUCCESSFUL in 32s`**.
+  - Windows Cargo (`triboon-px8` `3.6.7`): `cargo test --no-default-features` -> **47/47 passed**, `cargo check --features player` -> compiled cleanly (0 errors).
+  - Live Browser QA (`http://127.0.0.1:7798`): verified `auto` -> `usenet_only` -> `debrid_only` (+ full page reload persistence) -> `auto` panel show/hide transitions with clean layout and 0 uncaught JS errors (`final_step_22.png`).
+  - Not run locally: physical Android/iOS/Apple TV/Roku/webOS/Tizen/Windows hardware playback smoke; all platform CI release workflows run on tag `v3.6.7`.
+- Version contract: `package.json` 3.6.7; Android `versionName` 3.6.7 / `versionCode` 467; Apple `project.yml` `MARKETING_VERSION` 3.6.7 / `CURRENT_PROJECT_VERSION` 467; Roku `manifest` 3.6.7; LG webOS `appinfo.json` 3.6.7; Samsung Tizen `config.xml` 3.6.7; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.7.
+
 2026-11-30, v3.6.6 — Zero-dep Built-in Debrid Torrent Discovery Engine (No Prowlarr Required), Season-Pack & Cloud Memory, Android 4K UHD Remux OOM & Stuck Toast Fixes, Silent IPTV Zapping, Instant Android TV Rail Labels, and Cross-Platform Player Info Parity:
 - What changed:
   - **Built-in Debrid Torrent Engine, Season-Pack Memory & Cloud Lookup (`server/torrents.js`, `server/debrid.js`, `server/pipeline.js`, `server/index.js`, `test/torrents.test.js`):**

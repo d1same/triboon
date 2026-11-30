@@ -1686,6 +1686,7 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .provSectionHead:first-child{padding-top:2px}
 .provSectionHead .provTag{font:800 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
 .provSectionHead .provSub{font:500 12.5px "Albert Sans";color:var(--muted)}
+[data-prov-group][hidden]{display:none!important}
 .biMasterRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--field)}
 .biMasterRow label{display:inline-flex;align-items:center;gap:10px;font:600 13.5px "Albert Sans";color:var(--text);cursor:pointer;margin:0}
 .biMasterRow input[type=checkbox]{width:16px;height:16px;accent-color:var(--amber);cursor:pointer}
@@ -6662,27 +6663,29 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 
   <div class="setGrid" data-stab="sources" hidden>
   <div class="provSectionHead">
-    <span class="provTag">Playback Priority</span>
-    <span class="provSub">Controls how Press-Play chooses between Usenet and Debrid (fallback is always automatic)</span>
+    <span class="provTag">Source Mode</span>
+    <span class="provSub">Use Usenet only, Debrid only, or both together</span>
   </div>
-  <div class="panel"><h2>Source priority</h2>
-    <p>Rank Usenet and Debrid together by quality &amp; size limits, or prefer one and use the other as automatic fallback.</p>
+  <div class="panel"><h2>Streaming sources</h2>
+    <p>Choose which backends to use and show below. Picking <b>Usenet only</b> or <b>Debrid only</b> hides the other side without deleting your saved keys.</p>
     <div class="field">
-      <select id="srcPriority" style="max-width:360px">
-        <option value="auto">Auto — best quality across Usenet &amp; Debrid</option>
-        <option value="usenet_first">Usenet first, Debrid fallback</option>
-        <option value="debrid_first">Debrid first, Usenet fallback</option>
+      <select id="srcPriority" style="max-width:400px">
+        <option value="auto">Both — Auto (best quality across Usenet &amp; Debrid)</option>
+        <option value="usenet_first">Both — Usenet first, Debrid fallback</option>
+        <option value="debrid_first">Both — Debrid first, Usenet fallback</option>
+        <option value="usenet_only">Usenet only (hide Debrid)</option>
+        <option value="debrid_only">Debrid only (hide Usenet)</option>
       </select>
-      <button class="btn primary focusable" id="srcPrioritySave">Save priority</button>
+      <button type="button" class="btn primary focusable" id="srcPrioritySave">Save mode</button>
     </div>
     <div class="hint" id="srcPriorityStatus"></div>
   </div>
 
-  <div class="provSectionHead">
+  <div class="provSectionHead" data-prov-group="usenet">
     <span class="provTag">Usenet</span>
     <span class="provSub">Direct NNTP streaming + Newznab indexers</span>
   </div>
-  <div class="panel"><h2>Usenet providers</h2>
+  <div class="panel" data-prov-group="usenet"><h2>Usenet providers</h2>
     <p>Add one or more NNTP providers (encrypted on the server). Missing pieces fail over automatically; mark block plans <b>Backup only</b>.</p>
     <div id="npList" style="margin-bottom:14px"></div>
     <div class="field">
@@ -6709,7 +6712,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary" id="npSave">Add provider</button><button type="button" class="btn ghost focusable" id="npTestNew">Test connection</button><span class="srcTestOut" id="npNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
 
-  <div class="panel"><h2>Usenet indexers (Newznab)</h2>
+  <div class="panel" data-prov-group="usenet"><h2>Usenet indexers (Newznab)</h2>
     <p>Newznab indexers for Usenet NZBs — searches fan out in parallel and merge automatically.</p>
     <div id="ixList" style="margin-bottom:14px"></div>
     <div class="field">
@@ -6739,11 +6742,11 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary" id="ixSave">Add Newznab indexer</button><button type="button" class="btn ghost focusable" id="ixTestNew">Test indexer</button><span class="srcTestOut" id="ixNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
 
-  <div class="provSectionHead">
+  <div class="provSectionHead" data-prov-group="debrid">
     <span class="provTag">Debrid</span>
     <span class="provSub">Single-IP proxied streaming, built-in search, and optional Prowlarr / Torznab</span>
   </div>
-  <div class="panel"><h2>Debrid accounts</h2>
+  <div class="panel" data-prov-group="debrid"><h2>Debrid accounts</h2>
     <p>Optional Debrid accounts (encrypted on the server). All streams are proxied through this server's IP so your whole household looks like one IP.</p>
     <div id="dbList" style="margin-bottom:14px"></div>
     <div class="field">
@@ -6762,7 +6765,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="settingsActions"><button class="btn primary focusable" id="dbSave">Add Debrid</button><button type="button" class="btn ghost focusable" id="dbTestNew">Test key</button><span class="srcTestOut" id="dbNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
 
-  <div class="panel"><h2>Built-in Debrid search <span class="chip" style="margin-left:6px;vertical-align:middle">No Prowlarr needed</span></h2>
+  <div class="panel" data-prov-group="debrid"><h2>Built-in Debrid search <span class="chip" style="margin-left:6px;vertical-align:middle">No Prowlarr needed</span></h2>
     <p>Lightweight, on-demand torrent discovery built right into Triboon — zero extra containers and zero background crawling. Queries run only when you browse or press Play, with automatic backoff if a source is rate-limited or blocked.</p>
     <div class="biMasterRow">
       <label for="biDbEnabled"><input type="checkbox" id="biDbEnabled" checked><span>Enable built-in Debrid search</span></label>
@@ -6771,7 +6774,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div id="biSrcList" class="biSrcList"></div>
   </div>
 
-  <div class="panel"><h2>External Debrid indexers — Prowlarr / Jackett / Bitmagnet <span class="chip" style="margin-left:6px;vertical-align:middle">Optional</span></h2>
+  <div class="panel" data-prov-group="debrid"><h2>External Debrid indexers — Prowlarr / Jackett / Bitmagnet <span class="chip" style="margin-left:6px;vertical-align:middle">Optional</span></h2>
     <p>Optional Torznab endpoints if you prefer Prowlarr, Jackett, Bitmagnet, or private trackers alongside or instead of built-in search. For Prowlarr, use <code>http://host:9696/&lt;id&gt;/api</code>.</p>
     <div id="tzList" style="margin-bottom:14px"></div>
     <div class="field">
@@ -35482,13 +35485,9 @@ async function refreshSettings(opts = {}) {
       }));
     }
     if ($('srcPriority')) {
-      $('srcPriority').value = s.sourcePriority || 'auto';
-      const pLabels = {
-        auto: 'saved ✓ — ranking Usenet and Debrid together by quality & score',
-        usenet_first: 'saved ✓ — trying Usenet first, falling back to Debrid automatically',
-        debrid_first: 'saved ✓ — trying Debrid first, falling back to Usenet automatically',
-      };
-      if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = pLabels[$('srcPriority').value] || pLabels.auto;
+      const mode = s.sourcePriority || 'auto';
+      $('srcPriority').value = mode;
+      applyProviderModeVisibility(mode);
     }
     const allIxs = (s.indexers || []).map((x, idx) => ({ ...x, _idx: idx }));
     const newznabIxs = allIxs.filter((x) => x.type !== 'torznab');
@@ -35949,14 +35948,38 @@ if ($('dbTestNew')) {
     } finally { $('dbTestNew').disabled = false; }
   });
 }
+function applyProviderModeVisibility(mode) {
+  const m = ['auto', 'usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(mode) ? mode : 'auto';
+  const showUsenet = m !== 'debrid_only';
+  const showDebrid = m !== 'usenet_only';
+  document.querySelectorAll('[data-prov-group="usenet"]').forEach((el) => { el.hidden = !showUsenet; });
+  document.querySelectorAll('[data-prov-group="debrid"]').forEach((el) => { el.hidden = !showDebrid; });
+  const pLabels = {
+    auto: 'saved ✓ — showing both Usenet & Debrid, ranked together by quality',
+    usenet_first: 'saved ✓ — showing both; trying Usenet first, falling back to Debrid automatically',
+    debrid_first: 'saved ✓ — showing both; trying Debrid first, falling back to Usenet automatically',
+    usenet_only: 'saved ✓ — Usenet only (Debrid settings hidden; any saved Debrid keys stay encrypted)',
+    debrid_only: 'saved ✓ — Debrid only (Usenet settings hidden; any saved Usenet accounts stay encrypted)',
+  };
+  if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = pLabels[m] || pLabels.auto;
+}
+async function saveSourcePriorityMode(showToast) {
+  const mode = ($('srcPriority') && $('srcPriority').value || 'auto').trim();
+  applyProviderModeVisibility(mode);
+  if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = 'saving…';
+  try { await api('/api/settings', { method: 'POST', body: { sourcePriority: mode } }); }
+  catch (e) {
+    if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = e.message || 'Could not save source mode';
+    return toast(e.message || 'Could not save source mode');
+  }
+  applyProviderModeVisibility(mode);
+  if (showToast) toast('Source mode saved');
+}
+if ($('srcPriority')) {
+  $('srcPriority').addEventListener('change', () => { saveSourcePriorityMode(true); });
+}
 if ($('srcPrioritySave')) {
-  $('srcPrioritySave').addEventListener('click', async () => {
-    const mode = ($('srcPriority').value || 'auto').trim();
-    try { await api('/api/settings', { method: 'POST', body: { sourcePriority: mode } }); }
-    catch (e) { return toast(e.message || 'Could not save source priority'); }
-    toast('Source priority saved');
-    refreshSettings({ force: true });
-  });
+  $('srcPrioritySave').addEventListener('click', () => { saveSourcePriorityMode(true); });
 }
 $('ixPreset').addEventListener('change', () => {
   const v = $('ixPreset').value;

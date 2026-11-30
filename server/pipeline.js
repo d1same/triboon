@@ -1728,6 +1728,12 @@ class StartupGate {
 }
 
 function candidateKey(candidate) {
+  if (candidate && candidate.sourceKind === 'debrid' && candidate.infoHash) {
+    return crypto.createHash('sha1').update([
+      'debrid',
+      String(candidate.infoHash).toLowerCase(),
+    ].join('\0')).digest('hex').slice(0, 16);
+  }
   return crypto.createHash('sha1').update([
     candidate && candidate.indexer || '',
     candidate && candidate.nzbUrl || '',
@@ -1738,6 +1744,8 @@ function candidateKey(candidate) {
 
 function nzbVerdictKey(rawUrl) {
   let stable = String(rawUrl || '');
+  const btih = /xt=urn:btih:([a-f0-9]{40})/i.exec(stable);
+  if (btih) return 'nzb:btih:' + btih[1].toLowerCase();
   try {
     const u = new URL(stable);
     for (const k of [...u.searchParams.keys()]) {
@@ -1976,7 +1984,7 @@ class Pipeline {
     this.mounts = mounts;         // shared Map(id -> vf) owned by the HTTP server
     this.indexers = indexers;     // () => [{name,url,apikey,type?}]
     this.debridProviders = debridProviders; // () => [{id,type,name,apiKey,enabled,useSearch}]
-    this.sourcePriority = sourcePriority;   // () => 'auto' | 'usenet_first' | 'debrid_first'
+    this.sourcePriority = sourcePriority;   // () => 'auto' | 'usenet_first' | 'debrid_first' | 'usenet_only' | 'debrid_only'
     this.validateDebridUrl = typeof validateDebridUrl === 'function' ? validateDebridUrl : null;
     this.debridHttpFn = typeof debridHttpFn === 'function' ? debridHttpFn : undefined;
     this.builtInTorrentConfig = builtInTorrentConfig; // () => { enabled, sources } | null
@@ -3275,14 +3283,20 @@ class Pipeline {
   }
 
   _enabledDebridProviders() {
+    if (this._currentSourcePriority() === 'usenet_only') return [];
     const raw = typeof this.debridProviders === 'function' ? this.debridProviders() : this.debridProviders;
     return (Array.isArray(raw) ? raw : []).filter((p) => p && p.enabled !== false && p.apiKey);
+  }
+
+  _usenetIndexers(ixs) {
+    if (this._currentSourcePriority() === 'debrid_only') return [];
+    return (Array.isArray(ixs) ? ixs : []).filter((ix) => (ix.type || 'newznab') !== 'torznab');
   }
 
   _currentSourcePriority() {
     const raw = typeof this.sourcePriority === 'function' ? this.sourcePriority() : this.sourcePriority;
     const v = String(raw || 'auto').toLowerCase();
-    return (v === 'usenet_first' || v === 'debrid_first') ? v : 'auto';
+    return (v === 'usenet_first' || v === 'debrid_first' || v === 'usenet_only' || v === 'debrid_only') ? v : 'auto';
   }
 
   _builtInTorrentConfig() {
@@ -3301,7 +3315,7 @@ class Pipeline {
   hasSources() {
     const ixs = this.indexers() || [];
     const enabledDebrid = this._enabledDebridProviders();
-    const hasNewznab = ixs.some((ix) => (ix.type || 'newznab') !== 'torznab');
+    const hasNewznab = this._usenetIndexers(ixs).length > 0;
     const hasTorznab = enabledDebrid.length > 0 && ixs.some((ix) => ix.type === 'torznab');
     const hasTorboxSearch = enabledDebrid.some((p) => p.type === 'torbox' && p.useSearch !== false && !!(this.debridHttpFn || p.searchBase));
     return hasNewznab || hasTorznab || hasTorboxSearch || this.hasBuiltInDebridSearch();
@@ -3310,8 +3324,17 @@ class Pipeline {
   _applySourcePriority(candidates) {
     // Give verified cached Debrid releases, remembered cached packs/cloud items, and
     // cross-source consensus releases modest tie-breaker boosts among equally-scored releases.
+    // When every enabled Debrid provider supports instant cache checks and explicitly confirmed
+    // a torrent is NOT cached, demote it below verified cached Debrid & healthy Usenet copies.
+    const enabledDebrid = this._enabledDebridProviders();
+    const hasUncheckableDebrid = enabledDebrid.some((p) => p.type !== 'torbox' && p.type !== 'premiumize' && p.type !== 'easydebrid');
     const scored = candidates.map((c) => {
       if (c.sourceKind !== 'debrid' || c.score <= -5000) return c;
+      const confirmedUncached = !c.cached && !hasUncheckableDebrid
+        && c._cacheChecked instanceof Set && c._cacheChecked.size > 0;
+      if (confirmedUncached) {
+        return { ...c, score: c.score - 250 };
+      }
       let bonus = 0;
       if (c.cached) bonus += 120;
       if (c.fromMemory || c.fromCloud) bonus += 90;
@@ -3324,6 +3347,8 @@ class Pipeline {
     scored.sort((a, b) => b.score - a.score);
     const mode = this._currentSourcePriority();
     if (mode === 'auto') return scored;
+    if (mode === 'usenet_only') return scored.filter((c) => c.sourceKind !== 'debrid');
+    if (mode === 'debrid_only') return scored.filter((c) => c.sourceKind === 'debrid');
     const playable = scored.filter((c) => c.score > -5000);
     const rejected = scored.filter((c) => c.score <= -5000);
     const usenet = playable.filter((c) => c.sourceKind !== 'debrid');
@@ -3335,7 +3360,7 @@ class Pipeline {
 
   async _fetchSearchHit(ixs, params, wanted, timeoutMs, opts = {}) {
     const enabledDebrid = this._enabledDebridProviders();
-    const usenetIxs = (ixs || []).filter((ix) => (ix.type || 'newznab') !== 'torznab');
+    const usenetIxs = this._usenetIndexers(ixs);
     const torznabIxs = enabledDebrid.length ? (ixs || []).filter((ix) => ix.type === 'torznab') : [];
     const activeIxs = [...usenetIxs, ...torznabIxs];
     const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
@@ -3653,11 +3678,16 @@ class Pipeline {
     if (!(Number.isFinite(timeoutMs) && timeoutMs > 0)) timeoutMs = this.indexerTimeoutMs;
     const ixs = this.indexers();
     const enabledDebrid = this._enabledDebridProviders();
-    const hasNewznab = ixs.some((ix) => (ix.type || 'newznab') !== 'torznab');
+    const hasNewznab = this._usenetIndexers(ixs).length > 0;
     const hasTorznab = enabledDebrid.length > 0 && ixs.some((ix) => ix.type === 'torznab');
     const hasTorboxSearch = enabledDebrid.some((p) => p.type === 'torbox' && p.useSearch !== false && !!(this.debridHttpFn || p.searchBase));
     const hasBuiltInDebrid = this.hasBuiltInDebridSearch();
-    if (!hasNewznab && !hasTorznab && !hasTorboxSearch && !hasBuiltInDebrid) throw new Error('no indexers configured');
+    if (!hasNewznab && !hasTorznab && !hasTorboxSearch && !hasBuiltInDebrid) {
+      const mode = this._currentSourcePriority();
+      if (mode === 'debrid_only') throw new Error('Debrid only mode is enabled, but no Debrid account or search source is active');
+      if (mode === 'usenet_only') throw new Error('Usenet only mode is enabled, but no Usenet indexers are configured');
+      throw new Error('no indexers configured');
+    }
     // Scene names never carry punctuation — "Tom Clancy's Jack Ryan: Ghost War" must reach
     // the indexer as "Tom Clancys Jack Ryan Ghost War" or it finds nothing. Hyphens split into
     // spaces too: "Spider-Noir" found nothing while "Spider Noir" matched 30 releases.
@@ -3882,8 +3912,16 @@ class Pipeline {
   // Audio>Audiobook newznab category, the book-aware verifier, and the audiobook scorer. params:
   // { title, author, region, cat }. Returns { candidates, errors } shaped like search().
   async searchAudiobook(params = {}, { timeoutMs = 2500 } = {}) {
-    const ixs = (this.indexers() || []).filter((ix) => (ix.type || 'newznab') !== 'torznab');
-    if (!ixs.length) throw new Error('no indexers configured');
+    const ixs = this._usenetIndexers(this.indexers() || []);
+    const enabledDebrid = this._enabledDebridProviders();
+    const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
+    const useBuiltInDebrid = !!(builtInCfg && hasEnabledBuiltInSource(builtInCfg));
+    if (!ixs.length && !useBuiltInDebrid) {
+      const mode = this._currentSourcePriority();
+      if (mode === 'debrid_only') throw new Error('Debrid only mode is enabled, but no Debrid account or search source is active');
+      if (mode === 'usenet_only') throw new Error('Usenet only mode is enabled, but no Usenet indexers are configured');
+      throw new Error('no indexers configured');
+    }
     const title = String(params.title || '').trim();
     if (!title) throw new Error('title required');
     const author = String(params.author || '').trim();
@@ -3894,14 +3932,6 @@ class Pipeline {
     const qTitle = sanitize(title);
     const qSurnameShort = sanitize(`${wanted.surname || author} ${qShortTitle}`).trim() || qShortTitle;
     const qFull = sanitize(`${author} ${qShortTitle}`).trim() || qShortTitle;
-    // Real-world audiobook posts are inconsistently categorized and named (and almost always omit
-    // Audible subtitles like ": A Novel" and author middle initials like "J. R. R."). Try
-    // progressively looser strategies until one yields PLAYABLE verified book matches:
-    //  1. category + "surname shortTitle" (highest hit rate & precision)
-    //  2. category + "shortTitle" only (author formatting varies: "Lastname, First", initials…)
-    //  3. parent Audio category (3000) + "surname shortTitle" (mis-tagged under generic Audio)
-    //  4. NO category + "surname shortTitle" (indexers that don't tag audiobooks under 3030/3000)
-    //  5. category + full "author title" fallback when full title differs
     const strategies = [];
     const addStrat = (q, c) => {
       if (!q) return;
@@ -3921,90 +3951,157 @@ class Pipeline {
       const v = lookupVerdict(this.verdicts, r);
       return { ...r, health: v ? (v.verdict === 'ok' ? 'verified' : v.verdict) : undefined };
     };
-    for (const strat of strategies) {
-      const key = JSON.stringify(['ab', strat.q, strat.cat || '']);
-      let hit = this._getFreshSearchHit(key);
-      if (hit) { this.metrics.searchCacheHits++; }
-      else {
-        this.metrics.searchCacheMisses++;
-        let pending = this.searchInflight.get(key);
-        if (pending) this.metrics.searchInflightJoins++;
-        if (!pending) {
-          const searchParams = { q: strat.q };
-          if (strat.cat) searchParams.cat = strat.cat;
-          pending = (async () => {
-            ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
-            const { results, errors } = await this._fanoutMeasured(ixs, searchParams, { timeoutMs });
-            return { at: Date.now(), results, errors };
-          })().finally(() => this.searchInflight.delete(key));
-          this.searchInflight.set(key, pending);
-        }
-        hit = await pending;
-        this._rememberSearchHit(key, hit);
-      }
-      lastErrors = hit.errors;
-      for (const r of hit.results) {
+    const pushVerified = (list) => {
+      for (const r of list || []) {
         if (!bookMatches(r.name, wanted)) continue;
-        const k = r.nzbUrl || r.guid || r.name;
+        const k = (r.sourceKind === 'debrid' && r.infoHash) ? `debrid:${String(r.infoHash).toLowerCase()}` : (r.nzbUrl || r.guid || r.name);
         if (seenUrls.has(k)) continue;
         seenUrls.add(k);
         verified.push(enrichOne(r));
       }
-      // Only early-break once we actually found at least one PLAYABLE audio release (not just an
-      // .epub / .7z / dead-verdict hit that scoreAudiobook disqualifies).
-      if (verified.some((r) => scoreAudiobook(r).score > -5000)) break;
+    };
+    // Kick off lightweight built-in Debrid audiobook search (Knaben Audio/Audiobook + APIBay cat=102,
+    // zero Torznab) in parallel with Usenet. Under usenet_first, defer/abort it if Usenet hits cleanly.
+    const prio = this._currentSourcePriority();
+    const deferDebrid = !!(ixs.length && prio === 'usenet_first');
+    const biCtrl = (deferDebrid && useBuiltInDebrid) ? new AbortController() : null;
+    const builtInAbP = useBuiltInDebrid
+      ? searchBuiltInTorrents(builtInCfg, { q: qSurnameShort, mediaType: 'audiobook' }, {
+        timeoutMs: Math.min(2200, Math.max(1200, Number(timeoutMs) || 2000)),
+        signal: biCtrl ? biCtrl.signal : null,
+        httpFn: this.torrentHttpFn,
+      }).catch(() => ({ results: [], errors: [] }))
+      : null;
+
+    if (ixs.length) {
+      for (const strat of strategies) {
+        const key = JSON.stringify(['ab', strat.q, strat.cat || '']);
+        let hit = this._getFreshSearchHit(key);
+        if (hit) { this.metrics.searchCacheHits++; }
+        else {
+          this.metrics.searchCacheMisses++;
+          let pending = this.searchInflight.get(key);
+          if (pending) this.metrics.searchInflightJoins++;
+          if (!pending) {
+            const searchParams = { q: strat.q };
+            if (strat.cat) searchParams.cat = strat.cat;
+            pending = (async () => {
+              ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
+              const { results, errors } = await this._fanoutMeasured(ixs, searchParams, { timeoutMs });
+              return { at: Date.now(), results, errors };
+            })().finally(() => this.searchInflight.delete(key));
+            this.searchInflight.set(key, pending);
+          }
+          hit = await pending;
+          this._rememberSearchHit(key, hit);
+        }
+        lastErrors = hit.errors;
+        pushVerified(hit.results);
+        if (verified.some((r) => scoreAudiobook(r).score > -5000)) break;
+      }
     }
+
+    if (builtInAbP) {
+      const hasUsenetPlayable = verified.some((r) => r.sourceKind !== 'debrid' && scoreAudiobook(r).score > -5000);
+      let bi = null;
+      if (deferDebrid && hasUsenetPlayable) {
+        let gt = null;
+        bi = await Promise.race([builtInAbP, new Promise((res) => { gt = setTimeout(() => res(null), 150); })]);
+        clearTimeout(gt);
+        if (!bi && biCtrl) biCtrl.abort();
+      } else {
+        bi = await builtInAbP;
+      }
+      if (bi && bi.results && bi.results.length) {
+        pushVerified(bi.results);
+      } else if (!verified.length && qShortTitle && qShortTitle !== qSurnameShort) {
+        const bi2 = await searchBuiltInTorrents(builtInCfg, { q: qShortTitle, mediaType: 'audiobook' }, {
+          timeoutMs: Math.min(2000, Number(timeoutMs) || 2000),
+          httpFn: this.torrentHttpFn,
+        }).catch(() => ({ results: [], errors: [] }));
+        pushVerified(bi2.results);
+      }
+      // Instant cache check for Debrid audiobook candidates when cache-checkable providers exist
+      const cacheCheckProvs = enabledDebrid.filter((p) => p.type === 'torbox' || p.type === 'premiumize' || p.type === 'easydebrid');
+      const skipCc = prio === 'usenet_first' && hasUsenetPlayable;
+      if (cacheCheckProvs.length && !skipCc) {
+        const unchecked = verified.filter((r) => r.sourceKind === 'debrid' && r.infoHash && !r.cached).map((r) => r.infoHash).slice(0, 60);
+        if (unchecked.length) {
+          const detail = await checkDebridCachedDetailed(cacheCheckProvs, unchecked, { timeoutMs: 1200, httpFn: this.debridHttpFn });
+          const checkedSet = new Set(unchecked.map((h) => String(h).toLowerCase()));
+          for (const r of verified) {
+            if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
+            const h = String(r.infoHash).toLowerCase();
+            if (!checkedSet.has(h)) continue;
+            r._cacheChecked = new Set(detail.checkedTypes);
+            const hitProvs = new Set();
+            for (const [ptype, pset] of detail.byProvider.entries()) if (pset.has(h)) hitProvs.add(ptype);
+            if (hitProvs.size) { r.cached = true; r._cachedOn = hitProvs; }
+          }
+        }
+      }
+    }
+
+    const ranked = this._applySourcePriority(rankAudiobooks(verified));
     return {
-      candidates: rankAudiobooks(verified).map((c) => ({ ...c, pickKey: candidateKey(c) })),
+      candidates: ranked.map((c) => ({ ...c, pickKey: candidateKey(c) })),
       errors: lastErrors,
     };
   }
 
-  // Cheap availability probe: is this book on usenet at all? Query Audio/Audiobook categories
-  // (3030,3000) FIRST using the cleaned short title + surname so movies and ebooks never drown
-  // out real M4B/MP3 releases; fall back once to an uncategorized sweep if needed.
+  // Cheap availability probe: is this book available on Usenet or built-in Debrid?
   async isAvailable(params = {}, { timeoutMs = 3000 } = {}) {
     const title = String(params.title || '').trim();
     if (!title) return false;
-    const ixs = (this.indexers() || []).filter((ix) => (ix.type || 'newznab') !== 'torznab');
-    if (!ixs.length) return false;
+    const ixs = this._usenetIndexers(this.indexers() || []);
+    const enabledDebrid = this._enabledDebridProviders();
+    const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
+    const useBuiltInDebrid = !!(builtInCfg && hasEnabledBuiltInSource(builtInCfg));
+    if (!ixs.length && !useBuiltInDebrid) return false;
     const author = String(params.author || '').trim();
     const wanted = parseWantedBook(title, author);
     const sanitize = (s) => foldDiacritics(String(s || '')).replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
     const qShort = sanitize(wanted.shortTitle || title);
     const q = sanitize(`${wanted.surname || author} ${qShort}`).trim() || qShort;
-    const runProbe = async (cat) => {
-      const key = JSON.stringify(['abavail', q, cat || '']);
-      let hit = this._getFreshSearchHit(key);
-      if (!hit) {
-        let pending = this.searchInflight.get(key);
-        if (!pending) {
-          pending = (async () => {
-            ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
-            const searchParams = cat ? { q, cat } : { q };
-            const { results, errors } = await this._fanoutMeasured(ixs, searchParams, { timeoutMs });
-            return { at: Date.now(), results, errors };
-          })().finally(() => this.searchInflight.delete(key));
-          this.searchInflight.set(key, pending);
-        }
-        hit = await pending;
-        this._rememberSearchHit(key, hit);
-      }
-      return hit;
-    };
     const isPlayable = (r) => bookMatches(r.name, wanted)
       && !parseAudiobook(r.name || '').ebookOnly
       && !unstreamableContainer(r.name || '')
       && scoreAudiobook(r).score > -5000;
-    const audioHit = await runProbe('3030,3000');
-    if (audioHit.results.some(isPlayable)) return true;
-    const anyHit = await runProbe(undefined);
-    if (anyHit.results.some(isPlayable)) return true;
-    // If every indexer errored/timed out with zero results, throw so the caller does NOT persist
-    // `available: false` for 24 hours due to a transient outage.
-    if (!audioHit.results.length && !anyHit.results.length
-      && Array.isArray(anyHit.errors) && anyHit.errors.length >= ixs.length) {
-      throw new Error('indexers unavailable');
+    if (ixs.length) {
+      const runProbe = async (cat) => {
+        const key = JSON.stringify(['abavail', q, cat || '']);
+        let hit = this._getFreshSearchHit(key);
+        if (!hit) {
+          let pending = this.searchInflight.get(key);
+          if (!pending) {
+            pending = (async () => {
+              ixs.forEach((ix) => { if (!indexerIsCooling(ix.name)) this.usage.onSearch(ix.name); });
+              const searchParams = cat ? { q, cat } : { q };
+              const { results, errors } = await this._fanoutMeasured(ixs, searchParams, { timeoutMs });
+              return { at: Date.now(), results, errors };
+            })().finally(() => this.searchInflight.delete(key));
+            this.searchInflight.set(key, pending);
+          }
+          hit = await pending;
+          this._rememberSearchHit(key, hit);
+        }
+        return hit;
+      };
+      const audioHit = await runProbe('3030,3000');
+      if (audioHit.results.some(isPlayable)) return true;
+      const anyHit = await runProbe(undefined);
+      if (anyHit.results.some(isPlayable)) return true;
+      if (!useBuiltInDebrid && !audioHit.results.length && !anyHit.results.length
+        && Array.isArray(anyHit.errors) && anyHit.errors.length >= ixs.length) {
+        throw new Error('indexers unavailable');
+      }
+    }
+    if (useBuiltInDebrid) {
+      const bi = await searchBuiltInTorrents(builtInCfg, { q, mediaType: 'audiobook' }, {
+        timeoutMs: Math.min(2000, Number(timeoutMs) || 2000),
+        httpFn: this.torrentHttpFn,
+      }).catch(() => ({ results: [] }));
+      if ((bi.results || []).some(isPlayable)) return true;
     }
     return false;
   }
@@ -4226,7 +4323,7 @@ class Pipeline {
       const resolved = await resolveDebridCandidate(
         enabled,
         candidate,
-        { wantedEpisode: mountOpts.wantedEpisode, waitMs: 2000 },
+        { wantedEpisode: mountOpts.wantedEpisode, waitMs: 2000, audiobook: !!mountOpts.audiobook },
         { signal: mountOpts.signal, httpFn: this.debridHttpFn, validateUrl: this.validateDebridUrl },
       );
       const vf = new HttpRangeVfs({
@@ -4809,6 +4906,9 @@ class Pipeline {
 
   _preparedForPlay(params, policy = {}) {
     let ready = this._findTitlePreparedReady(params, policy);
+    const mode = this._currentSourcePriority();
+    if (ready && mode === 'usenet_only' && ready.candidate && ready.candidate.sourceKind === 'debrid') ready = null;
+    if (ready && mode === 'debrid_only' && ready.candidate && ready.candidate.sourceKind !== 'debrid') ready = null;
     // A Sources pick or a saved resume pin must not join a Details/CW warmup of a
     // different file. That is how a color-broken auto source came back from Home.
     if (ready && (params.pickKey || params.pick)) {

@@ -29,10 +29,11 @@ const {
   DebridMemory,
 } = require('../server/torrents');
 const {
+  pickDebridFile,
   searchDebridCloud,
   clearDebridCloudCache,
 } = require('../server/debrid');
-const { Pipeline } = require('../server/pipeline');
+const { Pipeline, candidateKey, nzbVerdictKey } = require('../server/pipeline');
 const { Store, VerdictCache } = require('../server/store');
 const { bootServer, setupAdmin, httpJson } = require('./helpers');
 
@@ -693,8 +694,256 @@ test('server/index.js: builtInDebridSearch settings persistence, URL validation,
     assert.equal(okTest.json.source, 'knaben');
     assert.equal(okTest.json.hits, 1);
     assert.equal(okTest.json.health.state, 'ready');
+
+    // 6. Settings API persists usenet_only and debrid_only modes cleanly
+    for (const mode of ['usenet_only', 'debrid_only', 'auto']) {
+      const r = await httpJson(srv.port, 'POST', '/api/settings', { sourcePriority: mode }, adminToken);
+      assert.equal(r.status, 200);
+      const got = await httpJson(srv.port, 'GET', '/api/settings', null, adminToken);
+      assert.equal(got.json.sourcePriority, mode);
+    }
+    const invalidMode = await httpJson(srv.port, 'POST', '/api/settings', { sourcePriority: 'bogus_mode' }, adminToken);
+    assert.equal(invalidMode.status, 200);
+    const gotFallback = await httpJson(srv.port, 'GET', '/api/settings', null, adminToken);
+    assert.equal(gotFallback.json.sourcePriority, 'auto');
   } finally {
     await srv.shutdown();
     await closeServer(mockMirror);
+  }
+});
+
+test('Pipeline & UI: usenet_only and debrid_only isolate backends cleanly with zero cross-backend queries', async () => {
+  clearBuiltInSearchCache();
+  resetBuiltInHealth();
+  clearDebridCloudCache();
+
+  const hOnly = '7777777777777777777777777777777777777777';
+  let newznabCalls = 0;
+  let builtInCalls = 0;
+  let debridCalls = 0;
+
+  const newznabSrv = http.createServer((req, res) => {
+    newznabCalls++;
+    res.writeHead(200, { 'content-type': 'application/rss+xml' });
+    res.end(`<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+      <item><title>Arrival.2016.2160p.UHD.BluRay.x265-NTb</title><enclosure url="http://127.0.0.1/arrival.nzb" length="14000000000" type="application/x-nzb"/></item>
+    </channel></rss>`);
+  });
+  const nzPort = await listen(newznabSrv);
+
+  let mode = 'usenet_only';
+  const pipe = new Pipeline({
+    pool: null,
+    indexers: () => [{ name: 'MockNZB', type: 'newznab', url: `http://127.0.0.1:${nzPort}/api`, apikey: 'k' }],
+    debridProviders: () => [{ id: 'tb1', type: 'torbox', name: 'TorBox', apiKey: 'tb-key', enabled: true, useSearch: false }],
+    sourcePriority: () => mode,
+    builtInTorrentConfig: () => ({ enabled: true, sources: { knaben: { enabled: true }, apibay: { enabled: false }, yts: { enabled: false }, eztv: { enabled: false }, nyaa: { enabled: false } } }),
+    torrentHttpFn: async () => {
+      builtInCalls++;
+      const data = {
+        hits: [{ title: 'Arrival.2016.2160p.WEB-DL.DDP5.1.H265-FLUX', hash: hOnly, bytes: 15e9, seeders: 60 }],
+      };
+      return {
+        status: 200,
+        json: data,
+        text: JSON.stringify(data),
+        contentType: 'application/json',
+      };
+    },
+    debridHttpFn: async (url) => {
+      debridCalls++;
+      if (String(url).includes('/torrents/checkcached')) {
+        return { status: 200, json: { success: true, data: [{ hash: hOnly }] } };
+      }
+      if (String(url).includes('/torrents/mylist')) {
+        return { status: 200, json: { success: true, data: [] } };
+      }
+      return { status: 404, json: null };
+    },
+  });
+
+  try {
+    // 1. usenet_only: queries ONLY Newznab; 0 built-in / 0 Debrid calls; only Usenet candidates returned
+    mode = 'usenet_only';
+    assert.equal(pipe.hasSources(), true);
+    const uRes = await pipe.search({ q: 'Arrival 2016', imdbid: 'tt2543164', mediaType: 'movie' }, {}, { widenSearch: false });
+    assert.ok(uRes.candidates.length >= 1, 'usenet_only returns Usenet hits');
+    assert.ok(uRes.candidates.every((c) => c.sourceKind !== 'debrid'), 'usenet_only never returns Debrid candidates');
+    assert.ok(newznabCalls >= 1, 'usenet_only queries Newznab');
+    assert.equal(builtInCalls, 0, 'usenet_only makes 0 built-in Debrid calls');
+    assert.equal(debridCalls, 0, 'usenet_only makes 0 Debrid API calls');
+
+    // 2. debrid_only: queries ONLY Debrid; 0 Newznab calls; only Debrid candidates returned
+    pipe.searchCache.clear();
+    clearBuiltInSearchCache();
+    newznabCalls = 0; builtInCalls = 0; debridCalls = 0;
+    mode = 'debrid_only';
+    assert.equal(pipe.hasSources(), true);
+    const dRes = await pipe.search({ q: 'Arrival 2016', imdbid: 'tt2543164', mediaType: 'movie' }, {}, { widenSearch: false });
+    assert.ok(dRes.candidates.length >= 1, 'debrid_only returns Debrid hits');
+    assert.ok(dRes.candidates.every((c) => c.sourceKind === 'debrid'), 'debrid_only never returns Usenet candidates');
+    assert.equal(newznabCalls, 0, 'debrid_only makes 0 Newznab calls');
+    assert.ok(builtInCalls >= 1, 'debrid_only queries built-in Debrid');
+    assert.ok(debridCalls >= 1, 'debrid_only runs Debrid API checks');
+
+    // 3. Single-backend error clarity when the chosen "only" side has nothing configured
+    const usenetOnlyNoIx = new Pipeline({
+      pool: null,
+      indexers: () => [],
+      debridProviders: () => [{ id: 'tb1', type: 'torbox', name: 'TorBox', apiKey: 'tb-key', enabled: true }],
+      sourcePriority: () => 'usenet_only',
+      builtInTorrentConfig: () => ({ enabled: true }),
+    });
+    assert.equal(usenetOnlyNoIx.hasSources(), false);
+    await assert.rejects(() => usenetOnlyNoIx.search({ q: 'Arrival 2016' }), /Usenet only mode/);
+
+    const debridOnlyNoAcc = new Pipeline({
+      pool: null,
+      indexers: () => [{ name: 'MockNZB', type: 'newznab', url: `http://127.0.0.1:${nzPort}/api`, apikey: 'k' }],
+      debridProviders: () => [],
+      sourcePriority: () => 'debrid_only',
+      builtInTorrentConfig: () => ({ enabled: true }),
+    });
+    assert.equal(debridOnlyNoAcc.hasSources(), false);
+    await assert.rejects(() => debridOnlyNoAcc.search({ q: 'Arrival 2016' }), /Debrid only mode/);
+
+    // 4. Web UI hides inactive provider panels cleanly via [data-prov-group]
+    const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+    assert.match(html, /\[data-prov-group\]\[hidden\]\{display:none!important\}/);
+    assert.match(html, /<option value="usenet_only">/);
+    assert.match(html, /<option value="debrid_only">/);
+    assert.match(html, /data-prov-group="usenet"/);
+    assert.match(html, /data-prov-group="debrid"/);
+    assert.match(html, /function applyProviderModeVisibility\(mode\)/);
+  } finally {
+    await closeServer(newznabSrv);
+  }
+});
+
+test('Debrid CW resume key stability, max 4K/1080p caps, confirmed-uncached demotion, and Debrid Audiobooks', async () => {
+  clearBuiltInSearchCache();
+  resetBuiltInHealth();
+  clearDebridCloudCache();
+
+  // 1. candidateKey & nzbVerdictKey stay identical across Knaben / APIBay / Debrid Memory for the same infoHash
+  const hSame = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const k1 = candidateKey({
+    sourceKind: 'debrid',
+    infoHash: hSame,
+    indexer: 'Knaben',
+    nzbUrl: `magnet:?xt=urn:btih:${hSame}&dn=Movie.A`,
+    name: 'Movie.2024.2160p.WEB-DL-FLUX',
+    sizeBytes: 14e9,
+  });
+  const k2 = candidateKey({
+    sourceKind: 'debrid',
+    infoHash: hSame.toUpperCase(),
+    indexer: 'Debrid Memory',
+    nzbUrl: `magnet:?xt=urn:btih:${hSame}&dn=DifferentName`,
+    name: 'Movie.2024.2160p.mkv',
+    sizeBytes: 13_900_000_000,
+  });
+  assert.equal(k1, k2, 'Debrid pickKey must remain stable across sources for Continue Watching pinnedResume');
+  assert.equal(
+    nzbVerdictKey(`magnet:?xt=urn:btih:${hSame}&dn=KnabenTitle`),
+    nzbVerdictKey(`magnet:?xt=urn:btih:${hSame.toUpperCase()}&dn=ApibayTitle&tr=udp://tracker`),
+    'Magnet verdicts must deduplicate by infoHash across sources',
+  );
+
+  // 2. Manual 4K & 1080p max size caps apply equally to Debrid releases (while exempting season packs)
+  const { scoreRelease } = require('../server/scoring');
+  const big4k = scoreRelease(
+    { sourceKind: 'debrid', name: 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX-FraMeSToR', sizeBytes: 62e9 },
+    { maxSizeGb4k: 25, maxSizeGb1080: 10 },
+  );
+  assert.ok(big4k.score <= -5000, 'Over-cap 4K Debrid movie is disqualified from auto-play');
+  const ok4k = scoreRelease(
+    { sourceKind: 'debrid', name: 'Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.H265-FLUX', sizeBytes: 18e9 },
+    { maxSizeGb4k: 25, maxSizeGb1080: 10 },
+  );
+  assert.ok(ok4k.score > 0, 'Under-cap 4K Debrid movie stays playable');
+  const big1080 = scoreRelease(
+    { sourceKind: 'debrid', name: 'Dune.Part.Two.2024.1080p.BluRay.REMUX-FraMeSToR', sizeBytes: 32e9 },
+    { maxSizeGb4k: 25, maxSizeGb1080: 10 },
+  );
+  assert.ok(big1080.score <= -5000, 'Over-cap 1080p Debrid movie is disqualified from auto-play');
+  const pack1080 = scoreRelease(
+    { sourceKind: 'debrid', name: 'Severance.S01.1080p.ATVP.WEB-DL.DDP5.1.H264-NTb', sizeBytes: 35e9 },
+    { maxSizeGb4k: 25, maxSizeGb1080: 10, wantedEpisode: { s: 1, e: 2 } },
+  );
+  assert.ok(pack1080.score > 0, '1080p Debrid season pack stays exempt from single-episode max cap');
+
+  // 3. Auto mode demotes confirmed-uncached TorBox/Premiumize torrents below healthy Usenet & cached Debrid
+  const pipeMix = new Pipeline({
+    pool: null,
+    indexers: () => [],
+    debridProviders: () => [{ id: 'tb', type: 'torbox', name: 'TorBox', apiKey: 'k', enabled: true }],
+    sourcePriority: () => 'auto',
+  });
+  const rankedMix = pipeMix._applySourcePriority([
+    { sourceKind: 'debrid', name: 'Uncached.2160p-FLUX', score: 620, cached: false, _cacheChecked: new Set(['torbox']), sourceCount: 3, seeders: 90 },
+    { sourceKind: 'usenet', name: 'Usenet.2160p-NTb', score: 610 },
+    { sourceKind: 'debrid', name: 'Cached.2160p-NTb', score: 605, cached: true, _cacheChecked: new Set(['torbox']), sourceCount: 2, seeders: 40 },
+  ]);
+  assert.equal(rankedMix[0].name, 'Cached.2160p-NTb', 'Verified cached Debrid wins over equal-tier uncached');
+  assert.equal(rankedMix[1].name, 'Usenet.2160p-NTb', 'Healthy Usenet beats confirmed-uncached Debrid');
+  assert.equal(rankedMix[2].name, 'Uncached.2160p-FLUX', 'Confirmed-uncached torrent drops to last fallback');
+
+  // 4. pickDebridFile({ audiobook: true }) picks single M4B and skips multi-chapter MP3 folders
+  const pickedM4b = pickDebridFile([
+    { id: 1, path: 'Cover.jpg', bytes: 80000 },
+    { id: 2, path: 'Project Hail Mary.m4b', bytes: 420_000_000 },
+  ], null, { audiobook: true });
+  assert.equal(pickedM4b && pickedM4b.id, 2, 'Audiobook picker selects single .m4b file');
+
+  const multiMp3 = pickDebridFile([
+    { id: 1, path: 'Chapter 01.mp3', bytes: 15_000_000 },
+    { id: 2, path: 'Chapter 02.mp3', bytes: 15_000_000 },
+    { id: 3, path: 'Chapter 03.mp3', bytes: 15_000_000 },
+    { id: 4, path: 'Chapter 04.mp3', bytes: 15_000_000 },
+  ], null, { audiobook: true });
+  assert.equal(multiMp3, null, 'Audiobook picker rejects multi-file MP3 folder instead of stopping at Track 1');
+
+  // 5. searchAudiobook & isAvailable work in debrid_only mode with 0 Usenet calls
+  let usenetAbCalls = 0;
+  let knabenAbCat = null;
+  const usenetAbSrv = http.createServer((req, res) => {
+    usenetAbCalls++;
+    res.writeHead(200, { 'content-type': 'application/rss+xml' });
+    res.end('<?xml version="1.0"?><rss><channel></channel></rss>');
+  });
+  const abPort = await listen(usenetAbSrv);
+  try {
+    const hBook = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const pipeAb = new Pipeline({
+      pool: null,
+      indexers: () => [{ name: 'UsenetIX', type: 'newznab', url: `http://127.0.0.1:${abPort}/api`, apikey: 'k' }],
+      debridProviders: () => [{ id: 'tb', type: 'torbox', name: 'TorBox', apiKey: 'k', enabled: true, useSearch: false }],
+      sourcePriority: () => 'debrid_only',
+      builtInTorrentConfig: () => ({ enabled: true, sources: { knaben: { enabled: true }, apibay: { enabled: false }, yts: { enabled: false }, eztv: { enabled: false }, nyaa: { enabled: false } } }),
+      torrentHttpFn: async (url, opts) => {
+        if (opts && opts.body && opts.body.categories) knabenAbCat = opts.body.categories;
+        const data = {
+          hits: [{ title: 'Andy Weir - Project Hail Mary (Unabridged) [M4B]', hash: hBook, bytes: 420_000_000, seeders: 25 }],
+        };
+        return { status: 200, json: data, text: JSON.stringify(data), contentType: 'application/json' };
+      },
+      debridHttpFn: async (url) => {
+        if (String(url).includes('/torrents/checkcached')) {
+          return { status: 200, json: { success: true, data: [{ hash: hBook }] } };
+        }
+        return { status: 404, json: null };
+      },
+    });
+    const avail = await pipeAb.isAvailable({ title: 'Project Hail Mary', author: 'Andy Weir' });
+    assert.equal(avail, true, 'isAvailable finds audiobook via built-in Debrid in debrid_only mode');
+    const abRes = await pipeAb.searchAudiobook({ title: 'Project Hail Mary', author: 'Andy Weir' });
+    assert.equal(abRes.candidates.length, 1);
+    assert.equal(abRes.candidates[0].sourceKind, 'debrid');
+    assert.equal(abRes.candidates[0].cached, true);
+    assert.deepEqual(knabenAbCat, [1003000], 'Knaben audiobook queries filter to Audio/Audiobook category 1003000');
+    assert.equal(usenetAbCalls, 0, 'debrid_only audiobook queries make 0 Usenet indexer calls');
+  } finally {
+    await closeServer(usenetAbSrv);
   }
 });

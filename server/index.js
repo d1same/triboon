@@ -8539,6 +8539,8 @@ const H = {
         candidates: candidates.map((c) => ({
           name: c.name, pickKey: c.pickKey, sizeBytes: c.sizeBytes, indexer: c.indexer,
           score: c.score, reasons: c.reasons, attributes: c.attributes, health: c.health,
+          ...(c.sourceKind ? { sourceKind: c.sourceKind } : {}),
+          ...(c.cached ? { cached: true } : {}),
         })),
       });
     } catch (e) { send(ctx.res, 502, { error: e.message }); }
@@ -11586,7 +11588,7 @@ Object.assign(H, {
         enabled: p.enabled !== false, useSearch: p.useSearch !== false,
       })),
       builtInDebridSearch: getBuiltInTorrentSettings(s.builtInDebridSearch),
-      sourcePriority: (s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto',
+      sourcePriority: ['usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(s.sourcePriority) ? s.sourcePriority : 'auto',
       indexers: (s.indexers || []).map((i) => ({
         name: i.name, url: i.url, apikey: i.apikey ? '•••' : '',
         type: i.type === 'torznab' ? 'torznab' : 'newznab',
@@ -11935,8 +11937,8 @@ Object.assign(H, {
           })()
           : normalizeBuiltInTorrentConfig(s.builtInDebridSearch),
         sourcePriority: b.sourcePriority !== undefined
-          ? ((b.sourcePriority === 'usenet_first' || b.sourcePriority === 'debrid_first') ? b.sourcePriority : 'auto')
-          : ((s.sourcePriority === 'usenet_first' || s.sourcePriority === 'debrid_first') ? s.sourcePriority : 'auto'),
+          ? (['usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(b.sourcePriority) ? b.sourcePriority : 'auto')
+          : (['usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(s.sourcePriority) ? s.sourcePriority : 'auto'),
         indexers: b.indexers !== undefined ? b.indexers : [...(s.indexers || [])],
         tmdbKey: b.tmdbKey !== undefined ? b.tmdbKey : s.tmdbKey,
         openSubsKey: b.openSubsKey !== undefined ? (b.openSubsKey || null) : (s.openSubsKey ?? null),

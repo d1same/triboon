@@ -37,6 +37,7 @@ const DEBRID_LABELS = {
 };
 const USER_AGENT = 'Triboon/1.0';
 const VIDEO_EXT_RE = /\.(mkv|mp4|m4v|webm|mov|avi|ts|m2ts)$/i;
+const AUDIO_EXT_RE = /\.(m4b|m4a|mp3|aac|flac|ogg|opus|wma)$/i;
 const SUB_EXT_RE = /\.(srt|vtt|ass|ssa)$/i;
 const SAMPLE_OR_EXTRA_RE = /\b(sample|trailer|featurette|extras?|bonus|behind[\s._-]*the[\s._-]*scenes|deleted[\s._-]*scenes)\b/i;
 
@@ -121,15 +122,29 @@ function isVideoFile(name) {
   return VIDEO_EXT_RE.test(n) && !SAMPLE_OR_EXTRA_RE.test(n);
 }
 
-// Pick the right video file from a Debrid multi-file torrent (single movie or TV season pack).
+// Pick the right video (or single-file audiobook) file from a Debrid multi-file torrent.
 // files: [{ id, path/name, bytes/size }]
-function pickDebridFile(files, wantedEpisode = null) {
+function pickDebridFile(files, wantedEpisode = null, { audiobook = false } = {}) {
   const list = (Array.isArray(files) ? files : []).map((f, idx) => ({
     raw: f,
     id: f.id != null ? f.id : idx + 1,
     name: String(f.path || f.name || f.short_name || ''),
     size: Number(f.bytes != null ? f.bytes : (f.size || 0)) || 0,
   }));
+  if (audiobook) {
+    const audios = list.filter((f) => AUDIO_EXT_RE.test(f.name) && !SAMPLE_OR_EXTRA_RE.test(f.name));
+    if (!audios.length) return null;
+    const totalAudioBytes = audios.reduce((sum, f) => sum + (f.size || 0), 0);
+    const m4bs = audios.filter((f) => /\.m4b$/i.test(f.name)).sort((a, b) => b.size - a.size);
+    if (m4bs.length === 1) return m4bs[0];
+    if (m4bs.length > 1 && totalAudioBytes > 0 && (m4bs[0].size / totalAudioBytes) >= 0.75) return m4bs[0];
+    const sorted = [...audios].sort((a, b) => b.size - a.size);
+    if (sorted.length === 1) return sorted[0];
+    // Multi-file MP3 chapter folder: only pick if one dominant audio file holds >=75% of audio bytes,
+    // otherwise return null so auto-advance skips to a single-file M4B instead of stopping at Track 1.
+    if (totalAudioBytes > 0 && (sorted[0].size / totalAudioBytes) >= 0.75) return sorted[0];
+    return null;
+  }
   const videos = list.filter((f) => isVideoFile(f.name));
   const pool = videos.length ? videos : list.filter((f) => VIDEO_EXT_RE.test(f.name));
   if (!pool.length) return null;
@@ -429,7 +444,7 @@ async function testRealDebrid(provider, { httpFn = httpJson, signal = null } = {
   };
 }
 
-async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null } = {}) {
+async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500, audiobook = false }, { httpFn = httpJson, signal = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.realdebrid).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -485,7 +500,7 @@ async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wanted
       throw e;
     }
 
-    const picked = pickDebridFile(info.files || [], wantedEpisode);
+    const picked = pickDebridFile(info.files || [], wantedEpisode, { audiobook });
     if (!picked) throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
 
     if (info.status === 'waiting_files_selection') {
@@ -690,7 +705,7 @@ async function searchTorBox(provider, params = {}, { httpFn = httpJson, signal =
   return out;
 }
 
-async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500, audiobook = false }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -748,7 +763,7 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
       throw e;
     }
 
-    const picked = pickDebridFile(item.files || [], wantedEpisode);
+    const picked = pickDebridFile(item.files || [], wantedEpisode, { audiobook });
     if (!picked) throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
 
     const requestDl = async (sig = null) => {
@@ -848,7 +863,7 @@ async function testAllDebrid(provider, { httpFn = httpJson, signal = null } = {}
   };
 }
 
-async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500, audiobook = false }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.alldebrid).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -911,7 +926,7 @@ async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedE
     });
     const mFiles = fr.json && fr.json.data && Array.isArray(fr.json.data.magnets) ? fr.json.data.magnets[0] : null;
     const flat = flattenAllDebridFiles(mFiles && mFiles.files ? mFiles.files : []);
-    const picked = pickDebridFile(flat, wantedEpisode);
+    const picked = pickDebridFile(flat, wantedEpisode, { audiobook });
     if (!picked || !picked.raw || !picked.raw.link) {
       throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
     }
@@ -1002,7 +1017,7 @@ async function checkPremiumizeCached(provider, hashes, { httpFn = httpJson, sign
   return cached;
 }
 
-async function resolvePremiumize(provider, { infoHash, magnet, name = '', wantedEpisode = null }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+async function resolvePremiumize(provider, { infoHash, magnet, name = '', wantedEpisode = null, audiobook = false }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.premiumize).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -1048,7 +1063,7 @@ async function resolvePremiumize(provider, { infoHash, magnet, name = '', wanted
     bytes: Number(f.size || 0),
     link: String(f.link || f.stream_link || ''),
   }));
-  const picked = pickDebridFile(files, wantedEpisode);
+  const picked = pickDebridFile(files, wantedEpisode, { audiobook });
   if (!picked || !picked.raw || !picked.raw.link) {
     const e = new Error(files.length ? (wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent') : 'uncached on Premiumize');
     if (!files.length) e.uncached = true;
@@ -1068,7 +1083,7 @@ async function resolvePremiumize(provider, { infoHash, magnet, name = '', wanted
       const freshFiles = (Array.isArray(fresh.content) ? fresh.content : []).map((f, idx) => ({
         id: idx + 1, path: String(f.path || f.name || ''), bytes: Number(f.size || 0), link: String(f.link || f.stream_link || ''),
       }));
-      const re = pickDebridFile(freshFiles, wantedEpisode);
+      const re = pickDebridFile(freshFiles, wantedEpisode, { audiobook });
       return re && re.raw && re.raw.link ? String(re.raw.link) : '';
     },
     releaseSubs,
@@ -1099,7 +1114,7 @@ async function testDebridLink(provider, { httpFn = httpJson, signal = null } = {
   };
 }
 
-async function resolveDebridLink(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500 }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+async function resolveDebridLink(provider, { infoHash, magnet, name = '', wantedEpisode = null, waitMs = 4500, audiobook = false }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.debridlink).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -1149,7 +1164,7 @@ async function resolveDebridLink(provider, { infoHash, magnet, name = '', wanted
       link: String(f.downloadUrl || ''),
       ready: Number(item.downloadPercent) >= 100 || Number(f.downloadPercent) >= 100,
     }));
-    const picked = pickDebridFile(files, wantedEpisode);
+    const picked = pickDebridFile(files, wantedEpisode, { audiobook });
     if (!picked || !picked.raw || !picked.raw.link || !picked.raw.ready) {
       const e = new Error('uncached on Debrid-Link');
       e.uncached = true;
@@ -1223,7 +1238,7 @@ async function checkEasyDebridCached(provider, hashes, { httpFn = httpJson, sign
   return cached;
 }
 
-async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
+async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wantedEpisode = null, audiobook = false }, { httpFn = httpJson, signal = null, validateUrl = null } = {}) {
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.easydebrid).replace(/\/+$/, '');
   const authHdr = { Authorization: `Bearer ${provider.apiKey}` };
   const mag = magnet || buildMagnet(infoHash, name);
@@ -1253,7 +1268,7 @@ async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wanted
     bytes: Number(f.size || 0),
     link: String(f.url || ''),
   }));
-  const picked = pickDebridFile(files, wantedEpisode);
+  const picked = pickDebridFile(files, wantedEpisode, { audiobook });
   if (!picked || !picked.raw || !picked.raw.link) {
     const e = new Error(files.length ? (wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent') : 'uncached on EasyDebrid');
     if (!files.length) e.uncached = true;
@@ -1276,7 +1291,7 @@ async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wanted
         bytes: Number(f.size || 0),
         link: String(f.url || ''),
       }));
-      const re = pickDebridFile(ff, wantedEpisode);
+      const re = pickDebridFile(ff, wantedEpisode, { audiobook });
       return re && re.raw && re.raw.link ? String(re.raw.link) : '';
     },
     releaseSubs,
@@ -1372,7 +1387,7 @@ async function resolveTorrentRedirect(torrentUrl, { timeoutMs = 4000, signal = n
   });
 }
 
-async function resolveDebridCandidate(providers, candidate, { wantedEpisode = null, waitMs = 4500 } = {}, opts = {}) {
+async function resolveDebridCandidate(providers, candidate, { wantedEpisode = null, waitMs = 4500, audiobook = false } = {}, opts = {}) {
   const allowCustomBase = !!(opts && opts.httpFn) || process.env.TRIBOON_ALLOW_LOCAL_DEBRID === '1';
   const enabled = normalizeDebridProviders(providers, { allowCustomBase }).filter((p) => p.enabled !== false);
   if (!enabled.length) throw new Error('no debrid providers configured');
@@ -1409,22 +1424,22 @@ async function resolveDebridCandidate(providers, candidate, { wantedEpisode = nu
   for (const prov of ordered) {
     try {
       if (prov.type === 'realdebrid') {
-        return await resolveRealDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolveRealDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
       if (prov.type === 'torbox') {
-        return await resolveTorBox(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolveTorBox(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
       if (prov.type === 'alldebrid') {
-        return await resolveAllDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolveAllDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
       if (prov.type === 'premiumize') {
-        return await resolvePremiumize(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolvePremiumize(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
       if (prov.type === 'debridlink') {
-        return await resolveDebridLink(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolveDebridLink(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
       if (prov.type === 'easydebrid') {
-        return await resolveEasyDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs }, opts);
+        return await resolveEasyDebrid(prov, { infoHash: hash, magnet, name: candidate.name, wantedEpisode, waitMs, audiobook }, opts);
       }
     } catch (e) {
       if (e && e.code === 'ABORT_ERR') throw e;
