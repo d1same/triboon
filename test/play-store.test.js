@@ -60,6 +60,7 @@ test('Google Play CI auto-publish: play.yml runs signed AAB + Play upload on v* 
   assert.match(wf, /startsWith\(github\.ref,\s*'refs\/tags\/v'\)/);
   assert.match(wf, /GOOGLE_PLAY_SERVICE_ACCOUNT_JSON/);
   assert.match(wf, /node android\/play-store\/upload-play\.js/);
+  assert.match(wf, /PLAY_TRACK:\s*\$\{\{\s*inputs\.track \|\| 'alpha'\s*\}\}/);
 });
 
 test('Google Play auto-upload helper: parses raw/base64 service account, signs RS256 JWT, and detects draft app fallback', () => {

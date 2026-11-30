@@ -77,4 +77,7 @@ test('Microsoft Store API uploader: builds Entra token params, marks old package
     fileName: 'Triboon-Windows-Store-v3.6.1.msix',
     fileStatus: 'PendingUpload',
   });
+  // Ensure POST /submissions omits body so Partner Center clones the last published listings
+  const uploaderSrc = read('clients/windows-px8/scripts/upload-ms-store.js');
+  assert.doesNotMatch(uploaderSrc, /\/submissions`[\s\S]{0,120}body:\s*'\{\}'/);
 });

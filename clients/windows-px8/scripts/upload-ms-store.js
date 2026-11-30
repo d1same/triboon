@@ -146,11 +146,13 @@ async function publishMsix(opts) {
     }
   }
 
-  // 2. Create new submission cloned from the latest published submission
+  // 2. Create new submission cloned from the latest published submission.
+  // Omit body on POST /submissions so Partner Center clones existing listings, screenshots,
+  // pricing, and age ratings; sending '{}' starts an empty submission and fails with 400
+  // "The size of Listings must be 1 or more".
   const createRes = await fetchJson(`${API_BASE}/${appId}/submissions`, {
     method: 'POST',
-    headers: { ...authHeader, 'Content-Type': 'application/json' },
-    body: '{}',
+    headers: authHeader,
   });
   if (!createRes.ok || !createRes.json || !createRes.json.id) {
     throw new Error(`Create Microsoft Store submission failed (${createRes.status}): ${createRes.text}`);
