@@ -192,13 +192,8 @@ server secret and everything Triboon saves. Versioned image tags are on the
 [public container package](https://github.com/d1same/triboon/pkgs/container/triboon).
 
 To build the current checkout instead: `docker compose up --build`, or download
-the standalone [`docker-compose.yml`](https://triboon-site.vercel.app/docker-compose.yml).
-
-### Appbox.co (1-Click Cloud)
-
-An official Appbox.co 1-click app package (`appbox.yml`, UID-1000 wrapper
-`Dockerfile`, automated admin setup, and `/moduser.sh` password recovery) lives
-in [`appbox/`](appbox/README.md).
+the standalone [`docker-compose.yml`](https://triboon-site.vercel.app/docker-compose.yml)
+(or run `curl -fsSL https://triboon-site.vercel.app/install.sh | sh` on Linux/macOS).
 
 ### Kubernetes / Reverse Proxies
 
