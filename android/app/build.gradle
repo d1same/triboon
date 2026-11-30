@@ -34,8 +34,8 @@ android {
         applicationId = "app.triboon.tv"
         minSdk = 23          // Media3 1.10.x requires API 23+; Shield/onn/Chromecast TV targets clear this
         targetSdk = 36
-        versionCode = 469
-        versionName = "3.6.9"
+        versionCode = 470
+        versionName = "3.6.10"
         buildConfigField "boolean", "PLAY_DISTRIBUTION", "false"
         buildConfigField "boolean", "AMAZON_DISTRIBUTION", "false"
     }

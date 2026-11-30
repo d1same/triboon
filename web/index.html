@@ -159,12 +159,16 @@ body.tv.shortBrowseBd{--bdH:min(70vh,760px)}
    One shared top pad so Home / Discover / Movies start on the same line.
    TV and the phone shell are unchanged. */
 body:not(.tv):not(.mobileShell){--pageTop:72px}
+body:not(.tv):not(.mobileShell) #backdrop,
+body:not(.tv):not(.mobileShell) #colorBase,
+body:not(.tv):not(.mobileShell) #scrim,
+body:not(.tv):not(.mobileShell) #colorGlow{contain:strict;transform:translateZ(0)}
 body:not(.tv):not(.mobileShell) #backdrop .layer{
-  filter:blur(36px) brightness(.56) saturate(1.1);
-  transform:scale(1.16);
+  filter:blur(18px) brightness(.56) saturate(1.1);
+  transform:scale(1.12);
 }
 body:not(.tv):not(.mobileShell) #backdrop .layer.show{opacity:.55;animation:none}
-body:not(.tv):not(.mobileShell) #colorGlow{opacity:.34}
+body:not(.tv):not(.mobileShell) #colorGlow{opacity:.34;mix-blend-mode:normal}
 /* Details: same desktop layout, but the still stays sharp so the title page can use it. */
 body:not(.tv):not(.mobileShell).detailOpen #backdrop .layer{filter:none;transform:none}
 body:not(.tv):not(.mobileShell).detailOpen #backdrop .layer.show{opacity:1}
@@ -267,6 +271,7 @@ body.tv{transition:none}
    Width 64 = 8px padding + 48px buttons + 8px, so left/right spacing is symmetric. */
 #rail{position:fixed;z-index:22;left:calc(var(--safeL) + var(--overscan));top:calc(var(--safeT) + var(--overscan));bottom:calc(var(--safeB) + var(--overscan));width:64px;display:none;flex-direction:column;align-items:stretch;gap:8px;padding:14px 8px 18px;
   background:none;overflow:hidden;
+  transform:translateZ(0);contain:layout style;
   /* Chromium makes scrollable containers keyboard-focusable: when native focus lands on the
      rail (or any scroller) the UA paints its own bright outline — "the menu shows borders".
      Our spatial nav draws all focus cues itself. */
@@ -1460,7 +1465,7 @@ body.tv .paCastNm{width:100%;font-size:11.5px}
 #trackMenu button .mark{margin-left:auto;font:900 12px "Sora";color:currentColor}
 @media (max-height:560px){#trackMenu{bottom:86px;max-height:calc(100vh - 128px)}}
 /* In-app clock: text-only status, no chip background. */
-#appClock{position:fixed;top:calc(18px + var(--safeT) + var(--overscan));right:calc(22px + var(--safeR) + var(--overscan));z-index:21;min-width:112px;height:38px;padding:0 4px;display:none;
+#appClock{position:fixed;top:calc(18px + var(--safeT) + var(--overscan));right:calc(22px + var(--safeR) + var(--overscan));z-index:21;min-width:112px;height:38px;padding:0 4px;display:none;transform:translateZ(0);
   align-items:baseline;justify-content:center;gap:3px;pointer-events:none;color:var(--text);font:650 16px "JetBrains Mono",monospace;letter-spacing:.01em;
   text-shadow:0 2px 6px rgba(0,0,0,.58)}
 #appClock .ampm{font-size:.72em;letter-spacing:.02em}
@@ -1901,17 +1906,10 @@ body[data-spotlight] .userNameBtn.focusable.focus,body[data-spotlight] .userName
    (30px), which shoved Movies/TV posters down and clipped title+year until click. */
 .gridSpacer:empty{display:none}
 
-/* Scroll-fade: content fades out at the top edge as it scrolls up (--tf grows with
-   scrollTop). HOLD fully transparent for the first 55% of the band — a plain ramp left the
-   previous row's captions half-visible above the current row header (ugly ghost line). */
-#rows,#discoverRows,#grid,#personGrid{--tf:0px;
-  -webkit-mask:linear-gradient(180deg,transparent 0,transparent calc(var(--tf) * .55),#000 var(--tf));
-  mask:linear-gradient(180deg,transparent 0,transparent calc(var(--tf) * .55),#000 var(--tf))}
-/* TV rows/grids align deterministically — nothing stray ever peeks above, and the fade
-   was erasing the focused row's own TITLE. No mask there. */
+/* Clean compositor-threaded scrolling: dynamic per-pixel CSS mask on scroll containers
+   forced full-surface offscreen rasterization and tile blink in desktop Chromium. */
+#rows,#discoverRows,#grid,#personGrid{-webkit-mask:none;mask:none}
 body.tv #rows,body.tv #discoverRows,body.tv #grid,body.tv #personGrid{-webkit-mask:none;mask:none}
-/* 3.5.1 (owner): a phone on its side is only ~360-400px tall; the 72px top fade read as a black hollow
-   eating a quarter of the screen once you scroll. Short screens clip cleanly under the bar instead. */
 @media (max-height:500px){body.mobileShell:not(.tv) :is(#rows,#discoverRows,#grid,#personGrid){-webkit-mask:none;mask:none}}
 
 /* ---------- detail redesign ---------- */
@@ -1940,6 +1938,7 @@ body.tv #rows,body.tv #discoverRows,body.tv #grid,body.tv #personGrid{-webkit-ma
 .crewLink{color:var(--amber);cursor:pointer}
 .crewLink:hover{text-decoration:underline}
 .btn.unavail{opacity:.55;cursor:not-allowed;background:var(--btn)!important;color:var(--muted)!important}
+.btn.unavail.comingSoon{opacity:.88;border:1px solid rgba(245,158,11,.42);color:#fbbf24!important}
 /* Poster retired on detail pages (owner-picked variant B, 2026-08-06): the title logo + right-
    anchored backdrop carry the identity; the text column owns the left half on clean ink. */
 .dPoster{display:none}
@@ -2152,7 +2151,14 @@ body.tv #home,body.tv #discover,body.tv #browse,body.tv #detail,body.tv #person,
 .pcard,.card,.seasonCard,.epCard,.castCard,.chCard,.playerEpCard{
   transition:transform .18s cubic-bezier(.22,1,.36,1),filter .18s ease,box-shadow .18s ease}
 .pcard .art,.seasonCard .art,.epCard .still,.castCard .ph,.chCard .chLogo,.playerEpCard .peStill{
-  transition:transform .16s ease,box-shadow .18s ease,filter .18s ease,opacity .18s ease;backface-visibility:hidden;contain:paint}
+  transition:transform .16s ease,box-shadow .18s ease,filter .18s ease,opacity .18s ease;contain:paint}
+/* Active desktop wheel-scrolling: suppress transient :hover layer promotions, zoom transforms,
+   and ambient custom-property repaints so cards gliding under a stationary cursor never flicker. */
+body.isScrolling{transition:none}
+body.isScrolling :is(.pcard,.card,.seasonCard,.epCard,.castCard,.chCard,.abCard,.mCard):not(.focus):hover,
+body.isScrolling :is(.pcard,.card,.seasonCard,.epCard,.castCard,.chCard,.abCard,.mCard):not(.focus):hover :is(.art,.still,.ph,.abCover,.mCover){
+  transform:none!important;transition:none!important}
+body.isScrolling :is(.pcard,.card,.epCard):not(.focus):hover :is(.cardMenuBtn,.cwAct,.epMenuBtn){transition:none!important}
 .pcard:hover .art,.pcard.focus .art,.seasonCard:hover .art,.seasonCard.focus .art{transform:scale(1.045);box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45)!important}
 .pcard:hover,.pcard.focusable.focus,.seasonCard:hover,.seasonCard.focusable.focus,.epCard:hover,.epCard.focusable.focus,.castCard:hover,.castCard.focusable.focus{transform:translate3d(0,-3px,0)}
 /* 16:9 .card (Continue Watching, Live TV, trailers) — overflow:hidden CLIPS the ::before
@@ -5792,7 +5798,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
 /* Discovery: horizontal cover rows, each lazy-loaded when it scrolls into view. */
 .abRow { margin:0 0 26px; contain:layout style; }
 .musicShelf,.row { contain:layout style; }
-.abRowScroll { display:flex; gap:16px; overflow-x:auto; scroll-behavior:smooth; padding:2px 2px 8px; }
+.abRowScroll { display:flex; gap:16px; overflow-x:auto; padding:2px 2px 8px; }
 /* Android TV: the first cover of each discovery row sat only ~2px from the row's left edge, so its
    focus glow (and a sliver of the cover) was clipped by the row's own overflow — "cut off a bit to the
    left". Give the first card left breathing room (and a matching scroll-padding so scrolled cards keep
@@ -7534,9 +7540,18 @@ function absoluteArtworkUrl(...urls) {
 const bgLazy = (() => {
   let io = null;
   let localIo = null;
+  const loaded = new Set();
+  const remember = (u) => {
+    if (!u) return;
+    if (loaded.has(u)) return;
+    if (loaded.size >= 800) loaded.delete(loaded.values().next().value);
+    loaded.add(u);
+  };
+  const isLocalThumb = (u) => /\/api\/local\/[^"' )]+\/thumb\//.test(String(u || ''));
   const load = (el) => {
     const u = el && el.dataset ? el.dataset.bg : '';
     if (!u) return;
+    remember(u);
     el.dataset.art = u;
     el.style.backgroundImage = u;
     delete el.dataset.bg;
@@ -7544,14 +7559,36 @@ const bgLazy = (() => {
   const api = (el, ...urls) => {
     const safe = artBackground(...urls);
     if (!el || !safe) return;
+    if (loaded.has(safe)) {
+      el.dataset.art = safe;
+      el.style.backgroundImage = safe;
+      delete el.dataset.bg;
+      return;
+    }
     el.dataset.bg = safe;
     if (!('IntersectionObserver' in window)) return load(el);
-    // Local ffmpeg thumbs: stay near the viewport. A 1600px preload on a new custom
-    // library used to spawn dozens of ffmpeg jobs and stall the whole catalog.
-    const localThumb = /\/api\/local\/[^"' )]+\/thumb\//.test(safe);
-    if (localThumb) {
+    // Local ffmpeg thumbs: stay near the viewport, and load an entire row together once any
+    // card in that row enters range so the bottom row never paints half-loaded.
+    if (isLocalThumb(safe)) {
       if (!localIo) localIo = new IntersectionObserver((entries) => {
-        entries.forEach((e) => { if (e.isIntersecting) { localIo.unobserve(e.target); load(e.target); } });
+        entries.forEach((e) => {
+          if (!e.isIntersecting) return;
+          localIo.unobserve(e.target);
+          load(e.target);
+          const card = e.target.closest && e.target.closest('.pcard[data-grid]');
+          const parent = card && card.parentElement;
+          const idx = card ? parseInt(card.dataset.grid, 10) : NaN;
+          const cols = (S.gridVirt && S.gridVirt.root === parent && S.gridVirt.cols) || 0;
+          if (parent && Number.isFinite(idx) && cols > 1) {
+            const rowStart = Math.floor(idx / cols) * cols;
+            const rowEnd = rowStart + cols;
+            for (let i = rowStart; i < rowEnd; i++) {
+              if (i === idx) continue;
+              const sib = parent.querySelector(`.pcard[data-grid="${i}"] .art[data-bg]`);
+              if (sib) { localIo.unobserve(sib); load(sib); }
+            }
+          }
+        });
       }, { rootMargin: '280px 400px' });
       localIo.observe(el);
       return;
@@ -7565,6 +7602,27 @@ const bgLazy = (() => {
       // Vertical stays modest; rows load a screen ahead. Still lazy: off-path art never loads.
     }, { rootMargin: '900px 1600px' });
     io.observe(el);
+  };
+  api.loadNow = (el) => {
+    const u = el && el.dataset ? el.dataset.bg : '';
+    if (!u) return;
+    if (isLocalThumb(u) && !loaded.has(u)) return;
+    if (io) io.unobserve(el);
+    if (localIo) localIo.unobserve(el);
+    load(el);
+  };
+  api.unobserveNode = (node) => {
+    if (!node) return;
+    if (node.dataset && node.dataset.bg) {
+      if (io) io.unobserve(node);
+      if (localIo) localIo.unobserve(node);
+    }
+    if (node.querySelectorAll) {
+      node.querySelectorAll('[data-bg]').forEach((el) => {
+        if (io) io.unobserve(el);
+        if (localIo) localIo.unobserve(el);
+      });
+    }
   };
   api.unobserveRoot = (root) => {
     if (!root || !root.querySelectorAll) return;
@@ -7758,7 +7816,7 @@ function cleanToastMessage(raw) {
 function classifyToastTone(msg) {
   const s = String(msg || '').toLowerCase();
   if (/\b(failed|error|could not|couldn['’]t|can['’]t|blocked|lost|expired|trouble|not found)\b/.test(s)) return 'err';
-  if (/\b(unavailable|not allowed|restricted|not available|still loading|hasn['’]t aired|limit|enter |choose |paste |turn subtitles|missing|no |retry|stutter)\b/.test(s)) return 'warn';
+  if (/\b(unavailable|coming soon|not allowed|restricted|not available|still loading|hasn['’]t aired|limit|enter |choose |paste |turn subtitles|missing|no |retry|stutter)\b/.test(s)) return 'warn';
   if (/[✓★]|\b(saved|added|updated|removed|copied|connected|verified|approved|linked|unlinked|marked|fixed|complete|enabled|applied|cleared|changed|created|bookmarked|liked)\b/.test(s)) return 'ok';
   return 'info';
 }
@@ -7826,6 +7884,7 @@ function clearBackdrop() {
   if (_bdTimer) { clearTimeout(_bdTimer); _bdTimer = null; } // a pending backdrop must not paint onto a just-cleared page
   _bdPendingUrl = null;
   bdCurrent = null;
+  $('backdrop').style.transition = '';
   $('backdrop').style.opacity = ''; // a fresh page starts unfaded (scroll-fade re-engages per surface)
   $('bdA').classList.remove('show'); $('bdB').classList.remove('show');
   $('bdInfo').classList.remove('show'); // the title/overview band rides the backdrop
@@ -12140,8 +12199,20 @@ function applyAmbient(it) {
 function wireBackdropScrollFade(el) {
   if (!el || el._bdFadeWired) return;
   el._bdFadeWired = true;
+  let raf = 0;
+  let lastOp = '';
   el.addEventListener('scroll', () => {
-    $('backdrop').style.opacity = Math.max(0, 1 - el.scrollTop / 360).toFixed(3);
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const next = Math.max(0, 1 - el.scrollTop / 360).toFixed(3);
+      if (next === lastOp) return;
+      lastOp = next;
+      const bd = $('backdrop');
+      if (!bd) return;
+      bd.style.transition = 'none';
+      bd.style.opacity = next;
+    });
   }, { passive: true });
 }
 // Text titles render inside a .tt span (the 2-line clamp) so the h1 itself can stay a fixed-
@@ -12945,8 +13016,10 @@ async function playStart(it, pick, opts, playIntent) {
     // The server now returns a human summary of WHY (sources removed / encrypted / incomplete /
     // timed out) — show that instead of the bare "all candidates failed" when present.
     const why = (e.detail && e.detail.summary) || `${e.message}${tried ? ` (${tried} tried)` : ''}`;
-    if (/no playable|not available yet/i.test(String(why))) {
-      toast('Not available yet');
+    if (/no playable|not available yet|cinema cop/i.test(String(why))) {
+      const detail = it && it.type === 'movie' && S.detailData && (!it.tmdbId || Number(S.detailData.id) === Number(it.tmdbId)) ? S.detailData : null;
+      const info = it && it.type === 'movie' ? movieComingSoonInfo(detail, { camOnly: /cinema cop/i.test(String(why)) }) : null;
+      toast(info && info.comingSoon ? info.toast : 'Not available yet');
       return;
     }
     toast(`Can't play this — ${why}`);
@@ -13086,7 +13159,7 @@ async function openSources(it) {
         return;
       }
       list.innerHTML = r.camOnly
-        ? '<div class="sub">Not available yet.</div>'
+        ? '<div class="sub">Coming soon — only cinema copies so far.</div>'
         : '<div class="sub">No releases found.</div>';
       applyFocus($('drawerClose'), false);
       return;
@@ -13638,7 +13711,7 @@ async function openDetail(it, push = true, opts = {}) {
   $('castRow').innerHTML = ''; $('relatedRow').innerHTML = ''; $('dRelatedWrap').style.display = 'none';
   S.detailCastAll = null; S.detailCastShown = 0;
   $('dCrew').innerHTML = ''; $('dCrew').style.display = 'none';
-  $('dPlay').disabled = false; $('dPlay').classList.remove('unavail'); $('dSources').style.display = '';
+  $('dPlay').disabled = false; $('dPlay').classList.remove('unavail'); $('dPlay').classList.remove('comingSoon'); $('dSources').style.display = '';
   delete $('dPlay').dataset.availMark; delete $('dPlay').dataset.availPrevLabel; // fresh title, fresh availability verdict
   // Quality toggle starts HIDDEN and defaulted to 1080p — checkAvailability reveals it only
   // when this title actually has BOTH a 4K and a sub-4K version to choose between.
@@ -14169,7 +14242,7 @@ async function openSeasonEpisodes(show, seasonNumber, opts = {}) {
         if (upcoming) { toast(`This episode hasn’t aired yet — airs ${fmtDate(ep.air_date)}`); return; }
         play(item);
       });
-      card.addEventListener('mouseenter', () => retargetDetailFromEpisodeCard(card));
+      card.addEventListener('mouseenter', () => pointerHover() && retargetDetailFromEpisodeCard(card));
       grid.appendChild(card);
     });
     bindEdgeScroll(grid);
@@ -14333,7 +14406,7 @@ function openLocalShowSeasonEpisodes(show, seasonNumber, opts = {}) {
       </div>`;
     bindEpisodeOptionsButton(card, item, (watched) => setLocalEpisodeWatched(item, watched, seasonNumber));
     card.addEventListener('click', () => play(item));
-    card.addEventListener('mouseenter', () => retargetDetailFromEpisodeCard(card));
+    card.addEventListener('mouseenter', () => pointerHover() && retargetDetailFromEpisodeCard(card));
     grid.appendChild(card);
   });
   bindEdgeScroll(grid);
@@ -14657,6 +14730,57 @@ function rewarmDetailForQualityDefault(rankBefore, searchItem) {
   target._preparedAt = 0;
   preparePlaybackSource(target, 0);
 }
+// Decide whether a movie with zero good sources should show "Coming Soon" instead of a blunt
+// "Unavailable": true when only theater CAMs exist (r.camOnly), when TMDB status/release_date is
+// unreleased, or when a recent theatrical release (<=120 days) has no past Digital/Physical drop.
+// Older catalog films with missing indexer hits still honestly say "Unavailable".
+function movieComingSoonInfo(detail, searchRes, today = todayStr()) {
+  const d = detail && typeof detail === 'object' ? detail : null;
+  const camOnly = !!(searchRes && searchRes.camOnly);
+  const status = String((d && d.status) || '').trim();
+  const relDate = String((d && d.release_date) || '').slice(0, 10);
+  const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
+
+  let earliestPastHome = '';
+  let earliestFutureHome = '';
+  try {
+    const countries = (d && d.release_dates && d.release_dates.results) || [];
+    for (const country of countries) {
+      for (const entry of (country && country.release_dates) || []) {
+        const t = Number(entry && entry.type);
+        if (t !== 4 && t !== 5) continue; // 4 = Digital, 5 = Physical
+        const iso = String((entry && entry.release_date) || '').slice(0, 10);
+        if (!validDate(iso)) continue;
+        if (iso <= today) {
+          if (!earliestPastHome || iso < earliestPastHome) earliestPastHome = iso;
+        } else if (!earliestFutureHome || iso < earliestFutureHome) {
+          earliestFutureHome = iso;
+        }
+      }
+    }
+  } catch {}
+
+  const isUpcomingStatus = /^(Planned|In Production|Post Production|Rumored)$/i.test(status);
+  const isFutureRelease = validDate(relDate) && relDate > today;
+  const hasUpcomingHome = !!earliestFutureHome && !earliestPastHome;
+  let isRecentTheatrical = false;
+  if (validDate(relDate) && relDate <= today && !earliestPastHome) {
+    const ageDays = (Date.parse(today + 'T00:00:00Z') - Date.parse(relDate + 'T00:00:00Z')) / 86400000;
+    if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays <= 120) isRecentTheatrical = true;
+  }
+
+  if (camOnly || isUpcomingStatus || isFutureRelease || hasUpcomingHome || isRecentTheatrical) {
+    const date = hasUpcomingHome ? earliestFutureHome : (isFutureRelease ? relDate : '');
+    const fmt = date && typeof fmtDate === 'function' ? fmtDate(date) : date;
+    return {
+      comingSoon: true,
+      date,
+      label: fmt ? `Coming Soon · ${fmt}` : 'Coming Soon',
+      toast: fmt ? `Coming soon — expected ${fmt}` : 'Coming soon — no home release yet',
+    };
+  }
+  return { comingSoon: false, date: '', label: 'Unavailable', toast: 'Not available yet' };
+}
 async function checkAvailability(it) {
   const reqId = S.detailReq;
   const searchItem = availabilitySearchItem(it) || it;
@@ -14693,6 +14817,7 @@ async function checkAvailability(it) {
         delete playBtn.dataset.availMark;
         playBtn.disabled = false;
         playBtn.classList.remove('unavail');
+        playBtn.classList.remove('comingSoon');
         if (!hasLocal) $('dSources').style.display = '';
         const prev = playBtn.dataset.availPrevLabel;
         if (prev) { $('dPlayLabel').textContent = prev; delete playBtn.dataset.availPrevLabel; }
@@ -14750,8 +14875,11 @@ async function checkAvailability(it) {
       // For TV, episodes may exist even when the bare show search is empty — only hard-mark
       // movies; shows get a soft hint (rebuilt from the remembered label so it can't stack up).
       if (it.type === 'movie') {
-        $('dPlayLabel').textContent = 'Unavailable';
+        const detail = S.detailData && (!it.tmdbId || Number(S.detailData.id) === Number(it.tmdbId)) ? S.detailData : null;
+        const info = movieComingSoonInfo(detail, r);
+        $('dPlayLabel').textContent = info.label;
         playBtn.disabled = true; playBtn.classList.add('unavail');
+        playBtn.classList.toggle('comingSoon', info.comingSoon);
         $('dSources').style.display = 'none';
       } else {
         $('dPlayLabel').textContent = playBtn.dataset.availPrevLabel + ' · no sources yet';
@@ -25648,7 +25776,7 @@ function noteScreensaverActivity(e) {
     return;
   }
   const now = performance.now();
-  if (e && /^(mousemove|pointermove|touchmove)$/.test(e.type) && now - (S._screensaverActivityAt || 0) < 250) return;
+  if (e && /^(mousemove|pointermove|touchmove|wheel)$/.test(e.type) && now - (S._screensaverActivityAt || 0) < 250) return;
   S._screensaverActivityAt = now;
   resetScreensaverIdle();
 }
@@ -26147,13 +26275,13 @@ async function runKidsBrowse(reset, requestId) {
       interleaveHomeItems(homeCatalogItems(movies, 'maturity'), homeCatalogItems(shows, 'maturity')),
       interleaveHomeItems(homeCatalogItems(freshMovies, 'maturity'), homeCatalogItems(freshShows, 'maturity')),
     );
-    if (page === 1) renderGrid(items); else appendGrid(items);
     S.kidsPage = page;
     const moviePages = Math.max(1, parseInt(movies && movies.total_pages, 10) || page);
     const tvPages = Math.max(1, parseInt(shows && shows.total_pages, 10) || page);
     const freshMoviePages = Math.max(1, parseInt(freshMovies && freshMovies.total_pages, 10) || page);
     const freshTvPages = Math.max(1, parseInt(freshShows && freshShows.total_pages, 10) || page);
     if (page >= Math.min(25, Math.max(moviePages, tvPages, freshMoviePages, freshTvPages)) || !items.length) S.kidsDone = true;
+    if (page === 1) renderGrid(items); else appendGrid(items);
     loaded = true;
   } catch (e) {
     if (current()) S.browsePageCooldown = Date.now() + 8000;
@@ -26203,9 +26331,9 @@ async function runBrowse(reset, requestId) {
     const r = await api(path);
     if (!current()) return;
     const items = (r.results || []).filter((x) => x.poster_path && passesMaturity(x) && catalogOk(x)).map(mapTmdb);
-    if (page === 1) renderGrid(items); else appendGrid(items);
     S.browsePage = page;
     if (page >= (r.total_pages || 1) || page >= 25) S.browseDone = true;
+    if (page === 1) renderGrid(items); else appendGrid(items);
     loaded = true;
   } catch (e) {
     if (current()) S.browsePageCooldown = Date.now() + 8000;
@@ -26280,6 +26408,16 @@ $('sortSel').addEventListener('change', () => {
 $('filterMenu').addEventListener('click', (e) => {
   if (e.target.id === 'filterMenu') closeFilterMenu();
 });
+function browseGridHasMorePages() {
+  if (['movies', 'tv'].includes(S.view)) return !S.browseDone;
+  if (S.view === 'kids') return !S.kidsDone;
+  if (S.view === 'library' && S.currentLib && S.currentLib.path) {
+    if (S.localPageState && S.localPageState.showIdx !== undefined) return false;
+    return !!S.localPageHasMore;
+  }
+  if (S.view === 'library') return !S.libDone;
+  return false;
+}
 function browseGridCanPage() {
   if (S.browsePageCooldown && Date.now() < S.browsePageCooldown) return false;
   if (['movies', 'tv'].includes(S.view)) return !S.browseLoading && !S.browseDone;
@@ -26295,7 +26433,7 @@ function browseGridNearLoadedEnd(g) {
   const v = S.gridVirt;
   if (v && v.root === g && v.totalRows > 0 && v.lastRow < v.totalRows) return false;
   if (!g) return false;
-  return (g.scrollHeight - (g.scrollTop + g.clientHeight)) <= 900;
+  return (g.scrollHeight - (g.scrollTop + g.clientHeight)) <= 1400;
 }
 function requestBrowseGridPage() {
   if (!browseGridCanPage()) return;
@@ -26407,10 +26545,20 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   const root = S.gridRoot || $('grid');
   if (!shouldVirtualizeGrid(root)) return false;
   const items = S.gridItems || [];
-  const count = items.length;
+  const rawCount = items.length;
   const cols = virtualGridCols(root);
+  // While more pages remain on desktop/wide browsers, render complete rows only so the bottom
+  // row never looks half-loaded (the 1..cols-1 remainder items complete the next full row as
+  // soon as the next page arrives; the true end of the catalog always shows every last item).
+  const count = (!document.body.classList.contains('tv') && browseGridHasMorePages() && rawCount >= cols)
+    ? Math.floor(rawCount / cols) * cols
+    : rawCount;
   const prev = S.gridVirt || {};
   let pitch = prev.pitch || estimatedVirtualGridPitch();
+  const rowGap = parseFloat(getComputedStyle(root).rowGap) || 26;
+  // pitch already includes one row-gap; subtract one row-gap when a non-empty spacer is visible
+  // so CSS Grid's own gap between the spacer and the first card row never adds a 26px jump.
+  const spacerPx = (rows, p) => (rows > 0 ? Math.max(0, rows * p - rowGap) : 0);
   const totalRows = Math.max(1, Math.ceil(count / cols));
   const visibleRows = virtualGridVisibleRows(root, pitch);
   const focusIdx = Math.max(0, Math.min(count - 1, Number.isFinite(targetIdx) ? targetIdx : 0));
@@ -26427,26 +26575,80 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   const lastRow = Math.min(totalRows, topRow + visibleRows + VIRTUAL_GRID_OVERSCAN_ROWS);
   const start = firstRow * cols;
   const end = Math.min(count, lastRow * cols);
+  const visStart = Math.max(0, (topRow - 1) * cols);
+  const visEnd = Math.min(count, (topRow + visibleRows + 2) * cols);
+  const makeGridCard = (i) => {
+    const c = makeCard(items[i], true, () => focusGrid(i));
+    c.dataset.grid = i;
+    if (i >= visStart && i < visEnd && bgLazy.loadNow) bgLazy.loadNow(c.querySelector('.art'));
+    return c;
+  };
+  // Diff-based recycling: when scrolling or appending on an already-virtualized grid with the
+  // same column count, keep overlapping visible cards untouched in the DOM so posters, badges,
+  // and focus rings never vanish and repaint.
+  const topEl = root.dataset.virtualized === '1' && prev.root === root && prev.cols === cols && !opts.forceRebuild
+    ? root.querySelector(':scope > .gridSpacerTop') : null;
+  const botEl = topEl ? root.querySelector(':scope > .gridSpacerBottom') : null;
+  if (topEl && botEl) {
+    const existing = new Map();
+    for (const el of root.querySelectorAll(':scope > .pcard[data-grid]')) {
+      const idx = parseInt(el.dataset.grid, 10);
+      if (!Number.isFinite(idx) || idx < start || idx >= end) {
+        if (bgLazy.unobserveNode) bgLazy.unobserveNode(el);
+        el.remove();
+      } else {
+        existing.set(idx, el);
+      }
+    }
+    if (!existing.size) {
+      const frag = document.createDocumentFragment();
+      for (let i = start; i < end; i++) frag.appendChild(makeGridCard(i));
+      root.insertBefore(frag, botEl);
+    } else {
+      let minKept = Infinity;
+      let maxKept = -1;
+      for (const idx of existing.keys()) {
+        if (idx < minKept) minKept = idx;
+        if (idx > maxKept) maxKept = idx;
+      }
+      if (start < minKept) {
+        const headFrag = document.createDocumentFragment();
+        const headStop = Math.min(end, minKept);
+        for (let i = start; i < headStop; i++) headFrag.appendChild(makeGridCard(i));
+        root.insertBefore(headFrag, existing.get(minKept));
+      }
+      if (end - 1 > maxKept) {
+        const tailFrag = document.createDocumentFragment();
+        const tailStart = Math.max(start, maxKept + 1);
+        for (let i = tailStart; i < end; i++) tailFrag.appendChild(makeGridCard(i));
+        root.insertBefore(tailFrag, botEl);
+      }
+    }
+    pitch = measureVirtualGridPitch(root, pitch);
+    setSpacerHeight(topEl, spacerPx(firstRow, pitch));
+    setSpacerHeight(botEl, spacerPx(Math.max(0, totalRows - lastRow), pitch));
+    S.gridVirt = { root, cols, pitch, visibleRows, totalRows, firstRow, lastRow };
+    S.gridTopRow = topRow;
+    return true;
+  }
   clearGridDom(root);
   root.dataset.virtualized = '1';
   const frag = document.createDocumentFragment();
   const top = document.createElement('div');
   top.className = 'gridSpacer gridSpacerTop';
-  setSpacerHeight(top, firstRow * pitch);
+  setSpacerHeight(top, spacerPx(firstRow, pitch));
   frag.appendChild(top);
   for (let i = start; i < end; i++) {
-    const c = makeCard(items[i], true, () => focusGrid(i));
-    c.dataset.grid = i;
-    frag.appendChild(c);
+    frag.appendChild(makeGridCard(i));
   }
   const bottom = document.createElement('div');
   bottom.className = 'gridSpacer gridSpacerBottom';
-  setSpacerHeight(bottom, Math.max(0, totalRows - lastRow) * pitch);
+  setSpacerHeight(bottom, spacerPx(Math.max(0, totalRows - lastRow), pitch));
   frag.appendChild(bottom);
   root.appendChild(frag);
   pitch = measureVirtualGridPitch(root, pitch);
-  setSpacerHeight(root.querySelector('.gridSpacerTop'), firstRow * pitch);
-  setSpacerHeight(root.querySelector('.gridSpacerBottom'), Math.max(0, totalRows - lastRow) * pitch);
+  setSpacerHeight(root.querySelector('.gridSpacerTop'), spacerPx(firstRow, pitch));
+  setSpacerHeight(root.querySelector('.gridSpacerBottom'), spacerPx(Math.max(0, totalRows - lastRow), pitch));
   S.gridVirt = { root, cols, pitch, visibleRows, totalRows, firstRow, lastRow };
   S.gridTopRow = topRow;
   return true;
@@ -26467,6 +26669,11 @@ function scheduleVirtualGridFromScroll(root = S.gridRoot || $('grid')) {
 }
 function restoreVirtualGridFocus(idx = activeGridIdx()) {
   if (S.zone !== 'grid') return;
+  const nowEl = gridElForIndex(idx);
+  if (nowEl) {
+    if (!nowEl.classList.contains('focus')) applyFocus(nowEl, false);
+    return;
+  }
   requestAnimationFrame(() => {
     if (!shouldVirtualizeGrid(S.gridRoot || $('grid'))) return;
     const el = gridElForIndex(idx);
@@ -26549,15 +26756,15 @@ function appendGrid(items) {
 const LOCAL_GRID_BATCH = 15;
 function localLibraryBatchSize() {
   // TV keeps the small first page — one Plex row already overflows. Desktop asks for
-  // enough posters to fill the tall grid, then lazy-loads the rest on scroll.
+  // an exact multiple of the laid-out columns so every local library page lands on full rows.
   if (document.body.classList.contains('tv')) return LOCAL_GRID_BATCH;
   const g = $('grid');
   const poster = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--poster')) || 190;
-  const w = (g && g.clientWidth) || Math.max(320, window.innerWidth - 140);
+  const cols = Math.max(3, measureBrowseGridCols(g));
   const h = (g && g.clientHeight) || Math.max(320, window.innerHeight - 100);
-  const cols = Math.max(3, Math.floor(w / (poster + 18)));
-  const rows = Math.max(3, Math.ceil(h / (poster * 1.5 + 52)) + 1);
-  return Math.min(80, Math.max(LOCAL_GRID_BATCH, cols * rows));
+  const rows = Math.max(3, Math.ceil(h / (poster * 1.5 + 52)) + 2);
+  const maxRows = Math.max(3, Math.floor(120 / cols));
+  return Math.max(cols * 3, Math.min(maxRows * cols, cols * rows));
 }
 function clearLocalGridPaging() {
   S.localGridAll = null;
@@ -26629,11 +26836,21 @@ function appendLocalAdminBar() {
   // an in-grid footer and strand the admin controls (their buttons carry no data-grid, so the
   // index-based virtual nav can't reach them). The filter bar is already a persistent header zone
   // reached by UP from grid row 0 → focusBrowseFilter, so the buttons join that flat horizontal row.
-  clearLocalAdminBar();
   const infoState = S.localPageState;
+  const existingBar = $('browse').querySelector('.filterBar');
+  const libId = infoState && infoState.lib ? String(infoState.lib.id || '') : '';
+  const infoText = infoState ? `${S.localPageTotal || 0} items${infoState.scannedAt ? ` - scanned ${agoStr(infoState.scannedAt)}` : ''}` : '';
+  if (infoState && infoState.admin && infoState.showIdx === undefined && existingBar && libId && existingBar.dataset.adminLibId === libId && existingBar.querySelector('.libAdminCtl')) {
+    const existingInfo = existingBar.querySelector('.libAdminInfo');
+    if (existingInfo && existingInfo.textContent !== infoText) existingInfo.textContent = infoText;
+    return;
+  }
+  clearLocalAdminBar();
+  if (existingBar) delete existingBar.dataset.adminLibId;
   if (!infoState || !infoState.admin || infoState.showIdx !== undefined) return;
   const bar = $('browse').querySelector('.filterBar');
   if (!bar) return;
+  bar.dataset.adminLibId = libId;
   const mk = (label, mode) => {
     const b = document.createElement('button');
     b.className = 'ghostMini focusable libAdminCtl'; b.textContent = label;
@@ -26646,7 +26863,7 @@ function appendLocalAdminBar() {
   const info = document.createElement('span');
   info.className = 'libAdminCtl libAdminInfo';
   info.style.cssText = 'color:var(--muted);font-size:12.5px;align-self:center';
-  info.textContent = `${S.localPageTotal || 0} items${infoState.scannedAt ? ` - scanned ${agoStr(infoState.scannedAt)}` : ''}`;
+  info.textContent = infoText;
   bar.appendChild(info);
 }
 function renderLocalGridFooter() {
@@ -26668,11 +26885,11 @@ async function loadMoreLocalLibraryPage(focusNew = false) {
     if (S.view !== 'library' || !S.currentLib || S.currentLib.id !== state.lib.id) return false;
     mergeLocalItems(state.lib, r.items || []);
     const mapped = mapLocalPageItems(state.lib, r, state.showIdx);
-    appendGrid(mapped);
     S.localPageOffset = (r.offset || 0) + (r.items || []).length;
     S.localPageTotal = r.total || S.localPageOffset;
     S.localPageHasMore = !!r.hasMore;
     state.scannedAt = r.scannedAt;
+    appendGrid(mapped);
     renderLocalGridFooter();
     perfMark('local-library-page-append', { shown: S.localPageOffset, total: S.localPageTotal });
     if (focusNew && S.zone === 'grid') requestAnimationFrame(() => focusGrid(firstNew));
@@ -27398,9 +27615,9 @@ async function runLibrary(reset) {
     const r = await api(path);
     if (!current()) return;
     const items = (r.results || []).filter((x) => x.poster_path && passesMaturity(x) && catalogOk(x)).map(mapTmdb);
-    if (page === 1) renderGrid(items); else appendGrid(items);
     S.libPage = page;
     if (page >= (r.total_pages || 1) || page >= 25) S.libDone = true;
+    if (page === 1) renderGrid(items); else appendGrid(items);
     loaded = true;
   } catch (e) {
     if (current()) S.browsePageCooldown = Date.now() + 8000;
@@ -28832,11 +29049,6 @@ async function renderGuideProgressive(body, pool) {
   };
 
   const wrap = document.createElement('div'); wrap.id = 'guide'; wrap.className = 'guideTimeline';
-  wrap.addEventListener('wheel', (e) => {
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    e.preventDefault();
-    wrap.scrollTop += e.deltaY;
-  }, { passive: false });
   let ticks = '';
   for (let t = w0; t < w1; t += 1800000) ticks += `<span class="gTick" style="left:${pct(t)}%">${fmtTick(t)}</span>`;
   wrap.innerHTML = `<div class="gRow gHead"><div class="gCh"></div><div class="gTl">${ticks}</div></div>`;
@@ -37801,8 +38013,16 @@ function focusContent(retried) {
 // (which never fires mouse events): (1) hover may steal focus only after a REAL mouse move,
 // never a scroll-induced enter; (2) while the mouse owns input, focus moves never scroll.
 let _mouseAt = 0;
+let _wheelAt = 0;
+let _scrollClassTimer = 0;
 addEventListener('mousemove', () => { _mouseAt = performance.now(); S.pointer = true; }, { passive: true, capture: true });
-addEventListener('wheel', () => { S.pointer = true; }, { passive: true, capture: true });
+addEventListener('wheel', () => {
+  _wheelAt = performance.now();
+  S.pointer = true;
+  if (!document.body.classList.contains('isScrolling')) document.body.classList.add('isScrolling');
+  clearTimeout(_scrollClassTimer);
+  _scrollClassTimer = setTimeout(() => document.body.classList.remove('isScrolling'), 160);
+}, { passive: true, capture: true });
 // Audiobook horizontal rows (.abRowScroll) don't have a visible scrollbar, so a plain mouse wheel
 // couldn't move them left/right. Translate a vertical wheel over one of these rows into horizontal
 // scroll; at the row's start/end, fall through so the wheel scrolls the PAGE normally. Scoped to
@@ -37817,7 +38037,7 @@ const handleAbRowWheel = (e) => {
   e.preventDefault();
 };
 ['audiobooks', 'abDetail'].forEach((id) => { const n = $(id); if (n) n.addEventListener('wheel', handleAbRowWheel, { passive: false }); });
-function pointerHover() { return S.pointer && performance.now() - _mouseAt < 150; }
+function pointerHover() { return S.pointer && performance.now() - _mouseAt < 150 && performance.now() - _wheelAt > 180; }
 function smoothFocusScrollOk() {
   try {
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
@@ -40621,18 +40841,8 @@ async function enterAppShell() {
   }
   $('appClock').classList.add('show'); updateClocks();
   installScreensaverIdle();
-  // Scroll-fade: the top edge fades out as a list scrolls up.
-  for (const id of ['rows', 'discoverRows', 'grid', 'personGrid']) {
-    const el = $(id); if (!el || el._fadeWired) continue;
-    el._fadeWired = true;
-    let lastTf = -1;
-    el.addEventListener('scroll', () => {
-      const next = Math.min(72, Math.round(el.scrollTop));
-      if (next === lastTf) return;
-      lastTf = next;
-      el.style.setProperty('--tf', next + 'px');
-    }, { passive: true });
-  }
+  // Clean compositor-threaded scrolling on #rows, #discoverRows, #grid, and #personGrid
+  // (removed per-pixel --tf CSS mask updates that caused Chromium scroll flicker).
   // 3.5.1 (owner, Android TV): building Home under the splash froze the logo build on the Shield
   // (screen recordings: the letters stalled 100-300 ms at a time). Start the network work now, but
   // build the page only once the wordmark has finished; the 2 s hold that follows covers it.

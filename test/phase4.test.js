@@ -8409,8 +8409,8 @@ test('web shell avoids known TV paint/focus regressions', () => {
   }
   assert.match(ui, /Delete the <b>CAM<\/b> line if you want theater rips in Sources[\s\S]+id="scKeywords"[\s\S]+scoringReset: true/,
     'Scoring shows editable defaults and Reset restores the built-in CAM rule');
-  assert.match(ui, /if \(!r\.candidates\.length\) \{[\s\S]+r\.camOnly[\s\S]+Not available yet\.[\s\S]+No releases found\./,
-    'Sources says Not available yet when theater rips are hidden and that is all the title has');
+  assert.match(ui, /if \(!r\.candidates\.length\) \{[\s\S]+r\.camOnly[\s\S]+Coming soon — only cinema copies so far\.[\s\S]+No releases found\./,
+    'Sources says Coming soon when theater rips are hidden and that is all the title has');
   assert.doesNotMatch(ui, /<div class="panel"><h2>Max release size<\/h2>/,
     'the standalone Max release size panel was removed (no duplicate sz* controls)');
   // Settings labels are no longer CSS-uppercased (the "MBPS" megabits/megabytes confusion fix).
@@ -13246,4 +13246,53 @@ test('3.6.9 fast-loading, pinned resume, Trakt CW art, hover prepare, and People
   // 7. People row icon buttons are compact (34x34) and D-pad focusable.
   assert.ok(ui.includes('.userCardTools .iconBtn{width:34px;height:34px;flex:none}'));
   assert.match(ui, /<button class="iconBtn focusable" data-upw=[\s\S]{0,400}<button class="iconBtn focusable" data-udel=/);
+});
+
+test('Browser scroll anti-flicker: diff-based virtual grid, gap-compensated spacers, cached bgLazy, clean compositor layers, and wheel guards', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1. Virtual grid reuses overlapping DOM nodes on scroll/append instead of wiping visible cards,
+  //    and subtracts one rowGap from non-empty spacers so firstRow 0→1 never jumps 26px.
+  const virtFn = ui.slice(ui.indexOf('function renderVirtualGridWindow('), ui.indexOf('function scheduleVirtualGridFromScroll('));
+  assert.match(virtFn, /const spacerPx = \(rows, p\) => \(rows > 0 \? Math\.max\(0, rows \* p - rowGap\) : 0\);/,
+    'non-empty virtual grid spacers compensate for CSS Grid row-gap');
+  assert.match(virtFn, /for \(const el of root\.querySelectorAll\(':scope > \.pcard\[data-grid\]'\)\) \{[\s\S]+bgLazy\.unobserveNode\(el\);[\s\S]+el\.remove\(\);[\s\S]+existing\.set\(idx, el\);/,
+    'scrolling/appending preserves overlapping visible cards in place instead of calling clearGridDom');
+  assert.match(virtFn, /if \(i >= visStart && i < visEnd && bgLazy\.loadNow\) bgLazy\.loadNow\(c\.querySelector\('\.art'\)\);/,
+    'newly entering viewport cards paint non-local-thumb or cached art synchronously without a blank frame');
+
+  // 2. bgLazy remembers already-loaded art URLs (including local library thumbs) so revisiting cards never flashes blank.
+  const bgFn = ui.slice(ui.indexOf('const bgLazy = (() => {'), ui.indexOf('const S = {'));
+  assert.match(bgFn, /const loaded = new Set\(\);[\s\S]+if \(loaded\.has\(safe\)\) \{[\s\S]+el\.style\.backgroundImage = safe;[\s\S]+return;/);
+  assert.match(bgFn, /api\.loadNow = \(el\) => \{/);
+  assert.match(bgFn, /api\.unobserveNode = \(node\) => \{/);
+
+  // 3. No dynamic per-pixel --tf CSS mask on scroll containers and no per-card backface-visibility layer explosion.
+  assert.ok(ui.includes('#rows,#discoverRows,#grid,#personGrid{-webkit-mask:none;mask:none}'),
+    'desktop scroll containers stay unmasked for compositor-threaded scrolling');
+  assert.doesNotMatch(ui, /el\.style\.setProperty\('--tf',/, 'scroll listeners must not mutate --tf per pixel');
+  assert.doesNotMatch(ui, /\.pcard \.art,\.seasonCard \.art,\.epCard \.still,\.castCard \.ph,\.chCard \.chLogo,\.playerEpCard \.peStill\{[^}]*backface-visibility:hidden/,
+    'per-card artwork must not allocate hundreds of backface-visibility GPU layers');
+
+  // 4. Fixed #rail gets its own stable layer, wheel scrolling toggles body.isScrolling and suppresses pointerHover(),
+  //    Detail episode mouseenter checks pointerHover(), and screensaver throttles wheel events.
+  assert.match(ui, /#rail\{[^}]*transform:translateZ\(0\);contain:layout style;/);
+  assert.ok(ui.includes('body.isScrolling{transition:none}'));
+  assert.match(ui, /function pointerHover\(\) \{ return S\.pointer && performance\.now\(\) - _mouseAt < 150 && performance\.now\(\) - _wheelAt > 180; \}/);
+  assert.match(ui, /card\.addEventListener\('mouseenter', \(\) => pointerHover\(\) && retargetDetailFromEpisodeCard\(card\)\);/);
+  assert.match(ui, /\/\^\(mousemove\|pointermove\|touchmove\|wheel\)\$\/\.test\(e\.type\)/);
+
+  // 5. Local library admin bar updates item count in place on pagination instead of tearing down buttons.
+  const adminFn = ui.slice(ui.indexOf('function appendLocalAdminBar()'), ui.indexOf('function renderLocalGridFooter()'));
+  assert.match(adminFn, /existingBar\.dataset\.adminLibId === libId && existingBar\.querySelector\('\.libAdminCtl'\)/);
+
+  // 6. Per-row completeness: while more pages exist, virtual grid renders complete rows only,
+  //    localLibraryBatchSize aligns to laid-out columns, and localIo loads whole rows together.
+  assert.match(virtFn, /Math\.floor\(rawCount \/ cols\) \* cols/,
+    'desktop virtual grid clamps to complete rows while more pages remain so the last row never looks half-loaded');
+  const batchFn = ui.slice(ui.indexOf('function localLibraryBatchSize()'), ui.indexOf('function clearLocalGridPaging()'));
+  assert.match(batchFn, /measureBrowseGridCols\(g\)[\s\S]+Math\.floor\(120 \/ cols\)/,
+    'local library page batch aligns cleanly to laid-out grid columns');
+  assert.match(bgFn, /const rowStart = Math\.floor\(idx \/ cols\) \* cols;[\s\S]+for \(let i = rowStart; i < rowEnd; i\+\+\)/,
+    'local thumbnail IntersectionObserver loads all cards in the same row together');
 });
