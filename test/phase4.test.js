@@ -764,8 +764,8 @@ test('quality toggle is a source-selection preference that survives Continue Wat
     'movie/show details should refresh prepare when exact IMDb/TVDB identity arrives');
   assert.match(ui, /pickKey: picked && picked\.pickKey/,
     'manual source playback should send the opaque server pick key, not only a release name');
-  assert.match(ui, /play\(it, \{ name: c\.name, pickKey: c\.pickKey, resolutionRank: rk\(c\) \}\)/,
-    'clicking a Sources row should carry its exact release key and quality class into Play');
+  assert.match(ui, /play\(it, \{ name: c\.name, pickKey: c\.pickKey, sourceKind: c\.sourceKind, resolutionRank: rk\(c\) \}\)/,
+    'clicking a Sources row should carry its exact release key, source kind, and quality class into Play');
   assert.match(ui, /async function play\(it, pick, opts = \{\}\) \{[\s\S]+it = resolvePlaybackResume\(it\);[\s\S]+const picked = pick && typeof pick === 'object' \? pick : \(pick \? \{ name: pick \} : null\);[\s\S]+const body = playbackRequestBody\(it, picked, qRank\);/,
     'manual source selection should re-resolve the latest resume point before mounting the exact picked release');
   assert.match(ui, /function stopActivePlaybackForReplacement\(opts = \{\}\) \{[\s\S]+saveWatch\(true, S\.playing\._ended \? \{ watched: true \} : \{\}\);[\s\S]+if \(!opts\.preserveNativeSurface[\s\S]+window\.TriboonTV\.closeVideo\(\);[\s\S]+stopWebVideoElement\(\);[\s\S]+if \(!opts\.preserveGuide\) closePlayerGuide\(\{ fromNative: true \}\);[\s\S]+releasePlaybackSession\(leavingSessionId\);[\s\S]+S\.playing = null;[\s\S]+return stopP;[\s\S]+\}/,
@@ -928,7 +928,7 @@ test('quality toggle is a source-selection preference that survives Continue Wat
     'player episode guide/rail for local libraries lists on-disk episodes in the same show folder');
   assert.match(ui, /function attachLibraryEpisodeFromShow\(show, item\)[\s\S]+function enrichLibraryEpisodeContext\(it\)[\s\S]+return attachLibraryEpisodeFromShow\(show, out\)/,
     'TMDB detail episodes from a library show carry show-folder ids for local next episode');
-  assert.match(ui, /async function saveWatch\(final, opts = \{\}\) \{[\s\S]+let pos = currentTime\(\);[\s\S]+if \(!final && Math\.abs\(pos - p\.lastSaved\) < 5 && playedSeconds < 1\) return;[\s\S]+const nearEnd = isGenuineEpisodeEof\(p, pos, d\);[\s\S]+const watched = opts && opts\.watched != null \? !!opts\.watched : \(nearEnd \|\| !!\(p && p\._ended\)\);[\s\S]+key: p\.item\.key, position: Math\.floor\(pos\), duration: Math\.floor\(d \|\| 0\),[\s\S]+watched, profile: S\.profile \? S\.profile\.id : undefined,[\s\S]+upsertWatchCache\(\{[\s\S]+position: payload\.position[\s\S]+api\('\/api\/watch', \{ method: 'POST', body: payload, keepalive: !!final \}\)/,
+  assert.match(ui, /async function saveWatch\(final, opts = \{\}\) \{[\s\S]+let pos = currentTime\(\);[\s\S]+if \(!final && !forcePin && Math\.abs\(pos - p\.lastSaved\) < 5 && playedSeconds < 1\) return;[\s\S]+const nearEnd = isGenuineEpisodeEof\(p, pos, d\);[\s\S]+const watched = opts && opts\.watched != null \? !!opts\.watched : \(nearEnd \|\| !!\(p && p\._ended\)\);[\s\S]+key: p\.item\.key, position: Math\.floor\(pos\), duration: Math\.floor\(d \|\| 0\),[\s\S]+watched, profile: S\.profile \? S\.profile\.id : undefined,[\s\S]+upsertWatchCache\(\{[\s\S]+position: payload\.position[\s\S]+api\('\/api\/watch', \{ method: 'POST', body: payload, keepalive: !!final \}\)/,
     'watch progress should save profile-scoped position immediately into the local cache and server (keepalive on final saves so close/pagehide flushes survive teardown), honoring a caller watched-override');
   assert.match(ui, /function flushPlaybackCheckpoints\(\) \{[\s\S]+if \(S\.playing\) saveWatch\(true\);[\s\S]+saveMultiViewVodProgress\(i, true\);[\s\S]+window\.__tvPlaybackBackgrounded = flushPlaybackCheckpoints;[\s\S]+window\.addEventListener\('pagehide', \(\) => \{[\s\S]+flushPlaybackCheckpoints\(\);[\s\S]+document\.addEventListener\('visibilitychange', \(\) => \{[\s\S]+document\.visibilityState === 'hidden'[\s\S]+flushPlaybackCheckpoints\(\);/,
     'pagehide, mobile visibility loss, and native backgrounding should flush main and Multiview watch positions before teardown');
@@ -4122,36 +4122,36 @@ test('Android native player: direct source and native chrome stay out of the web
   // Age-gate latency: play() runs the maturity cert lookup CONCURRENTLY with search+mount (awaited
   // before any playable payload is sent, denial discards the speculative mount) so a restricted
   // profile's TMDB round-trip overlaps the pipeline instead of serializing in front of it.
-  assert.match(idxSrc, /const maturityAllowed = maturityAllowsPlay\(profileLevelFor\(ctx\.user, body\.profileId, ctx\), body\.tmdbId, body\.mediaType\)\s*\n\s*\.catch\(\(\) => true\);/,
-    'play() fires the age check in parallel with the pipeline (fail-open, non-rejecting)');
+  assert.match(idxSrc, /const playMatLevel = profileLevelFor\(ctx\.user, body\.profileId, ctx\);\s*\n\s*const maturityAllowed = maturityAllowsPlay\(playMatLevel, body\.tmdbId, body\.mediaType\)\s*\n\s*\.catch\(\(\) => playMatLevel > 2\);/,
+    'play() fires the age check in parallel with the pipeline (fail-closed for G/PG/PG-13, non-rejecting)');
   assert.match(idxSrc, /if \(!\(await maturityAllowed\)\) \{ discardDeniedMount\(session, vf\); return maturityBlockedResponse\(ctx\); \}/,
     'a denied parallel age check discards the speculative mount and returns 403 before any payload');
   assert.match(idxSrc, /function discardDeniedMount\(session, vf\) \{[\s\S]+mounts\.delete\(vf\.id\)/,
     'the denied-mount teardown dereferences the mount so it frees immediately rather than at the sweep');
-  assert.match(idxSrc, /function profileLevelFor\(user, profileId, ctx\) \{[\s\S]+if \(!profileId\) return reachable;[\s\S]+if \(!p\) return 0;/,
-    'no profile context → the best level reachable without a PIN; a provided-but-unknown profileId fails closed to the strictest tier 0 (no spoofed-id bypass)');
+  assert.match(idxSrc, /function profileLevelFor\(user, profileId, ctx\) \{[\s\S]+if \(!profileId\) \{[\s\S]+return Math\.min\(accountCap, reachable\);[\s\S]+if \(!p\) return 0;/,
+    'no profile context → the best level reachable without a PIN (or proved profile); a provided-but-unknown profileId fails closed to the strictest tier 0 (no spoofed-id bypass)');
   // Catalog maturity filter: a restricted profile must never SEE an over-cap title (not just be
   // blocked on click). The TMDB proxy filters list responses so the catalog matches the play gate.
-  assert.match(idxSrc, /async function maturityFilterList\(level, data\) \{[\s\S]+if \(level >= 4 \|\| !data \|\| !Array\.isArray\(data\.results\)[\s\S]+mapLimit\(items, 8,/,
-    'maturityFilterList only touches list-shaped payloads and filters with bounded concurrency (No limit = 4 bypasses)');
-  assert.match(idxSrc, /if \(x\.adult\) return false;[\s\S]+if \(level === 0 && !\(\(x\.genre_ids \|\| \[\]\)\.some\(\(g\) => MATURITY_LIST_KID_GENRES\.has\(g\)\)\)\) return false;[\s\S]+return maturityAllowsPlay\(level, x\.id, type\);/,
+  assert.match(idxSrc, /async function maturityFilterItems\(level, items, defaultType = null, opts = \{\}\) \{[\s\S]+mapLimit\(items, 8,[\s\S]+async function maturityFilterList\(level, data, opts = \{\}\) \{[\s\S]+if \(level >= 4 \|\| !data \|\| typeof data !== 'object'\) return data;/,
+    'maturityFilterList/Items filter list-shaped payloads with bounded concurrency (No limit = 4 bypasses)');
+  assert.match(idxSrc, /if \(x\.adult\) return false;[\s\S]+if \(level === 0 && Array\.isArray\(x\.genre_ids\) && !x\.genre_ids\.some\(\(g\) => MATURITY_LIST_KID_GENRES\.has\(g\)\)\) return false;[\s\S]+return maturityAllowsPlay\(level, x\.id, type\);/,
     'the filter drops the adult flag, gates Kids to kid genres, and defers the cert check to the same play-gate logic');
-  assert.match(idxSrc, /const kept = items\.filter\(\(_, i\) => keep\[i\]\);\s*\n\s*return kept\.length === items\.length \? data : \{ \.\.\.data, results: kept \};/,
-    'the filter returns the original object untouched when nothing is dropped (fail-open, no needless allocation)');
+  assert.match(idxSrc, /let out = data;\s*\n\s*const setField = \(k, v\) => \{ if \(out === data\) out = \{ \.\.\.data \}; out\[k\] = v; \};/,
+    'the filter returns the original object untouched when nothing is dropped (no needless allocation)');
   // The proxy resolves the active profile from _pf (stored level, unspoofable), strips it before the
   // upstream call (so the shared TMDB cache is not fragmented per profile), and filters when < Adult.
-  assert.match(idxSrc, /const pf = ctx\.url\.searchParams\.get\('_pf'\);[\s\S]+p\.delete\('_pf'\);[\s\S]+const data = await tmdbSearchWithCloseHint\(ctx\.m\[1\], search\);[\s\S]+const level = pf !== null \? profileLevelFor\(ctx\.user, pf, ctx\) : 4;[\s\S]+level < 4 \? await maturityFilterList\(level, data\) : data;/,
+  assert.match(idxSrc, /const pf = ctx\.url\.searchParams\.get\('_pf'\);\s*\n\s*const level = profileLevelFor\(ctx\.user, pf !== null \? pf : null, ctx\);[\s\S]+if \(pf !== null\) p\.delete\('_pf'\);[\s\S]+const data = await tmdbSearchWithCloseHint\(normPath, search\);[\s\S]+const out = level < 4[\s\S]+maturityFilterList\(level, data,/,
     'tmdbProxy strips _pf before upstream, retries close misspellings, and applies the maturity filter for restricted profiles only');
-  // Client: only restricted profiles tag TMDB reads (the No-limit/owner path is byte-for-byte unchanged).
-  assert.match(ui, /path\.startsWith\('\/api\/tmdb\/'\)\s*\n\s*&& \(S\.maxLevel \?\? 4\) < 4 && S\.profile && S\.profile\.id\) \{\s*\n\s*path \+= \(path\.includes\('\?'\) \? '&' : '\?'\) \+ '_pf=' \+ encodeURIComponent\(S\.profile\.id\);/,
-    'api() appends _pf to TMDB proxy GETs only for restricted profiles with an active profile id');
+  // Client: only restricted profiles (or Live-TV-disabled profiles) tag maturity-scoped reads.
+  assert.match(ui, /const isMaturityScopedGet = path\.startsWith\('\/api\/tmdb\/'\)[\s\S]+const needsProfileTag = \(\(S\.maxLevel \?\? 4\) < 4\)[\s\S]+path \+= \(path\.includes\('\?'\) \? '&' : '\?'\) \+ '_pf=' \+ encodeURIComponent\(S\.profile\.id\);/,
+    'api() appends _pf to maturity-scoped GETs only for restricted profiles with an active profile id');
   // Rating tiers: the ordered ladder is G(0) PG(1) PG-13(2) R(3) No limit(4). levelAllows/maturityAllowsPlay
   // allow cert rank ≤ tier; NC-17/NR rank as 4 (only No limit). The client + server ranks stay in lockstep.
   assert.match(ui, /const LEVELS = \['G', 'PG', 'PG-13', 'R', 'No limit'\];/, 'web maturity tiers are rating-labeled (G..No limit)');
   assert.match(ui, /const CERT_RANK = \{[^}]*'NC-17': 4, NR: 4 \};/, 'web CERT_RANK ranks NC-17/NR as the top tier (4)');
   assert.match(ui, /function levelAllows\(cert\) \{[\s\S]+if \(lvl >= 4 \|\| !cert\) return true;[\s\S]+return rank <= lvl;/, 'levelAllows: tier N allows cert rank ≤ N; No limit/unrated → allowed');
-  assert.match(idxSrc, /const MATURITY_CERT_RANK = \{[^}]*'NC-17': 4, NR: 4 \};/, 'server MATURITY_CERT_RANK matches the web 5-rank scale');
-  assert.match(idxSrc, /async function maturityAllowsPlay\(level, tmdbId, mediaType\) \{\s*\n\s*if \(level >= 4\) return true;[\s\S]+if \(!id\) return false;[\s\S]+return rank <= level;/, 'server play gate: No limit (4) fast-path; restricted profiles cannot omit tmdbId; tier N allows cert rank ≤ N');
+  assert.match(idxSrc, /const MATURITY_CERT_RANK = \{[^}]*'NC-17': 4, NR: 4[^}]*\};/, 'server MATURITY_CERT_RANK matches the web 5-rank scale');
+  assert.match(idxSrc, /function evalMaturityEntry\(level, entry\) \{[\s\S]+return entry\.rank <= level;[\s\S]+async function maturityAllowsPlay\(level, tmdbId, mediaType\) \{\s*\n\s*if \(level >= 4\) return true;[\s\S]+if \(!id\) return false;[\s\S]+return evalMaturityEntry\(level, entry\);/, 'server play gate: No limit (4) fast-path; restricted profiles cannot omit tmdbId; tier N allows cert rank ≤ N');
   assert.match(idxSrc, /search: async \(ctx\) => \{[\s\S]+maturityAllowsPlay\(\s*\n\s*profileLevelFor\(ctx\.user, ctx\.url\.searchParams\.get\('profileId'\), ctx\),/,
     'indexer search applies the same profile maturity gate as play, before any fan-out');
   // One-time v1→v2 tier migration must PRESERVE each profile's cert cap (never loosen): Teen→PG-13,
@@ -4624,7 +4624,7 @@ test('Android native player: direct source and native chrome stay out of the web
   }
   assert.match(ui, /function sectionFormConfig\(\) \{[\s\S]+S\.view === 'prefs' \|\| S\.view === 'settings'[\s\S]+root: \$\('prefs'\)[\s\S]+tabs: \$\('prefTabs'\)[\s\S]+panelAttr: 'data-ptab'/,
     'Settings D-pad must use the folded Preferences tabs, not the emptied #setTabs');
-  assert.match(ui, /if \(S\.user && S\.user\.role === 'admin' && !S\._srvSettingsLoaded\) \{[\s\S]+S\._srvSettingsLoaded = true;[\s\S]+refreshSettings\(\);/,
+  assert.match(ui, /if \(isAdminShell\(\) && !S\._srvSettingsLoaded\) \{[\s\S]+S\._srvSettingsLoaded = true;[\s\S]+refreshSettings\(\);/,
     'opening Settings warms server panels in the background so the first Right is instant');
   assert.match(ui, /if \(k === 'ArrowRight'\) \{[\s\S]+activateAccountTab\(tab\)[\s\S]+focusSectionControl\(sectionPanelEntry\(activeSectionPanel\(cfg\)\)\)/,
     'Settings Right commits the focused tab then enters that panel (at the item last used there, 3.5.1)');
@@ -6920,7 +6920,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'web Live TV should mint playback URLs only for the selected server channel');
   assert.match(server, /iptvPlay: async \(ctx\) => \{[\s\S]+ensureIptvChannelStateForUser\(ctx\.user\)[\s\S]+const channelScope = `iptv:\$\{ch\.idx\}:\$\{ch\.id\}`;[\s\S]+auth\.streamToken\(ctx\.user\.id, channelScope(?:, [\w.]+(?:\([\w.]*\))?)?\)[\s\S]+streamUrl: `\/api\/iptv\/stream\/\$\{ch\.idx\}\?cid=\$\{cid\}&t=\$\{token\}`/,
     'server Live TV should expose a per-channel playback URL endpoint without bloating the channel list');
-  assert.match(ui, /function openPrefs\(\)[\s\S]+\$\('prefTabLive'\)\.style\.display = '';/,
+  assert.match(ui, /document\.querySelectorAll\('#prefTabs \[data-tab="connect"\], #prefTabLive'\)\.forEach\(\(el\) => \{ el\.style\.display = canManage \? '' : 'none'; \}\);/,
     'Preferences should always expose Live TV so users can find the personal IPTV setup before a playlist exists');
   assert.match(ui, /if \(!isSrv && key === 'livetv'\) \{ renderPrefLiveCats\(\); renderPrefPersonalIptv\(\); \}/,
     'personal IPTV sources load when the Live TV tab opens, not on every Account visit');
@@ -7351,9 +7351,9 @@ test('Android native player: direct source and native chrome stay out of the web
   // meta and replayed as a pick on resume — resume used to re-run auto-pick, which forgot a manual
   // Sources choice and re-served sources the player had abandoned. A recovery replacement resets
   // the 30s clock so a dying source never stays pinned; Start Over (resume 0) never pins.
-  assert.match(ui, /if \(p\._userPickedSource\) p\._resumeSourceOk = true;[\s\S]+if \(!p\._resumeSourceOk && \(pos - \(Number\(p\.item\.resume\) \|\| 0\)\) >= 30\) p\._resumeSourceOk = true;[\s\S]{0,200}meta\.source = \{ name: p\.name \|\| undefined, pickKey: p\.sourcePickKey \|\| undefined \};/,
+  assert.match(ui, /if \(p\._userPickedSource\) p\._resumeSourceOk = true;[\s\S]+if \(!p\._resumeSourceOk && \(pos - \(Number\(p\.item\.resume\) \|\| 0\)\) >= 30\) p\._resumeSourceOk = true;[\s\S]{0,200}meta\.source = \{\s*\n?\s*name: p\.name \|\| undefined,\s*\n?\s*pickKey: p\.sourcePickKey \|\| undefined,\s*\n?\s*sourceKind: p\.sourceKind \|\| undefined,?\s*\n?\s*\};/,
     'a Sources tap pins immediately; auto-pick still waits ~30s of real playback');
-  assert.match(ui, /userPicked: !!\(picked && \(picked\.name \|\| picked\.pickKey\)\)/,
+  assert.match(ui, /const userPicked = !!\(picked && \(picked\.name \|\| picked\.pickKey\)\);[\s\S]{0,200}openPlayer\(it, r, \{\s*\n\s*nativeFirst, playTicket,\s*\n\s*userPicked,/,
     'openPlayer records a human Sources choice so the first checkpoint can save that file');
   assert.match(ui, /if \(!picked && it && it\.key && Number\(it\.resume\) > 0\) \{[\s\S]{0,220}const src = w && w\.meta && w\.meta\.source;[\s\S]{0,220}shouldReplayResumePin\(src, it, qRank\)[\s\S]{0,80}picked = \{ name: src\.name, pickKey: src\.pickKey \};/,
     'a resume play replays the pinned source as a pick (explicit Sources picks still win)');
@@ -7363,7 +7363,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'Continue Watching keeps the last file and does not auto-upgrade 1080 to 4K');
   assert.match(ui, /const userPicked = !!\(picked && \(picked\.name \|\| picked\.pickKey\)\);[\s\S]+if \(resumeSec > 0 && !userPicked\) \{[\s\S]+body\.resumeFrac = Math\.max\(0, Math\.min\(0\.98, resumeSec \/ dur\)\);/,
     'resumeFrac warms any same-title resume; an explicit Sources pick must not treat the old file duration as a percent of the new one');
-  assert.match(ui, /if \(pos >= resumeAt - 5\) p\._resumeLanded = true;[\s\S]+if \(!watched && !\(p\.item && p\.item\._startOver\) && resumeAt > 30 && !p\._resumeLanded && pos < resumeAt - 20\) \{[\s\S]+pos = resumeAt;/,
+  assert.match(ui, /if \(pos >= resumeAt - 5[\s\S]{0,60}\) p\._resumeLanded = true;[\s\S]+if \(!watched && !\(p\.item && p\.item\._startOver\) && !p\._resumeLanded\) \{[\s\S]+resumeAt > 30 && pos < resumeAt - 20[\s\S]+pos = resumeAt;/,
     'a quality hop that still reports 0:00 must keep the shared title clock, not write a second resume point');
   assert.match(ui, /pinnedResume = true;[\s\S]{0,400}if \(pinnedResume\) body\.pinnedResume = true;/,
     'a replayed pin is FLAGGED as a pinned resume so the server may skip a rotted pin and keep the parallel race (a manual Sources pick stays unflagged)');
@@ -11134,7 +11134,7 @@ test('B10A-01 W1-2: a profile switch starts a fresh watch cache and drops late a
     assert.strictEqual(t.S.watchMap['tmdb:movie:11'].position, 777, 'same-profile local merge is kept');
   }
 
-  assert.match(ui, /try \{ localStorage\.removeItem\('triboon\.profile'\); \} catch \{\} resetProfileScopedState\(\); clearPageCaches\(\); loadRows\(\);/,
+  assert.match(ui, /try \{ localStorage\.removeItem\('triboon\.profile'\); \} catch \{\}[\s\S]{0,120}resetProfileScopedState\(\);\s*\n\s*clearPageCaches\(\);/,
     'deleting the active profile also drops its watch cache');
 });
 

@@ -5489,6 +5489,453 @@ test('maturity: restricted profiles get over-cap titles filtered OUT of the cata
   }
 });
 
+test('maturity covers: G/PG/PG-13 hide unrated, foreign 18+, nudity/erotica keywords, Search, Person credits, Collections, Related, Detail, and Local Libraries', async () => {
+  const j = (res, o) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+  let searchSawIncludeAdultFalse = false;
+  const mock = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const p = u.pathname;
+    if (p.endsWith('/configuration')) return j(res, { images: {} });
+    if (p.endsWith('/search/movie')) {
+      if (u.searchParams.get('include_adult') === 'false') searchSawIncludeAdultFalse = true;
+      return j(res, { page: 1, total_pages: 1, results: [
+        { id: 900, title: 'Safe PG-13', poster_path: '/safe.jpg', adult: false, genre_ids: [12] },
+        { id: 901, title: 'Unrated Revealing Indie', poster_path: '/unrated.jpg', adult: false, genre_ids: [18] },
+        { id: 902, title: 'Foreign 18+ Softcore', poster_path: '/f18.jpg', adult: false, genre_ids: [18] },
+        { id: 903, title: 'PG-13 With Nudity Keyword', poster_path: '/nude.jpg', adult: false, genre_ids: [18] },
+        { id: 904, title: 'UK PG Animated', poster_path: '/ukpg.jpg', adult: false, genre_ids: [16, 10751] },
+      ] });
+    }
+    if (p.endsWith('/person/55/combined_credits')) {
+      return j(res, {
+        id: 55,
+        cast: [
+          { id: 900, media_type: 'movie', title: 'Safe PG-13', poster_path: '/safe.jpg', adult: false, genre_ids: [12] },
+          { id: 901, media_type: 'movie', title: 'Unrated Revealing Indie', poster_path: '/unrated.jpg', adult: false, genre_ids: [18] },
+          { id: 902, media_type: 'movie', title: 'Foreign 18+ Softcore', poster_path: '/f18.jpg', adult: false, genre_ids: [18] },
+        ],
+        crew: [
+          { id: 903, media_type: 'movie', title: 'PG-13 With Nudity Keyword', poster_path: '/nude.jpg', adult: false, genre_ids: [18] },
+        ],
+      });
+    }
+    if (p.endsWith('/collection/77')) {
+      return j(res, {
+        id: 77, name: 'Mixed Saga',
+        parts: [
+          { id: 904, title: 'UK PG Animated', poster_path: '/ukpg.jpg', adult: false, genre_ids: [16, 10751] },
+          { id: 902, title: 'Foreign 18+ Softcore', poster_path: '/f18.jpg', adult: false, genre_ids: [18] },
+        ],
+      });
+    }
+    if (p.endsWith('/movie/900')) {
+      return j(res, {
+        id: 900, title: 'Safe PG-13', adult: false,
+        release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ certification: 'PG-13' }] }] },
+        keywords: { keywords: [{ id: 1, name: 'adventure' }] },
+        recommendations: { results: [
+          { id: 904, title: 'UK PG Animated', poster_path: '/ukpg.jpg', adult: false, genre_ids: [16] },
+          { id: 901, title: 'Unrated Revealing Indie', poster_path: '/unrated.jpg', adult: false, genre_ids: [18] },
+        ] },
+        similar: { results: [
+          { id: 903, title: 'PG-13 With Nudity Keyword', poster_path: '/nude.jpg', adult: false, genre_ids: [18] },
+        ] },
+      });
+    }
+    if (p.endsWith('/movie/901')) {
+      return j(res, { id: 901, title: 'Unrated Revealing Indie', adult: false, release_dates: { results: [] }, keywords: { keywords: [] } });
+    }
+    if (p.endsWith('/movie/902')) {
+      return j(res, { id: 902, title: 'Foreign 18+ Softcore', adult: false, release_dates: { results: [{ iso_3166_1: 'DE', release_dates: [{ certification: 'FSK 18' }] }] }, keywords: { keywords: [] } });
+    }
+    if (p.endsWith('/movie/903')) {
+      return j(res, { id: 903, title: 'PG-13 With Nudity Keyword', adult: false, release_dates: { results: [{ iso_3166_1: 'US', release_dates: [{ certification: 'PG-13' }] }] }, keywords: { keywords: [{ id: 999999, name: 'female nudity' }] } });
+    }
+    if (p.endsWith('/movie/904')) {
+      return j(res, { id: 904, title: 'UK PG Animated', adult: false, release_dates: { results: [{ iso_3166_1: 'GB', release_dates: [{ certification: 'PG' }] }] }, keywords: { keywords: [{ id: 2, name: 'family' }] } });
+    }
+    j(res, { results: [] });
+  });
+  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
+  const os = require('os');
+  const libDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-matcov-lib-'));
+  let s;
+  try {
+    s = await bootServer({ NNTP_HOST: null, TMDB_BASE: `http://127.0.0.1:${mock.address().port}/3` });
+    const tok = await setupAdmin(s.port);
+    await httpJson(s.port, 'POST', '/api/settings', { tmdbKey: 'mat-cover-key' }, tok);
+    const pg = (await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'KidPG', level: 1 }, tok)).json.id;
+    const pg13 = (await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'TeenPG13', level: 2 }, tok)).json.id;
+
+    // 1. Multi-word search (spaces encoded via URLSearchParams must never trigger "bad tmdb path"!)
+    //    hides unrated (901), foreign 18+ (902), and nudity-keyword (903) covers for PG & PG-13,
+    //    while keeping valid US PG-13 (900) and international UK PG (904) and forcing include_adult=false.
+    const srPg13 = await httpJson(s.port, 'GET', `/api/tmdb/search/movie?query=${encodeURIComponent('the lord of the ring')}&_pf=${pg13}`, null, tok);
+    assert.strictEqual(srPg13.status, 200, 'multi-word search on PG-13 must succeed (no bad tmdb path from + space encoding)');
+    assert.strictEqual(searchSawIncludeAdultFalse, true, 'tmdbProxy forces include_adult=false on restricted searches');
+    assert.deepStrictEqual((srPg13.json.results || []).map((x) => x.id).sort((a, b) => a - b), [900, 904]);
+
+    const srPg = await httpJson(s.port, 'GET', `/api/tmdb/search/movie?query=test&_pf=${pg}`, null, tok);
+    assert.deepStrictEqual((srPg.json.results || []).map((x) => x.id), [904], 'PG profile sees only UK PG (904), never PG-13/unrated/18+/nudity');
+
+    // 1b. Explicit search queries ("sex" on PG, "porn" on PG-13) return 0 results immediately
+    const srSexPg = await httpJson(s.port, 'GET', `/api/tmdb/search/movie?query=sex&_pf=${pg}`, null, tok);
+    assert.deepStrictEqual(srSexPg.json.results || [], [], 'PG profile searching "sex" gets 0 covers');
+    const srPornPg13 = await httpJson(s.port, 'GET', `/api/tmdb/search/movie?query=porn&_pf=${pg13}`, null, tok);
+    assert.deepStrictEqual(srPornPg13.json.results || [], [], 'PG-13 profile searching "porn" gets 0 covers');
+
+    // 2. Person filmography strips unrated/18+/nudity covers from both cast and crew
+    const credits = await httpJson(s.port, 'GET', `/api/tmdb/person/55/combined_credits?_pf=${pg13}`, null, tok);
+    assert.deepStrictEqual((credits.json.cast || []).map((x) => x.id), [900]);
+    assert.deepStrictEqual((credits.json.crew || []).map((x) => x.id), []);
+
+    // 3. Collections strip forbidden parts
+    const coll = await httpJson(s.port, 'GET', `/api/tmdb/collection/77?_pf=${pg}`, null, tok);
+    assert.deepStrictEqual((coll.json.parts || []).map((x) => x.id), [904]);
+
+    // 4. Detail response strips forbidden recommendations/similar AND blocks direct detail load of forbidden titles
+    const safeDet = await httpJson(s.port, 'GET', `/api/tmdb/movie/900?append_to_response=recommendations,similar&_pf=${pg13}`, null, tok);
+    assert.strictEqual(safeDet.status, 200);
+    assert.deepStrictEqual((safeDet.json.recommendations.results || []).map((x) => x.id), [904]);
+    assert.deepStrictEqual((safeDet.json.similar.results || []).map((x) => x.id), []);
+
+    for (const blockedId of [901, 902, 903]) {
+      const denied = await httpJson(s.port, 'GET', `/api/tmdb/movie/${blockedId}?_pf=${pg13}`, null, tok);
+      assert.strictEqual(denied.status, 403, `PG-13 cannot load detail/backdrop for blocked title ${blockedId}`);
+      assert.strictEqual(denied.json.restricted, true);
+      const subDenied = await httpJson(s.port, 'GET', `/api/tmdb/movie/${blockedId}/images?_pf=${pg13}`, null, tok);
+      assert.strictEqual(subDenied.status, 403, `PG-13 cannot bypass maturity gate via /images sub-resource on ${blockedId}`);
+      const trailSlashDenied = await httpJson(s.port, 'GET', `/api/tmdb/movie/${blockedId}/?_pf=${pg13}`, null, tok);
+      assert.strictEqual(trailSlashDenied.status, 403, `PG-13 cannot bypass maturity gate via trailing slash on ${blockedId}`);
+    }
+    // 4b. Double-slash TMDB path rejected (400), and restricted TMDB responses send private, no-store + Vary
+    const dblSlash = await httpJson(s.port, 'GET', `/api/tmdb//movie/901?_pf=${pg13}`, null, tok);
+    assert.strictEqual(dblSlash.status, 400, 'double-slash TMDB path rejected');
+    const hdrProbe = await httpRaw(s.port, `/api/tmdb/search/movie?query=test&_pf=${pg}`, { token: tok });
+    assert.strictEqual(hdrProbe.status, 200);
+    assert.match(String(hdrProbe.headers['cache-control'] || ''), /no-store/i, 'restricted TMDB response is non-cacheable');
+    assert.match(String(hdrProbe.headers.vary || ''), /x-triboon-profile/i, 'TMDB response varies on x-triboon-profile');
+
+    // 5. Local library listing, search, and direct file/art routes hide/block unrated/18+/nudity items for restricted profiles
+    const mk = (dir, base, tmdbId) => {
+      const d = path.join(libDir, dir);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, `${base}.mp4`), 'BYTES');
+      if (tmdbId) fs.writeFileSync(path.join(d, `${base}.nfo`), `<movie><uniqueid type="tmdb">${tmdbId}</uniqueid></movie>`);
+    };
+    mk('UK PG Animated (2025)', 'ukpg', 904);
+    mk('Foreign 18 (2025)', 'f18', 902);
+    mk('Unmatched Mystery (2025)', 'unmatched', null);
+    const lib = await httpJson(s.port, 'POST', '/api/libraries', { name: 'MatLib', kind: 'movie', path: libDir }, tok);
+    await httpJson(s.port, 'POST', `/api/libraries/${lib.json.id}/scan`, {}, tok);
+    for (let i = 0; i < 40; i++) {
+      const st = await httpJson(s.port, 'GET', `/api/libraries/${lib.json.id}/scan`, null, tok);
+      if (st.json && st.json.scanning === false) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const adminItems = (await httpJson(s.port, 'GET', `/api/libraries/${lib.json.id}/items`, null, tok)).json.items || [];
+    assert.strictEqual(adminItems.length, 3, 'No-limit owner sees all 3 local items');
+    const pgItems = (await httpJson(s.port, 'GET', `/api/libraries/${lib.json.id}/items?_pf=${pg}`, null, tok)).json.items || [];
+    assert.deepStrictEqual(pgItems.map((x) => x.tmdbId), [904], 'PG profile sees only the PG local movie cover (hides 18+ and unmatched)');
+    const pgLibSearch = (await httpJson(s.port, 'GET', `/api/libraries/search?q=Foreign&_pf=${pg}`, null, tok)).json.items || [];
+    assert.deepStrictEqual(pgLibSearch, [], 'PG /api/libraries/search hides 18+ local movies');
+    const f18Item = adminItems.find((x) => x.tmdbId === 902);
+    const pgDirectStream = await httpJson(s.port, 'GET', `/api/local/${lib.json.id}/${f18Item.idx}?_pf=${pg}`, null, tok);
+    assert.strictEqual(pgDirectStream.status, 403, 'PG session cannot stream 18+ local file directly via /api/local/:lib/:idx');
+  } finally {
+    if (s) await s.shutdown();
+    await new Promise((r) => mock.close(r));
+    try { fs.rmSync(libDir, { recursive: true, force: true }); } catch {}
+    delete process.env.TMDB_BASE;
+  }
+});
+
+test('child/teen family safety: Live TV adult channels, admin globalHidden on restricted profile, Audiobooks erotica, and PIN-proof profileLevelFor', async () => {
+  const m3u = [
+    '#EXTM3U',
+    '#EXTINF:-1 tvg-id="disney" group-title="Kids",Disney Channel',
+    'http://127.0.0.1:9/disney.ts',
+    '#EXTINF:-1 tvg-id="aswim" group-title="Animation",Adult Swim',
+    'http://127.0.0.1:9/adultswim.ts',
+    '#EXTINF:-1 tvg-id="essex" group-title="UK News",BBC Essex',
+    'http://127.0.0.1:9/essex.ts',
+    '#EXTINF:-1 tvg-id="horror" group-title="Horror Night",Midnight Slasher',
+    'http://127.0.0.1:9/horror.ts',
+    '#EXTINF:-1 tvg-id="playboy" group-title="US | ADULT",Playboy TV HD',
+    'http://127.0.0.1:9/playboy.ts',
+    '#EXTINF:-1 tvg-id="xxx1" group-title="VIP +18",Brazzers Live',
+    'http://127.0.0.1:9/brazzers.ts',
+    '#EXTINF:-1 tvg-id="sexv" group-title="ES | ADULTOS",Sex View HD',
+    'http://127.0.0.1:9/sexview.ts',
+    '#EXTINF:-1 tvg-id="hustler" group-title="Entertainment",Hustler TV',
+    'http://127.0.0.1:9/hustler.ts',
+  ].join('\n');
+  const mock = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/playlist.m3u') {
+      res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+      return res.end(m3u);
+    }
+    if (u.pathname.startsWith('/1.0/catalog/products')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        products: [
+          {
+            asin: 'B000SAFE01',
+            title: 'The Hobbit',
+            authors: [{ name: 'J.R.R. Tolkien' }],
+            merchandising_summary: 'A cozy fantasy adventure.',
+            product_images: { 500: 'https://img.example/hobbit.jpg' },
+            runtime_length_min: 660,
+          },
+          {
+            asin: 'B000ADLT01',
+            title: 'Steamy Erotic Encounters',
+            authors: [{ name: 'Anon' }],
+            merchandising_summary: 'An explicit erotica collection for adults.',
+            is_adult_product: true,
+            product_images: { 500: 'https://img.example/erotica.jpg' },
+            runtime_length_min: 180,
+          },
+        ],
+      }));
+    }
+    if (u.pathname === '/books/B000ADLT01') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        asin: 'B000ADLT01',
+        title: 'Steamy Erotic Encounters',
+        authors: [{ name: 'Anon' }],
+        summary: 'Explicit erotica romance for adults.',
+        genres: [{ name: 'Erotica' }],
+        runtimeLengthMin: 180,
+      }));
+    }
+    if (u.pathname === '/books/B000SAFE01') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        asin: 'B000SAFE01',
+        title: 'The Hobbit',
+        authors: [{ name: 'J.R.R. Tolkien' }],
+        summary: 'A cozy fantasy adventure.',
+        genres: [{ name: 'Fantasy' }],
+        runtimeLengthMin: 660,
+      }));
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => mock.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${mock.address().port}`;
+  let s;
+  try {
+    s = await bootServer({
+      NNTP_HOST: null,
+      TMDB_BASE: null,
+      AUDIBLE_BASE: base,
+      AUDNEX_BASE: base,
+      TRIBOON_ALLOW_PRIVATE_IPTV: '1',
+    });
+    const tok = await setupAdmin(s.port, 'owner', 'hunter22');
+    // Lock the default Adult admin profile with a PIN and add unlocked Kids (PG) + Teen (PG-13) profiles
+    const me = (await httpJson(s.port, 'GET', '/api/me', null, tok)).json;
+    const dadId = me.profiles[0].id;
+    const pinSet = await httpJson(s.port, 'POST', `/api/me/profiles/${dadId}/pin`, { password: 'hunter22', pin: '4321' }, tok);
+    assert.strictEqual(pinSet.status, 200);
+    const dadProof = pinSet.json.proof;
+    assert.ok(dadProof, 'setting PIN returns signed proof');
+    const pgRes = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'KidPG', level: 1, password: 'hunter22' }, tok);
+    assert.strictEqual(pgRes.status, 200);
+    const pgId = pgRes.json.id;
+    const pg13Res = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'TeenPG13', level: 2, password: 'hunter22' }, tok);
+    assert.strictEqual(pg13Res.status, 200);
+    const pg13Id = pg13Res.json.id;
+
+    // 0. Server-side adminAccess enforcement (C1): once the primary owner profile is PIN-locked and
+    //    no unlocked profile has adminAccess, calling admin routes WITHOUT dadProof MUST fail 403!
+    const lockedAdminDenied = await httpJson(s.port, 'GET', '/api/settings', null, tok);
+    assert.strictEqual(lockedAdminDenied.status, 403, 'PIN-locked owner profile blocks admin routes without x-triboon-profile proof');
+    const dadReq = (method, p, body) => new Promise((resolve, reject) => {
+      const payload = JSON.stringify(body);
+      const req = http.request({
+        host: '127.0.0.1', port: s.port, path: p, method,
+        headers: {
+          authorization: `Bearer ${tok}`,
+          'x-triboon-profile': dadProof,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+        },
+      }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') }));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+    const dadPost = (p, body) => dadReq('POST', p, body);
+    const dadPatch = (p, body) => dadReq('PATCH', p, body);
+
+    // Configure IPTV source + hide "Horror Night" globally (with dad's PIN proof!)
+    const srcRes = await dadPost('/api/iptv/sources', {
+      name: 'TestTV', iptvMode: 'm3u', iptvUrl: `${base}/playlist.m3u`,
+    });
+    assert.strictEqual(srcRes.status, 200);
+    const hideRes = await dadPost('/api/settings', { iptvHiddenGroups: ['Horror Night'] });
+    assert.strictEqual(hideRes.status, 200);
+
+    // 1. PG & PG-13 on an ADMIN account hide adult/XXX/18+ channels AND admin globalHidden groups,
+    //    while keeping Disney Channel and Adult Swim (no false positive on "Adult Swim"!).
+    const pgCh = await httpJson(s.port, 'GET', `/api/iptv/channels?_pf=${pgId}`, null, tok);
+    assert.strictEqual(pgCh.status, 200);
+    assert.deepStrictEqual((pgCh.json.channels || []).map((c) => c.name), ['Disney Channel', 'Adult Swim', 'BBC Essex']);
+    assert.strictEqual(pgCh.json.globalHidden, undefined, 'Kids profile on admin account does not receive admin globalHidden metadata');
+
+    const pg13Ch = await httpJson(s.port, 'GET', `/api/iptv/channels?_pf=${pg13Id}`, null, tok);
+    assert.deepStrictEqual((pg13Ch.json.channels || []).map((c) => c.name), ['Disney Channel', 'Adult Swim', 'BBC Essex']);
+
+    // 2. Omitting _pf WITHOUT Dad's PIN proof stays capped at reachable (PG-13) — cannot bypass PIN!
+    const noPfNoProof = await httpJson(s.port, 'GET', '/api/iptv/channels', null, tok);
+    assert.deepStrictEqual((noPfNoProof.json.channels || []).map((c) => c.name), ['Disney Channel', 'Adult Swim', 'BBC Essex']);
+
+    // 3. Dad WITH valid x-triboon-profile PIN proof (even without _pf!) gets all 8 channels.
+    const dadChRaw = await httpRaw(s.port, '/api/iptv/channels', { token: tok, headers: { 'x-triboon-profile': dadProof } });
+    const dadCh = { status: dadChRaw.status, json: JSON.parse(dadChRaw.body.toString('utf8')) };
+    assert.strictEqual((dadCh.json.channels || []).length, 8, 'Unlocked PIN-protected admin sees full channel list');
+    const playboyIdx = dadCh.json.channels.find((c) => c.name === 'Playboy TV HD').idx;
+
+    // 4. Direct iptvPlay for Playboy TV on PG profile is rejected (404), while Dad with proof succeeds (200).
+    const pgPlayBlocked = await httpJson(s.port, 'GET', `/api/iptv/play/${playboyIdx}?_pf=${pgId}`, null, tok);
+    assert.strictEqual(pgPlayBlocked.status, 404, 'Kids profile cannot start Playboy TV via /api/iptv/play');
+    const dadPlayOk = await httpRaw(s.port, `/api/iptv/play/${playboyIdx}`, { method: 'GET', token: tok, headers: { 'x-triboon-profile': dadProof } });
+    assert.strictEqual(dadPlayOk.status, 200, 'Unlocked adult with PIN proof can play channel');
+
+    // 5. Audiobooks: explicit search query blocked immediately, erotica/adult books stripped from results,
+    //    direct detail load & play blocked with 403 restricted.
+    const abExplicitQ = await httpJson(s.port, 'GET', `/api/audible/search?q=erotica&_pf=${pgId}`, null, tok);
+    assert.strictEqual(abExplicitQ.status, 200);
+    assert.deepStrictEqual(abExplicitQ.json.results || [], [], 'PG profile searching "erotica" in Audiobooks gets 0 results');
+
+    const abSafeQ = await httpJson(s.port, 'GET', `/api/audible/search?q=fantasy&_pf=${pgId}`, null, tok);
+    assert.strictEqual(abSafeQ.status, 200);
+    assert.deepStrictEqual((abSafeQ.json.results || []).map((b) => b.asin), ['B000SAFE01'], 'PG Audiobooks search strips adult/erotica books');
+
+    const abBookBlocked = await httpJson(s.port, 'GET', `/api/audible/book/B000ADLT01?_pf=${pgId}`, null, tok);
+    assert.strictEqual(abBookBlocked.status, 403);
+    assert.strictEqual(abBookBlocked.json.restricted, true);
+
+    const abBookSafe = await httpJson(s.port, 'GET', `/api/audible/book/B000SAFE01?_pf=${pgId}`, null, tok);
+    assert.strictEqual(abBookSafe.status, 200);
+
+    const abPlayBlocked = await httpJson(s.port, 'POST', '/api/audiobook/play', {
+      title: 'Steamy Erotic Encounters', author: 'Anon', profileId: pgId,
+    }, tok);
+    assert.strictEqual(abPlayBlocked.status, 403);
+    assert.strictEqual(abPlayBlocked.json.restricted, true);
+
+    const abSearchBlocked = await httpJson(s.port, 'GET', `/api/audiobook/search?title=Steamy+Erotic+Encounters&_pf=${pgId}`, null, tok);
+    assert.strictEqual(abSearchBlocked.status, 200);
+    assert.deepStrictEqual(abSearchBlocked.json.candidates || [], []);
+
+    // 6. Per-profile Server settings adminAccess: primary owner profile has adminAccess=true,
+    //    2nd+ profiles (even No limit) default to adminAccess=false, granting requires account password,
+    //    and lowering below No limit strips adminAccess automatically.
+    assert.strictEqual(me.profiles[0].adminAccess, true, 'owner primary profile always has adminAccess');
+    assert.strictEqual(me.profiles[0].isPrimary, true);
+    const guestRes = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'GuestAdult', level: 4, password: 'hunter22' }, tok);
+    assert.strictEqual(guestRes.status, 200);
+    assert.strictEqual(guestRes.json.adminAccess, false, '2nd No-limit profile defaults to adminAccess=false');
+    const noPwAdmin = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'SneakyAdmin', level: 4, adminAccess: true }, tok);
+    assert.strictEqual(noPwAdmin.status, 400, 'cannot grant adminAccess on a new profile without account password');
+    const granted = await httpJson(s.port, 'PATCH', `/api/me/profiles/${guestRes.json.id}`, { password: 'hunter22', adminAccess: true }, tok);
+    assert.strictEqual(granted.status, 200);
+    assert.strictEqual(granted.json.adminAccess, true, 'owner can opt-in 2nd No-limit profile to Server settings with password');
+    const demoted = await httpJson(s.port, 'PATCH', `/api/me/profiles/${guestRes.json.id}`, { password: 'hunter22', level: 2, adminAccess: true }, tok);
+    assert.strictEqual(demoted.status, 200);
+    assert.strictEqual(demoted.json.adminAccess, false, 'restricted profile below No limit never gets adminAccess');
+
+    // 6b. Per-profile Live TV toggle: main profile can disable IPTV for a secondary profile;
+    //     channels return empty and /api/iptv/play returns 403 until re-enabled.
+    const noLive = await httpJson(s.port, 'PATCH', `/api/me/profiles/${pgId}`, { password: 'hunter22', allowLiveTv: false }, tok);
+    assert.strictEqual(noLive.status, 200);
+    assert.strictEqual(noLive.json.allowLiveTv, false);
+    const chBlocked = await httpJson(s.port, 'GET', `/api/iptv/channels?_pf=${pgId}`, null, tok);
+    assert.strictEqual(chBlocked.status, 200);
+    assert.strictEqual(chBlocked.json.configured, false);
+    assert.deepStrictEqual(chBlocked.json.channels || [], []);
+    const playBlocked = await httpJson(s.port, 'GET', `/api/iptv/play/0?_pf=${pgId}`, null, tok);
+    assert.strictEqual(playBlocked.status, 403, 'Live-TV-disabled profile gets 403 on /api/iptv/play');
+    const guideBlocked = await httpJson(s.port, 'GET', `/api/iptv/guide?chs=0&_pf=${pgId}`, null, tok);
+    assert.strictEqual(guideBlocked.status, 403, 'Live-TV-disabled profile gets 403 on /api/iptv/guide');
+    const epgBlocked = await httpJson(s.port, 'GET', `/api/iptv/epg/0?_pf=${pgId}`, null, tok);
+    assert.strictEqual(epgBlocked.status, 403, 'Live-TV-disabled profile gets 403 on /api/iptv/epg');
+    const favBlocked = await httpJson(s.port, 'POST', `/api/iptv/fav?_pf=${pgId}`, { id: 'x', on: true }, tok);
+    assert.strictEqual(favBlocked.status, 403, 'Live-TV-disabled profile gets 403 on /api/iptv/fav');
+    // H3: primary owner profile on admin account can NEVER be deleted (cannot shift profiles[1] into owner slot)
+    const delOwnerDenied = await httpJson(s.port, 'POST', `/api/me/profiles/${dadId}/delete`, { password: 'hunter22' }, tok);
+    assert.strictEqual(delOwnerDenied.status, 400, 'primary owner profile cannot be deleted');
+    const reEnabled = await httpJson(s.port, 'PATCH', `/api/me/profiles/${pgId}`, { password: 'hunter22', allowLiveTv: true }, tok);
+    assert.strictEqual(reEnabled.status, 200);
+    assert.strictEqual(reEnabled.json.allowLiveTv, true);
+    const chRestored = await httpJson(s.port, 'GET', `/api/iptv/channels?_pf=${pgId}`, null, tok);
+    assert.strictEqual(chRestored.json.configured, true);
+    assert.strictEqual((chRestored.json.channels || []).length, 3);
+
+    // 6c. Full round-trip Edit from main profile: rename + rating change + admin toggle + Live TV toggle persist in /api/me,
+    //     and owner primary profile keeps level=4 & adminAccess=true even if a lower level is sent.
+    const fullEdit = await httpJson(s.port, 'PATCH', `/api/me/profiles/${pgId}`, {
+      password: 'hunter22', name: 'CoAdmin', level: 4, adminAccess: true, allowLiveTv: false,
+    }, tok);
+    assert.strictEqual(fullEdit.status, 200);
+    assert.strictEqual(fullEdit.json.name, 'CoAdmin');
+    assert.strictEqual(fullEdit.json.level, 4);
+    assert.strictEqual(fullEdit.json.adminAccess, true);
+    assert.strictEqual(fullEdit.json.allowLiveTv, false);
+    const ownerGuard = await httpJson(s.port, 'PATCH', `/api/me/profiles/${dadId}`, {
+      password: 'hunter22', name: 'OwnerRenamed', level: 1, adminAccess: false,
+    }, tok);
+    assert.strictEqual(ownerGuard.status, 200);
+    assert.strictEqual(ownerGuard.json.name, 'OwnerRenamed');
+    assert.strictEqual(ownerGuard.json.level, 4, 'primary admin profile cannot be downgraded below No limit');
+    assert.strictEqual(ownerGuard.json.adminAccess, true, 'primary admin profile always retains adminAccess');
+    const meAfter = (await httpJson(s.port, 'GET', '/api/me', null, tok)).json;
+    const savedCo = meAfter.profiles.find((p) => p.id === pgId);
+    assert.strictEqual(savedCo.name, 'CoAdmin');
+    assert.strictEqual(savedCo.level, 4);
+    assert.strictEqual(savedCo.adminAccess, true);
+    assert.strictEqual(savedCo.allowLiveTv, false);
+
+    // 7. Admin-enforced account rating cap on invited non-admin users: users CANNOT raise their
+    //    own rating above policy.maxMaturityLevel even with their own account password, and lowering
+    //    the cap via PATCH /api/users/:id immediately clamps their existing profiles.
+    const invPg = await dadPost('/api/invites', { policy: { maxResolutionRank: 3, maxMaturityLevel: 1 } });
+    assert.strictEqual(invPg.status, 200);
+    const accPg = await httpJson(s.port, 'POST', '/api/invite/accept', { token: invPg.json.token, name: 'KidAcct', password: 'kidpassword1' });
+    assert.strictEqual(accPg.status, 200);
+    const kidTok = accPg.json.token;
+    const kidProf = accPg.json.user.profiles[0];
+    assert.strictEqual(kidProf.level, 1, 'invited PG-capped user starts at PG (level 1), not No limit');
+    assert.strictEqual(kidProf.adminAccess, false);
+    const raiseDenied = await httpJson(s.port, 'PATCH', `/api/me/profiles/${kidProf.id}`, { password: 'kidpassword1', level: 4 }, kidTok);
+    assert.strictEqual(raiseDenied.status, 400, 'non-admin user cannot raise own profile above admin rating cap');
+    assert.match(raiseDenied.json.error || '', /rating cap is set to PG/i);
+    const addAboveDenied = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'SneakyAdult', level: 3, password: 'kidpassword1' }, kidTok);
+    assert.strictEqual(addAboveDenied.status, 400, 'restricted account cannot add a profile above admin rating cap');
+    const addAnyDenied = await httpJson(s.port, 'POST', '/api/me/profiles', { name: 'LittleSib', level: 0 }, kidTok);
+    assert.strictEqual(addAnyDenied.status, 400, 'admin-restricted PG account cannot create extra sub-profiles at all');
+    assert.match(addAnyDenied.json.error || '', /unrestricted accounts/i);
+    // Admin lowers cap from PG (1) -> G (0): existing profiles immediately clamp to G
+    const clampRes = await dadPatch(`/api/users/${accPg.json.user.id}`, { policy: { maxMaturityLevel: 0 } });
+    assert.strictEqual(clampRes.status, 200);
+    assert.ok(clampRes.json.profiles.every((p) => p.level === 0), 'lowering user rating cap immediately clamps all existing profiles');
+  } finally {
+    if (s) await s.shutdown();
+    await new Promise((r) => mock.close(r));
+    delete process.env.AUDIBLE_BASE;
+    delete process.env.AUDNEX_BASE;
+    delete process.env.TRIBOON_ALLOW_PRIVATE_IPTV;
+  }
+});
+
 // The rating-tier redesign (v1 Kids/Teen/Family/Adult → v2 G/PG/PG-13/R/No limit) migrates stored
 // profiles ONCE at boot. The invariant that must hold: no migrated profile ever becomes MORE
 // permissive (no mature content newly appears). This seeds v1-shaped data on disk and boots against it.

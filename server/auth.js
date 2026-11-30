@@ -208,6 +208,15 @@ function generateRecoveryCode() {
   return `${raw.slice(0, 5)}-${raw.slice(5)}`;
 }
 
+const MATURITY_LEVEL_NAMES = ['G', 'PG', 'PG-13', 'R', 'No limit'];
+function accountMaturityCap(u) {
+  if (!u || u.role === 'admin') return 4;
+  const raw = u.policy && u.policy.maxMaturityLevel;
+  if (raw === undefined || raw === null || raw === '') return 4;
+  const n = parseInt(raw, 10);
+  return Number.isInteger(n) ? Math.max(0, Math.min(4, n)) : 4;
+}
+
 class Auth {
   constructor(store, secret) {
     this.store = store;
@@ -354,11 +363,21 @@ class Auth {
       throw new Error('user already exists');
     }
     const { salt, hash } = hashPassword(password);
+    const normPolicy = { maxResolutionRank: 4, allowTranscode: true, ...policy };
+    if (role === 'admin') {
+      normPolicy.maxMaturityLevel = 4;
+    } else if (normPolicy.maxMaturityLevel !== undefined && normPolicy.maxMaturityLevel !== null && normPolicy.maxMaturityLevel !== '') {
+      const m = parseInt(normPolicy.maxMaturityLevel, 10);
+      normPolicy.maxMaturityLevel = Number.isInteger(m) ? Math.max(0, Math.min(4, m)) : 4;
+    } else {
+      normPolicy.maxMaturityLevel = 4;
+    }
+    const initLevel = role === 'admin' ? 4 : normPolicy.maxMaturityLevel;
     const user = {
       id: crypto.randomBytes(6).toString('hex'), name, role, salt, hash,
       sessionEpoch: 0,
-      policy: { maxResolutionRank: 4, allowTranscode: true, ...policy },
-      profiles: [{ id: crypto.randomBytes(4).toString('hex'), name, level: 4, kid: false }],
+      policy: normPolicy,
+      profiles: [{ id: crypto.randomBytes(4).toString('hex'), name, level: initLevel, kid: initLevel === 0 }],
       createdAt: new Date().toISOString(),
     };
     users.list.push(user);
@@ -367,9 +386,10 @@ class Auth {
   }
 
   publicUser(u) {
+    const cap = accountMaturityCap(u);
     return { id: u.id, name: u.name, role: u.role, policy: u.policy,
       twoFactorEnabled: !!(u.totp && u.totp.enabled),
-      profiles: (u.profiles || []).map((p) => this.publicProfile(p)) };
+      profiles: (u.profiles || []).map((p, idx) => this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: cap })) };
   }
 
   // Maturity tiers by rating cap: 0 G · 1 PG · 2 PG-13 · 3 R · 4 No limit. The catalog is filtered
@@ -377,14 +397,28 @@ class Auth {
   // `callerLevel` (the HTTP route passes it): a profile ABOVE the caller's own level needs the
   // account password, or a kid on the session could add a level-4 profile and lift the cap
   // (F1-08). Compared on the normalized level so the stored level and the check agree.
-  addProfile(uid, { name, level = 4, pin, avatar, callerLevel, password } = {}) {
+  // On an admin account, only the primary owner profile gets Server settings admin access by default;
+  // every 2nd+ profile defaults to adminAccess=false unless the owner explicitly grants it (No limit + account password).
+  // Non-admin accounts are hard-capped at `policy.maxMaturityLevel` set by the server admin.
+  addProfile(uid, { name, level = 4, pin, avatar, callerLevel, callerAllowsLiveTv = true, password, adminAccess, allowLiveTv } = {}) {
     const users = this._users();
     const u = users.list.find((x) => x.id === uid);
     if (!u) throw new Error('unknown user');
     if (!name || !String(name).trim()) throw new Error('profile name required');
     if ((u.profiles || []).length >= 8) throw new Error('profile limit reached');
     const lvl = Math.max(0, Math.min(4, parseInt(level, 10) || 0));
-    if (Number.isInteger(callerLevel) && lvl > callerLevel) {
+    const cap = accountMaturityCap(u);
+    if (u.role !== 'admin' && cap < 4 && (u.profiles || []).length >= 1) {
+      throw new Error('only unrestricted accounts can add profiles');
+    }
+    if (u.role !== 'admin' && lvl > cap) {
+      throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
+    }
+    const isPrimary = (u.profiles || []).length === 0;
+    const wantsAdmin = u.role === 'admin' && !isPrimary && adminAccess === true;
+    const wantsLiveUpgrade = !isPrimary && callerAllowsLiveTv === false && allowLiveTv !== false;
+    const needsPw = (Number.isInteger(callerLevel) && lvl > callerLevel) || wantsAdmin || wantsLiveUpgrade;
+    if (needsPw) {
       if (password === undefined || password === null || password === '') throw new Error('account password required');
       if (!verifyPassword(String(password), u.salt, u.hash)) throw new Error('account password incorrect');
     }
@@ -392,12 +426,16 @@ class Auth {
       id: crypto.randomBytes(4).toString('hex'), name: String(name).trim().slice(0, 24),
       level: lvl, kid: lvl === 0,
     };
+    if (!isPrimary && allowLiveTv === false) profile.allowLiveTv = false;
+    if (u.role === 'admin') {
+      profile.adminAccess = isPrimary ? true : (lvl >= 4 && wantsAdmin);
+    }
     if (validAvatarId(avatar)) profile.avatar = String(avatar);
     if (pin && /^\d{4}$/.test(String(pin))) profile.pinHash = hashPassword(String(pin));
     u.profiles = u.profiles || [];
     u.profiles.push(profile);
     this._saveUsers(users);
-    return this.publicProfile(profile);
+    return this.publicProfile(profile, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
   }
 
   // Avatar is cosmetic — unlike name/level it needs NO account password (a kid picking a fox
@@ -407,18 +445,23 @@ class Auth {
     const users = this._users();
     const u = users.list.find((x) => x.id === uid);
     if (!u) throw new Error('unknown user');
-    const p = (u.profiles || []).find((x) => x.id === profileId);
-    if (!p) throw new Error('unknown profile');
+    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+    if (idx < 0) throw new Error('unknown profile');
+    const p = u.profiles[idx];
     if (avatar === null || avatar === '') delete p.avatar;
     else if (validAvatarId(avatar) || avatar === 'custom') p.avatar = String(avatar);
     else throw new Error('unknown avatar');
     this._saveUsers(users);
-    return this.publicProfile(p);
+    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
   }
 
-  publicProfile(p) {
-    const level = p.level ?? (p.kid ? 0 : 4); // back-fill any profile still missing a tier (kid → G, else No limit)
+  publicProfile(p, { isAdminUser = false, isPrimary = false, maxMaturityLevel = 4 } = {}) {
+    const rawLevel = p.level ?? (p.kid ? 0 : 4); // back-fill any profile still missing a tier (kid → G, else No limit)
+    const level = isAdminUser ? rawLevel : Math.min(rawLevel, maxMaturityLevel);
+    const adminAccess = isAdminUser ? (isPrimary ? true : (level >= 4 && p.adminAccess === true)) : false;
     return { id: p.id, name: p.name, level, kid: level === 0, locked: !!p.pinHash,
+      adminAccess, isPrimary: !!(isAdminUser && isPrimary),
+      allowLiveTv: p.allowLiveTv !== false,
       avatar: p.avatar || derivedAvatarId(p.id) }; // everyone gets a face (stable id-derived default)
   }
 
@@ -428,13 +471,14 @@ class Auth {
     const users = this._users();
     const u = users.list.find((x) => x.id === uid);
     if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
-    const p = (u.profiles || []).find((x) => x.id === profileId);
-    if (!p) throw new Error('unknown profile');
+    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+    if (idx < 0) throw new Error('unknown profile');
+    const p = u.profiles[idx];
     if (pin === null || pin === '') delete p.pinHash;
     else if (/^\d{4}$/.test(String(pin))) p.pinHash = hashPassword(String(pin));
     else throw new Error('PIN must be 4 digits');
     this._saveUsers(users);
-    return this.publicProfile(p);
+    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
   }
 
   // Signed proof that this session passed a profile's PIN. A new PIN or a new password ends it.
@@ -459,18 +503,39 @@ class Auth {
     return verifyPassword(String(pin || ''), p.pinHash.salt, p.pinHash.hash);
   }
 
-  // Rename / change level — ACCOUNT PASSWORD required: a kid using the session must not be
-  // able to lift their own maturity level (same trust model as setProfilePin).
-  editProfile(uid, profileId, accountPassword, { name, level } = {}) {
+  // Rename / change level / toggle per-profile Server settings admin access — ACCOUNT PASSWORD
+  // required so kids or secondary profiles cannot self-promote.
+  editProfile(uid, profileId, accountPassword, { name, level, adminAccess, allowLiveTv } = {}) {
     const users = this._users();
     const u = users.list.find((x) => x.id === uid);
     if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
-    const p = (u.profiles || []).find((x) => x.id === profileId);
-    if (!p) throw new Error('unknown profile');
+    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+    if (idx < 0) throw new Error('unknown profile');
+    const p = u.profiles[idx];
+    const isPrimary = idx === 0;
+    const cap = accountMaturityCap(u);
+    if (level !== undefined && [0, 1, 2, 3, 4].includes(+level)) {
+      if (u.role !== 'admin' && +level > cap) {
+        throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
+      }
+      if (!(u.role === 'admin' && isPrimary)) {
+        p.level = +level;
+        p.kid = +level === 0;
+      }
+    }
     if (name !== undefined && String(name).trim()) p.name = String(name).trim().slice(0, 20);
-    if (level !== undefined && [0, 1, 2, 3, 4].includes(+level)) { p.level = +level; p.kid = +level === 0; }
+    if (!isPrimary && allowLiveTv !== undefined) {
+      if (allowLiveTv) delete p.allowLiveTv;
+      else p.allowLiveTv = false;
+    }
+    if (u.role === 'admin') {
+      const effLevel = p.level ?? (p.kid ? 0 : 4);
+      if (isPrimary) { p.level = 4; p.kid = false; p.adminAccess = true; }
+      else if (effLevel < 4) p.adminAccess = false;
+      else if (adminAccess !== undefined) p.adminAccess = !!adminAccess;
+    }
     this._saveUsers(users);
-    return this.publicProfile(p);
+    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
   }
 
   deleteProfile(uid, profileId, accountPassword) {
@@ -479,6 +544,10 @@ class Auth {
     if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
     const i = (u.profiles || []).findIndex((x) => x.id === profileId);
     if (i < 0) throw new Error('unknown profile');
+    if (u.role === 'admin' && i === 0) throw new Error('the primary owner profile cannot be deleted');
+    if (u.role !== 'admin' && accountMaturityCap(u) < 4 && (u.profiles || []).length <= 1) {
+      throw new Error('the main profile cannot be deleted while an account rating cap is active');
+    }
     u.profiles.splice(i, 1);
     this._saveUsers(users);
     return { ok: true };

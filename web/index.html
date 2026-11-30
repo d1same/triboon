@@ -1061,9 +1061,9 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 #searchBar input:focus{border-color:var(--magenta)}
 
 /* ---------- sources drawer ---------- */
-#drawerScrim{position:fixed;inset:0;z-index:19;background:rgba(5,3,9,.55);opacity:0;pointer-events:none;transition:opacity .28s ease}
+#drawerScrim{position:fixed;inset:0;z-index:24;background:rgba(5,3,9,.55);opacity:0;pointer-events:none;transition:opacity .28s ease}
 #drawerScrim.open{opacity:1;pointer-events:auto}
-#drawer{position:fixed;z-index:20;top:0;bottom:0;right:0;width:min(660px,92vw);background:var(--ink);
+#drawer{position:fixed;z-index:25;top:0;bottom:0;right:0;width:min(660px,92vw);background:var(--ink);
   border-left:1px solid rgba(255,255,255,.14);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
   padding:30px 28px 24px;transition:transform .3s cubic-bezier(.4,0,.2,1);
   transform:translateX(100%);display:flex;flex-direction:column}
@@ -1629,17 +1629,18 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .setupSteps{margin:0 0 14px;padding-left:20px;color:var(--muted);font-size:13px;line-height:1.6;max-width:680px}
 .setupSteps li{margin:4px 0}
 .setupSteps b{color:var(--text)}
-.field{display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap}
-.field input,.field textarea{flex:1;min-width:120px;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 13px;color:var(--text);font:500 13px "JetBrains Mono";outline:none}
-.field input:focus,.field textarea:focus{border-color:var(--focus)}
+.field{display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;align-items:center}
+.field input:not([type="checkbox"]):not([type="radio"]),.field textarea{flex:1;min-width:120px;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 13px;color:var(--text);font:500 13px "JetBrains Mono";outline:none}
+.field input[type="checkbox"]{width:16px;height:16px;min-width:0;min-height:0;padding:0;margin:0;flex:0 0 auto;accent-color:var(--coral)}
+.field input:not([type="checkbox"]):not([type="radio"]):focus,.field textarea:focus{border-color:var(--focus)}
 .field textarea{resize:vertical;line-height:1.6}
 .settingsForm{display:grid;gap:14px;margin-top:16px}
 .settingsRow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:end}
 .settingsRow.two{grid-template-columns:repeat(2,minmax(0,1fr))}
 .settingsControl{display:grid;gap:6px;min-width:0}
 .settingsControl>span{color:rgba(var(--fg),.78);font:700 11px "JetBrains Mono";letter-spacing:.02em;text-transform:none}
-.settingsControl input,.settingsControl select{width:100%;max-width:none!important;min-width:0;box-sizing:border-box}
-.settingsControl input{
+.settingsControl input:not([type="checkbox"]):not([type="radio"]),.settingsControl select{width:100%;max-width:none!important;min-width:0;box-sizing:border-box}
+.settingsControl input:not([type="checkbox"]):not([type="radio"]){
   min-height:40px;background:var(--field);border:1px solid var(--line);border-radius:12px;
   padding:11px 13px;color:var(--text);font:700 13px "Albert Sans",system-ui,sans-serif;outline:none}
 .settingsControl input::placeholder{color:rgba(var(--fg),.42)}
@@ -1768,7 +1769,7 @@ body[data-spotlight] .userNameBtn.focusable.focus,body[data-spotlight] .userName
 .userCardHead{display:flex;justify-content:space-between;gap:14px;align-items:center;flex-wrap:wrap}
 .userCardHead .kv{flex:1;min-width:0;border-bottom:0;padding:0}
 .userCardTools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.userCardTools .catRow{margin:0;gap:6px;flex:none;white-space:nowrap}
+.userCardTools .catRow{margin:0;gap:6px;flex:none;white-space:nowrap;border-bottom:0;padding:4px 6px}
 .userCardTools .cgN{font-size:12px}
 .userRecent{display:flex;gap:16px;overflow-x:auto;padding:12px 2px 2px}
 .userRecent .dashRecentItem{flex:0 0 132px}
@@ -2905,7 +2906,7 @@ body.tv .ctWells{display:none}
 .profileIdentity{min-width:0;display:flex;flex-direction:column;gap:6px}
 .profileName{font:800 14px "Sora";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .profileMeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.profileLevelChip,.lockTag{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 8px;
+.profileLevelChip,.lockTag{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 8px;white-space:nowrap;flex-shrink:0;
   border:1px solid rgba(var(--fg),.09);background:var(--soft);font:800 10px "JetBrains Mono";letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 .profileLevelChip svg,.lockTag svg{width:13px;height:13px}
 .profileLevelChip.lvl0{color:#7CE6A0;border-color:rgba(124,230,160,.22);background:rgba(124,230,160,.08)}
@@ -2923,7 +2924,7 @@ body.tv .ctWells{display:none}
 .profileSessionCard{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;padding:14px;border:1px solid var(--line);
   border-radius:14px;background:var(--field)}
 .profileSessionCard .profileActions{justify-content:flex-start}
-.pinForm{width:100%;grid-column:1/-1;display:flex;gap:8px;margin-top:2px;flex-wrap:wrap}
+.pinForm{width:100%;grid-column:1/-1;display:flex;align-items:center;gap:8px;margin-top:2px;flex-wrap:wrap}
 /* Picked avatar image fills its tile (picker card, prefs row, rail chip) and clips to the
    tile's own radius — the level-glyph styling stays for profiles that never picked a face. */
 .hasAvatar{padding:0;overflow:hidden}
@@ -2937,13 +2938,25 @@ body.tv .ctWells{display:none}
 .avatarOpt:hover,.avatarOpt.focus,.avatarOpt:focus-visible{border-color:var(--focus);transform:scale(1.08)}
 .avatarOpt.sel{border-color:var(--focus);box-shadow:0 0 0 2px var(--focusSoft)}
 .avatarCustomRow{display:flex;gap:8px;align-items:center;width:100%;margin-top:2px}
-.pinForm input,.pinForm select{flex:1;min-width:130px;background-color:var(--field);border:1px solid var(--line);border-radius:10px;
-  padding:10px 12px;color:var(--text);font:650 12.5px "JetBrains Mono";outline:none}
+.pinForm input:not([type="checkbox"]):not([type="radio"]),.pinForm select{flex:1;min-width:130px;height:44px;min-height:44px;box-sizing:border-box;background-color:var(--field);border:1px solid var(--line);border-radius:10px;
+  padding:0 12px;color:var(--text);font:650 12.5px "JetBrains Mono";outline:none}
 .pinForm select{padding-right:34px}
-.pinForm input:focus,.pinForm select:focus{border-color:var(--focus)}
-.pinForm .profileAction{min-height:40px}
+.pinForm input:not([type="checkbox"]):not([type="radio"]):focus,.pinForm select:focus{border-color:var(--focus)}
+.pinForm .profileAction{min-height:44px}
 .addProfileForm{align-items:center;padding:12px;border:1px dashed var(--line);border-radius:14px;background:var(--field)}
-.addProfileForm input{min-height:42px}
+.addProfileForm input:not([type="checkbox"]):not([type="radio"]){min-height:44px}
+.profileAdminOpt{display:inline-flex;align-items:center;gap:8px;padding:0 12px;height:44px;min-height:44px;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;
+  background:var(--soft);color:var(--text);font:600 12.5px "Albert Sans",system-ui,sans-serif;cursor:pointer;white-space:nowrap;flex:0 0 auto}
+#prefSkipProfilePickerRow{border-bottom:0;padding:6px 2px}
+#prefSkipProfilePickerRow .cgN{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.4}
+.profileAdminOpt:has(input:disabled){opacity:.48;cursor:not-allowed}
+.profileAdminOpt input[type="checkbox"]{width:16px!important;height:16px!important;min-width:0!important;min-height:0!important;padding:0!important;margin:0!important;
+  border:0!important;background:transparent!important;flex:0 0 auto!important;accent-color:var(--coral);cursor:inherit}
+.lockTag.adminTag{border-color:rgba(232,69,147,.45);color:#f9a8d4}
+body[data-light="1"] .lockTag.adminTag{border-color:rgba(190,24,93,.35);color:#be185d}
+.parentalLockTip{margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid rgba(245,158,11,.42);background:rgba(245,158,11,.12);color:#fde68a;font-size:13px;line-height:1.45}
+body[data-light="1"] .parentalLockTip{border-color:rgba(217,119,6,.38);background:rgba(245,158,11,.14);color:#92400e}
+.profileManageLockedNote{margin-bottom:12px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--soft);font-size:13px;line-height:1.45}
 .profileAddBtn{min-height:42px;display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:10px;background:var(--btnPrimary);color:var(--onAccent);border:0;
   padding:10px 16px;font:900 12.5px "Sora";white-space:nowrap}
 .profileAddBtn svg{width:17px;height:17px}
@@ -3306,18 +3319,18 @@ body.tv .liveGuideShell #guide,body.tv .liveGuideShell .guideTimeline{height:100
 .chFav{position:absolute;top:6px;right:8px;font-size:16px;color:var(--muted);opacity:0;transition:opacity .15s;cursor:pointer}
 .chCard:hover .chFav,.chCard.focus .chFav,.chFav.on{opacity:1}
 .chFav.on{color:var(--amber)}
-/* Live-channel cards on the home row */
-.liveCard{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
-  background:linear-gradient(160deg,rgba(34,25,52,.9),rgba(11,8,18,.95))!important;border:1px solid var(--line)}
-.liveCard .lcl{height:54%;display:grid;place-items:center}
-.liveCard .lcl img{max-height:100%;max-width:130px;object-fit:contain}
+/* Live-channel cards on the home row & search results */
+.liveCard{position:relative;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:4px;padding:24px 8px 10px;
+  background:linear-gradient(160deg,rgba(34,25,52,.92),rgba(11,8,18,.97))!important;border:1px solid var(--line)}
+.liveCard .lcl{flex:1 1 auto;min-height:0;width:100%;max-height:60%;overflow:hidden;display:flex;align-items:center;justify-content:center;padding:4px 6px}
+.liveCard .lcl img{max-height:100%;max-width:100%;width:auto;height:auto;object-fit:contain;border-radius:6px}
 .liveCard .lcl .chInit{font:800 34px "Sora";color:var(--muted)}
-.liveCard .label{position:static!important;padding:0 10px;font:600 12.5px "Albert Sans";max-width:100%;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:none!important}
-.liveCard .lcNow{font:500 10px "JetBrains Mono";color:var(--amber);max-width:92%;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap;min-height:13px}
-.liveCard .lcLive{position:absolute;top:8px;left:8px;font:700 9px "JetBrains Mono";letter-spacing:.1em;
-  color:#ff6b6b;border:1px solid rgba(255,107,107,.5);border-radius:6px;padding:2px 6px}
+.liveCard .label{position:relative!important;z-index:2;padding:2px 6px 0;font:600 12.5px "Albert Sans";max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:none!important;color:var(--text);text-shadow:0 1px 4px rgba(0,0,0,.85);flex:0 0 auto}
+.liveCard .lcNow{position:relative;z-index:2;font:500 10px "JetBrains Mono";color:var(--amber);max-width:94%;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;min-height:13px;text-shadow:0 1px 4px rgba(0,0,0,.85);flex:0 0 auto}
+.liveCard .lcLive{position:absolute;top:8px;left:8px;z-index:3;font:700 9px "JetBrains Mono";letter-spacing:.1em;
+  color:#ff6b6b;border:1px solid rgba(255,107,107,.55);background:rgba(11,8,18,.82);border-radius:6px;padding:2px 6px}
 /* NEW/NEXT EPISODE tag on Continue Watching bump cards (a fresh local episode of a show
    you finished pulls it back into the row). */
 .card .cardTag{position:absolute;top:8px;left:8px;font:700 9px "JetBrains Mono";letter-spacing:.1em;
@@ -7028,10 +7041,13 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 
   <div class="setGrid" data-stab="users" hidden>
   <div class="panel" id="userPeopleWrap"><h2>Invite a user</h2>
-    <p>Single-use link, expires in 48h. Pick their quality cap.</p>
+    <p>Single-use link, expires in 48h. Pick their quality and max rating cap.</p>
     <div class="field">
-      <select id="invCap">
+      <select id="invCap" aria-label="Invite quality cap">
         <option value="4">4K allowed</option><option value="3" selected>1080p cap</option><option value="2">720p cap</option>
+      </select>
+      <select id="invMat" aria-label="Invite max maturity rating">
+        <option value="4" selected>Rating: No limit</option><option value="3">Rating: R cap</option><option value="2">Rating: PG-13 cap</option><option value="1">Rating: PG cap</option><option value="0">Rating: G cap</option>
       </select>
       <button class="btn primary" id="invGo">Create invite</button>
     </div>
@@ -7594,25 +7610,55 @@ const tokenStore = {
 };
 // Keep this off window.api. Jellyfin Desktop replaces window.api with its own
 // object, and a function declaration lives there. A const stays ours.
-// Signed proof a PIN was entered here. Kept beside the token, outside the per-profile prefs that sync.
+// Signed proof a PIN was entered in THIS session. Kept in sessionStorage (never persisted across
+// app restarts in localStorage) and wiped whenever leaving or switching profiles so a kid picking
+// up the TV or browser can never land in an unlocked adult profile without entering the PIN.
 const profileProofs = {
   get(id) {
+    try { localStorage.removeItem(`triboon.proof.${id}`); } catch {}
     try {
-      const v = localStorage.getItem(`triboon.proof.${id}`) || '';
+      const v = sessionStorage.getItem(`triboon.proof.${id}`) || '';
+      if (!v) return '';
       const claims = JSON.parse(atob(v.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
-      return claims.exp > Date.now() ? v : '';
+      if (claims.exp > Date.now()) return v;
+      sessionStorage.removeItem(`triboon.proof.${id}`);
+      return '';
     } catch { return ''; }
   },
-  set(id, v) { try { if (v) localStorage.setItem(`triboon.proof.${id}`, v); } catch {} },
-  clearAll() {
+  set(id, v) {
+    try { localStorage.removeItem(`triboon.proof.${id}`); } catch {}
     try {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('triboon.proof.') || k === 'triboon.profileSkipPicker')) {
-          localStorage.removeItem(k);
-        }
-      }
+      if (v) sessionStorage.setItem(`triboon.proof.${id}`, v);
+      else sessionStorage.removeItem(`triboon.proof.${id}`);
     } catch {}
+  },
+  clear(id) {
+    try { sessionStorage.removeItem(`triboon.proof.${id}`); } catch {}
+    try { localStorage.removeItem(`triboon.proof.${id}`); } catch {}
+  },
+  clearOthers(keepId) {
+    const keepKey = keepId ? `triboon.proof.${keepId}` : '';
+    for (const store of [sessionStorage, localStorage]) {
+      try {
+        for (let i = store.length - 1; i >= 0; i--) {
+          const k = store.key(i);
+          if (k && k.startsWith('triboon.proof.') && k !== keepKey) store.removeItem(k);
+        }
+      } catch {}
+    }
+  },
+  clearAll(opts = {}) {
+    const keepSkip = !!(opts && opts.keepSkipPicker);
+    for (const store of [sessionStorage, localStorage]) {
+      try {
+        for (let i = store.length - 1; i >= 0; i--) {
+          const k = store.key(i);
+          if (k && (k.startsWith('triboon.proof.') || (!keepSkip && k === 'triboon.profileSkipPicker'))) {
+            store.removeItem(k);
+          }
+        }
+      } catch {}
+    }
   },
 };
 const api = async function api(path, opts = {}) {
@@ -7623,11 +7669,15 @@ const api = async function api(path, opts = {}) {
     const proof = profileProofs.get(S.profile.id);
     if (proof) headers['x-triboon-profile'] = proof;
   }
-  // Restricted profiles (Kids/Teen/Family): tag TMDB proxy reads with the active profile id so the
-  // server filters over-cap titles OUT of the catalog (matches the play gate — they don't show up
-  // at all, not just "can't be clicked"). The adult/owner path is untouched: no _pf, no change.
-  if ((!opts.method || opts.method === 'GET') && path.startsWith('/api/tmdb/')
-      && (S.maxLevel ?? 4) < 4 && S.profile && S.profile.id) {
+  // Restricted profiles (Kids/Teen/Family): tag catalog, library, Live TV, audiobook, and music reads
+  // with the active profile id so the server filters restricted covers/channels/books OUT before they
+  // reach the client. The adult/owner path is untouched: no _pf, no change.
+  const isMaturityScopedGet = path.startsWith('/api/tmdb/') || path.startsWith('/api/libraries/')
+    || path.startsWith('/api/iptv/') || path.startsWith('/api/audible/') || path.startsWith('/api/pubaudio/')
+    || path.startsWith('/api/audiobook/') || path.startsWith('/api/music/');
+  const isIptvPath = path.startsWith('/api/iptv/');
+  const needsProfileTag = ((S.maxLevel ?? 4) < 4) || (isIptvPath && S.profile && S.profile.allowLiveTv === false);
+  if (((!opts.method || opts.method === 'GET') ? isMaturityScopedGet : isIptvPath) && needsProfileTag && S.profile && S.profile.id && !/[?&]_pf=/.test(path)) {
     path += (path.includes('?') ? '&' : '?') + '_pf=' + encodeURIComponent(S.profile.id);
   }
   if (opts.body && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); headers['content-type'] = 'application/json'; }
@@ -8249,8 +8299,14 @@ function signOutAccount() {
   location.reload();
 }
 function showProfilePicker() {
-  const grid = $('profileGrid'); grid.innerHTML = '';
+  // Leaving the active profile to "Who's watching?" immediately drops any active PIN proofs and
+  // session profile lock so refreshing the page from the picker never re-enters a locked adult profile.
   const lastId = (S.profile && S.profile.id) || (() => { try { return localStorage.getItem('triboon.profile'); } catch { return null; } })();
+  profileProofs.clearAll({ keepSkipPicker: true });
+  try { sessionStorage.removeItem('triboon.profileSession'); } catch {}
+  S.profile = null;
+  resetProfileScopedState();
+  const grid = $('profileGrid'); grid.innerHTML = '';
   let initialCard = null;
   (S.user.profiles || []).forEach((pr) => {
     const level = profileLevelIndex(pr.level);
@@ -8263,12 +8319,15 @@ function showProfilePicker() {
     grid.appendChild(c);
     if (!initialCard || pr.id === lastId) initialCard = c;
   });
-  const add = document.createElement('button');
-  add.className = 'profCard add focusable';
-  add.innerHTML = `<div class="av">${profileIcon('plus')}</div><div class="pn">Add profile</div><div class="profileCardSub">New viewer</div>`;
-  add.addEventListener('click', addProfileFlow);
-  grid.appendChild(add);
-  // Sign out lives in Profile & Pins (avatar) now — the "who's watching" screen stays clean.
+  if (!(S.user.profiles || []).length) {
+    const add = document.createElement('button');
+    add.className = 'profCard add focusable';
+    add.innerHTML = `<div class="av">${profileIcon('plus')}</div><div class="pn">Add profile</div><div class="profileCardSub">New viewer</div>`;
+    add.addEventListener('click', addProfileFlow);
+    grid.appendChild(add);
+  }
+  // Adding extra profiles lives inside Settings → Profile & Pins (main profile only) so kids
+  // can never tap "+ Add profile" from the "Who's watching?" lock screen.
   showGate('profiles');
   if (initialCard) setTimeout(() => {
     if (!$('gateProfiles').classList.contains('open')) return;
@@ -8325,12 +8384,19 @@ document.addEventListener('keydown', (e) => {
 });
 $('pinBack').addEventListener('click', showProfilePicker);
 function selectProfile(pr) {
+  if (typeof profileProofs !== 'undefined' && profileProofs) profileProofs.clearOthers(pr && pr.id);
   S.profile = pr;
-  S.maxLevel = pr.level ?? 4;
-  resetProfileScopedState();
+  const matCap = typeof accountMaturityCap === 'function' ? accountMaturityCap() : 4;
+  S.maxLevel = Math.min(pr.level ?? 4, matCap);
+  if (typeof resetProfileScopedState === 'function') resetProfileScopedState();
   clearPageCaches();
   try { localStorage.setItem('triboon.profile', pr.id); } catch {}
-  try { sessionStorage.setItem('triboon.profileSession', pr.id); } catch {}
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('triboon.profileSession', pr.id); } catch {}
+  // Never carry a previous profile's detail/admin/Live TV/person hash into the newly selected profile.
+  if (typeof location !== 'undefined' && location.hash && location.hash !== '#/home') {
+    try { history.replaceState({ triboonRoute: true, triboonIndex: 0 }, '', '#/home'); }
+    catch { location.hash = '#/home'; }
+  }
   enterAppShell();
 }
 // Inline add-profile editor (name + maturity level + optional PIN) via a small prompt flow.
@@ -9438,13 +9504,42 @@ function watchCacheKey() { return S.profile ? S.profile.id : 'default'; }
 function invalidateWatchCache() {
   S._watchAt = 0; S._watchRows = null; S._watchJob = null;
 }
-// Profile switch (no page reload on a TV box): the last profile's watch rows, resume points and
-// next-up cards must never carry into the new one; a kids profile used to see the adult's CW.
+// Profile switch (no page reload on a TV box): the last profile's watch rows, resume points,
+// search results, Live TV channels, audiobook shelves, detail overlays, and screensaver backdrops
+// must never carry into the new one.
 function resetProfileScopedState() {
   invalidateWatchCache();
-  S.watchMap = {}; S._watchKey = '';
+  S.watch = []; S.watchMap = {}; S._watchKey = '';
+  S.watchlist = []; S.watchlistMap = {};
   S._homeTvNext = undefined; S._homeTvNextFp = ''; S._homeTvNextAt = 0; S._homeTvNextJob = null;
   S._pendingHomeNext = null; S._homeRowsSig = ''; S.rows = [];
+  S.focusedItem = null; S.detailItem = null;
+  S.libCache = {}; S.localMap = null; S.libByTmdb = {}; S.localDetailEpisodes = null; S.localGridAll = null;
+  S._preparedWarm = {};
+  S._chSearchCache = null; S.liveChannels = null; S._liveAt = 0; S._liveHost = null;
+  S._homeLiveFav = undefined; S._homeLiveFavRetryAfter = 0;
+  S._screensaverTrendingItems = null; S._screensaverTrendingKey = ''; S._screensaverTrendingAt = 0; S._screensaverTrendingJob = null;
+  S._discoverTrailerMemo = null;
+  S._srvSettingsLoaded = false; S._prefsPainted = false;
+  if (typeof _catalogSearchMemo === 'object' && _catalogSearchMemo) { _catalogSearchMemo.at = 0; _catalogSearchMemo.items = null; }
+  if (typeof _scoreMemo === 'object' && _scoreMemo) { _scoreMemo.q = ''; _scoreMemo.at = 0; _scoreMemo.scored = []; }
+  const byId = typeof $ === 'function' ? $ : () => null;
+  if (byId('searchInput')) byId('searchInput').value = '';
+  if (typeof clearSearchResults === 'function') { try { clearSearchResults({ invalidate: true }); } catch {} }
+  if (byId('detail') && byId('detail').classList.contains('open')) byId('detail').classList.remove('open');
+  if (byId('person') && byId('person').classList.contains('open')) byId('person').classList.remove('open');
+  if (byId('abDetail') && byId('abDetail').classList.contains('open')) byId('abDetail').classList.remove('open');
+  if (typeof document !== 'undefined' && document.body) document.body.classList.remove('detailOpen', 'personOpen');
+  if (typeof abDiscoverObserver !== 'undefined' && abDiscoverObserver) { try { abDiscoverObserver.disconnect(); } catch {} abDiscoverObserver = null; }
+  if (typeof _abSeenDiscoveryAsins !== 'undefined' && _abSeenDiscoveryAsins) _abSeenDiscoveryAsins.clear();
+  const abBox = byId('abDiscover');
+  if (abBox) { abBox._built = false; abBox.innerHTML = ''; }
+  if (byId('abSearch')) byId('abSearch').value = '';
+  if (byId('musicSearch')) byId('musicSearch').value = '';
+  // Scrub previously rendered admin server-settings tables so a secondary profile cannot inspect hidden DOM.
+  for (const id of ['userList', 'invList', 'provList', 'ixList', 'debList']) {
+    if (byId(id)) byId(id).innerHTML = '';
+  }
 }
 // Watch-write ordering: server reads that DERIVE from watch state (/api/watch refetch,
 // /api/watch/next) must not race an in-flight watch POST — the classic "watched half, went Home,
@@ -12729,8 +12824,8 @@ async function playStart(it, pick, opts, playIntent) {
   const preferredRank = pickRank !== null ? pickRank : preferredQualityRankForItem(it);
   const qRank = pickRank !== null ? pickRank : qualityRankForItem(it);
   // Local-first: if this exact title/episode exists in a scanned library, play the file on
-  // disk instead of searching usenet, unless the chosen quality asks for another source class.
-  const localNow = localPlaybackForItem(it);
+  // disk instead of searching usenet, unless the user explicitly picked a release in Sources.
+  const localNow = !picked ? localPlaybackForItem(it) : null;
   if (localNow && (!it.tmdbId || isAttachedLibraryItem(it) || playingFromLibraryFolder(it))) {
     return playLocal({ ...it, _local: localNow }, { directHandoff: !!opts.directHandoff });
   }
@@ -12780,12 +12875,18 @@ async function playStart(it, pick, opts, playIntent) {
     if (S._playTicket !== playTicket || S.view !== 'player') releasePlaybackSession(r && r.sessionId, { keepPrepared: true });
     if (S._playTicket !== playTicket) return;
     if (S.view !== 'player') return; // user backed out of the loading screen
-    // If the chosen/auto-pick release is dead, the pipeline already swapped to the next
-    // healthy file. Do not toast that — playback started, and the banner looked like an error.
+    const userPicked = !!(picked && (picked.name || picked.pickKey));
+    const pickedMissed = userPicked && picked.pickKey && r && r.candidate && r.candidate.pickKey && r.candidate.pickKey !== picked.pickKey;
     await openPlayer(it, r, {
       nativeFirst, playTicket,
-      userPicked: !!(picked && (picked.name || picked.pickKey)),
+      userPicked,
     });
+    if (pickedMissed && S.view === 'player') {
+      const uncachedFail = Array.isArray(r.attempts) && r.attempts.some((a) => a && /uncached/i.test(String(a.fail || '')));
+      toast(picked.sourceKind === 'debrid' && (uncachedFail || r.candidate.sourceKind !== 'debrid')
+        ? 'Picked Debrid source wasn’t cached — playing backup source'
+        : 'Picked release unavailable — playing next healthy source');
+    }
   } catch (e) {
     // A superseded/cancelled request may reject after a newer title is already loading or
     // playing. Its failure belongs to the old ticket and must not tear down the new player.
@@ -13034,7 +13135,9 @@ async function openSources(it) {
         ].filter(Boolean).join(' · ');
         const chips = [
           isAuto ? '<span class="chip auto">Auto pick</span>' : '',
-          c.sourceKind === 'debrid' ? (c.cached ? '<span class="chip ok">Debrid · Cached</span>' : '<span class="chip">Debrid</span>') : '',
+          c.sourceKind === 'debrid'
+            ? (c.cached ? '<span class="chip ok">Debrid · Cached</span>' : '<span class="chip">Debrid</span>')
+            : '<span class="chip">Usenet</span>',
           a.resolution && a.resolution !== 'unknown' ? `<span class="chip">${esc(a.resolution)}</span>` : '',
           `<span class="chip">${esc(gb)}</span>`,
           c.streamClass === 'compressed' ? '<span class="chip warn">Compressed</span>' : '',
@@ -13051,7 +13154,7 @@ async function openSources(it) {
         row.addEventListener('click', () => {
           const returnFocus = S.drawerReturn;
           const closedEpoch = closeDrawer({ restoreFocus: false });
-          void Promise.resolve(play(it, { name: c.name, pickKey: c.pickKey, resolutionRank: rk(c) })).finally(() => {
+          void Promise.resolve(play(it, { name: c.name, pickKey: c.pickKey, sourceKind: c.sourceKind, resolutionRank: rk(c) })).finally(() => {
             // A rejected preflight never opens the player; leave a usable visible target behind.
             if (S.view === 'player' || $('drawer').classList.contains('open') || S.drawerReq !== closedEpoch
                 || (returnFocus && returnFocus.epoch + 1 !== closedEpoch)) return;
@@ -19449,6 +19552,26 @@ function markVodPlaybackStarted(p) {
   p.started = true;
   if (!p.startedAt) p.startedAt = appMs();
   if (p._switchTiming) noteSwitchInterruption(p, appMs());
+  // Once a manually picked source from Sources starts playing cleanly, immediately replace any
+  // older Continue Watching / Resume source pin (e.g. Usenet -> Debrid) and drop stale warmups.
+  if (p._userPickedSource && !p._userPickedSaved) {
+    p._userPickedSaved = true;
+    p._resumeSourceOk = true;
+    if (S._preparedWarm && p.item) {
+      const ids = sourceIdentityFor(p.item);
+      const prefixes = [ids.imdbid, ids.tvdbid, p.item.tmdbId, p.item.key]
+        .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+        .map((v) => `${v}|`);
+      if (prefixes.length) {
+        for (const k of Object.keys(S._preparedWarm)) {
+          if (prefixes.some((pre) => k.startsWith(pre))) delete S._preparedWarm[k];
+        }
+      }
+      delete p.item._preparedAt;
+    }
+    const hasExistingResume = !!(Number(p.item.resume) > 0 || (p.item.key && S.watchMap && S.watchMap[p.item.key]));
+    if (hasExistingResume) saveWatch(false, { forceSourcePin: true });
+  }
 }
 // A switch logged no buffering at all, so a 17s freeze read as a clean log. The picture stopped when
 // the failure hit if the file died under it; otherwise it ran until the new source took over.
@@ -21645,9 +21768,13 @@ async function saveWatch(final, opts = {}) {
   let pos = currentTime();
   if (typeof positionBeforeRepeatFailure === 'function') pos = positionBeforeRepeatFailure(p, pos);
   const playedSeconds = takePlayedSeconds(p);
-  if (!final && Math.abs(pos - p.lastSaved) < 5 && playedSeconds < 1) return;
-  p.lastSaved = pos;
-  const d = totalDuration();
+  const forcePin = !!(opts && opts.forceSourcePin);
+  if (!final && !forcePin && Math.abs(pos - p.lastSaved) < 5 && playedSeconds < 1) return;
+  const cachedRow = (p.item && p.item.key && S.watchMap) ? S.watchMap[p.item.key] : null;
+  let d = totalDuration();
+  if (forcePin && !(d > 0) && cachedRow && Number(cachedRow.duration) > 0) {
+    d = Number(cachedRow.duration);
+  }
   const meta = wlMeta(p.item);
   // Pause always checkpoints. Do not treat "position / remux-so-far duration" as watched —
   // remux can report duration ≈ 40% into a movie. Real EOF uses the same gate as Up Next.
@@ -21657,19 +21784,31 @@ async function saveWatch(final, opts = {}) {
   const watched = opts && opts.watched != null ? !!opts.watched : (nearEnd || !!(p && p._ended));
   // One movie/episode owns one clock. A 4K→1080 hop (or any remount) can report 0:00
   // before the seek lands. Writing that would give 1080 its own resume point and wipe 4K.
-  const resumeAt = Number(p.item && p.item.resume) || 0;
-  if (pos >= resumeAt - 5) p._resumeLanded = true;
-  if (!watched && !(p.item && p.item._startOver) && resumeAt > 30 && !p._resumeLanded && pos < resumeAt - 20) {
-    if (!final) return;
-    pos = resumeAt;
+  const cachedResume = Number(cachedRow && cachedRow.position) || 0;
+  const resumeAt = forcePin
+    ? Math.max(Number(p.item && p.item.resume) || 0, cachedResume)
+    : (Number(p.item && p.item.resume) || 0);
+  if (pos >= resumeAt - 5 && (!forcePin || resumeAt <= 0 || pos > 0)) p._resumeLanded = true;
+  if (!watched && !(p.item && p.item._startOver) && !p._resumeLanded) {
+    if (forcePin && resumeAt > 0 && pos < resumeAt) {
+      pos = resumeAt;
+    } else if (resumeAt > 30 && pos < resumeAt - 20) {
+      if (!final && !forcePin) return;
+      pos = resumeAt;
+    }
   }
+  p.lastSaved = pos;
   // Pin the PLAYING source for resume. A Sources drawer tap is a human choice — save it on
   // the first checkpoint, do not wait 30s. Auto-pick still waits ~30s past resume so a
   // source that dies instantly never stays pinned. Recovery resets the 30s clock.
   if (p._userPickedSource) p._resumeSourceOk = true;
   if (!p._resumeSourceOk && (pos - (Number(p.item.resume) || 0)) >= 30) p._resumeSourceOk = true;
   if (p._resumeSourceOk && (p.name || p.sourcePickKey)) {
-    meta.source = { name: p.name || undefined, pickKey: p.sourcePickKey || undefined };
+    meta.source = {
+      name: p.name || undefined,
+      pickKey: p.sourcePickKey || undefined,
+      sourceKind: p.sourceKind || undefined,
+    };
   }
   const payload = {
     key: p.item.key, position: Math.floor(pos), duration: Math.floor(d || 0),
@@ -27182,6 +27321,7 @@ async function loadLibraries() {
   libs.forEach((lib) => {
     const b = document.createElement('button');
     b.className = 'railBtn focusable'; b.dataset.libid = lib.id;
+    b.title = lib.name; b.setAttribute('aria-label', lib.name);
     b.innerHTML = `${libIconSvg(lib)}<span class="rlabel">${esc(lib.name)}</span>` +
       (isAdmin ? '<span class="del" data-edit="1" title="Edit library" style="margin-left:auto;margin-right:2px">✎</span><span class="del" title="Delete library">✕</span>' : '');
     b.addEventListener('click', (e) => {
@@ -28012,6 +28152,7 @@ function personalIptvSources() {
 }
 function personalIptvConfigured() { return personalIptvSources().length > 0; }
 function liveTvAvailable() {
+  if (S.profile && S.profile.allowLiveTv === false) return false;
   const serverLive = !!(S.serverInfo && S.serverInfo.iptv && (!S.user || S.user.iptvAllowed !== false));
   return serverLive || personalIptvConfigured();
 }
@@ -32025,7 +32166,7 @@ function renderProfileSessionActions() {
   if (skipRow && skipCb) {
     const skipOn = (() => { try { return localStorage.getItem('triboon.profileSkipPicker') === '1'; } catch { return false; } })();
     const multi = ((S.user && S.user.profiles) || []).length > 1;
-    skipRow.style.display = (multi || skipOn) ? '' : 'none';
+    skipRow.style.display = (canManageProfiles() && (multi || skipOn)) ? '' : 'none';
     skipCb.checked = skipOn;
     if (!skipCb.dataset.wired) {
       skipCb.dataset.wired = '1';
@@ -32102,7 +32243,7 @@ function syncAppUpdateButtons() {
   const msStoreWin = isMicrosoftStoreWindowsShell();
   const apple = isAppleAppShell();
   const windows = isWindowsHost();
-  const admin = !!(S.user && S.user.role === 'admin');
+  const admin = typeof isAdminShell === 'function' ? isAdminShell() : !!(S.user && S.user.role === 'admin');
   const managedStore = apple || playAndroid || amazonAndroid || webosTv || tizenTv || msStoreWin;
   const showApk = !managedStore && (android || !windows);
   const showWin = !managedStore && windows && !android;
@@ -32302,7 +32443,7 @@ function openPrefs() { // populates the Preferences PAGE (it's a view now, not a
   if ($('prefWeb4kPanel')) $('prefWeb4kPanel').style.display = isWebBrowserClient() ? '' : 'none';
   syncChoiceButtons('#prefWeb4k button', (b) => b.dataset.w4k === (allow4kInBrowser() ? '1' : '0'));
   // Live TV preferences stay discoverable even before a playlist exists.
-  $('prefTabLive').style.display = '';
+  syncAdminShellUi();
   renderProfileSessionActions();
   renderPinRows();
   renderMenuMgr();
@@ -32704,8 +32845,55 @@ function accountTabButton(key) {
   if (!el || el.style.display === 'none') return null;
   return el;
 }
+function accountMaturityCap() {
+  if (!S.user || S.user.role === 'admin') return 4;
+  const raw = S.user.policy && S.user.policy.maxMaturityLevel;
+  if (raw === undefined || raw === null || raw === '') return 4;
+  const n = parseInt(raw, 10);
+  return Number.isInteger(n) ? Math.max(0, Math.min(4, n)) : 4;
+}
+function profileHasAdminAccess(pr) {
+  if (!S.user || S.user.role !== 'admin') return false;
+  if (!pr) return true;
+  if (typeof pr.adminAccess === 'boolean') return pr.adminAccess;
+  const first = (S.user.profiles || [])[0];
+  return !!(first && first.id === pr.id && profileLevelIndex(pr.level) >= 4);
+}
+function canManageProfiles() {
+  if (!S.user) return false;
+  if (!S.profile) return true;
+  if (profileHasAdminAccess(S.profile)) return true;
+  const first = (S.user.profiles || [])[0];
+  return !!(first && first.id === S.profile.id);
+}
+function isAdminShell() {
+  return !!(S.user && S.user.role === 'admin' && (S.maxLevel ?? 4) >= 4 && profileHasAdminAccess(S.profile));
+}
+function syncAdminShellUi() {
+  const isAdmin = isAdminShell();
+  const canManage = canManageProfiles();
+  document.querySelectorAll('#prefTabs .srvTab, #prefServerDivider').forEach((el) => { el.style.display = isAdmin ? '' : 'none'; });
+  // Account-wide controls (Connections: Quick Connect/Trakt/YTM, Live TV personal playlists/hidden groups)
+  // are only shown to the main profile or an admin-enabled profile — never to Kids / secondary profiles.
+  document.querySelectorAll('#prefTabs [data-tab="connect"], #prefTabLive').forEach((el) => { el.style.display = canManage ? '' : 'none'; });
+  if ($('railAddLib')) $('railAddLib').style.display = isAdmin ? '' : 'none';
+  try { syncAppUpdateButtons(); } catch {}
+  const activeTab = document.querySelector('#prefTabs button.on');
+  const blockedSrv = !isAdmin && activeTab && activeTab.dataset.srv;
+  const blockedAcct = !canManage && activeTab && (activeTab.dataset.tab === 'connect' || activeTab.dataset.tab === 'livetv');
+  if (blockedSrv || blockedAcct) {
+    const firstUserTab = document.querySelector('#prefTabs button[data-tab="dash"], #prefTabs button[data-tab]');
+    if (firstUserTab) activateAccountTab(firstUserTab);
+  }
+}
 function activateAccountTab(b) {
   if (!b || !b.matches || !b.matches('button')) return;
+  if ((b.dataset.srv && !isAdminShell())
+      || (!canManageProfiles() && (b.dataset.tab === 'connect' || b.dataset.tab === 'livetv'))) {
+    const fallback = document.querySelector('#prefTabs button[data-tab="dash"], #prefTabs button[data-tab]');
+    if (!fallback) return;
+    b = fallback;
+  }
   const tabList = b.closest('#prefTabs, #setTabs');
   if (tabList) {
     tabList.querySelectorAll('button').forEach((x) => {
@@ -32890,7 +33078,7 @@ document.querySelectorAll('#dashRange button').forEach((b) => b.addEventListener
   syncChoiceButtons('#dashRange button', (x) => x === b);
   loadWatchDashboard();
 }));
-function canPeekUsers() { return !!(S.user && S.user.role === 'admin'); }
+function canPeekUsers() { return isAdminShell(); }
 function renderUserPeek(data, name) {
   if (!data) return;
   if ($('userPeekName')) $('userPeekName').textContent = name || 'User';
@@ -32951,31 +33139,79 @@ document.querySelectorAll('#userPeekRange button').forEach((b) => b.addEventList
 // Admin jumps here from setup / Trakt link — open the account page on the first Server-settings tab.
 function openServerSettings() {
   switchView('prefs');
-  const first = accountTabButton(routeParts()[1]) || document.querySelector('#prefTabs .srvTab');
+  const first = isAdminShell()
+    ? (accountTabButton(routeParts()[1]) || document.querySelector('#prefTabs .srvTab'))
+    : document.querySelector('#prefTabs button[data-tab]');
   requestAnimationFrame(() => { if (first) activateAccountTab(first); });
 }
 function openServerSettingsTab(tabKey) {
   switchView('prefs');
-  const first = (tabKey && accountTabButton(tabKey)) || document.querySelector('#prefTabs .srvTab');
+  const first = isAdminShell()
+    ? ((tabKey && accountTabButton(tabKey)) || document.querySelector('#prefTabs .srvTab'))
+    : document.querySelector('#prefTabs button[data-tab]');
   requestAnimationFrame(() => { if (first) activateAccountTab(first); });
 }
 // Profile PIN management — account password required so kids can't lift the lock.
 function renderPinRows() {
   const wrap = $('prefPins'); wrap.innerHTML = '';
-  (S.user.profiles || []).forEach((pr) => {
-    const level = profileLevelIndex(pr.level);
+  const allProfiles = S.user.profiles || [];
+  const isAdminAcct = !!(S.user && S.user.role === 'admin');
+  const canManage = canManageProfiles();
+  const matCap = accountMaturityCap();
+  const skipLbl = $('prefSkipProfilePicker') && $('prefSkipProfilePicker').closest('label');
+  if (skipLbl) {
+    const skipOn = (() => { try { return localStorage.getItem('triboon.profileSkipPicker') === '1'; } catch { return false; } })();
+    skipLbl.style.display = (canManage && (allProfiles.length > 1 || skipOn)) ? '' : 'none';
+  }
+  if (!canManage) {
+    const ownerName = (allProfiles[0] && allProfiles[0].name) || (S.user && S.user.name) || 'the main profile';
+    const note = document.createElement('div');
+    note.className = 'hint profileManageLockedNote';
+    note.textContent = `Ratings, PINs, and managing profiles can only be changed from the main profile (${ownerName}).`;
+    wrap.appendChild(note);
+  }
+  if (canManage && !isAdminAcct && matCap < 4) {
+    const capNote = document.createElement('div');
+    capNote.className = 'hint';
+    capNote.style.cssText = 'margin-bottom:10px;font-size:13px';
+    capNote.textContent = `Maximum rating for this account is set to ${LEVELS[matCap]} by the server admin.`;
+    wrap.appendChild(capNote);
+  }
+  const hasRestricted = allProfiles.some((p) => profileLevelIndex(p.level) <= 2);
+  const unlockedAdults = allProfiles.filter((p) => profileLevelIndex(p.level) >= 3 && !p.locked);
+  const unlockedAdmins = isAdminAcct && allProfiles.length > 1
+    ? allProfiles.filter((p) => profileHasAdminAccess(p) && !p.locked)
+    : [];
+  const needLock = canManage ? (hasRestricted ? unlockedAdults : unlockedAdmins) : [];
+  if (needLock.length) {
+    const tip = document.createElement('div');
+    tip.className = 'parentalLockTip';
+    tip.setAttribute('role', 'note');
+    const names = needLock.map((p) => esc(p.name)).join(', ');
+    tip.innerHTML = hasRestricted
+      ? `<strong>Parental lock tip:</strong> Adult profile${needLock.length > 1 ? 's' : ''} (${names}) ${needLock.length > 1 ? 'do' : 'does'} not have a PIN yet — a child on a Kids or Teen profile can switch into ${needLock.length > 1 ? 'them' : 'it'} in one click. Tap <strong>Set PIN</strong> below to lock adult access.`
+      : `<strong>Admin lock tip:</strong> Owner/Admin profile${needLock.length > 1 ? 's' : ''} (${names}) ${needLock.length > 1 ? 'do' : 'does'} not have a PIN yet — other profiles on this account can switch into it in one click. Tap <strong>Set PIN</strong> below to lock Server settings.`;
+    wrap.appendChild(tip);
+  }
+  allProfiles.forEach((pr, prIdx) => {
+    const isSelfProfile = !!(S.profile && S.profile.id === pr.id);
+    // Secondary profiles only see their own row (avatar picker only) — never edit/delete/PIN buttons.
+    if (!canManage && !isSelfProfile) return;
+    const level = Math.min(profileLevelIndex(pr.level), matCap);
+    const isPrimary = !!(pr.isPrimary || (isAdminAcct && prIdx === 0));
+    const hasAdmin = profileHasAdminAccess(pr);
     const row = document.createElement('div');
     row.className = 'pinRow';
     row.innerHTML = `${profileAvatarHtml(pr, level, 'profileLevelIcon')}
       <div class="profileIdentity">
         <div class="profileName">${esc(pr.name)}</div>
-        <div class="profileMeta">${profileLevelChip(level)}${pr.locked ? `<span class="lockTag">${profileIcon('lock')}<span>PIN set</span></span>` : ''}</div>
+        <div class="profileMeta">${profileLevelChip(level)}${hasAdmin ? `<span class="lockTag adminTag">${isPrimary ? 'Owner · Admin' : 'Admin'}</span>` : ''}${pr.allowLiveTv === false ? `<span class="lockTag">No Live TV</span>` : ''}${pr.locked ? `<span class="lockTag">${profileIcon('lock')}<span>PIN set</span></span>` : ''}</div>
       </div>
       <div class="profileActions">
         <button class="profileAction focusable" data-act="face">${profileIcon('face')}<span>Avatar</span></button>
-        <button class="profileAction focusable" data-act="edit">${profileIcon('edit')}<span>Edit</span></button>
-        <button class="profileAction danger focusable" data-act="del">${profileIcon('trash')}<span>Delete</span></button>
-        <button class="profileAction focusable" data-act="pin">${profileIcon('key')}<span>${pr.locked ? 'Change PIN' : 'Set PIN'}</span></button>
+        ${canManage ? `<button class="profileAction focusable" data-act="edit">${profileIcon('edit')}<span>Edit</span></button>
+        ${!(isAdminAcct && isPrimary) ? `<button class="profileAction danger focusable" data-act="del">${profileIcon('trash')}<span>Delete</span></button>` : ''}
+        <button class="profileAction focusable" data-act="pin">${profileIcon('key')}<span>${pr.locked ? 'Change PIN' : 'Set PIN'}</span></button>` : ''}
       </div>`;
     // Avatar chooser: 20 built-in faces + upload-your-own (phone/desktop; a TV remote can't
     // drive a file dialog, so the upload button hides on the TV shell) + remove back to initial.
@@ -33017,34 +33253,78 @@ function renderPinRows() {
       });
       row.appendChild(f);
     });
-    // Edit (rename + maturity level) — like PINs, gated on the ACCOUNT password.
+    if (!canManage) { wrap.appendChild(row); return; }
+    // Edit (rename + maturity level + optional Server settings admin access) — gated on ACCOUNT password.
     row.querySelector('[data-act="edit"]').addEventListener('click', () => {
       if (row.querySelector('.pinForm')) { row.querySelector('.pinForm').remove(); return; }
       const f = document.createElement('div');
       f.className = 'pinForm';
+      const adminToggleHtml = isAdminAcct
+        ? (isPrimary
+          ? `<span class="hint" style="font-size:12px;margin:0 4px">Owner profile always has Server settings access</span>`
+          : `<label class="profileAdminOpt"><input type="checkbox" class="editAdminChk" ${hasAdmin ? 'checked' : ''} ${level < 4 ? 'disabled' : ''}><span>Server settings (Admin)</span></label>`)
+        : '';
+      const liveTvToggleHtml = !isPrimary
+        ? `<label class="profileAdminOpt"><input type="checkbox" class="editLiveTvChk" ${pr.allowLiveTv === false ? '' : 'checked'}><span>Allow Live TV</span></label>`
+        : '';
+      const lockOwnerRating = isAdminAcct && isPrimary;
+      const allowedLevels = LEVELS.map((l, i) => ({ l, i })).filter((x) => x.i <= matCap);
       f.innerHTML = `<input placeholder="name" value="${esc(pr.name)}" maxlength="20">
-        <select aria-label="Profile maturity level">
-          ${LEVELS.map((l, i) => `<option value="${i}" ${i === level ? 'selected' : ''}>${l}</option>`).join('')}
+        <select aria-label="Profile maturity level" ${(matCap === 0 || lockOwnerRating) ? 'disabled' : ''}>
+          ${allowedLevels.map(({ l, i }) => `<option value="${i}" ${i === level ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
+        ${liveTvToggleHtml}
+        ${adminToggleHtml}
         <input type="password" placeholder="account password" autocomplete="current-password">
         <button class="profileAction primary focusable">${profileIcon('edit')}<span>Save</span></button>`;
-      f.querySelector('button').addEventListener('click', async () => {
-        const [nameI, pwI] = f.querySelectorAll('input');
+      const selEl = f.querySelector('select');
+      const admChk = f.querySelector('.editAdminChk');
+      const liveChk = f.querySelector('.editLiveTvChk');
+      const saveBtn = f.querySelector('button');
+      if (selEl && admChk) {
+        selEl.addEventListener('change', () => {
+          const allow = +selEl.value >= 4;
+          admChk.disabled = !allow;
+          if (!allow) admChk.checked = false;
+        });
+      }
+      const submitEdit = async () => {
+        const nameI = f.querySelector('input[placeholder="name"]');
+        const pwI = f.querySelector('input[type="password"]');
+        if (!pwI.value) { pwI.focus(); return toast('Enter your account password to save changes'); }
         try {
-          const updated = await api(`/api/me/profiles/${pr.id}`, { method: 'PATCH',
-            body: { password: pwI.value, name: nameI.value.trim(), level: +f.querySelector('select').value } });
+          const body = { password: pwI.value, name: nameI.value.trim(), level: +selEl.value };
+          if (admChk) body.adminAccess = !!admChk.checked;
+          if (liveChk) body.allowLiveTv = !!liveChk.checked;
+          const updated = await api(`/api/me/profiles/${pr.id}`, { method: 'PATCH', body });
           const idx = (S.user.profiles || []).findIndex((x) => x.id === pr.id);
           if (idx >= 0) S.user.profiles[idx] = updated;
-          if (S.profile && S.profile.id === pr.id) { S.profile = updated; S.maxLevel = updated.level ?? 4; clearPageCaches(); loadRows(); }
+          if (S.profile && S.profile.id === pr.id) {
+            S.profile = updated;
+            S.maxLevel = Math.min(updated.level ?? 4, accountMaturityCap());
+            refreshRailUserChip();
+            const rlbl = $('railUser') && $('railUser').querySelector('.rlabel');
+            if (rlbl) rlbl.textContent = updated.name || S.user.name;
+            renderProfileSessionActions();
+            syncAdminShellUi();
+            applyMenuPrefs();
+            clearPageCaches();
+            loadRows();
+          }
           toast(`Profile “${updated.name}” updated`);
           renderPinRows();
         } catch (e) { toast(e.message); }
-      });
+      };
+      saveBtn.addEventListener('click', submitEdit);
+      f.querySelectorAll('input').forEach((inp) => inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submitEdit(); }
+      }));
       row.appendChild(f);
       f.querySelector('input').focus();
     });
     // Delete — account password again; the profile's watch history goes with it.
-    row.querySelector('[data-act="del"]').addEventListener('click', () => {
+    const delBtn = row.querySelector('[data-act="del"]');
+    if (delBtn) delBtn.addEventListener('click', () => {
       if (row.querySelector('.pinForm')) { row.querySelector('.pinForm').remove(); return; }
       const f = document.createElement('div');
       f.className = 'pinForm';
@@ -33054,8 +33334,27 @@ function renderPinRows() {
         try {
           await api(`/api/me/profiles/${pr.id}/delete`, { method: 'POST', body: { password: f.querySelector('input').value } });
           S.user.profiles = (S.user.profiles || []).filter((x) => x.id !== pr.id);
-          if (S.profile && S.profile.id === pr.id) { S.profile = null; S.maxLevel = 4; try { localStorage.removeItem('triboon.profile'); } catch {} resetProfileScopedState(); clearPageCaches(); loadRows(); }
+          profileProofs.clear(pr.id);
+          if (S.profile && S.profile.id === pr.id) {
+            S.profile = null;
+            S.maxLevel = accountMaturityCap();
+            try { localStorage.removeItem('triboon.profile'); } catch {}
+            try { sessionStorage.removeItem('triboon.profileSession'); } catch {}
+            resetProfileScopedState();
+            clearPageCaches();
+            if ((S.user.profiles || []).length > 0) {
+              toast(`Profile “${pr.name}” deleted`);
+              showProfilePicker();
+              return;
+            }
+            refreshRailUserChip();
+            renderProfileSessionActions();
+            syncAdminShellUi();
+            applyMenuPrefs();
+            loadRows();
+          }
           toast(`Profile “${pr.name}” deleted`);
+          renderProfileSessionActions();
           renderPinRows();
         } catch (e) { toast(e.message); }
       });
@@ -33074,7 +33373,13 @@ function renderPinRows() {
         const [pw, pin] = [...f.querySelectorAll('input')].map((i) => i.value);
         try {
           const updated = await api(`/api/me/profiles/${pr.id}/pin`, { method: 'POST', body: { password: pw, pin: pin || null } });
-          profileProofs.set(pr.id, updated.proof);
+          if (S.profile && S.profile.id === pr.id) {
+            S.profile = { ...S.profile, locked: !!updated.locked };
+            if (updated.locked && updated.proof) profileProofs.set(pr.id, updated.proof);
+            else profileProofs.clear(pr.id);
+          } else {
+            profileProofs.clear(pr.id);
+          }
           const list = S.user.profiles || [];
           const idx = list.findIndex((x) => x.id === pr.id);
           if (idx >= 0) list[idx] = updated;
@@ -33091,22 +33396,45 @@ function renderPinRows() {
     wrap.innerHTML = '<div class="hint" style="margin-bottom:10px">No profiles yet — everyone using this account shares one watch history. Add profiles for each family member below.</div>';
   }
   // Add-profile lives HERE too (not only on the Who's-watching screen, which auto-skips
-  // for accounts with 0-1 profiles — making it otherwise unreachable).
+  // for accounts with 0-1 profiles — making it otherwise unreachable). Hidden for secondary profiles
+  // AND for non-admin accounts capped below No limit by the server admin.
+  if (!canManage || (!isAdminAcct && matCap < 4)) return;
   const addForm = document.createElement('div');
   addForm.className = 'pinForm addProfileForm';
+  const showAddAdminOpt = isAdminAcct && allProfiles.length > 0;
+  const showAddLiveOpt = allProfiles.length > 0;
+  const allowedAddLevels = LEVELS.map((l, i) => ({ l, i })).filter((x) => x.i <= matCap);
   addForm.innerHTML = `<input placeholder="profile name" maxlength="20" aria-label="Profile name">
-    <select aria-label="Profile maturity level">
-      ${LEVELS.map((l, i) => `<option value="${i}" ${i === 4 ? 'selected' : ''}>${l}</option>`).join('')}
+    <select aria-label="Profile maturity level" ${matCap === 0 ? 'disabled' : ''}>
+      ${allowedAddLevels.map(({ l, i }) => `<option value="${i}" ${i === matCap ? 'selected' : ''}>${l}</option>`).join('')}
     </select>
+    ${showAddLiveOpt ? `<label class="profileAdminOpt"><input type="checkbox" class="addLiveTvChk" checked><span>Allow Live TV</span></label>` : ''}
+    ${showAddAdminOpt ? `<label class="profileAdminOpt"><input type="checkbox" class="addAdminChk"><span>Server settings (Admin)</span></label>` : ''}
     <input type="password" class="addProfilePw" placeholder="account password" autocomplete="current-password" aria-label="Account password" style="display:none">
     <button class="profileAddBtn focusable">${profileIcon('plus')}<span>Add profile</span></button>`;
+  const addSel = addForm.querySelector('select');
+  const addAdmChk = addForm.querySelector('.addAdminChk');
+  const addLiveChk = addForm.querySelector('.addLiveTvChk');
+  const addPwI = addForm.querySelector('.addProfilePw');
+  if (addSel && addAdmChk) {
+    addSel.addEventListener('change', () => {
+      const allow = +addSel.value >= 4;
+      addAdmChk.disabled = !allow;
+      if (!allow) addAdmChk.checked = false;
+    });
+    addAdmChk.addEventListener('change', () => {
+      if (addAdmChk.checked && addPwI) addPwI.style.display = '';
+    });
+  }
   addForm.querySelector('button').addEventListener('click', async () => {
-    const name = addForm.querySelector('input').value.trim();
+    const name = addForm.querySelector('input[placeholder="profile name"]').value.trim();
     if (!name) return toast('Enter a profile name');
-    const pwI = addForm.querySelector('.addProfilePw');
+    const pwI = addPwI;
     try {
       const avatar = AVATAR_IDS[Math.floor(Math.random() * AVATAR_IDS.length)]; // never a bare tile
-      const body = { name, level: +addForm.querySelector('select').value, avatar };
+      const body = { name, level: +addSel.value, avatar };
+      if (addLiveChk && !addLiveChk.checked) body.allowLiveTv = false;
+      if (addAdmChk && addAdmChk.checked) body.adminAccess = true;
       if (pwI.value) body.password = pwI.value; // sent once, never stored
       const pr = await api('/api/me/profiles', { method: 'POST', body });
       pwI.value = '';
@@ -33114,11 +33442,11 @@ function renderPinRows() {
       toast(`Profile “${pr.name}” added — set a PIN below to lock it`);
       renderPinRows();
     } catch (e) {
-      // A level above the current profile's needs the account password: show the field, ask once.
+      // A level above the current profile's or granting admin access needs the account password: show the field, ask once.
       if (/account password required/i.test(e.message || '')) {
         pwI.style.display = '';
         pwI.focus();
-        return toast('Enter the account password to add a profile above your level');
+        return toast('Enter the account password to grant higher rating or Server admin access');
       }
       toast(e.message);
     }
@@ -34571,14 +34899,14 @@ async function doSearch() {
   let tmdbFailed = false;
   if (S.serverInfo.tmdb) {
     try {
-      const qs = encodeURIComponent(q) + '&include_adult=false';
+      const qs = encodeURIComponent(q);
       // Query /search/movie and /search/tv in parallel instead of /search/multi so popular actors
       // and directors never crowd movies or shows out of the 20-slot page.
       const liveJob = searchChannels(q).catch(() => []);
       const liveFast = S._chSearchCache && Date.now() - (S._liveAt || 0) < LIVE_TTL;
       const [rm, rt, liveNow, lib] = await Promise.all([
-        api('/api/tmdb/search/movie?query=' + qs, { signal: sig, timeoutMs: 12000 }).catch(() => null),
-        api('/api/tmdb/search/tv?query=' + qs, { signal: sig, timeoutMs: 12000 }).catch(() => null),
+        api('/api/tmdb/search/movie?include_adult=false&query=' + qs, { signal: sig, timeoutMs: 12000 }).catch(() => null),
+        api('/api/tmdb/search/tv?include_adult=false&query=' + qs, { signal: sig, timeoutMs: 12000 }).catch(() => null),
         liveFast ? liveJob : Promise.resolve([]),
         libJob,
       ]);
@@ -35154,7 +35482,11 @@ function paintAdminUsers(users, s = {}) {
        ${[['4', '4K allowed'], ['3', '1080p cap'], ['2', '720p cap']].map(([v, l]) =>
          `<option value="${v}" ${String(u.policy.maxResolutionRank) === v ? 'selected' : ''}>${l}</option>`).join('')}
        </select>${u.role === 'admin' ? '' :
-       `<label class="catRow" title="Allow this user to use server transcoding (off = direct/remux only). 4K still needs a GPU unless you turned on software 4K in Engine."><input type="checkbox" data-utr="${esc(u.id)}" ${u.policy.allowTranscode === false ? '' : 'checked'}><span class="cgN">Transcode</span></label>`}${u.role === 'admin' ? '' :
+       `<select data-umat="${esc(u.id)}" aria-label="Max rating for ${esc(u.name)}" style="padding:6px 28px 6px 10px;font-size:12px">
+       ${[['4', 'Rating: No limit'], ['3', 'Rating: R cap'], ['2', 'Rating: PG-13 cap'], ['1', 'Rating: PG cap'], ['0', 'Rating: G cap']].map(([v, l]) =>
+         `<option value="${v}" ${String(u.policy.maxMaturityLevel ?? 4) === v ? 'selected' : ''}>${l}</option>`).join('')}
+       </select>
+       <label class="catRow" title="Allow this user to use server transcoding (off = direct/remux only). 4K still needs a GPU unless you turned on software 4K in Engine."><input type="checkbox" data-utr="${esc(u.id)}" ${u.policy.allowTranscode === false ? '' : 'checked'}><span class="cgN">Transcode</span></label>`}${u.role === 'admin' ? '' :
        `<button class="iconBtn" data-upw="${esc(u.id)}" data-uname="${esc(u.name)}" title="Reset password">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></button>
         <button class="iconBtn" data-udel="${esc(u.id)}" data-uname="${esc(u.name)}" title="Delete user">
@@ -35169,6 +35501,12 @@ function paintAdminUsers(users, s = {}) {
     try {
       await api(`/api/users/${sel.dataset.ucap}`, { method: 'PATCH', body: { policy: { maxResolutionRank: parseInt(sel.value, 10) } } });
       toast('Quality cap updated');
+    } catch (e) { toast('Update failed: ' + e.message); }
+  }));
+  document.querySelectorAll('[data-umat]').forEach((sel) => sel.addEventListener('change', async () => {
+    try {
+      await api(`/api/users/${sel.dataset.umat}`, { method: 'PATCH', body: { policy: { maxMaturityLevel: parseInt(sel.value, 10) } } });
+      toast('Max rating cap updated');
     } catch (e) { toast('Update failed: ' + e.message); }
   }));
   document.querySelectorAll('[data-utr]').forEach((cb) => cb.addEventListener('change', async () => {
@@ -36897,7 +37235,8 @@ $('viewerGeoSave').addEventListener('click', async () => {
   } catch (e) { $('viewerGeoStatus').textContent = 'Save failed: ' + e.message; }
 });
 $('invGo').addEventListener('click', async () => {
-  const r = await api('/api/invites', { method: 'POST', body: { policy: { maxResolutionRank: parseInt($('invCap').value, 10) } } });
+  const mat = $('invMat') ? parseInt($('invMat').value, 10) : 4;
+  const r = await api('/api/invites', { method: 'POST', body: { policy: { maxResolutionRank: parseInt($('invCap').value, 10), maxMaturityLevel: mat } } });
   const link = `${location.origin}/?invite=${r.token}`;
   $('invLink').textContent = link;
   navigator.clipboard && navigator.clipboard.writeText(link).then(() => toast('Invite link copied')).catch(() => {});
@@ -36919,6 +37258,7 @@ function switchView(v, push = true, opts = {}) {
   // Admin disabled audiobooks for this user → never land on the section (even via a stale route/link).
   if (v === 'audiobooks' && S.user && S.user.audiobooksAllowed === false) return switchView('home');
   if (v === 'kids' && !kidsUiAvailable()) return switchView('home', push, opts);
+  if (v === 'livetv' && !liveTvAvailable()) return switchView('home', push, opts);
   const prevView = S.view;
   if (prevView !== v) cancelDetailWarmups();
   hideScreensaver();
@@ -37061,7 +37401,7 @@ function switchView(v, push = true, opts = {}) {
     }
     // Warm server panels in the background so the first Right into Engine/Indexers
     // does not hitch on /api/status + /api/settings.
-    if (S.user && S.user.role === 'admin' && !S._srvSettingsLoaded) {
+    if (isAdminShell() && !S._srvSettingsLoaded) {
       S._srvSettingsLoaded = true;
       refreshSettings();
     }
@@ -37235,7 +37575,9 @@ function applyRoute() {
     return;
   }
   const KNOWN = ['home', 'movies', 'tv', 'kids', 'search', 'discover', 'calendar', 'watchlist', 'livetv', 'music', 'audiobooks', 'settings', 'prefs'];
-  const target = (view === 'kids' && !kidsUiAvailable()) ? 'home' : (KNOWN.includes(view) ? view : 'home');
+  const target = (view === 'kids' && !kidsUiAvailable()) || (view === 'livetv' && !liveTvAvailable())
+    ? 'home'
+    : (KNOWN.includes(view) ? view : 'home');
   switchView(target, false);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (S.view === target && !document.querySelector('#detail.open,#person.open,#player.open')) focusContent();
@@ -40175,15 +40517,13 @@ async function enterAppShell() {
   $('appLoader')._logoWait = false; // the gate's close set it; without this the re-armed splash never closed
   setTimeout(bootReady, 10000); // safety: never trap the user behind the loader
   applyCoverSize();
-  S.maxLevel = (S.profile && (S.profile.level ?? 4)) ?? 4;
+  S.maxLevel = Math.min((S.profile && (S.profile.level ?? 4)) ?? 4, accountMaturityCap());
   $('rail').classList.add('show');
-  const isAdmin = S.user.role === 'admin';
   refreshRailUserChip();
   $('railUser').querySelector('.rlabel').textContent = (S.profile && S.profile.name) || S.user.name;
-  // Admin-only controls are hidden from regular users (server is also API-gated admin-only).
-  // Server-settings tabs (folded into the account menu) + their divider are admin-only.
-  document.querySelectorAll('#prefTabs .srvTab, #prefServerDivider').forEach((el) => { el.style.display = isAdmin ? '' : 'none'; });
-  $('railAddLib').style.display = isAdmin ? '' : 'none';
+  // Admin-only controls are hidden from regular users AND from secondary/restricted profiles
+  // unless explicitly granted Server admin access by the owner.
+  syncAdminShellUi();
   S.watchMap = S.watchMap || {};
   S.watchlist = S.watchlist || [];
   S.watchlistMap = S.watchlistMap || {};
@@ -41144,7 +41484,7 @@ async function abStartPlay(book, fallback, seekTo) {
   const resumeFrac = (runtimeSec > 60 && resumeSec > 5 && resumeSec < runtimeSec) ? Math.min(0.98, resumeSec / runtimeSec) : 0;
   let payload;
   try {
-    payload = await api('/api/audiobook/play', { method: 'POST', body: { title, author, ...(resumeFrac > 0 ? { resumeFrac } : {}) } });
+    payload = await api('/api/audiobook/play', { method: 'POST', body: { title, author, ...(S.profile && S.profile.id ? { profileId: S.profile.id } : {}), ...(resumeFrac > 0 ? { resumeFrac } : {}) } });
   } catch (e) {
     if (!current()) return;
     // Not on usenet → try the free public-domain sources (LibriVox / Internet Archive) before failing.

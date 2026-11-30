@@ -132,6 +132,7 @@ store.flushIntervals = {
   verdicts: 10000,         // 6h-TTL health cache
   'debrid-memory': 10000,  // tiny capped (~50KB) cached-hash & season-pack memory
   'tmdb-cache': 15000,     // pure proxy cache
+  'maturity-certs': 30000, // compact persisted rating verdicts (~60B/title, 7-day TTL)
   iptvcaches: 30000,       // channel lineups (8000+ channels), refreshed from the provider
   iptvcache: 30000,        // legacy single-source fallback
   epgcaches: 30000,        // XMLTV guide payloads
@@ -3372,6 +3373,7 @@ function aggregateIptvChannels(rows) {
       sourceIdx: Number.isInteger(c.sourceIdx) ? c.sourceIdx : c.idx,
       group: multiple ? `${src.name}${IPTV_GROUP_SEPARATOR}${sourceGroup}` : sourceGroup,
       sourceGroup,
+      _adult: computeAdultIptvChannel(c, sourceGroup),
     };
   }));
 }
@@ -4435,11 +4437,86 @@ const audible = new AudibleProxy(store, {
 });
 const trakt = new Trakt(store, () => settings.get(), (mutator) => settings.update(mutator));
 
-// ---- Maturity gate: server-authoritative age restriction enforced at PLAY time ----
+// ---- Maturity gate: server-authoritative age restriction enforced across catalog + PLAY ----
 // The client filters the catalog and blocks play by cert, but that is bypassable (missing-cert
 // items, crafted requests, tampered clients). This enforces it on the server too. Mirrors the
 // client's CERT_RANK/levelAllows so the play bar matches the catalog bar exactly.
-const MATURITY_CERT_RANK = { G: 0, 'TV-Y': 0, 'TV-G': 0, 'TV-Y7': 1, PG: 1, 'TV-PG': 1, 'PG-13': 2, 'TV-14': 2, R: 3, 'TV-MA': 3, 'NC-17': 4, NR: 4 };
+const MATURITY_CERT_RANK = {
+  G: 0, 'TV-Y': 0, 'TV-G': 0, U: 0, AL: 0, ALL: 0, L: 0, '0': 0, C: 0, TP: 0,
+  'TV-Y7': 1, 'TV-Y7-FV': 1, PG: 1, 'TV-PG': 1, '6': 1, '7': 1, '8': 1, '9': 1, '10': 1, 'PG-8': 1, 'FSK 6': 1,
+  'PG-13': 2, 'TV-14': 2, '12': 2, '12A': 2, '12+': 2, '13': 2, '13+': 2, '14': 2, '14A': 2, '14+': 2, M: 2, 'FSK 12': 2, 'PG13': 2, 'G12': 2, APPROVED: 2, PASSED: 2,
+  R: 3, 'TV-MA': 3, '15': 3, '15+': 3, '16': 3, '16+': 3, 'MA15+': 3, 'MA 15+': 3, 'R-15': 3, 'R15+': 3, '18A': 3, 'FSK 16': 3, 'M/16': 3, NC16: 3, VM14: 3,
+  'NC-17': 4, NR: 4, UNRATED: 4, X: 4, XXX: 4, '18': 4, '18+': 4, '19': 4, '19+': 4, R18: 4, 'R-18': 4, 'R18+': 4, 'X18+': 4, 'FSK 18': 4, M18: 4, R21: 4, VM18: 4, AO: 4, A: 4, 'NC17': 4,
+};
+// Softcore / erotica / nudity keyword IDs & name patterns blocked for G, PG, and PG-13 profiles
+// even when TMDB leaves `adult: false` (TMDB reserves `adult: true` for explicit pornography only).
+const MATURITY_EXPLICIT_KW_IDS = new Set([155477, 190370, 365656, 159551, 10053, 325693]);
+const MATURITY_EXPLICIT_KW_RE = /\b(nudity|nude|softcore|erotic|erotica|sexploitation|pink film|pornograph\w*|hentai|ecchi|stripper|striptease|bdsm|fetish|sex scene|explicit sex|prostitut\w*|brothel|adult animation|nsfw)\b/i;
+// Explicit terms blocked in search queries AND title/overview metadata on G/PG profiles (level <= 1),
+// plus hard-explicit terms blocked on PG-13 profiles (level === 2). Word boundaries avoid false
+// positives like "Essex", "Sussex", or "Unisex".
+const MATURITY_KID_EXPLICIT_TEXT_RE = /\b(sex|sexual|sexy|porn|porno|pornograph\w*|nude|nudity|naked|erotic|erotica|softcore|sexploitation|xxx|hentai|ecchi|stripper|striptease|prostitut\w*|escort|brothel|bdsm|fetish|orgy|orgasm|boobs?|milf|playboy|penthouse|hustler|camgirl|onlyfans|swingers?|kamasutra|kama\s+sutra)\b|섹스/i;
+const MATURITY_TEEN_EXPLICIT_TEXT_RE = /\b(porn|porno|pornograph\w*|softcore|erotic|erotica|sexploitation|xxx|hentai|ecchi|striptease|bdsm|fetish|orgy|milf|playboy|penthouse|hustler|camgirl|onlyfans|best\s+sex|indie\s+sex|sex\s+(games|trip|weather|model|tape|appeal|drive|traffic|scandal))\b|섹스/i;
+
+function isExplicitTextForLevel(level, text) {
+  const s = String(text || '');
+  if (!s || level >= 3) return false;
+  if (level <= 1) return MATURITY_KID_EXPLICIT_TEXT_RE.test(s);
+  return MATURITY_TEEN_EXPLICIT_TEXT_RE.test(s);
+}
+
+// Adult / XXX / 18+ / Sex Live TV channels & categories stripped automatically for all restricted
+// profiles (G, PG, PG-13, R — only No limit sees explicit adult IPTV). Single compiled regex pass
+// (<2ms for 20k channels, zero extra memory). Preserves "Adult Swim" and place names like "Essex".
+const MATURITY_ADULT_SWIM_RE = /\badult\s+swim\b/ig;
+const MATURITY_ADULT_IPTV_RE = /(?:^|[\s|:\-_\/\[\](·])(?:xxx|18\+|\+18|21\+|\+21|nsfw|sex|sexy|porn\w*|erotic\w*|erotik\w*|playboy|hustler|blue\s*hustler|brazzers|penthouse|dorcel|babestation|vivid\s*tv|redlight|private\s*(?:spice|tv)|venus\s*tv|pinko|extasy|passion\s*xxx|xxl\s*tv|x-?rated|for\s*adults?|adults?\s*only|adults?\s*(?:18\+?|xxx|channels?|movies?|vod|tv)|adultos?|adultes?|onlyfans|camgirls?)(?:$|[\s|:\-_\/\[\])·])/i;
+const MATURITY_ADULT_GROUP_RE = /(?:^|[\s|:\-_\/\[\](·])(?:adults?|adultos?|adultes?|for\s+adults?|18\+|\+18|xxx|sex|erotic\w*|erotik\w*|porn\w*)(?:$|[\s|:\-_\/\[\])·])/i;
+const MATURITY_ADULT_AUDIOBOOK_RE = /\b(erotica|erotic\s+romance|steamy\s+romance|adult\s+romance|explicit\s+sex|bdsm|pornograph\w*|softcore|hentai|xxx)\b/i;
+
+function computeAdultIptvChannel(ch, preGroup) {
+  if (!ch) return false;
+  const rawGrp = preGroup !== undefined ? String(preGroup || '') : String(ch.sourceGroup || ch.group || '');
+  const grp = rawGrp.includes('dult') || rawGrp.includes('DULT') ? rawGrp.replace(MATURITY_ADULT_SWIM_RE, '') : rawGrp;
+  if (grp && (MATURITY_ADULT_GROUP_RE.test(grp) || MATURITY_ADULT_IPTV_RE.test(grp))) return true;
+  const rawName = String(ch.name || '');
+  const name = rawName.includes('dult') || rawName.includes('DULT') ? rawName.replace(MATURITY_ADULT_SWIM_RE, '') : rawName;
+  return !!name && MATURITY_ADULT_IPTV_RE.test(name);
+}
+
+function isAdultIptvChannel(ch) {
+  if (!ch) return false;
+  if (typeof ch._adult === 'boolean') return ch._adult;
+  return computeAdultIptvChannel(ch);
+}
+
+function isExplicitAudiobookForLevel(level, book) {
+  if (level >= 3 || !book) return false;
+  if (book.isAdultProduct === true || book.adult === true) return true;
+  const genres = Array.isArray(book.genres)
+    ? book.genres.map((g) => (typeof g === 'string' ? g : (g && g.name) || '')).join(' ')
+    : String(book.genre || '');
+  const text = `${book.title || ''} ${book.subtitle || ''} ${book.summary || book.description || ''} ${genres}`;
+  if (MATURITY_ADULT_AUDIOBOOK_RE.test(text)) return true;
+  return isExplicitTextForLevel(level, text);
+}
+
+function normCertRank(raw) {
+  const k = String(raw || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!k) return null;
+  if (Object.prototype.hasOwnProperty.call(MATURITY_CERT_RANK, k)) return MATURITY_CERT_RANK[k];
+  if (/청소년\s*관람불가|청불/.test(k)) return 4;
+  const m = /(?:^|[^0-9])(1[0-9]|2[01]|[0-9])(?:세|\+|A)?$/.exec(k);
+  if (m) {
+    const age = parseInt(m[1], 10);
+    if (age <= 6) return 0;
+    if (age <= 10) return 1;
+    if (age <= 14) return 2;
+    if (age <= 16) return 3;
+    return 4;
+  }
+  return null;
+}
+
 function usCertFromTmdb(d, type) {
   try {
     if (type === 'tv') {
@@ -4450,85 +4527,364 @@ function usCertFromTmdb(d, type) {
     return (us && (us.release_dates || []).map((x) => x.certification).find(Boolean)) || '';
   } catch { return ''; }
 }
+
+function certRankFromTmdb(d, type) {
+  const us = usCertFromTmdb(d, type);
+  if (us) {
+    const usRank = normCertRank(us);
+    return usRank !== null ? usRank : 4;
+  }
+  // No US certification: check international certifications and take the strictest recognized rank
+  // so legitimate international kids titles (e.g., GB "U", DE "FSK 6") still show, while foreign
+  // 18+/softcore titles are blocked cleanly.
+  let maxRank = null;
+  try {
+    const rows = type === 'tv'
+      ? (d && d.content_ratings && d.content_ratings.results) || []
+      : (d && d.release_dates && d.release_dates.results) || [];
+    for (const row of rows) {
+      const certs = type === 'tv'
+        ? [row && row.rating]
+        : ((row && row.release_dates) || []).map((x) => x && x.certification);
+      for (const c of certs) {
+        const r = normCertRank(c);
+        if (r !== null && (maxRank === null || r > maxRank)) maxRank = r;
+      }
+    }
+  } catch {}
+  return maxRank;
+}
+
+function hasExplicitTmdbKeywords(d) {
+  try {
+    const kws = (d && d.keywords && (d.keywords.keywords || d.keywords.results)) || [];
+    for (const kw of kws) {
+      if (!kw) continue;
+      if (MATURITY_EXPLICIT_KW_IDS.has(Number(kw.id))) return true;
+      if (kw.name && MATURITY_EXPLICIT_KW_RE.test(String(kw.name))) return true;
+    }
+  } catch {}
+  return false;
+}
 // The active profile's maturity tier (0 G · 1 PG · 2 PG-13 · 3 R · 4 No limit), read from the STORED
 // profile (server-authoritative) by the id the client sends. The id is only a claim, so it never
 // reaches past what this session has shown it may use: a profile with no PIN, which anyone on the
 // session can pick, or a PIN profile with its signed proof. No id means the best of those, so an
 // account with no PINs behaves as before, and leaving the id out cannot beat a PIN.
+function accountMaturityCapOf(user) {
+  return (user && user.role !== 'admin' && user.policy && user.policy.maxMaturityLevel !== undefined && user.policy.maxMaturityLevel !== null)
+    ? Math.max(0, Math.min(4, parseInt(user.policy.maxMaturityLevel, 10) || 0))
+    : 4;
+}
+function profileCanUseAdmin(user, ctx) {
+  if (!user || user.role !== 'admin') return false;
+  const profiles = user.profiles || [];
+  if (!profiles.length) return true;
+  const isAdminProfile = (p, idx) => !!p && (idx === 0 || ((p.level ?? (p.kid ? 0 : 4)) >= 4 && p.adminAccess === true));
+  const rawProof = ctx && ctx.req && ctx.req.headers['x-triboon-profile'];
+  const pf = ctx && ctx.url && (ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId'));
+  if (pf) {
+    const idx = profiles.findIndex((x) => x.id === pf);
+    const p = idx >= 0 ? profiles[idx] : null;
+    if (!p || !isAdminProfile(p, idx)) return false;
+    if (!p.pinHash) return true;
+    return auth.profileProofValid(user, p, rawProof);
+  }
+  if (rawProof) {
+    const c = auth.verifyToken(rawProof, 'profile');
+    const idx = c ? profiles.findIndex((x) => x.id === c.pid) : -1;
+    if (idx >= 0 && auth.profileProofValid(user, profiles[idx], rawProof)) {
+      return isAdminProfile(profiles[idx], idx);
+    }
+  }
+  return profiles.some((p, idx) => !p.pinHash && isAdminProfile(p, idx));
+}
 function profileLevelFor(user, profileId, ctx) {
+  const accountCap = accountMaturityCapOf(user);
   const profiles = (user && user.profiles) || [];
-  const levelOf = (p) => p.level ?? (p.kid ? 0 : 4);
+  const levelOf = (p) => Math.min(accountCap, p.level ?? (p.kid ? 0 : 4));
   const open = profiles.filter((p) => !p.pinHash).map(levelOf);
-  const reachable = !profiles.length ? 4 : (open.length ? Math.max(...open) : 0);
-  if (!profileId) return reachable;
+  const reachable = !profiles.length ? accountCap : (open.length ? Math.max(...open) : 0);
+  const rawProof = ctx && ctx.req && ctx.req.headers['x-triboon-profile'];
+  if (!profileId) {
+    // Adult/PIN-locked profiles send their signed x-triboon-profile proof without always tagging _pf;
+    // honor a valid proof for that profile while keeping omitted-proof requests capped at `reachable`.
+    if (rawProof) {
+      const c = auth.verifyToken(rawProof, 'profile');
+      const proved = c && profiles.find((x) => x.id === c.pid);
+      if (proved && auth.profileProofValid(user, proved, rawProof)) return Math.min(accountCap, Math.max(reachable, levelOf(proved)));
+    }
+    return Math.min(accountCap, reachable);
+  }
   // A profileId that's PROVIDED yet matches none of the user's profiles is anomalous (stale client
   // state or tampering) — fail CLOSED to the strictest tier (0 = G). Legacy profiles with no stored
   // level back-fill from the old `kid` flag; the schema migration in auth.js normalizes these.
   const p = profiles.find((x) => x.id === profileId);
   if (!p) return 0;
   if (!p.pinHash) return levelOf(p);
-  const proof = ctx && ctx.req && ctx.req.headers['x-triboon-profile'];
-  return auth.profileProofValid(user, p, proof) ? levelOf(p) : Math.min(levelOf(p), reachable);
+  return auth.profileProofValid(user, p, rawProof) ? levelOf(p) : Math.min(levelOf(p), reachable);
 }
-// May a profile at `level` (tier index 0..4) play this title? No limit (4) always passes with no
-// lookup (keeps the common/owner case zero-latency). Otherwise fetch the title's US certification +
-// TMDB adult flag (cached by the proxy) and apply the same bar as the catalog: tier N allows cert
-// rank ≤ N (G 0 · PG 1 · PG-13 2 · R 3 · NC-17/NR 4). The hard `adult` flag always blocks below No
-// limit. Restricted profiles MUST send a TMDB id — omitting it used to fail OPEN, which let a
-// crafted /api/play or /api/search skip the gate. Unknown/unfetchable *certification* still fails
-// OPEN so a TMDB hiccup or a title with no rating data cannot false-block.
-const maturityCertCache = new Map(); // "type:id" -> { adult, cert, at } (6h TTL, max 5000)
-const MATURITY_CERT_TTL_MS = 6 * 3600 * 1000;
+// May a profile at `level` (tier index 0..4) see/play this title? No limit (4) always passes with no
+// lookup (keeps the common/owner case zero-latency). Otherwise fetch the title's US/international
+// certification, TMDB adult flag, and keywords (cached 7d in a tiny dedicated store table) and enforce:
+//   - TMDB `adult` flag always blocks below No limit (4).
+//   - Nudity/erotica/softcore keywords always block for G/PG/PG-13 (level <= 2).
+//   - Unrated titles (no US or international rating at all) fail CLOSED for G/PG/PG-13 (level <= 2)
+//     so unrated softcore / foreign / revealing-cover titles never appear to kids or teens.
+const maturityCertCache = new Map(); // "type:id" -> { adult, explicit, kidExplicitText, teenExplicitText, rank, at }
+const maturityCertInflight = new Map();
+let maturityCertLoaded = false;
+const MATURITY_CERT_TTL_MS = 7 * 24 * 3600 * 1000;
+const MATURITY_CERT_MAX = 10000;
+let maturityTmdbActive = 0;
+const maturityTmdbQueue = [];
+const MATURITY_TMDB_MAX_CONCURRENCY = 16;
+function runWithMaturityLimit(fn) {
+  if (maturityTmdbActive < MATURITY_TMDB_MAX_CONCURRENCY) {
+    maturityTmdbActive++;
+    return Promise.resolve().then(fn).finally(() => {
+      maturityTmdbActive--;
+      const next = maturityTmdbQueue.shift();
+      if (next) next();
+    });
+  }
+  return new Promise((resolve, reject) => {
+    maturityTmdbQueue.push(() => {
+      maturityTmdbActive++;
+      Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+        maturityTmdbActive--;
+        const next = maturityTmdbQueue.shift();
+        if (next) next();
+      });
+    });
+  });
+}
+function ensureMaturityCertCacheLoaded() {
+  if (maturityCertLoaded) return;
+  maturityCertLoaded = true;
+  try {
+    const saved = store.read('maturity-certs', {});
+    const now = Date.now();
+    for (const [k, v] of Object.entries(saved || {})) {
+      if (v && typeof v === 'object' && now - (v.at || 0) < MATURITY_CERT_TTL_MS) {
+        maturityCertCache.set(k, v);
+      }
+    }
+  } catch {}
+}
+function recordMaturityFromTmdb(type, id, d) {
+  if (!d || typeof d !== 'object') return null;
+  ensureMaturityCertCacheLoaded();
+  const ckey = `${type === 'tv' ? 'tv' : 'movie'}:${parseInt(id, 10)}`;
+  const textBlob = `${(d.title || d.name) || ''} ${(d.original_title || d.original_name) || ''} ${d.overview || ''}`;
+  const entry = {
+    adult: !!d.adult,
+    explicit: hasExplicitTmdbKeywords(d),
+    kidExplicitText: MATURITY_KID_EXPLICIT_TEXT_RE.test(textBlob),
+    teenExplicitText: MATURITY_TEEN_EXPLICIT_TEXT_RE.test(textBlob),
+    rank: certRankFromTmdb(d, type === 'tv' ? 'tv' : 'movie'),
+    at: Date.now(),
+  };
+  maturityCertCache.delete(ckey);
+  maturityCertCache.set(ckey, entry);
+  while (maturityCertCache.size > MATURITY_CERT_MAX) maturityCertCache.delete(maturityCertCache.keys().next().value);
+  try {
+    store.update('maturity-certs', {}, (c) => {
+      delete c[ckey];
+      c[ckey] = entry;
+      const ks = Object.keys(c);
+      if (ks.length > MATURITY_CERT_MAX) for (const k of ks.slice(0, ks.length - Math.floor(MATURITY_CERT_MAX * 0.85))) delete c[k];
+      return c;
+    });
+  } catch {}
+  return entry;
+}
+function evalMaturityEntry(level, entry) {
+  if (!entry) return level > 2;
+  if (entry.adult) return false;
+  if (level <= 2 && entry.explicit) return false;
+  if (level <= 1 && entry.kidExplicitText) return false;
+  if (level === 2 && entry.teenExplicitText) return false;
+  if (entry.rank === null || entry.rank === undefined) return level > 2;
+  return entry.rank <= level;
+}
 async function maturityAllowsPlay(level, tmdbId, mediaType) {
   if (level >= 4) return true;
   const id = parseInt(tmdbId, 10);
   if (!id) return false;
   if (!settings.peek().tmdbKey) return true;
+  ensureMaturityCertCacheLoaded();
   const type = mediaType === 'tv' ? 'tv' : 'movie';
   const ckey = `${type}:${id}`;
   const cached = maturityCertCache.get(ckey);
   if (cached && Date.now() - cached.at < MATURITY_CERT_TTL_MS) {
-    if (cached.adult) return false;
-    if (!cached.cert) return true;
-    return (MATURITY_CERT_RANK[cached.cert] ?? 4) <= level;
+    maturityCertCache.delete(ckey);
+    maturityCertCache.set(ckey, cached);
+    return evalMaturityEntry(level, cached);
   }
-  let d;
-  try { d = await tmdb.get(`/${type}/${id}?append_to_response=${type === 'tv' ? 'content_ratings' : 'release_dates'}`); }
-  catch { return true; }
-  const adult = !!(d && d.adult);
-  const cert = usCertFromTmdb(d, type);
-  maturityCertCache.delete(ckey);
-  maturityCertCache.set(ckey, { adult, cert, at: Date.now() });
-  while (maturityCertCache.size > 5000) maturityCertCache.delete(maturityCertCache.keys().next().value);
-  if (adult) return false;
-  if (!cert) return true;
-  const rank = MATURITY_CERT_RANK[cert] ?? 4;
-  return rank <= level; // matches client levelAllows()
+  let job = maturityCertInflight.get(ckey);
+  if (!job) {
+    job = runWithMaturityLimit(async () => {
+      try {
+        const d = await tmdb.get(
+          `/${type}/${id}?append_to_response=${type === 'tv' ? 'content_ratings,keywords' : 'release_dates,keywords'}`,
+          { noCache: true, timeoutMs: 3500 }
+        );
+        return recordMaturityFromTmdb(type, id, d);
+      } catch {
+        return null;
+      }
+    }).finally(() => { if (maturityCertInflight.get(ckey) === job) maturityCertInflight.delete(ckey); });
+    maturityCertInflight.set(ckey, job);
+  }
+  const entry = await job;
+  return evalMaturityEntry(level, entry);
 }
 // Animation · Family · Kids-TV — the kid-safe genres the client's passesMaturity() requires for the
 // strictest tier (0 = G). Kept in sync with the web KID_GENRES set.
 const MATURITY_LIST_KID_GENRES = new Set([16, 10751, 10762]);
-// Remove over-cap titles from a TMDB list response so a restricted profile never SEES them (the
-// catalog matches the play gate — "not shown", instead of "shown but blocked on click"). The cheap
-// signals (TMDB adult flag + the Kids genre gate) are synchronous; the US-certification check reuses
-// the proxy-cached title detail via maturityAllowsPlay (24h-cached, bounded concurrency). It fails
-// OPEN per item — a TMDB hiccup or a rating-less title must never blank the catalog, and the
-// server-authoritative play gate is the hard backstop. Only list-shaped payloads (data.results of
-// movie/tv titles) are touched; detail/video/genre/credits responses pass through untouched.
-async function maturityFilterList(level, data) {
-  if (level >= 4 || !data || !Array.isArray(data.results) || !data.results.length) return data;
-  const items = data.results;
+async function maturityFilterItems(level, items, defaultType = null, opts = {}) {
+  if (level >= 4 || !Array.isArray(items) || !items.length) return items;
+  const skipPosterless = !!(opts && opts.skipPosterless);
   const keep = await mapLimit(items, 8, async (x) => {
-    if (!x || typeof x.id === 'undefined') return true;                 // unknown shape → keep
-    const mt = x.media_type;
-    if (mt && mt !== 'movie' && mt !== 'tv') return true;               // person/collection/etc → keep
-    if (x.adult) return false;                                          // hard adult flag → always drop
-    const type = mt ? (mt === 'tv' ? 'tv' : 'movie') : (x.name && !x.title ? 'tv' : 'movie');
-    if (level === 0 && !((x.genre_ids || []).some((g) => MATURITY_LIST_KID_GENRES.has(g)))) return false;
+    if (!x || typeof x.id === 'undefined') return true;
+    if (x.adult) return false;
+    const mt = x.media_type || defaultType;
+    if (mt === 'person') return !isExplicitTextForLevel(level, `${x.name || ''} ${x.original_name || ''}`);
+    if (mt === 'collection') return !isExplicitTextForLevel(level, `${x.name || ''} ${x.original_name || ''} ${x.overview || ''}`);
+    if (mt && mt !== 'movie' && mt !== 'tv') return true;
+    if (skipPosterless && ('poster_path' in x || 'backdrop_path' in x) && !x.poster_path && !x.backdrop_path) return false;
+    const rowText = `${x.title || x.name || ''} ${x.original_title || x.original_name || ''} ${x.overview || ''}`;
+    if (isExplicitTextForLevel(level, rowText)) return false;
+    const type = mt
+      ? (mt === 'tv' ? 'tv' : 'movie')
+      : (x.name && !x.title ? 'tv' : 'movie');
+    if (level === 0 && Array.isArray(x.genre_ids) && !x.genre_ids.some((g) => MATURITY_LIST_KID_GENRES.has(g))) return false;
     return maturityAllowsPlay(level, x.id, type);
   });
-  const kept = items.filter((_, i) => keep[i]);
-  return kept.length === items.length ? data : { ...data, results: kept };
+  const prelim = [];
+  for (let i = 0; i < items.length; i++) if (keep[i]) prelim.push(items[i]);
+  return Promise.all(prelim.map(async (row) => {
+    if (row && Array.isArray(row.known_for) && row.known_for.length) {
+      const kf = await maturityFilterItems(level, row.known_for, null, opts);
+      return kf.length === row.known_for.length ? row : { ...row, known_for: kf };
+    }
+    return row;
+  }));
+}
+function isMediaCreditList(arr) {
+  return Array.isArray(arr) && arr.length > 0 && arr.some((x) => x && (x.title || x.name) && (x.media_type === 'movie' || x.media_type === 'tv' || x.poster_path !== undefined));
+}
+function capFilmography(arr, max = 80) {
+  if (!Array.isArray(arr) || arr.length <= max) return arr;
+  return [...arr].sort((a, b) => ((Number(b && b.popularity) || 0) - (Number(a && a.popularity) || 0)) || ((Number(b && b.vote_count) || 0) - (Number(a && a.vote_count) || 0))).slice(0, max);
+}
+// Remove over-cap, unrated (for G/PG/PG-13), adult, and explicit-keyword titles from ALL TMDB
+// list-bearing payloads so restricted profiles never even see forbidden cover art across Browse,
+// Search, Recommendations, Similar, Person filmographies, or Collections.
+async function maturityFilterList(level, data, opts = {}) {
+  if (level >= 4 || !data || typeof data !== 'object') return data;
+  let out = data;
+  const setField = (k, v) => { if (out === data) out = { ...data }; out[k] = v; };
+  const tasks = [];
+  const defaultType = (opts && opts.defaultType) || null;
+  if (Array.isArray(data.results) && data.results.length) {
+    tasks.push(maturityFilterItems(level, data.results, defaultType, opts).then((kept) => {
+      if (kept.length !== data.results.length || kept.some((r, i) => r !== data.results[i])) setField('results', kept);
+    }));
+  }
+  if (isMediaCreditList(data.cast)) {
+    const src = capFilmography(data.cast);
+    tasks.push(maturityFilterItems(level, src, defaultType === 'movie' || defaultType === 'tv' ? defaultType : null).then((kept) => {
+      if (kept.length !== data.cast.length) setField('cast', kept);
+    }));
+  }
+  if (isMediaCreditList(data.crew)) {
+    const src = capFilmography(data.crew);
+    tasks.push(maturityFilterItems(level, src, defaultType === 'movie' || defaultType === 'tv' ? defaultType : null).then((kept) => {
+      if (kept.length !== data.crew.length) setField('crew', kept);
+    }));
+  }
+  if (Array.isArray(data.parts) && data.parts.length) {
+    tasks.push(maturityFilterItems(level, data.parts, 'movie').then((kept) => {
+      if (kept.length !== data.parts.length) setField('parts', kept);
+    }));
+  }
+  if (data.recommendations && Array.isArray(data.recommendations.results) && data.recommendations.results.length) {
+    tasks.push(maturityFilterItems(level, data.recommendations.results, defaultType === 'movie' || defaultType === 'tv' ? defaultType : null).then((kept) => {
+      if (kept.length !== data.recommendations.results.length) setField('recommendations', { ...data.recommendations, results: kept });
+    }));
+  }
+  if (data.similar && Array.isArray(data.similar.results) && data.similar.results.length) {
+    tasks.push(maturityFilterItems(level, data.similar.results, defaultType === 'movie' || defaultType === 'tv' ? defaultType : null).then((kept) => {
+      if (kept.length !== data.similar.results.length) setField('similar', { ...data.similar, results: kept });
+    }));
+  }
+  for (const [ck, cType] of [['combined_credits', null], ['movie_credits', 'movie'], ['tv_credits', 'tv']]) {
+    const grp = data[ck];
+    if (!grp || typeof grp !== 'object') continue;
+    const hasCast = isMediaCreditList(grp.cast);
+    const hasCrew = isMediaCreditList(grp.crew);
+    if (!hasCast && !hasCrew) continue;
+    tasks.push(Promise.all([
+      hasCast ? maturityFilterItems(level, capFilmography(grp.cast), cType) : null,
+      hasCrew ? maturityFilterItems(level, capFilmography(grp.crew), cType) : null,
+    ]).then(([keptCast, keptCrew]) => {
+      const next = { ...grp };
+      let changed = false;
+      if (keptCast && keptCast.length !== grp.cast.length) { next.cast = keptCast; changed = true; }
+      if (keptCrew && keptCrew.length !== grp.crew.length) { next.crew = keptCrew; changed = true; }
+      if (changed) setField(ck, next);
+    }));
+  }
+  if (tasks.length) await Promise.all(tasks);
+  return out;
+}
+async function maturityFilterLocalItems(level, items, { showTmdbByIdx = null, maxKeep = 0 } = {}) {
+  if (level >= 4 || !Array.isArray(items) || !items.length) return items;
+  const checkOne = async (item) => {
+    if (!item) return false;
+    let tmdbId = parseInt(item.tmdbId, 10);
+    if (!tmdbId && item.kind === 'episode' && showTmdbByIdx && item.showIdx !== undefined && item.showIdx !== null) {
+      tmdbId = parseInt(showTmdbByIdx.get(item.showIdx), 10) || 0;
+    }
+    if (!tmdbId) return level > 2; // Hide unmatched/unrated local movies & shows for G/PG/PG-13
+    const type = item.kind === 'show' || item.kind === 'episode' ? 'tv' : 'movie';
+    return maturityAllowsPlay(level, tmdbId, type);
+  };
+  if (maxKeep > 0) {
+    const kept = [];
+    const chunkSize = 24;
+    for (let i = 0; i < items.length && kept.length < maxKeep; i += chunkSize) {
+      const slice = items.slice(i, i + chunkSize);
+      const flags = await mapLimit(slice, 8, checkOne);
+      for (let j = 0; j < slice.length && kept.length < maxKeep; j++) {
+        if (flags[j]) kept.push(slice[j]);
+      }
+    }
+    return kept;
+  }
+  const keep = await mapLimit(items, 8, checkOne);
+  return items.filter((_, i) => keep[i]);
+}
+async function localItemMaturityAllowed(level, libId, item) {
+  if (level >= 4) return true;
+  if (!item) return false;
+  let tmdbId = parseInt(item.tmdbId, 10) || 0;
+  if (!tmdbId && item.kind === 'episode' && item.showIdx !== undefined && item.showIdx !== null) {
+    try {
+      const show = libraryDb.available ? libraryDb.getItem(libId, item.showIdx) : null;
+      if (show && show.tmdbId) tmdbId = parseInt(show.tmdbId, 10) || 0;
+      else {
+        const rec = libraryRecord(libId);
+        const sRow = rec && (rec.items || []).find((x) => x && x.idx === item.showIdx);
+        if (sRow && sRow.tmdbId) tmdbId = parseInt(sRow.tmdbId, 10) || 0;
+      }
+    } catch {}
+  }
+  if (!tmdbId) return level > 2;
+  const type = item.kind === 'show' || item.kind === 'episode' ? 'tv' : 'movie';
+  return maturityAllowsPlay(level, tmdbId, type);
 }
 function maturityBlockedResponse(ctx) {
   return send(ctx.res, 403, { error: 'This title is restricted for this profile.', restricted: true });
@@ -4573,7 +4929,7 @@ async function loadAuthArt() {
   const now = Date.now();
   if (authArtCache.items.length && now < authArtCache.expiresAt) return { items: authArtCache.items, cached: true };
   const feeds = await Promise.allSettled([
-    tmdb.get('/trending/all/day'),
+    tmdb.get('/trending/all/day?include_adult=false'),
     tmdb.get('/discover/movie?sort_by=popularity.desc&vote_count.gte=300&include_adult=false&page=1'),
     tmdb.get('/discover/tv?sort_by=popularity.desc&vote_count.gte=100&include_adult=false&page=1'),
   ]);
@@ -4582,6 +4938,8 @@ async function loadAuthArt() {
   for (const feed of feeds) {
     const rows = feed.status === 'fulfilled' && Array.isArray(feed.value.results) ? feed.value.results : [];
     for (const row of rows) {
+      if (!row || row.adult) continue;
+      if (isExplicitTextForLevel(1, `${row.title || row.name || ''} ${row.original_title || row.original_name || ''} ${row.overview || ''}`)) continue;
       const item = normalizeAuthArtItem(row);
       if (!item) continue;
       const key = `${item.kind}:${item.tmdbId || item.title.toLowerCase()}`;
@@ -4903,9 +5261,35 @@ function extendPlayRouteTimeout(ctx) {
 // A stream-scope token must be bound to the resource it's used on. Session tokens pass.
 // A group the admin hid is gone for regular users on every route that plays a channel, not only the
 // list. A stream token names a channel, so the check reads the live user, who may have lost access.
-function iptvChannelHiddenFor(user, ch, s = settings.peek()) {
+function iptvAllowedForProfile(user, profileId, ctx) {
+  const profiles = (user && user.profiles) || [];
+  if (!profiles.length) return true;
+  if (!profileId && profiles.every((x) => x.allowLiveTv !== false)) return true;
+  const rawProof = ctx && ctx.req && ctx.req.headers['x-triboon-profile'];
+  if (profileId) {
+    const p = profiles.find((x) => x.id === profileId);
+    if (!p) return false;
+    if (p.allowLiveTv === false) return false;
+    if (!p.pinHash) return true;
+    if (auth.profileProofValid(user, p, rawProof)) return true;
+    // Locked profile without proof: fall back to whether any unlocked profile allows Live TV.
+    return profiles.some((x) => !x.pinHash && x.allowLiveTv !== false);
+  }
+  if (rawProof) {
+    const c = auth.verifyToken(rawProof, 'profile');
+    const proved = c && profiles.find((x) => x.id === c.pid);
+    if (proved && auth.profileProofValid(user, proved, rawProof)) return proved.allowLiveTv !== false;
+  }
+  const open = profiles.filter((x) => !x.pinHash);
+  if (!open.length) return false;
+  return open.some((x) => x.allowLiveTv !== false);
+}
+
+function iptvChannelHiddenFor(user, ch, s = settings.peek(), matLevel = 4) {
   if (!user) return true;
-  if (user.role === 'admin') return false;
+  if (matLevel < 4 && isAdultIptvChannel(ch)) return true;
+  // Admin accounts on a restricted profile (Kids/Teen/R) obey globalHidden just like regular users.
+  if (user.role === 'admin' && matLevel >= 4) return false;
   return iptvGroupHiddenGlobally(ch, new Set(s.iptvHiddenGroups || []));
 }
 // The display label is "<source> · <group>" only when the caller sees more than one loaded
@@ -5404,8 +5788,8 @@ const userPlayInflight = new Map();
 // request before the answer was sent, `run` gets an aborted signal: the indexer second chance
 // (brief 148) stops instead of waiting out its budget for nobody. A tap still open keeps it going.
 const userPlayCallers = new Map(); // key -> { open, controller }
-function sharedUserPlay(uid, params, policy, run, res = null) {
-  const key = JSON.stringify([uid, params, policy]);
+function sharedUserPlay(uid, params, policy, run, res = null, matLevel = 4) {
+  const key = JSON.stringify([uid, matLevel, params, policy]);
   const join = (rec) => {
     if (!res || typeof res.once !== 'function') { rec.open++; return; } // a caller without a socket never cancels
     rec.open++;
@@ -6898,8 +7282,9 @@ function localItemPayload(ctx, libId, item) {
   // The direct file address has no age check, so a restricted viewer gets it without its token and
   // plays through playUrl, which has one.
   if (ctx.directFileLevel === undefined) {
-    const proof = auth.verifyToken(ctx.req && ctx.req.headers['x-triboon-profile'], 'profile');
-    ctx.directFileLevel = profileLevelFor(ctx.user, proof && proof.pid, ctx);
+    const pf = ctx.url && (ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId'));
+    const proof = pf === null || pf === undefined ? auth.verifyToken(ctx.req && ctx.req.headers['x-triboon-profile'], 'profile') : null;
+    ctx.directFileLevel = profileLevelFor(ctx.user, pf !== null && pf !== undefined ? pf : (proof && proof.pid), ctx);
   }
   const fileToken = ctx.directFileLevel >= 4 ? `?t=${auth.stableStreamToken(ctx.user.id, `local:${libId}:${rest.idx}`)}` : '';
   // Pictures are cached by the browser for a day or a week under their URL. The URL names the
@@ -7742,13 +8127,17 @@ const H = {
     // The caller's own level, read like localItemPayload: a PIN profile counts only with its proof.
     const proof = auth.verifyToken(ctx.req.headers['x-triboon-profile'], 'profile');
     const callerLevel = profileLevelFor(ctx.user, proof && proof.pid, ctx);
+    const callerAllowsLiveTv = iptvAllowedForProfile(ctx.user, proof && proof.pid, ctx);
     // Only the password branch is a brute-force surface; a plain add stays unthrottled.
     const withPassword = b.password !== undefined && b.password !== null && b.password !== '';
     const key = `pinset:${ctx.user.id}`;
     if (withPassword && throttled(ctx, key, { max: 5, windowMs: 60000, lockMs: 60000 })) return;
     try {
       const p = auth.addProfile(ctx.user.id, {
-        name: b.name, level: b.level, pin: b.pin, avatar: b.avatar, callerLevel, password: b.password,
+        name: b.name, level: b.level, pin: b.pin, avatar: b.avatar,
+        adminAccess: b.adminAccess === true,
+        ...(b.allowLiveTv !== undefined ? { allowLiveTv: !!b.allowLiveTv } : {}),
+        callerLevel, callerAllowsLiveTv, password: b.password,
       });
       if (withPassword) limiter.clear(key);
       send(ctx.res, 200, p);
@@ -7825,7 +8214,11 @@ const H = {
     const key = `pinset:${ctx.user.id}`; // shares the PIN throttle: same brute-force surface
     if (throttled(ctx, key, { max: 5, windowMs: 60000, lockMs: 60000 })) return;
     try {
-      const p = auth.editProfile(ctx.user.id, ctx.m[1], b.password, { name: b.name, level: b.level });
+      const p = auth.editProfile(ctx.user.id, ctx.m[1], b.password, {
+        name: b.name, level: b.level,
+        ...(b.adminAccess !== undefined ? { adminAccess: !!b.adminAccess } : {}),
+        ...(b.allowLiveTv !== undefined ? { allowLiveTv: !!b.allowLiveTv } : {}),
+      });
       limiter.clear(key);
       send(ctx.res, 200, profileWithAvatarUrl(ctx.user.id, p));
     } catch (e) { send(ctx.res, 400, { error: e.message }); }
@@ -7867,7 +8260,7 @@ const H = {
   status: async (ctx) => {
     const provs = providerList();
     const os = require('os');
-    const isAdmin = !!(ctx.user && ctx.user.role === 'admin');
+    const isAdmin = profileCanUseAdmin(ctx.user, ctx);
     const body = {
       app: 'triboon', phase: 4, mounts: mounts.size,
       version: require('../package.json').version,
@@ -7971,7 +8364,8 @@ const H = {
         mediaType: ctx.url.searchParams.get('mediaType'),
         tmdbId: ctx.url.searchParams.get('tmdbId'),
         caps: parseCapsQuery(ctx.url.searchParams.get('caps')),
-      })
+      }),
+      { includeAllSources: true }
     );
     const visible = visibleSourceDrawerCandidates(candidates);
     send(ctx.res, 200, {
@@ -8003,8 +8397,9 @@ const H = {
     // speculative mount. Adult profiles resolve instantly (no lookup), so they pay nothing here.
     // .catch→true keeps it fail-open AND non-rejecting, so it can't become an unhandled rejection
     // if pipeline.play() throws first (the 502 path below never awaits it).
-    const maturityAllowed = maturityAllowsPlay(profileLevelFor(ctx.user, body.profileId, ctx), body.tmdbId, body.mediaType)
-      .catch(() => true);
+    const playMatLevel = profileLevelFor(ctx.user, body.profileId, ctx);
+    const maturityAllowed = maturityAllowsPlay(playMatLevel, body.tmdbId, body.mediaType)
+      .catch(() => playMatLevel > 2);
     const t0 = Date.now();
     const playWhy = String(body.why || '-').replace(/[^\w-]/g, '').slice(0, 24) || '-';
     const playReason = String(body.reason || '').replace(/[^\w .:-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -8025,7 +8420,7 @@ const H = {
         resumeFrac: resumeFracFromBody(body),
       };
       const { session, vf, candidate, attempts, relaxedResolution, searchMs } = await sharedUserPlay(
-        ctx.user.id, playParams, policy, (signal) => pipeline.play(playParams, policy, {}, { signal }), ctx.res
+        ctx.user.id, playParams, policy, (signal) => pipeline.play(playParams, policy, {}, { signal }), ctx.res, playMatLevel
       );
       if (!(await maturityAllowed)) { discardDeniedMount(session, vf); return maturityBlockedResponse(ctx); }
       session.uid = ctx.user.id;
@@ -8322,22 +8717,50 @@ const H = {
 
   tmdbProxy: async (ctx) => {
     try {
-      // Restricted profiles (Kids/Teen/Family) get an authoritative catalog filter so what's shown
-      // matches the play gate. The client appends _pf=<profileId>; we resolve the STORED level
-      // (unspoofable — profileLevelFor fails closed on a bogus id) and strip _pf before the upstream
-      // call so the shared proxy cache is never fragmented per profile.
+      // Restricted profiles (G/PG/PG-13/R) get an authoritative catalog filter so over-cap,
+      // unrated (for G/PG/PG-13), adult, and explicit-keyword titles never appear at all (no covers).
       const pf = ctx.url.searchParams.get('_pf');
-      let search = ctx.url.search || '';
-      if (pf !== null) {
-        const p = new URLSearchParams(ctx.url.search);
-        p.delete('_pf');
-        const s = p.toString();
-        search = s ? '?' + s : '';
+      const level = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+      const rawPath = ctx.m[1] || '';
+      if (rawPath.startsWith('/') || /\/\//.test(rawPath)) return send(ctx.res, 400, { error: 'bad tmdb path' });
+      const normPath = rawPath.replace(/^\/+|\/+$/g, '');
+      const cacheHeaders = {
+        'cache-control': level < 4 ? 'private, no-store' : 'private, max-age=600',
+        vary: 'Authorization, x-triboon-profile',
+      };
+      // Gate BOTH title details AND all sub-resources (/images, /videos, /credits, /season/1, etc.).
+      const detailMatch = /^(movie|tv)\/(\d+)(?:\/|$)/i.exec(normPath);
+      if (level < 4 && detailMatch) {
+        const ok = await maturityAllowsPlay(level, detailMatch[2], detailMatch[1].toLowerCase());
+        if (!ok) return maturityBlockedResponse(ctx);
       }
-      const data = await tmdbSearchWithCloseHint(ctx.m[1], search);
-      const level = pf !== null ? profileLevelFor(ctx.user, pf, ctx) : 4;
-      const out = level < 4 ? await maturityFilterList(level, data) : data;
-      send(ctx.res, 200, out, { 'cache-control': 'private, max-age=600' });
+      const p = new URLSearchParams(ctx.url.search);
+      if (pf !== null) p.delete('_pf');
+      if (level <= 2 && /^search\//i.test(normPath) && isExplicitTextForLevel(level, p.get('query') || '')) {
+        return send(ctx.res, 200, { page: 1, total_pages: 0, total_results: 0, results: [] }, cacheHeaders);
+      }
+      if (level < 4 && /^(search|discover)\//i.test(normPath)) {
+        p.set('include_adult', 'false');
+      }
+      const qs = p.toString().replace(/\+/g, '%20');
+      const search = qs ? '?' + qs : '';
+      const data = await tmdbSearchWithCloseHint(normPath, search);
+      if (level < 4 && /^person\/\d+(?:\/|$)/i.test(normPath) && data && data.adult === true) {
+        return maturityBlockedResponse(ctx);
+      }
+      // If a full detail response includes ratings+keywords, populate maturityCertCache for free.
+      if (detailMatch && /^(movie|tv)\/\d+$/i.test(normPath) && data && (data.release_dates || data.content_ratings)) {
+        recordMaturityFromTmdb(detailMatch[1].toLowerCase(), detailMatch[2], data);
+      }
+      let defaultType = null;
+      if (/^search\/person/i.test(normPath)) defaultType = 'person';
+      else if (/^search\/collection/i.test(normPath)) defaultType = 'collection';
+      else if (/^(search|discover)\/movie/i.test(normPath) || /^movie\//i.test(normPath)) defaultType = 'movie';
+      else if (/^(search|discover)\/tv/i.test(normPath) || /^tv\//i.test(normPath)) defaultType = 'tv';
+      const out = level < 4
+        ? await maturityFilterList(level, data, { defaultType, skipPosterless: /^search\//i.test(normPath) })
+        : data;
+      send(ctx.res, 200, out, cacheHeaders);
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
 
@@ -8347,10 +8770,14 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const q = ctx.url.searchParams.get('q');
     if (!q) return send(ctx.res, 400, { error: 'q required' });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    if (isExplicitTextForLevel(matLevel, q)) return send(ctx.res, 200, { results: [] }, { 'cache-control': 'private, no-store' });
     if (throttleUserRoute(ctx, 'audible-search', { max: 40, windowMs: 60000, lockMs: 60000 })) return;
     try {
-      const rows = await audible.search(q, ctx.url.searchParams.get('region') || undefined);
-      send(ctx.res, 200, { results: rows }, { 'cache-control': 'private, max-age=600' });
+      const raw = await audible.search(q, ctx.url.searchParams.get('region') || undefined);
+      const rows = matLevel < 3 ? (raw || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b)) : raw;
+      send(ctx.res, 200, { results: rows }, { 'cache-control': matLevel < 4 ? 'private, no-store' : 'private, max-age=600', vary: 'Authorization, x-triboon-profile' });
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
   // Discovery rows: browse the catalog with no keyword. sort ∈ {bestsellers,new}; optional genre.
@@ -8358,27 +8785,35 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const region = ctx.url.searchParams.get('region') || undefined;
     const sortRaw = String(ctx.url.searchParams.get('sort') || '').toLowerCase();
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    const cacheHdrs = { 'cache-control': matLevel < 4 ? 'private, no-store' : 'private, max-age=1800', vary: 'Authorization, x-triboon-profile' };
     try {
       // "charts" = the real Audible best-seller charts (scraped + enriched); fall back to the
       // BestSellers sort if the charts page yields nothing.
       if (sortRaw === 'charts') {
         let rows = await audible.charts(region);
         if (!rows.length) rows = await audible.browse({ sort: 'BestSellers', region });
-        return send(ctx.res, 200, { results: rows }, { 'cache-control': 'private, max-age=1800' });
+        if (matLevel < 3) rows = (rows || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b));
+        return send(ctx.res, 200, { results: rows }, cacheHdrs);
       }
       const SORTS = { bestsellers: 'BestSellers', new: '-ReleaseDate', popular: 'BestSellers' };
       const sort = Object.hasOwn(SORTS, sortRaw) ? SORTS[sortRaw] : 'BestSellers';
       const category = (ctx.url.searchParams.get('category') || '').replace(/[^0-9]/g, '') || null;
       const releasedOnly = ctx.url.searchParams.get('released') === '1' || sortRaw === 'new';
-      const rows = await audible.browse({ sort, categoryId: category, region, releasedOnly });
-      send(ctx.res, 200, { results: rows }, { 'cache-control': 'private, max-age=1800' });
+      let rows = await audible.browse({ sort, categoryId: category, region, releasedOnly });
+      if (matLevel < 3) rows = (rows || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b));
+      send(ctx.res, 200, { results: rows }, cacheHdrs);
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
   audibleBook: async (ctx) => {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
     try {
       const book = await audible.book(ctx.m[1], ctx.url.searchParams.get('region') || undefined);
-      send(ctx.res, 200, book, { 'cache-control': 'private, max-age=3600' });
+      if (matLevel < 3 && isExplicitAudiobookForLevel(matLevel, book)) return maturityBlockedResponse(ctx);
+      send(ctx.res, 200, book, { 'cache-control': matLevel < 4 ? 'private, no-store' : 'private, max-age=3600', vary: 'Authorization, x-triboon-profile' });
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
   audibleChapters: async (ctx) => {
@@ -8399,21 +8834,45 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const q = ctx.url.searchParams.get('q');
     if (!q) return send(ctx.res, 400, { error: 'q required' });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    const cacheHdrs = { 'cache-control': matLevel < 4 ? 'private, no-store' : 'private, max-age=1800', vary: 'Authorization, x-triboon-profile' };
+    if (isExplicitTextForLevel(matLevel, q)) return send(ctx.res, 200, { results: [] }, { 'cache-control': 'private, no-store', vary: 'Authorization, x-triboon-profile' });
     const cacheKey = 'search:' + q.toLowerCase();
     const hit = store.read('pubaudio-cache', {})[cacheKey];
-    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return send(ctx.res, 200, { results: hit.data, cached: true }, { 'cache-control': 'private, max-age=1800' });
+    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+      const rows = matLevel < 3 ? (hit.data || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b)) : hit.data;
+      return send(ctx.res, 200, { results: rows, cached: true }, cacheHdrs);
+    }
     if (throttleUserRoute(ctx, 'pubaudio-search', { max: 40, windowMs: 60000, lockMs: 60000 })) return;
-    try { const results = await pubaudio.search(q); if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=1800' }); }
+    try {
+      const results = await pubaudio.search(q);
+      if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results);
+      const rows = matLevel < 3 ? (results || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b)) : results;
+      send(ctx.res, 200, { results: rows }, cacheHdrs);
+    }
     catch (e) { send(ctx.res, e.status || 502, { error: e.message }); }
   },
   pubaudioBrowse: async (ctx) => {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const genre = ctx.url.searchParams.get('genre');
     if (!genre) return send(ctx.res, 400, { error: 'genre required' });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    const cacheHdrs = { 'cache-control': matLevel < 4 ? 'private, no-store' : 'private, max-age=3600', vary: 'Authorization, x-triboon-profile' };
+    if (isExplicitTextForLevel(matLevel, genre)) return send(ctx.res, 200, { results: [] }, { 'cache-control': 'private, no-store', vary: 'Authorization, x-triboon-profile' });
     const cacheKey = 'browse:' + genre.toLowerCase();
     const hit = store.read('pubaudio-cache', {})[cacheKey];
-    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return send(ctx.res, 200, { results: hit.data, cached: true }, { 'cache-control': 'private, max-age=3600' });
-    try { const results = await pubaudio.browseLibrivox(genre); if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results); send(ctx.res, 200, { results }, { 'cache-control': 'private, max-age=3600' }); }
+    if (hit && Date.now() - hit.at < 24 * 3600 * 1000) {
+      const rows = matLevel < 3 ? (hit.data || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b)) : hit.data;
+      return send(ctx.res, 200, { results: rows, cached: true }, cacheHdrs);
+    }
+    try {
+      const results = await pubaudio.browseLibrivox(genre);
+      if (Array.isArray(results) && results.length) pubaudioCacheSet(cacheKey, results);
+      const rows = matLevel < 3 ? (results || []).filter((b) => !isExplicitAudiobookForLevel(matLevel, b)) : results;
+      send(ctx.res, 200, { results: rows }, cacheHdrs);
+    }
     catch (e) { send(ctx.res, e.status || 502, { error: e.message }); }
   },
   // Cheap, 24h-cached "is this book on usenet?" probe so discovery can hide dead-end titles.
@@ -8529,10 +8988,16 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const title = ctx.url.searchParams.get('title');
     if (!title) return send(ctx.res, 400, { error: 'title required' });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    const author = ctx.url.searchParams.get('author') || '';
+    if (matLevel < 3 && isExplicitAudiobookForLevel(matLevel, { title, subtitle: author })) {
+      return send(ctx.res, 200, { errors: [], candidates: [] });
+    }
     if (throttleUserRoute(ctx, 'audiobook-search', { max: 40, windowMs: 60000, lockMs: 60000 })) return;
     try {
       const { candidates, errors } = await pipeline.searchAudiobook({
-        title, author: ctx.url.searchParams.get('author') || '',
+        title, author,
       });
       send(ctx.res, 200, {
         errors,
@@ -8552,6 +9017,11 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const body = await readJson(ctx.req);
     if (!body.title) return send(ctx.res, 400, { error: 'title required' });
+    const pf = body.profileId !== undefined ? body.profileId : ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null && pf !== undefined ? pf : null, ctx);
+    if (matLevel < 3 && isExplicitAudiobookForLevel(matLevel, { title: body.title, subtitle: body.author || '' })) {
+      return maturityBlockedResponse(ctx);
+    }
     if (throttleUserRoute(ctx, 'audiobook-play', { max: 20, windowMs: 60000, lockMs: 60000 })) return;
     extendPlayRouteTimeout(ctx);
     const t0 = Date.now();
@@ -8615,6 +9085,10 @@ const H = {
 
   // ---- IPTV v2: M3U or Xtream Codes API; EPG now/next; per-user favorites ----
   iptvChannels: async (ctx) => {
+    const pf = ctx.url.searchParams.get('_pf');
+    if (!iptvAllowedForProfile(ctx.user, pf !== null ? pf : null, ctx)) {
+      return send(ctx.res, 200, { configured: false, sources: [], channels: [], disabledForProfile: true });
+    }
     const s = settings.get();
     const sources = iptvSourcesForUser(ctx.user, s);
     if (!sources.length) return send(ctx.res, 200, { configured: false, sources: [], channels: [] });
@@ -8622,11 +9096,15 @@ const H = {
       const { channels, sourceErrors } = await loadIptvChannelState(sources);
       const favs = new Set((store.read('iptvfavs', {})[ctx.user.id]) || []);
       const deviceClaim = iptvDeviceClaim(ctx);
-      // Admin-enforced hidden categories are stripped server-side for regular users — they
-      // can't re-enable them. Admins still see everything (they manage the list).
+      // Admin-enforced hidden categories are stripped server-side for regular users AND for
+      // restricted profiles (even on an admin account). For any profile below No limit (G/PG/PG-13/R),
+      // Adult/XXX/18+/Sex channels are also stripped automatically so kids/teens never see or search them.
+      const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+      const isAdminUnrestricted = ctx.user.role === 'admin' && matLevel >= 4;
       const globalHidden = new Set(s.iptvHiddenGroups || []);
-      let list = ctx.user.role === 'admin' ? channels
-        : channels.filter((c) => !iptvGroupHiddenGlobally(c, globalHidden));
+      let list = isAdminUnrestricted
+        ? channels
+        : channels.filter((c) => !(matLevel < 4 && isAdultIptvChannel(c)) && !iptvGroupHiddenGlobally(c, globalHidden));
       // ?fav=1 → only the user's favorites (the home-row widget; keeps the payload tiny).
       if (ctx.url.searchParams.get('fav')) list = list.filter((c) => favs.has(c.id));
       // ?limit=N → first N rows after filters. Android WebView cannot JSON.parse a 20k-row
@@ -8641,8 +9119,8 @@ const H = {
         sourceErrors,
         epg: sources.some((src) => !!(xmltvGuideUrl(src) || src.iptvMode === 'xtream')),
         hiddenGroups: (store.read('iptvgroups', {})[ctx.user.id]) || [],
-        globalHidden: ctx.user.role === 'admin' ? [...globalHidden] : undefined,
-        channels: list.map(({ url: _u, nativeUrl: _nu, nativeFallbackUrl: _nfu, ...c }) => {
+        globalHidden: isAdminUnrestricted ? [...globalHidden] : undefined,
+        channels: list.map(({ url: _u, nativeUrl: _nu, nativeFallbackUrl: _nfu, _adult: _ad, ...c }) => {
           const nativeMime = c.nativeMime || iptvNativeMime(_nu || _u);
           const nativeFallbackMime = c.nativeFallbackMime || (_nfu ? iptvNativeMime(_nfu) : '');
           const fav = favs.has(c.id);
@@ -8682,6 +9160,10 @@ const H = {
   },
 
   iptvPlay: async (ctx) => {
+    const pf = ctx.url.searchParams.get('_pf');
+    if (!iptvAllowedForProfile(ctx.user, pf !== null ? pf : null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     const idx = parseInt(ctx.m[1], 10);
     const s = settings.get();
     const sources = iptvSourcesForUser(ctx.user, s);
@@ -8692,7 +9174,8 @@ const H = {
       const cidParam = ctx.url.searchParams.get('cid') || '';
       if (!ch) return send(ctx.res, 404, { error: 'channel not found - open Live TV first' });
       if (cidParam && String(ch.id) !== cidParam) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
-      if (iptvChannelHiddenFor(ctx.user, ch, s)) return send(ctx.res, 404, { error: 'channel not found' });
+      const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+      if (iptvChannelHiddenFor(ctx.user, ch, s, matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
       const channelScope = `iptv:${ch.idx}:${ch.id}`;
       const token = auth.streamToken(ctx.user.id, channelScope, iptvDeviceClaim(ctx));
       const cid = encodeURIComponent(ch.id);
@@ -8727,6 +9210,9 @@ const H = {
   },
 
   myIptvSourceCreate: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     if (throttleUserRoute(ctx, 'iptv-source', { max: 30, windowMs: 60000, lockMs: 60000 })) return;
     const b = await readJson(ctx.req);
     let src;
@@ -8757,6 +9243,9 @@ const H = {
   },
 
   myIptvSourceUpdate: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     if (throttleUserRoute(ctx, 'iptv-source', { max: 30, windowMs: 60000, lockMs: 60000 })) return;
     const sourceId = cleanIptvSourceId(ctx.m[1]);
     const b = await readJson(ctx.req);
@@ -8797,6 +9286,9 @@ const H = {
   },
 
   myIptvSourceDelete: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     const sourceId = cleanIptvSourceId(ctx.m[1]);
     let removed = null;
     let forbidden = false;
@@ -8924,6 +9416,9 @@ const H = {
 
   // Per-user category visibility: hide provider groups you never watch (synced across devices).
   iptvGroups: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     const b = await readJson(ctx.req);
     if (!Array.isArray(b.hidden)) return send(ctx.res, 400, { error: 'hidden[] required' });
     const hidden = b.hidden.map((g) => String(g).slice(0, 80)).slice(0, 500);
@@ -8932,6 +9427,9 @@ const H = {
   },
 
   iptvFav: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     const b = await readJson(ctx.req);
     if (!b.id) return send(ctx.res, 400, { error: 'id required' });
     let on;
@@ -8950,6 +9448,11 @@ const H = {
   // get_short_epg in parallel (bounded to one lazy UI page per request).
   iptvGuide: async (ctx) => {
     if (throttleUserRoute(ctx, 'iptv-guide', { max: 60, windowMs: 60000, lockMs: 60000 })) return;
+    const pf = ctx.url.searchParams.get('_pf');
+    if (!iptvAllowedForProfile(ctx.user, pf !== null ? pf : null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
     const idxs = String(ctx.url.searchParams.get('chs') || '')
       .split(',').map((n) => parseInt(n, 10)).filter((n) => Number.isInteger(n) && n >= 0).slice(0, 48);
     const cids = String(ctx.url.searchParams.get('cids') || '')
@@ -8980,9 +9483,9 @@ const H = {
     // Only surface a hard "reopen Live TV" when NOTHING resolved — a genuine list change. A
     // partial resolve returns what we could find; a blank subset beats a blank whole guide.
     if (cids.length && !chans.length) return send(ctx.res, 409, { error: 'channel list changed - reopen Live TV' });
-    // Admin-hidden channels get no guide data for regular users, as on the play routes.
+    // Admin-hidden channels and adult channels get no guide data for restricted profiles, as on the play routes.
     const settingsNow = settings.peek();
-    const visible = chans.filter(({ ch }) => !iptvChannelHiddenFor(ctx.user, ch, settingsNow));
+    const visible = chans.filter(({ ch }) => !iptvChannelHiddenFor(ctx.user, ch, settingsNow, matLevel));
     if (!visible.length) return send(ctx.res, 200, { channels: [] });
     const from = Date.now() - 90 * 60000, to = Date.now() + 4 * 3600000;
     const channels = await mapLimit(visible, 8, async ({ ch, reqIdx }) => {
@@ -9020,6 +9523,11 @@ const H = {
   // EPG now/next for one channel: Xtream short-EPG, or the configured XMLTV guide.
   iptvEpg: async (ctx) => {
     if (throttleUserRoute(ctx, 'iptv-epg', { max: 90, windowMs: 60000, lockMs: 60000 })) return;
+    const pf = ctx.url.searchParams.get('_pf');
+    if (!iptvAllowedForProfile(ctx.user, pf !== null ? pf : null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
     let state;
     try { state = await ensureIptvChannelStateForUser(ctx.user); } catch { state = { channels: [] }; }
     const userChans = (state && Array.isArray(state.channels)) ? state.channels : [];
@@ -9030,7 +9538,7 @@ const H = {
       ch = userChans.find((candidate) => candidate && String(candidate.id) === cid) || null;
       if (!ch) return send(ctx.res, 409, { error: 'channel list changed - reopen Live TV' });
     }
-    if (!ch || iptvChannelHiddenFor(ctx.user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
+    if (!ch || iptvChannelHiddenFor(ctx.user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     try {
       const nn = await epgNowNext(ch);
       send(ctx.res, 200, nn || {});
@@ -9049,7 +9557,11 @@ const H = {
     const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch) return send(ctx.res, 404, { error: 'channel not found - open Live TV first' });
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
-    if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     const alt = ctx.url.searchParams.get('alt') === '1';
     const target = alt && ch.nativeFallbackUrl ? ch.nativeFallbackUrl : (ch.nativeUrl || ch.url);
     // Only a source someone else set up has a login to keep from this viewer. Their own playlist
@@ -9071,7 +9583,11 @@ const H = {
     let state;
     try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
     const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
-    if (!ch || (cid && String(ch.id) !== cid) || iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (!ch || (cid && String(ch.id) !== cid) || iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     const src = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
     return proxyIptvMedia(ctx, ref.url, iptvMediaUriFor(ctx, user, ch), { personal: !!(src && src.ownerUserId) });
   },
@@ -9089,7 +9605,11 @@ const H = {
     const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch) return send(ctx.res, 404, { error: 'channel not found — open Live TV first' });
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
-    if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg required for Live TV' });
 
     const fileReq = ctx.m[2] ? String(ctx.m[2]) : '';
@@ -9209,7 +9729,11 @@ const H = {
     const iptvSrc = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
     const isPersonalIptv = !!(iptvSrc && iptvSrc.ownerUserId);
     if (cid && String(ch.id) !== cid) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
-    if (iptvChannelHiddenFor(user, ch)) return send(ctx.res, 404, { error: 'channel not found' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg required for Live TV' });
     let remuxTargets = iptvRemuxTargets(ch);
     if (!remuxTargets.length) return send(ctx.res, 502, { error: 'invalid live stream url' });
@@ -10766,7 +11290,7 @@ async function tmdbSearchWithCloseHint(route, search) {
   if (fixed) {
     const hp = new URLSearchParams(params);
     hp.set('query', fixed);
-    hintP = tmdb.get('/' + route + '?' + hp.toString()).catch(() => null);
+    hintP = tmdb.get('/' + route + '?' + hp.toString().replace(/\+/g, '%20')).catch(() => null);
   }
   const data = await firstP;
   if (!hintP || tmdbListHasCloseTitle(data, q)) return data;
@@ -10848,6 +11372,10 @@ Object.assign(H, {
   librarySearch: async (ctx) => {
     const q = String(ctx.url.searchParams.get('q') || '').trim();
     if (q.length < 2) return send(ctx.res, 200, { items: [] });
+    const pf = ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    ctx.directFileLevel = matLevel;
+    if (matLevel <= 2 && isExplicitTextForLevel(matLevel, q)) return send(ctx.res, 200, { items: [] });
     const allowed = allowedLocalLibraryIds(ctx);
     let found = [];
     if (libraryDb.available) {
@@ -10872,6 +11400,10 @@ Object.assign(H, {
       found = searchLibraryRecords(q, allowed, 24);
     }
     found = found.filter((row) => searchLibraryItemMatch(q, row && row.item));
+    if (matLevel < 4 && found.length) {
+      const allowedItems = new Set(await maturityFilterLocalItems(matLevel, found.map((row) => row.item)));
+      found = found.filter((row) => allowedItems.has(row.item));
+    }
     const libs = new Map(store.read('libraries', { list: [] }).list.map((l) => [String(l.id), l]));
     send(ctx.res, 200, {
       items: found.map((row) => ({
@@ -10887,34 +11419,47 @@ Object.assign(H, {
       ...String(ctx.url.searchParams.get('keys') || '').split(','),
     ].map((s) => String(s || '').trim()).filter(Boolean).slice(0, 200);
     if (!raw.length) return send(ctx.res, 200, { items: {} });
+    const pf = ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    ctx.directFileLevel = matLevel;
     const allowed = allowedLocalLibraryIds(ctx);
-    const out = {};
+    const matched = [];
     if (libraryDb.available) {
       const found = libraryDb.lookup(raw, allowed);
       for (const [key, row] of Object.entries(found)) {
         const byLocalKey = /^local:/i.test(key);
         if (!byLocalKey && !libraryItemMatchesTmdb(row.item)) continue;
-        out[key] = localItemPayload(ctx, row.libId, row.item);
+        matched.push({ key, libId: row.libId, item: row.item });
       }
-      return send(ctx.res, 200, { items: out });
+    } else {
+      const wanted = new Set(raw);
+      const seen = new Set();
+      const all = store.read('libitems', {});
+      for (const libId of allowed) {
+        const rec = all[libId];
+        for (const item of (rec && rec.items) || []) {
+          if (!item) continue;
+          const localKey = `local:${libId}:${item.idx}`;
+          if (wanted.has(localKey) && !seen.has(localKey)) { seen.add(localKey); matched.push({ key: localKey, libId, item }); }
+          if (item.key && wanted.has(item.key) && !seen.has(item.key)) { seen.add(item.key); matched.push({ key: item.key, libId, item }); }
+          if (!item.tmdbId) continue;
+          const key = item.kind === 'movie'
+            ? `tmdb:movie:${item.tmdbId}`
+            : item.kind === 'episode'
+              ? `tmdb:tv:${item.tmdbId}:s${item.s}e${item.e}`
+              : '';
+          if (key && wanted.has(key) && !seen.has(key) && libraryItemMatchesTmdb(item)) {
+            seen.add(key); matched.push({ key, libId, item });
+          }
+        }
+      }
     }
-    const wanted = new Set(raw);
-    const all = store.read('libitems', {});
-    for (const libId of allowed) {
-      const rec = all[libId];
-      for (const item of (rec && rec.items) || []) {
-        if (!item) continue;
-        const localKey = `local:${libId}:${item.idx}`;
-        if (wanted.has(localKey) && !out[localKey]) out[localKey] = localItemPayload(ctx, libId, item);
-        if (item.key && wanted.has(item.key) && !out[item.key]) out[item.key] = localItemPayload(ctx, libId, item);
-        if (!item.tmdbId) continue;
-        const key = item.kind === 'movie'
-          ? `tmdb:movie:${item.tmdbId}`
-          : item.kind === 'episode'
-            ? `tmdb:tv:${item.tmdbId}:s${item.s}e${item.e}`
-            : '';
-        if (key && wanted.has(key) && !out[key] && libraryItemMatchesTmdb(item)) out[key] = localItemPayload(ctx, libId, item);
-      }
+    const out = {};
+    if (matLevel < 4 && matched.length) {
+      const allowedItems = new Set(await maturityFilterLocalItems(matLevel, matched.map((m) => m.item)));
+      for (const m of matched) if (allowedItems.has(m.item)) out[m.key] = localItemPayload(ctx, m.libId, m.item);
+    } else {
+      for (const m of matched) out[m.key] = localItemPayload(ctx, m.libId, m.item);
     }
     send(ctx.res, 200, { items: out });
   },
@@ -10927,6 +11472,9 @@ Object.assign(H, {
       return send(ctx.res, 404, { error: 'library not found' });
     }
     const libId = ctx.m[1];
+    const pf = ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    ctx.directFileLevel = matLevel;
     const limitRaw = ctx.url.searchParams.get('limit');
     if (limitRaw !== null) {
       const limit = Math.max(1, Math.min(500, parseInt(limitRaw, 10) || 15));
@@ -10940,15 +11488,20 @@ Object.assign(H, {
         // item first — on a 20K-item library that was ~150ms of wasted work on EVERY page request.
         const pageRec = libraryDb.page(libId, { offset, limit, sort, genre, showIdx });
         if (!pageRec) return send(ctx.res, 200, { items: [] }); // library never scanned
+        const showTmdbByIdx = (pageRec.show && pageRec.show.tmdbId) ? new Map([[pageRec.show.idx, pageRec.show.tmdbId]]) : null;
+        const filteredItems = matLevel < 4 ? await maturityFilterLocalItems(matLevel, pageRec.items, { showTmdbByIdx }) : pageRec.items;
+        const showAllowed = (!pageRec.show || matLevel >= 4)
+          ? pageRec.show
+          : ((await maturityFilterLocalItems(matLevel, [pageRec.show])).length ? pageRec.show : null);
         return send(ctx.res, 200, {
           scannedAt: pageRec.scannedAt,
           offset: pageRec.offset,
           limit: pageRec.limit,
-          total: pageRec.total,
+          total: matLevel < 4 ? (pageRec.hasMore ? Math.max(pageRec.offset + filteredItems.length + 1, filteredItems.length) : pageRec.offset + filteredItems.length) : pageRec.total,
           hasMore: pageRec.hasMore,
           genres: pageRec.genres,
-          show: pageRec.show ? localItemPayload(ctx, libId, pageRec.show) : null,
-          items: pageRec.items.map((item) => localItemPayload(ctx, libId, item)),
+          show: showAllowed ? localItemPayload(ctx, libId, showAllowed) : null,
+          items: filteredItems.map((item) => localItemPayload(ctx, libId, item)),
         });
       }
       // No SQLite (JSON fallback only): load the stored record and page in JS.
@@ -10968,6 +11521,16 @@ Object.assign(H, {
         if (genre) items = items.filter((x) => (x.genres || []).includes(genre));
         items = items.slice().sort(localItemSorter(sort));
       }
+      let hasMoreFiltered = false;
+      if (matLevel < 4) {
+        const showTmdbByIdx = (show && show.tmdbId) ? new Map([[show.idx, show.tmdbId]]) : null;
+        if (show && !(await maturityFilterLocalItems(matLevel, [show])).length) show = null;
+        // Incremental slice filter: only evaluate enough items to fill offset + limit + 1 (so big
+        // libraries never trigger thousands of TMDB lookups before slicing to a single page).
+        items = await maturityFilterLocalItems(matLevel, items, { showTmdbByIdx, maxKeep: offset + limit + 1 });
+        hasMoreFiltered = items.length > offset + limit;
+        if (hasMoreFiltered) items = items.slice(0, offset + limit);
+      }
       const total = items.length;
       const page = items.slice(offset, offset + limit).map((item) => {
         // Library grid: a show card says which of its episodes are new.
@@ -10978,8 +11541,8 @@ Object.assign(H, {
         scannedAt: rec.scannedAt,
         offset,
         limit,
-        total,
-        hasMore: offset + page.length < total,
+        total: matLevel < 4 && hasMoreFiltered ? offset + page.length + 1 : total,
+        hasMore: matLevel < 4 ? hasMoreFiltered : (offset + page.length < total),
         genres,
         show: show ? localItemPayload(ctx, libId, show) : null,
         items: page,
@@ -10991,9 +11554,15 @@ Object.assign(H, {
     // bucket, while the signature still expires inside the normal 6h stream-token window).
     const rec = libraryRecord(libId);
     if (!rec) return send(ctx.res, 200, { items: [] });
+    let showTmdbByIdx = null;
+    if (matLevel < 4 && Array.isArray(rec.items)) {
+      showTmdbByIdx = new Map();
+      for (const it of rec.items) if (it && it.kind === 'show' && it.tmdbId) showTmdbByIdx.set(it.idx, it.tmdbId);
+    }
+    const rawItems = matLevel < 4 ? await maturityFilterLocalItems(matLevel, rec.items, { showTmdbByIdx }) : rec.items;
     send(ctx.res, 200, {
       scannedAt: rec.scannedAt,
-      items: rec.items.map((item) => localItemPayload(ctx, libId, item)),
+      items: rawItems.map((item) => localItemPayload(ctx, libId, item)),
     });
   },
 
@@ -11034,6 +11603,10 @@ Object.assign(H, {
     if (!streamScopeOk(ctx, `thumb:${ctx.m[1]}:${ctx.m[2]}`)) return send(ctx.res, 401, { error: 'token not valid' });
     const found = localLibraryItemFor(ctx, ctx.m[1], ctx.m[2]);
     if (found.error) return send(ctx.res, found.status || 404, { error: found.error });
+    const level = ctx.claims.scope === 'stream'
+      ? accountMaturityCapOf(ctx.user)
+      : profileLevelFor(ctx.user, ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId'), ctx);
+    if (level < 4 && !(await localItemMaturityAllowed(level, ctx.m[1], found.item))) return maturityBlockedResponse(ctx);
     const file = await queueLibraryThumb(ctx.m[1], ctx.m[2], libraryThumbSourceFile(ctx.m[1], found.item));
     if (!file) return send(ctx.res, 404, { error: 'no thumbnail' });
     let stat;
@@ -11053,6 +11626,10 @@ Object.assign(H, {
     const found = localLibraryItemFor(ctx, ctx.m[1], ctx.m[2]);
     if (found.error) return send(ctx.res, found.status || 404, { error: found.error });
     const item = found.item;
+    const level = ctx.claims.scope === 'stream'
+      ? accountMaturityCapOf(ctx.user)
+      : profileLevelFor(ctx.user, ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId'), ctx);
+    if (level < 4 && !(await localItemMaturityAllowed(level, ctx.m[1], item))) return maturityBlockedResponse(ctx);
     if (item && item.artFile) {
       try {
         const stat = await fs.promises.stat(item.artFile);
@@ -11084,6 +11661,10 @@ Object.assign(H, {
     if (found.error) return send(ctx.res, found.status || 404, { error: found.error });
     const item = found.item;
     if (!item || !item.file) return send(ctx.res, 404, { error: 'item not found' });
+    const level = ctx.claims.scope === 'stream'
+      ? accountMaturityCapOf(ctx.user)
+      : profileLevelFor(ctx.user, ctx.url.searchParams.get('_pf') ?? ctx.url.searchParams.get('profileId'), ctx);
+    if (level < 4 && !(await localItemMaturityAllowed(level, ctx.m[1], item))) return maturityBlockedResponse(ctx);
     let stat;
     try { stat = await fs.promises.stat(item.file); } catch { return send(ctx.res, 404, { error: 'file missing on disk' }); }
     const total = stat.size;
@@ -11132,7 +11713,7 @@ Object.assign(H, {
     let userId = ctx.user.id;
     const want = String(ctx.url.searchParams.get('user') || '').trim();
     if (want && want !== ctx.user.id) {
-      if (ctx.user.role !== 'admin') return send(ctx.res, 403, { error: 'forbidden' });
+      if (!profileCanUseAdmin(ctx.user, ctx)) return send(ctx.res, 403, { error: 'forbidden' });
       if (!/^[a-zA-Z0-9_-]{1,40}$/.test(want)) return send(ctx.res, 400, { error: 'bad user' });
       const found = store.read('users', { list: [] }).list.find((u) => u && u.id === want);
       if (!found) return send(ctx.res, 404, { error: 'user not found' });
@@ -12294,10 +12875,20 @@ Object.assign(H, {
       const u = s.list.find((x) => x.id === ctx.m[1]);
       if (!u) return s;
       if (b.policy && typeof b.policy === 'object') {
+        u.policy = u.policy || {};
         if (b.policy.maxResolutionRank !== undefined) {
           u.policy.maxResolutionRank = Math.max(0, Math.min(4, parseInt(b.policy.maxResolutionRank, 10) || 0));
         }
         if (b.policy.allowTranscode !== undefined) u.policy.allowTranscode = !!b.policy.allowTranscode;
+        if (b.policy.maxMaturityLevel !== undefined && u.role !== 'admin') {
+          const cap = Math.max(0, Math.min(4, parseInt(b.policy.maxMaturityLevel, 10) || 0));
+          u.policy.maxMaturityLevel = cap;
+          // Immediately clamp all existing profiles on this non-admin account so lowering the cap takes effect right away.
+          (u.profiles || []).forEach((p) => {
+            const cur = p.level ?? (p.kid ? 0 : 4);
+            if (cur > cap) { p.level = cap; p.kid = cap === 0; }
+          });
+        }
       }
       updated = u;
       return s;
@@ -13831,13 +14422,19 @@ Object.assign(H, {
     const q = ctx.url.searchParams.get('q') || '';
     const limit = Math.max(1, Math.min(40, parseInt(ctx.url.searchParams.get('limit') || '40', 10) || 40));
     if (!q.trim()) return send(ctx.res, 200, { results: [] });
+    const pf = ctx.url.searchParams.get('_pf');
+    const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+    if (isExplicitTextForLevel(matLevel, q)) return send(ctx.res, 200, { results: [] });
     try {
       const cookies = cookiesFor(ctx.user.id);
-      const results = await loadMusicSearch(q, {
+      const raw = await loadMusicSearch(q, {
         limit,
         cookiesPath: cookies,
         scope: cookies ? `user:${ctx.user.id}` : 'public',
       });
+      const results = matLevel <= 2
+        ? (raw || []).filter((r) => !isExplicitTextForLevel(matLevel, `${(r && r.title) || ''} ${(r && r.artist) || ''} ${(r && r.album) || ''}`))
+        : raw;
       // Mint a per-track stream token so the client can build playable URLs without a round-trip.
       send(ctx.res, 200, {
         results: results.map((r) => tokenizedMusicTrack(ctx.user.id, r)),
@@ -14700,8 +15297,9 @@ async function jellyfinPlay(ctx, body) {
   if (!body || !body.q) return { status: 400, body: { error: 'q required' } };
   if (throttleUserRoute(ctx, 'play', { max: 20, windowMs: 60000, lockMs: 60000 })) return { sent: true };
   extendPlayRouteTimeout(ctx);
-  const maturityAllowed = maturityAllowsPlay(profileLevelFor(ctx.user, body.profileId, ctx), body.tmdbId, body.mediaType)
-    .catch(() => true);
+  const jfMatLevel = profileLevelFor(ctx.user, body.profileId, ctx);
+  const maturityAllowed = maturityAllowsPlay(jfMatLevel, body.tmdbId, body.mediaType)
+    .catch(() => jfMatLevel > 2);
   const t0 = Date.now();
   try {
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
@@ -15761,7 +16359,7 @@ const server = http.createServer(async (req, res) => {
         ctx.user = auth.getUser(claims.uid);
         if (!ctx.user) return reject(401, { error: 'unknown user' });
         if (!auth.claimsValidForUser(claims, ctx.user)) return reject(401, { error: 'session expired' });
-        if (route.auth === 'admin' && ctx.user.role !== 'admin') return reject(403, { error: 'admin only' });
+        if (route.auth === 'admin' && !profileCanUseAdmin(ctx.user, ctx)) return reject(403, { error: 'admin only' });
       }
       return await route.h(ctx);
     }
@@ -15997,6 +16595,7 @@ function sweep(now = Date.now()) {
     }
   }
   for (const [url, id] of pipeline.mountByUrl) if (!mounts.has(id)) pipeline.mountByUrl.delete(url);
+  if (typeof pipeline.prunePreparedMaps === 'function') pipeline.prunePreparedMaps();
   if (retiredPools.size) closeIdleRetiredPools(now);
   for (const [id, s] of pipeline.sessions) if (now - (s.createdAt || 0) > SESSION_TTL_MS) pipeline.sessions.delete(id);
   // Activity/presence are otherwise pruned only when an admin polls /api/activity — collect stale

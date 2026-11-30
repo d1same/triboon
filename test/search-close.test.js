@@ -226,11 +226,11 @@ test('search suggestions hang under the field and D-pad walks them', () => {
 
 test('search close-title: server retries TMDB with a cached close title', () => {
   assert.match(idx, /async function tmdbSearchWithCloseHint\(route, search\)/);
-  assert.match(idx, /const data = await tmdbSearchWithCloseHint\(ctx\.m\[1\], search\)/);
+  assert.match(idx, /const data = await tmdbSearchWithCloseHint\(normPath, search\)/);
   assert.match(idx, /didYouMean: hint, spellQuery: fixed, originalQuery: q/);
   assert.match(idx, /function cachedTmdbTitles\(\)/);
   assert.match(idx, /function spellcheckQuery\(q\)/);
-  assert.match(idx, /hintP = tmdb\.get\('\/' \+ route \+ '\?' \+ hp\.toString\(\)\)/);
+  assert.match(idx, /hintP = tmdb\.get\('\/' \+ route \+ '\?' \+ hp\.toString\(\)\.replace\(\/\\\+\/g, '%20'\)\)/);
   assert.match(idx, /'The Odyssey', '2001: A Space Odyssey', 'Odyssey'/);
   assert.match(idx, /function searchWholeTitleClose\(query, title\)/);
   assert.match(idx, /tmdbListHasCloseTitle[\s\S]+searchWholeTitleClose\(q, x\.title/);

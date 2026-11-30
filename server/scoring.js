@@ -58,6 +58,8 @@ const CODEC = [
   { key: 'xvid', score: -20, re: /\b(xvid|divx)\b/i },
 ];
 
+const RIFFTRAX_COMMENTARY_RE = /(?<![a-z0-9])(riff[ ._-]?trax|commentary(?:[ ._-]+track)?[ ._-]+only)(?![a-z0-9])/i;
+
 // HDR / audio enrichers (additive, like TRaSH custom formats).
 const FEATURE = [
   // Avoid false-matching a trailing `-DV` release group as Dolby Vision.
@@ -476,6 +478,11 @@ function scoreRelease(candidate, policy = {}) {
   // English narration track is still English, unlike a French dub. Far above the −5000 line.
   if (!ruleDisabled(policy.customScoring, 'audio-description') && isAudioDescriptionRelease(candidate.name)) {
     add('audio-description', -600);
+  }
+  // Comedy/commentary-only alternate tracks (e.g. RiffTrax) should never auto-play over a normal
+  // copy of the film, while staying manually pickable in Sources if a viewer explicitly wants them.
+  if (RIFFTRAX_COMMENTARY_RE.test(candidate.name)) {
+    add('rifftrax-commentary', -900);
   }
   const hasTrueHd = a.features.includes('truehd');
   const hasDtsHd = a.features.includes('dts-hd');

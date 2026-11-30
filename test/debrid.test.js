@@ -1113,6 +1113,172 @@ test('HttpRangeVfs & subtitles: bounded early-EOF failure marks mount blocked, s
   assert.equal(stripped[0].searchBase, undefined, 'custom searchBase must be stripped in production mode');
 });
 
+test('Pipeline: manual Debrid Sources pick beats Usenet prepared mount, usenet_first defer cache, cross-quality cache, and pinned resume', async () => {
+  const hash1080 = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const hash4k = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+  const fileBuf = Buffer.alloc(64 * 1024, 0x33);
+
+  const cdnSrv = http.createServer((req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Length': String(fileBuf.length), 'Accept-Ranges': 'bytes' });
+      return res.end();
+    }
+    res.writeHead(206, {
+      'Content-Range': `bytes 0-${fileBuf.length - 1}/${fileBuf.length}`,
+      'Content-Length': String(fileBuf.length),
+      'Accept-Ranges': 'bytes',
+    });
+    res.end(fileBuf);
+  });
+  const cdnPort = await listen(cdnSrv);
+
+  const fastUsenetSrv = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/xml' });
+    res.end(`<?xml version="1.0"?><rss><channel>
+      <item>
+        <title>Interstellar.2014.2160p.UHD.BluRay.x265-USENET</title>
+        <enclosure url="http://127.0.0.1:${usenetPort}/interstellar.nzb" length="18000000000" type="application/x-nzb"/>
+      </item>
+    </channel></rss>`);
+  });
+  const usenetPort = await listen(fastUsenetSrv);
+
+  // Slow Torznab (260ms > 150ms fast-path grace) so usenet_first auto-search defers it,
+  // while Sources drawer (includeAllSources) and explicit Debrid picks MUST wait and include it!
+  const slowTorznabSrv = http.createServer((req, res) => {
+    setTimeout(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(`<?xml version="1.0"?><rss><channel>
+        <item>
+          <title>Interstellar.2014.1080p.BluRay.x264-DEBRID</title>
+          <enclosure url="magnet:?xt=urn:btih:${hash1080}" length="9500000000" type="application/x-bittorrent"/>
+          <torznab:attr name="infohash" value="${hash1080}"/>
+          <torznab:attr name="seeders" value="250"/>
+        </item>
+        <item>
+          <title>Interstellar.2014.2160p.WEB-DL.x265-DEBRID4K</title>
+          <enclosure url="magnet:?xt=urn:btih:${hash4k}" length="15000000000" type="application/x-bittorrent"/>
+          <torznab:attr name="infohash" value="${hash4k}"/>
+          <torznab:attr name="seeders" value="180"/>
+        </item>
+      </channel></rss>`);
+    }, 260);
+  });
+  const torznabPort = await listen(slowTorznabSrv);
+
+  const fakeDebridHttp = async (url) => {
+    if (url.includes('/transfer/directdl')) {
+      return {
+        status: 200,
+        json: {
+          status: 'success',
+          content: [{ path: 'Interstellar.2014.1080p.BluRay.mkv', size: fileBuf.length, link: `http://127.0.0.1:${cdnPort}/movie.mkv` }],
+        },
+      };
+    }
+    if (url.includes('/cache/check')) {
+      return { status: 200, json: { status: 'success', response: [true, true] } };
+    }
+    return { status: 404, json: null };
+  };
+
+  const pipeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-debrid-pick-'));
+  const pipeStore = new Store(pipeDir);
+  try {
+    const pipe = new Pipeline({
+      pool: () => { throw new Error('Usenet pool must NOT be touched when Debrid is manually picked'); },
+      indexers: () => [
+        { name: 'FastUsenet', url: `http://127.0.0.1:${usenetPort}/api`, apikey: 'u', type: 'newznab' },
+        { name: 'SlowTorznab', url: `http://127.0.0.1:${torznabPort}/api`, apikey: 't', type: 'torznab' },
+      ],
+      debridProviders: () => [{ type: 'premiumize', name: 'PM', apiKey: 'pm_key', enabled: true }],
+      sourcePriority: () => 'usenet_first',
+      debridHttpFn: fakeDebridHttp,
+      validateDebridUrl: () => true,
+      verdicts: new VerdictCache(pipeStore),
+      mounts: new Map(),
+      enforceFeatureSize: false,
+    });
+
+    // 1. Auto fast-path search under usenet_first caches a Usenet-only (debridDeferred) hit
+    const fastAuto = await pipe.search({ q: 'Interstellar 2014', year: 2014 }, { preferResolutionRank: 4 }, { timeoutMs: 2000, widenSearch: false });
+    assert.ok(fastAuto.candidates.every((c) => c.sourceKind !== 'debrid'), 'usenet_first fast path returned Usenet without waiting on slow Torznab');
+
+    // 2. Opening Sources drawer (includeAllSources: true) MUST bypass the deferred cache and show Debrid
+    const drawer = await pipe.search({ q: 'Interstellar 2014', year: 2014 }, { preferResolutionRank: 4 }, { timeoutMs: 2000, widenSearch: false, includeAllSources: true });
+    const debrid1080 = drawer.candidates.find((c) => c.sourceKind === 'debrid' && c.name.includes('1080p'));
+    const debrid4k = drawer.candidates.find((c) => c.sourceKind === 'debrid' && c.name.includes('2160p'));
+    assert.ok(debrid1080 && debrid4k, 'Sources drawer includes both Debrid candidates');
+
+    // 3. Seed fake prepared Usenet mounts (both 1080p & 4K) simulating Details warmup before user tapped Debrid
+    const usenetCand = drawer.candidates.find((c) => c.sourceKind !== 'debrid');
+    const fakeUsenetVf = { id: 'usenet-prep-1', name: usenetCand.name, size: 18e9, close() {} };
+    pipe.mounts.set(fakeUsenetVf.id, fakeUsenetVf);
+    const prepKey = pipe._prepareJobKey({ q: 'Interstellar 2014', year: 2014 }, { preferResolutionRank: 3, maxResolutionRank: 3 });
+    const prepKey4k = pipe._prepareJobKey({ q: 'Interstellar 2014', year: 2014 }, { preferResolutionRank: 4, maxResolutionRank: 4 });
+    const fakeRec = {
+      titleId: pipe._titleIdentity({ q: 'Interstellar 2014', year: 2014 }),
+      candidate: usenetCand,
+      vf: fakeUsenetVf,
+      at: Date.now(),
+    };
+    pipe.titlePreparedReady.set(prepKey, fakeRec);
+    pipe.titlePreparedReady.set(prepKey4k, fakeRec);
+
+    // 4. User manually picks the 1080p Debrid row (wantUhd flips false vs Sources' wantUhd=true!):
+    //    MUST ignore the prepared Usenet mount, play the exact 1080p Debrid release, and replace/evict old Usenet warmups.
+    const playRes = await pipe.play(
+      { q: 'Interstellar 2014', year: 2014, pick: debrid1080.name, pickKey: debrid1080.pickKey },
+      { preferResolutionRank: 3, maxResolutionRank: 3 },
+    );
+    assert.equal(playRes.candidate.sourceKind, 'debrid', 'manual Debrid pick MUST play Debrid, not Usenet');
+    assert.equal(playRes.candidate.pickKey, debrid1080.pickKey);
+    assert.equal(pipe.titlePreparedReady.get(prepKey).candidate.pickKey, debrid1080.pickKey, 'prepared entry replaced with new Debrid source');
+    assert.equal(pipe.titlePreparedReady.has(prepKey4k), false, 'stale 4K Usenet prepared mount evicted after manual Debrid pick');
+
+    // 5. Fallback order on manual Debrid pick prefers OTHER Debrid candidates before Usenet
+    const ordered = pipe._playableCandidates(drawer.candidates, { pickKey: debrid1080.pickKey, pick: debrid1080.name });
+    assert.equal(ordered[0].pickKey, debrid1080.pickKey);
+    assert.equal(ordered[1].sourceKind, 'debrid', 'if manually picked Debrid fails, another Debrid candidate comes before Usenet');
+
+    // 6. Subsequent Continue Watching / Resume with pinnedResume: true on that Debrid pickKey (still in usenet_first!)
+    //    MUST replay the pinned Debrid source instead of reverting to Usenet!
+    pipe.searchCache.clear();
+    const resumeRes = await pipe.play(
+      { q: 'Interstellar 2014', year: 2014, pick: debrid1080.name, pickKey: debrid1080.pickKey, pinnedResume: true },
+      { preferResolutionRank: 3, maxResolutionRank: 4 },
+    );
+    assert.equal(resumeRes.candidate.sourceKind, 'debrid', 'pinned Debrid resume replays Debrid even in usenet_first mode');
+    assert.equal(resumeRes.candidate.pickKey, debrid1080.pickKey);
+  } finally {
+    await closeServer(cdnSrv);
+    await closeServer(fastUsenetSrv);
+    await closeServer(slowTorznabSrv);
+    try { fs.rmSync(pipeDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('scoring: RiffTrax and commentary-only tracks are strongly demoted below normal copies yet stay pickable', () => {
+  const { scoreRelease } = require('../server/scoring');
+  const normal = scoreRelease({
+    name: 'The.Matrix.1999.1080p.BluRay.x264-GROUP',
+    sizeBytes: 10e9,
+  }, { maxResolutionRank: 4 });
+  const riff = scoreRelease({
+    name: 'The.Matrix.1999.RiffTrax.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.Atmos-GROUP',
+    sizeBytes: 55e9,
+  }, { maxResolutionRank: 4, preferResolutionRank: 4 });
+  const commOnly = scoreRelease({
+    name: 'The.Matrix.1999.Commentary.Track.Only.1080p.BluRay',
+    sizeBytes: 8e9,
+  }, { maxResolutionRank: 4 });
+  assert.ok(riff.reasons.some((r) => r.startsWith('rifftrax-commentary')), 'RiffTrax receives rifftrax-commentary reason');
+  assert.ok(commOnly.reasons.some((r) => r.startsWith('rifftrax-commentary')), 'Commentary Track Only receives rifftrax-commentary reason');
+  assert.ok(normal.score > riff.score, 'normal 1080p copy outranks 4K RiffTrax remux');
+  assert.ok(riff.score > -5000, 'RiffTrax remains manually pickable in Sources');
+});
+
 
 
 

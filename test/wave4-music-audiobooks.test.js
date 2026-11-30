@@ -172,6 +172,76 @@ test('startup profile picker: asks on fresh open when 2+ profiles exist, keeps s
   );
 });
 
+test('child/teen web PIN proofs & admin shell safety: session-only proofs, clearOthers on switch, admin tabs hidden on Kids, parental lock tip', () => {
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  // 1. profileProofs uses sessionStorage (never localStorage.setItem) and supports clearOthers
+  const start = webSrc.indexOf('const profileProofs = {');
+  const end = webSrc.indexOf('const api = async function api(', start);
+  assert.ok(start > 0 && end > start, 'profileProofs extracted');
+  const ppSrc = webSrc.slice(start, end);
+  assert.match(ppSrc, /sessionStorage\.setItem\(`triboon\.proof\.\$\{id\}`/, 'PIN proofs are saved in sessionStorage only');
+  assert.doesNotMatch(ppSrc, /localStorage\.setItem\(`triboon\.proof\./, 'PIN proofs are never persisted in localStorage');
+  assert.match(ppSrc, /clearOthers\(keepId\)/, 'profileProofs supports clearing other profiles on switch');
+
+  // Execute profileProofs in isolation to verify clearOthers + legacy localStorage cleanup
+  const makeStore = () => {
+    const m = new Map();
+    return {
+      get length() { return m.size; },
+      key: (i) => [...m.keys()][i] ?? null,
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => { m.set(k, String(v)); },
+      removeItem: (k) => { m.delete(k); },
+      _m: m,
+    };
+  };
+  const ls = makeStore(), ss = makeStore();
+  const futureTok = Buffer.from(JSON.stringify({ exp: Date.now() + 60000 })).toString('base64url') + '.sig';
+  ls.setItem('triboon.proof.dad', futureTok); // legacy proof from old build
+  const pp = new Function('localStorage', 'sessionStorage', 'atob', `${ppSrc}\nreturn profileProofs;`)(
+    ls, ss, (b64) => Buffer.from(b64, 'base64').toString('utf8')
+  );
+  assert.strictEqual(pp.get('dad'), '', 'legacy localStorage proof is ignored and purged');
+  assert.strictEqual(ls.getItem('triboon.proof.dad'), null, 'legacy localStorage proof removed');
+  pp.set('dad', futureTok);
+  assert.strictEqual(pp.get('dad'), futureTok, 'session proof readable in same session');
+  pp.clearOthers('kid');
+  assert.strictEqual(pp.get('dad'), '', 'switching to kid profile immediately wipes dad proof');
+
+  // 2. Structural checks for picker lock-wipe, admin shell gating, _pf tagging, and parental lock tip
+  assert.match(webSrc, /function showProfilePicker\(\) \{[\s\S]{0,400}profileProofs\.clearAll\(\{ keepSkipPicker: true \}\)/,
+    'opening Who\'s watching immediately clears active PIN proofs');
+  assert.match(webSrc, /function selectProfile\(pr\) \{[\s\S]{0,120}profileProofs\.clearOthers\(pr && pr\.id\)/,
+    'selectProfile clears other profiles\' PIN proofs');
+  assert.match(webSrc, /function isAdminShell\(\) \{\s*return !!\(S\.user && S\.user\.role === 'admin' && \(S\.maxLevel \?\? 4\) >= 4 && profileHasAdminAccess\(S\.profile\)\);/,
+    'admin Server Settings shell is hidden for secondary/restricted profiles unless explicitly granted adminAccess');
+  assert.match(webSrc, /class="editAdminChk"/, 'Profile Edit exposes optional Server settings (Admin) checkbox for secondary profiles');
+  assert.match(webSrc, /class="addAdminChk"/, 'Add profile exposes optional Server settings (Admin) checkbox (unchecked by default)');
+  assert.match(webSrc, /function canManageProfiles\(\)/, 'secondary profiles cannot access Edit/Delete/PIN/Add profile controls');
+  assert.match(webSrc, /profileManageLockedNote/, 'secondary profiles see clear explanation that ratings/PINs require main profile');
+  assert.match(webSrc, /id="invMat"/, 'Admin Invite dialog includes max maturity rating cap selector');
+  assert.match(webSrc, /data-umat="/, 'Admin Users list includes per-user max maturity rating cap selector');
+  assert.match(webSrc, /if \(!\(S\.user\.profiles \|\| \[\]\)\.length\) \{\s*const add = document\.createElement\('button'\);/,
+    'Who\'s watching screen hides + Add profile once profiles exist so kids cannot add profiles from the lock screen');
+  assert.match(webSrc, /\[data-tab="connect"\], #prefTabLive/,
+    'secondary profiles cannot access account-wide Connections (Quick Connect/Trakt/YTM) or Live TV playlist settings');
+  assert.match(webSrc, /if \(S\.profile && S\.profile\.allowLiveTv === false\) return false;/,
+    'liveTvAvailable() hides Live TV across nav, Home, and Search when disabled for a profile');
+  assert.match(webSrc, /class="editLiveTvChk"/, 'Profile Edit includes Allow Live TV checkbox for secondary profiles');
+  assert.match(webSrc, /class="addLiveTvChk"/, 'Add profile includes Allow Live TV checkbox for secondary profiles');
+  assert.match(webSrc, /path\.startsWith\('\/api\/iptv\/'\)[\s\S]{0,120}path\.startsWith\('\/api\/audible\/'\)/,
+    'api() tags Live TV and Audiobook requests with _pf on restricted profiles');
+  assert.match(webSrc, /className = 'parentalLockTip'/,
+    'Profile & Pins warns parents when an adult profile is unlocked alongside a Kids/Teen profile');
+  // 3. Manual Sources pick guards local override, explains fallback if uncached, and immediately updates Resume/CW on playback start
+  assert.match(webSrc, /const localNow = !picked \? localPlaybackForItem\(it\) : null;/,
+    'manual Sources pick is never hijacked by local file auto-play');
+  assert.match(webSrc, /Picked Debrid source wasn’t cached — playing backup source/,
+    'manual Debrid pick explains if it had to fall back because release was uncached');
+  assert.match(webSrc, /if \(hasExistingResume\) saveWatch\(false, \{ forceSourcePin: true \}\);/,
+    'working manually-picked source immediately replaces Continue Watching / Resume source pin on playback start');
+});
+
 test('home favorite IPTV: transient source errors retry instead of poisoning session, and toggleFav/fillLiveState stay synced', async () => {
   const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const start = webSrc.indexOf('function runOnIdle(');

@@ -37,15 +37,18 @@ class TmdbProxy {
 
   // path: "/trending/all/week?page=1" (no api_key — we add it server-side)
   // opts.maxAge: override TTL for this call. 0 bypasses cache (weekly next-up refetch).
+  // opts.noCache: skip writing into shared tmdb-cache.json (used by compact maturity lookups).
+  // opts.timeoutMs: per-request upstream timeout override (default 8000ms).
   async get(path, opts = {}) {
     const key = this.getKey();
     if (!key) { const e = new Error('TMDB not configured'); e.status = 503; throw e; }
-    if (!/^\/[a-z0-9_/-]+(\?[a-zA-Z0-9_=&%.,-]*)?$/i.test(path)) {
+    if (!/^\/[a-z0-9_/-]+(\?[a-zA-Z0-9_=&%.,+*:-]*)?$/i.test(path) || /\/\//.test(path.split('?')[0])) {
       const e = new Error('bad tmdb path'); e.status = 400; throw e;
     }
     const cacheKey = path;
-    const cache = this.store.read('tmdb-cache', {});
-    const hit = cache[cacheKey];
+    const noCache = !!(opts && opts.noCache);
+    const cache = noCache ? null : this.store.read('tmdb-cache', {});
+    const hit = cache && cache[cacheKey];
     const ttl = opts && Object.prototype.hasOwnProperty.call(opts, 'maxAge')
       ? Math.max(0, Number(opts.maxAge) || 0)
       : this._ttlFor(path);
@@ -55,6 +58,9 @@ class TmdbProxy {
 
     if (ttl > 0 && this._inFlight.has(cacheKey)) return this._inFlight.get(cacheKey);
     const sep = path.includes('?') ? '&' : '?';
+    const reqTimeoutMs = (opts && Number.isFinite(Number(opts.timeoutMs)) && Number(opts.timeoutMs) > 0)
+      ? Math.min(15000, Math.max(500, Number(opts.timeoutMs)))
+      : 8000;
     const work = (async () => {
       // ONE retry on transient upstream failure (timeout / 5xx / 429 / reset). A single TMDB hiccup
       // used to 500 straight through to the client, and the detail page renders its whole body
@@ -65,7 +71,7 @@ class TmdbProxy {
       let r;
       for (let attempt = 0; ; attempt++) {
         try {
-          r = await fetchUrl(`${this.baseUrl}${path}${sep}api_key=${key}`, { timeoutMs: 8000 });
+          r = await fetchUrl(`${this.baseUrl}${path}${sep}api_key=${key}`, { timeoutMs: reqTimeoutMs });
           if (r.status === 200) break;
           if (r.status >= 400 && r.status < 500 && r.status !== 429) break;
           throw new Error(`tmdb upstream ${r.status}`);
@@ -78,7 +84,7 @@ class TmdbProxy {
       let data;
       try { data = JSON.parse(r.body.toString('utf8')); }
       catch { const e = new Error('tmdb upstream returned non-JSON'); e.status = 502; throw e; }
-      if (!this._externalIdsEmpty(path, data)) {
+      if (!noCache && !this._externalIdsEmpty(path, data)) {
         this.store.update('tmdb-cache', {}, (c) => {
           // Delete + re-insert keeps keys ordered by recency, and 4000-entry headroom prevents
           // Discover/Calendar/Kids from evicting hot Home/Detail entries.
