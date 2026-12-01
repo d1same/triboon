@@ -128,6 +128,21 @@ select option,select optgroup{background:var(--surface);color:var(--text)}
    transitions so rapid D-pad navigation stays locked at 60fps without stacked animations. */
 body.tv #backdrop .layer.show{animation:none}
 body.tv .pcard,body.tv .pcard .art,body.tv .seasonCard,body.tv .epCard,body.tv .castCard,body.tv .chCard,body.tv .playerEpCard{transition:none}
+/* Smart TV WebViews (Samsung Tizen / LG webOS ARMv7 SoCs): strip all remaining per-frame
+   backdrop-filter blurs, heavy box-shadows, and backdrop/rail/OSD CSS transitions so rapid
+   D-pad navigation and video playback stay responsive without GPU compositing stalls. */
+body.tizenApp #backdrop,body.tizenApp #backdrop .layer,body.tizenApp #rail,body.tizenApp #osd,
+body.webosApp #backdrop,body.webosApp #backdrop .layer,body.webosApp #rail,body.webosApp #osd{transition:none!important}
+body.tizenApp #trackMenu,body.tizenApp #playerStats,body.tizenApp .panel,body.tizenApp #detail .back,body.tizenApp #person .back,
+body.tizenApp #tvConnectMenu,body.tizenApp #libModal,body.tizenApp #matchModal,body.tizenApp #plotModal,body.tizenApp #updateModal,
+body.tizenApp #pwModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,
+body.webosApp #trackMenu,body.webosApp #playerStats,body.webosApp .panel,body.webosApp #detail .back,body.webosApp #person .back,
+body.webosApp #tvConnectMenu,body.webosApp #libModal,body.webosApp #matchModal,body.webosApp #plotModal,body.webosApp #updateModal,
+body.webosApp #pwModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
+body.tizenApp .pcard:not(.focus),body.tizenApp .card:not(.focus),
+body.webosApp .pcard:not(.focus),body.webosApp .card:not(.focus){box-shadow:none!important}
+body.tizenApp .row,body.webosApp .row{contain:layout style}
 /* TV: slightly tighter than desktop so the rows keep clear ink beneath the fade. */
 :root{--tvRowWin:calc(var(--homePoster, var(--poster)) * 1.5 + 48px)}
 body.tv{--bdW:min(54vw,980px);--bdH:min(70vh,760px);--overscan:1.5vmin;--tvCoverBot:12px;--bdInfoPadT:52px;--bdInfoPadB:48px;--appClockReserve:168px} /* TV title-safe margin (edge→rail on the left, edge→clock on the right). Owner wanted the left menu tighter to the edge — dropped 2.5vmin(~27px@1080p) → 1.5vmin(~16px). Content still clears the rail by the gutter (content left = rail + overscan). --tvCoverBot is a little air under poster years so 2026 is not on the bezel. Backdrop copy (Home, Movies, TV, Kids, Discover, Watchlist, libraries, details, Cast) uses --bdInfoPadT / --bdInfoPadB so the plot is not glued to the clock or the poster row. --tvRowWin lives on :root so JS can replace the fallback with the measured poster window. */
@@ -7408,7 +7423,7 @@ if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('and
   document.body.classList.add('webosApp');
   document.addEventListener('keydown', (e) => {
     const code = e.keyCode || e.which;
-    if (code === 461) {
+    if (code === 461 || e.key === 'XF86Back' || e.key === 'GoBack' || e.key === 'BrowserBack') {
       e.preventDefault();
       e.stopImmediatePropagation();
       const res = typeof window.__tvBack === 'function' ? window.__tvBack() : 'exit';
@@ -7452,7 +7467,7 @@ if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('and
   } catch {}
   document.addEventListener('keydown', (e) => {
     const code = e.keyCode || e.which;
-    if (code === 10009) {
+    if (code === 10009 || e.key === 'XF86Back' || e.key === 'GoBack' || e.key === 'BrowserBack') {
       e.preventDefault();
       e.stopImmediatePropagation();
       const res = typeof window.__tvBack === 'function' ? window.__tvBack() : 'exit';
@@ -7876,7 +7891,7 @@ function setBackdrop(url) {
     bdFlip = !bdFlip;
     showEl.style.backgroundImage = artBackground(u, artFallback('backdrop:' + u, 70));
     requestAnimationFrame(() => { showEl.classList.add('show'); hideEl.classList.remove('show'); });
-  }, 150);
+  }, (window.__triboonTizen || window.__triboonWebOS) ? 280 : 150);
 }
 // Fade the backdrop out entirely — page switches must not keep the previous page's art
 // (settings/prefs stay clean ink; content pages fade their own art in as focus lands).
@@ -12176,6 +12191,7 @@ let _ambToken = 0, _ambLastUrl = '', _ambTimer = null;
 // detail), so driving the glow from there gives the colour fade on EVERY page for free — and it
 // always matches the exact image being shown, including the poster fallback.
 function applyAmbientArt(url) {
+  if (window.__triboonTizen || window.__triboonWebOS) return;
   const safe = String(url || '');
   if (safe && safe === _ambLastUrl) return;
   _ambLastUrl = safe;
@@ -29797,6 +29813,7 @@ function focusPlayerGuideCategory(idx, select = false, opts = {}) {
   S.pgCatNavIdx = i;
   S.pgCatDpadMode = true;
   clearPlayerGuideVisualFocus();
+  cats.forEach((c) => c.classList.toggle('focus', c === cat));
   if (select && name && name !== S.pgLiveCat) {
     S.pgLiveCat = name;
     S._pgFocusCat = name;
@@ -38353,6 +38370,11 @@ function focusLiveFilter() {
   // 3.5.1 (D-pad check): remember the channel we came up from, so Down returns to it (not the category).
   const from = document.querySelector('#chBody .focus');
   S.liveTopReturn = from && !from.classList.contains('lcat') && from.dataset && from.dataset.grid != null ? +from.dataset.grid : null;
+  // Samsung Tizen / LG webOS: focusing an <input> on ArrowUp pops up the TV's fullscreen IME keyboard
+  // and traps D-pad navigation; route ArrowUp to the Live TV toolbar buttons instead when available.
+  if ((window.__triboonTizen || window.__triboonWebOS) && liveToolbarButtons().length) {
+    return focusLiveToolbar();
+  }
   return focusLiveSearchInput();
 }
 function liveTopDown() {
@@ -39649,7 +39671,9 @@ document.addEventListener('keydown', (e) => {
   if (S.view === 'player') {
     const osdWasHidden = $('osd').classList.contains('hide');
     // 3.5.1: the guide covers the controls; waking them on every guide key cost a redraw per press.
-    if (!$('pGuide').classList.contains('open')) showOsd();
+    // Never wake the OSD on Back/Escape, otherwise hidePlayerOsdForBack() sees the freshly shown
+    // OSD and swallows Back forever instead of calling closePlayer().
+    if (!$('pGuide').classList.contains('open') && k !== 'Escape' && k !== 'Backspace') showOsd();
     // Up-next popup outranks everything: ←/→ choose Play now / Dismiss, OK confirms,
     // Back dismisses — without this the popup is mouse-only and a remote is stuck.
     if ($('upNext').classList.contains('show')) {
@@ -39685,12 +39709,15 @@ document.addEventListener('keydown', (e) => {
         });
         return;
       }
-      const active = document.activeElement;
       const back = document.querySelector('.pgBackTop[data-pg]');
       const cats = [...document.querySelectorAll('.pgCat[data-pg]')];
       const rows = [...document.querySelectorAll('.pgGuideMain .pgRow[data-pg]')];
       const multiEl = $('pgMultiBtn');
       const multi = multiEl && !multiEl.hidden && !multiEl.disabled && multiEl.offsetParent !== null ? multiEl : null;
+      const rawActive = document.activeElement;
+      const active = (rawActive && rawActive.closest && rawActive.closest('.pgBackTop[data-pg], #pgMultiBtn, .pgCat[data-pg], .pgRow[data-pg]'))
+        || document.querySelector('#pGuide .pgRow.focus, #pGuide .pgCat.focus, #pGuide .pgBackTop.focus, #pgMultiBtn.focus')
+        || rawActive;
       const moveTo = (el) => {
         if (!el) return;
         if (el.classList && el.classList.contains('pgBackTop')) {
@@ -39701,6 +39728,8 @@ document.addEventListener('keydown', (e) => {
           const i = cats.indexOf(el);
           if (i >= 0) S.pgCatNavIdx = i;
           S.pgCatDpadMode = true;
+          clearPlayerGuideVisualFocus();
+          cats.forEach((c) => c.classList.toggle('focus', c === el));
         } else if (el.classList && el.classList.contains('pgRow')) {
           S.pgCatDpadMode = false;
           setPlayerGuideVisualFocus(el._ch ?? el.dataset.guideChannel);
@@ -39710,7 +39739,8 @@ document.addEventListener('keydown', (e) => {
       };
       const moveRowFrom = (delta) => {
         if (!rows.length) return;
-        let i = rows.indexOf(document.activeElement);
+        let i = rows.indexOf(active);
+        if (i < 0) i = rows.findIndex((r) => r.classList.contains('focus'));
         if (i < 0) i = rows.findIndex((r) => r.classList.contains('cur'));
         if (i < 0 && S._pgFocusChannel !== undefined && S._pgFocusChannel !== null) {
           i = rows.findIndex((r) => r._ch === S._pgFocusChannel);
@@ -39791,6 +39821,7 @@ document.addEventListener('keydown', (e) => {
       if (S.pgCatDpadMode && cats.length) return focusPlayerGuideCategory(catIndex());
       if (k === 'ArrowDown') return moveRowFrom(1);
       if (k === 'ArrowUp') return focusGuideMulti() || moveRowFrom(-1);
+      if (k === 'ArrowLeft' && cats.length) return focusPlayerGuideCategory(catIndex());
       if (k === 'ArrowRight') return moveTo(rows.find((r) => r.classList.contains('cur')) || cats.find((c) => c.classList.contains('sel')) || rows[0] || cats[0]);
       if (k === 'Enter' && back) return back.click();
       return;
@@ -39845,7 +39876,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (k === 'Escape' || k === 'Backspace') {
       if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
-      if (hidePlayerOsdForBack()) return;
+      if (!osdWasHidden && hidePlayerOsdForBack()) return;
       return closePlayer();
     }
     if (k === 'f' || k === 'F') return toggleFullscreen();

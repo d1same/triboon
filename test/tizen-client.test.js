@@ -53,6 +53,16 @@ test('Samsung Tizen: connect shell and web/index.html wire Return (10009), remot
   assert.match(webHtml, /code === 10009/);
   assert.match(webHtml, /dts:\s*\(iosSafari \|\| webosTv \|\| tizenTv\)/);
   assert.match(webHtml, /Triboon for Samsung TV updates through Samsung Apps\./);
+  // Regression: Back/Escape in player must NOT wake OSD before hidePlayerOsdForBack() runs,
+  // otherwise Back is trapped forever instead of calling closePlayer().
+  assert.match(webHtml, /if \(!\$\('pGuide'\)\.classList\.contains\('open'\) && k !== 'Escape' && k !== 'Backspace'\) showOsd\(\);/);
+  assert.match(webHtml, /if \(!osdWasHidden && hidePlayerOsdForBack\(\)\) return;/);
+  // Smart TV GPU perf: disable backdrop-filter blurs, transitions, and ambient canvas recalc on Tizen/webOS
+  assert.match(webHtml, /body\.tizenApp #trackMenu[\s\S]*backdrop-filter:none!important/);
+  assert.match(webHtml, /function applyAmbientArt\(url\) \{\s*if \(window\.__triboonTizen \|\| window\.__triboonWebOS\) return;/);
+  // Regression: Player Guide D-pad resolves focus via closest()/visual .focus fallback and never traps on IME
+  assert.match(webHtml, /rawActive\.closest\('\.pgBackTop\[data-pg\], #pgMultiBtn, \.pgCat\[data-pg\], \.pgRow\[data-pg\]'\)/);
+  assert.match(webHtml, /if \(\(window\.__triboonTizen \|\| window\.__triboonWebOS\) && liveToolbarButtons\(\)\.length\) \{\s*return focusLiveToolbar\(\);/);
 });
 
 test('Samsung Tizen: store listing guide and pinned GitHub Actions workflow exist', () => {
