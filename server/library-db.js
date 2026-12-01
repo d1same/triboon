@@ -19,17 +19,25 @@ function storedPayload(item) {
 
 class LibraryDb {
   constructor(dir) {
+    this.dir = dir;
     this.file = path.join(dir, 'library.sqlite');
     this.db = null;
     this.available = false;
+    this._newEpisodesStmt = null;
     this._genreCache = new Map(); // libId -> { scannedAt, ids } — genres() is a full table scan; cache it per scan
     this._facetCache = new Map(); // libId -> { scannedAt, facets }
     this._searchCache = new Map(); // libId -> { scannedAt, rows } — top-level non-episode metadata for fast Latin + Persian search
+    this._open();
+  }
+
+  _open() {
+    this._newEpisodesStmt = null;
     try {
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       const { DatabaseSync } = require('node:sqlite');
       this.db = new DatabaseSync(this.file);
       this.db.exec(`
+        PRAGMA busy_timeout = 5000;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = NORMAL;
         CREATE TABLE IF NOT EXISTS library_meta (
@@ -87,10 +95,37 @@ class LibraryDb {
       `);
       try { this.db.exec('PRAGMA optimize;'); } catch {}
       this.available = true;
+      return true;
     } catch (e) {
       this.error = e;
       this.db = null;
       this.available = false;
+      return false;
+    }
+  }
+
+  _isIoError(e) {
+    if (!e) return false;
+    return e.errcode === 10 || /disk I\/O error/i.test(String(e.message || e.errstr || ''));
+  }
+
+  _reopen() {
+    this._newEpisodesStmt = null;
+    if (this.db) {
+      try { this.db.close(); } catch {}
+      this.db = null;
+    }
+    this.available = false;
+    return this._open();
+  }
+
+  _withIoRetry(fn) {
+    try {
+      return fn();
+    } catch (e) {
+      if (!this._isIoError(e)) throw e;
+      if (!this._reopen()) throw e;
+      return fn();
     }
   }
 
@@ -329,10 +364,13 @@ class LibraryDb {
 
   readLibrary(libId, max = 100000) {
     if (!this.available || !this.db) return null;
-    const meta = this.db.prepare('SELECT scanned_at AS scannedAt FROM library_meta WHERE lib_id = ?').get(libId);
-    if (!meta) return null;
-    const rows = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? ORDER BY idx LIMIT ?').all(libId, max);
-    return { scannedAt: meta.scannedAt, items: rows.map((r) => this._parsePayload(r)).filter(Boolean) };
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      const meta = this.db.prepare('SELECT scanned_at AS scannedAt FROM library_meta WHERE lib_id = ?').get(libId);
+      if (!meta) return null;
+      const rows = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? ORDER BY idx LIMIT ?').all(libId, max);
+      return { scannedAt: meta.scannedAt, items: rows.map((r) => this._parsePayload(r)).filter(Boolean) };
+    });
   }
 
   genres(libId) {
@@ -363,6 +401,11 @@ class LibraryDb {
 
   facets(libId) {
     if (!this.available || !this.db) return { genres: [], years: [] };
+    return this._withIoRetry(() => this._facets(libId));
+  }
+
+  _facets(libId) {
+    if (!this.available || !this.db) return { genres: [], years: [] };
     const meta = this.db.prepare('SELECT scanned_at AS scannedAt FROM library_meta WHERE lib_id = ?').get(libId);
     const scannedAt = meta ? meta.scannedAt : 0;
     const hit = this._facetCache.get(libId);
@@ -385,7 +428,12 @@ class LibraryDb {
     return facets;
   }
 
-  page(libId, { offset = 0, limit = 72, sort = 'added.desc', genre = 0, genreIds = null, year = 0, years = null, q = '', starts = '', before = '', showIdx = null } = {}) {
+  page(libId, opts = {}) {
+    if (!this.available || !this.db) return null;
+    return this._withIoRetry(() => this._page(libId, opts));
+  }
+
+  _page(libId, { offset = 0, limit = 72, sort = 'added.desc', genre = 0, genreIds = null, year = 0, years = null, q = '', starts = '', before = '', showIdx = null } = {}) {
     if (!this.available || !this.db) return null;
     const meta = this.db.prepare('SELECT scanned_at AS scannedAt FROM library_meta WHERE lib_id = ?').get(libId);
     if (!meta) return null;
@@ -692,6 +740,11 @@ class LibraryDb {
   }
 
   lookup(keys = [], allowedLibIds = []) {
+    if (!this.available || !this.db || !keys.length || !allowedLibIds.length) return {};
+    return this._withIoRetry(() => this._lookup(keys, allowedLibIds));
+  }
+
+  _lookup(keys = [], allowedLibIds = []) {
     if (!this.available || !this.db || !keys.length || !allowedLibIds.length) return {};
     const out = {};
     const libs = new Set(allowedLibIds.map(String));

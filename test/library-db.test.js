@@ -274,3 +274,48 @@ test('library sqlite search handles Persian spelling folding, matchTitle, and ca
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('library db recovers from transient SQLite disk I/O error by reopening the database', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-library-io-retry-'));
+  const db = new LibraryDb(dir);
+  if (!db.available) return;
+  try {
+    db.replaceLibrary('libIo', 900, [
+      { idx: 1, kind: 'movie', title: 'Aragh Yonje', tmdbId: 1001, addedAt: 5000, file: '/ir/aragh.mkv' },
+    ]);
+    // Simulate a stale WAL/SHM handle throwing SQLITE_IOERR (errcode 10) once.
+    const origPrepare = db.db.prepare.bind(db.db);
+    let failedOnce = false;
+    db.db.prepare = (...args) => {
+      if (!failedOnce) {
+        failedOnce = true;
+        const err = new Error('disk I/O error');
+        err.errcode = 10;
+        throw err;
+      }
+      return origPrepare(...args);
+    };
+    const p = db.page('libIo', { limit: 10 });
+    assert.ok(failedOnce, 'simulated disk I/O error fired');
+    assert.ok(p && p.items.length === 1 && p.items[0].title === 'Aragh Yonje', 'page() reopened SQLite and returned data');
+
+    // Same for lookup().
+    let lookupFailed = false;
+    const origLookupPrepare = db.db.prepare.bind(db.db);
+    db.db.prepare = (...args) => {
+      if (!lookupFailed) {
+        lookupFailed = true;
+        const err = new Error('disk I/O error');
+        err.errcode = 10;
+        throw err;
+      }
+      return origLookupPrepare(...args);
+    };
+    const hit = db.lookup(['tmdb:movie:1001'], ['libIo']);
+    assert.ok(lookupFailed, 'simulated lookup disk I/O error fired');
+    assert.strictEqual(hit['tmdb:movie:1001'].item.title, 'Aragh Yonje');
+  } finally {
+    db.close && db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

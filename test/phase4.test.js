@@ -13296,3 +13296,70 @@ test('Browser scroll anti-flicker: diff-based virtual grid, gap-compensated spac
   assert.match(bgFn, /const rowStart = Math\.floor\(idx \/ cols\) \* cols;[\s\S]+for \(let i = rowStart; i < rowEnd; i\+\+\)/,
     'local thumbnail IntersectionObserver loads all cards in the same row together');
 });
+
+test('TV menu audit: local library switching, Calendar polish, Settings active tab, and TV rail labels', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1. runLocalLibraryPaged resets virtual grid state before fetch AND on error so adaptRowWindows() /
+  //    D-pad cannot resurrect posters from the previous view (Kids / other library).
+  const localFn = ui.slice(ui.indexOf('async function runLocalLibraryPaged('), ui.indexOf('async function runLocalLibrary('));
+  assert.match(localFn, /S\._gridKind = '';[\s\S]+S\._gridLibId = '';[\s\S]+S\.gridItems = \[\];[\s\S]+resetGridVirtual\(grid\);[\s\S]+clearLocalAdminBar\(\);[\s\S]+clearBackdrop\(\);[\s\S]+const r = await localLibraryPage/,
+    'runLocalLibraryPaged clears stale virtual grid state and backdrop before fetching');
+  assert.match(localFn, /catch \(e\) \{[\s\S]+S\._gridKind = '';[\s\S]+S\._gridLibId = '';[\s\S]+S\.gridItems = \[\];[\s\S]+resetGridVirtual\(grid\);/,
+    'runLocalLibraryPaged clears stale virtual grid state on fetch failure');
+
+  // 2. switchView clears _gridKind/_gridLibId when switching between two local libraries, includes
+  //    library in auto-focus, and clears stale backdrops on Calendar.
+  const swFn = ui.slice(ui.indexOf('function switchView('), ui.indexOf('function toggleMobileNav('));
+  assert.match(swFn, /if \(prevView === 'library' && v === 'library' && S\._gridLibId !== \(\(S\.currentLib && S\.currentLib\.id\) \|\| ''\)\) S\._gridKind = '';/,
+    'switching from one local library to another clears S._gridKind');
+  assert.match(swFn, /if \(v === 'calendar'\) clearBackdrop\(\);/,
+    'Calendar always clears any previous page backdrop');
+  assert.match(swFn, /if \(v === 'library' && !opts\.keepRail && !opts\.restoreFocus\) \{[\s\S]+focusContent\(\);/,
+    'library view participates in switchView auto-focus');
+
+  // 3. Calendar cards get Graphite 3px white focus ring + no scale(1.05) clipping + subtitle bottom room.
+  assert.match(ui, /body\[data-theme="graphite"\] \.calItem\.focusable\.focus,body\[data-theme="graphite"\] \.calItem:hover/,
+    'Graphite keeps Calendar cards flat (no scale(1.05) clipping inside .calItems)');
+  assert.match(ui, /body\[data-theme="graphite"\] \.calItem\.focus \.pp,body\[data-theme="graphite"\] \.calItem:hover \.pp,body\[data-theme="graphite"\] \.calItem:focus-visible \.pp/,
+    'Graphite gives Calendar posters the crisp 3px focus ring');
+  assert.match(ui, /\.calItem \.ci\{min-width:0;padding-bottom:4px\}/,
+    'Calendar text container keeps bottom padding so descenders are not clipped');
+
+  // 4. Local library subtitle ellipsis, focused filter select dark chevron, TV Settings non-focused active tab,
+  //    and hidden hover-only .del icons on TV rail so library names do not truncate.
+  assert.match(ui, /\.pcard \.sub\{[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis\}/,
+    'poster subtitles stay single-line so row height stays uniform');
+  assert.match(ui, /body\[data-theme="graphite"\] \.filterBar select:is\(\.focus,:focus,:hover\)\{[^}]*stroke="%2314161A"/,
+    'Graphite focused filter select uses a dark chevron over its white fill');
+  assert.match(ui, /body\[data-theme="graphite"\]\.tv #prefTabs button\.on:not\(\.focus\):not\(:focus\):not\(:focus-visible\)\{\s*background:rgba\(237,239,243,\.12\)!important;color:var\(--text\)!important\}/,
+    'Graphite TV Settings tabs drop the unfocused active tab to soft translucent grey so only one solid white pill shows');
+  assert.match(ui, /body\.tv \.railBtn \.del,[\s\S]+display:none!important\}/,
+    'TV rail hides hover-only library edit/delete icons so full library names fit cleanly');
+
+  // 5. Cross-platform smoothness & Desktop filter polish:
+  //    - Desktop Graphite filter selects center text vertically (height:46px;line-height:normal) and
+  //      stay pinned above row 1 when hovering the left rail.
+  //    - Low-memory TV sticks (Fire TV Stick / Chromecast / Tizen / webOS) skip JS rAF row slides
+  //      and coalesce backdrop decodes; all .row elements use contain:layout style.
+  //    - clearFocus uses indexed getElementsByClassName, scrollHorizontalRowIntoView stops at the
+  //      first visible child, and localLibraryPage caches page 0 for instant library switching.
+  assert.match(ui, /body\[data-theme="graphite"\] \.filterBar select\{[^}]*height:46px;line-height:22px;padding:12px 44px 12px 18px/,
+    'Graphite filter selects vertically center label text beside the chevron');
+  assert.match(ui, /body:not\(\.tv\):not\(\.mobileShell\)\.railOpen \.browseHead \.filterBar\{top:calc\(18px - var\(--pageTop,72px\)/,
+    'Desktop rail hover keeps the filter bar pinned above the top poster row');
+  assert.match(ui, /body\.tizenApp \.row,body\.webosApp \.row,\.row\{contain:layout style\}/,
+    'all row containers isolate layout/style invalidation');
+  assert.match(ui, /function isLowMemTv\(\) \{[\s\S]+navigator\.deviceMemory <= 2[\s\S]+AFT\[A-Z0-9\]\+/,
+    'isLowMemTv detects low-RAM Fire TV / Chromecast / Smart TV sticks');
+  assert.match(ui, /body\.lowMemTv #backdrop,body\.lowMemTv #backdrop \.layer\{transition:none!important\}/,
+    'low-RAM TV sticks skip expensive 0.7s dual-masked 1080p backdrop crossfade compositing');
+  assert.match(ui, /function rowSlideOk\(\) \{[\s\S]+if \(isLowMemTv\(\)\) return false;/,
+    'low-RAM TV sticks skip 200ms JS rAF row-slide thrashing');
+  assert.match(ui, /function clearFocus\(all = false\) \{[\s\S]+document\.getElementsByClassName\('focus'\)/,
+    'clearFocus uses live class-index lookup instead of full-DOM querySelectorAll');
+  assert.match(ui, /function scrollHorizontalRowIntoView\(el\) \{[\s\S]+for \(let c = row\.firstElementChild; c; c = c\.nextElementSibling\) \{[\s\S]+break;/,
+    'scrollHorizontalRowIntoView measures only until the first visible card');
+  assert.match(ui, /function peekLocalLibraryPageCache\(lib, opts = \{\}\) \{[\s\S]+function invalidateLocalPageCache\(libId\) \{/,
+    'localLibraryPage caches page 0 with explicit scan/match/session invalidation');
+});

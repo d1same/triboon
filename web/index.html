@@ -140,7 +140,8 @@ body.tv.personOpen #backdrop .layer{filter:brightness(.42);transform:none}
    backdrop-filter blurs, heavy box-shadows, and backdrop/rail/OSD CSS transitions so rapid
    D-pad navigation and video playback stay responsive without GPU compositing stalls. */
 body.tizenApp #backdrop,body.tizenApp #backdrop .layer,body.tizenApp #rail,body.tizenApp #osd,
-body.webosApp #backdrop,body.webosApp #backdrop .layer,body.webosApp #rail,body.webosApp #osd{transition:none!important}
+body.webosApp #backdrop,body.webosApp #backdrop .layer,body.webosApp #rail,body.webosApp #osd,
+body.lowMemTv #backdrop,body.lowMemTv #backdrop .layer{transition:none!important}
 body.tizenApp #trackMenu,body.tizenApp #playerStats,body.tizenApp .panel,body.tizenApp #detail .back,body.tizenApp #person .back,
 body.tizenApp #tvConnectMenu,body.tizenApp #libModal,body.tizenApp #matchModal,body.tizenApp #plotModal,body.tizenApp #updateModal,
 body.tizenApp #pwModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,body.tizenApp .gateCard,
@@ -149,8 +150,9 @@ body.webosApp #tvConnectMenu,body.webosApp #libModal,body.webosApp #matchModal,b
 body.webosApp #pwModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard,body.webosApp .gateCard{
   -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
 body.tizenApp .pcard:not(.focus),body.tizenApp .card:not(.focus),
-body.webosApp .pcard:not(.focus),body.webosApp .card:not(.focus){box-shadow:none!important}
-body.tizenApp .row,body.webosApp .row{contain:layout style}
+body.webosApp .pcard:not(.focus),body.webosApp .card:not(.focus),
+body.lowMemTv .pcard:not(.focus),body.lowMemTv .card:not(.focus){box-shadow:none!important}
+body.tizenApp .row,body.webosApp .row,.row{contain:layout style}
 /* TV: slightly tighter than desktop so the rows keep clear ink beneath the fade. */
 :root{--tvRowWin:calc(var(--homePoster, var(--poster)) * 1.5 + 48px)}
 body.tv{--bdW:min(54vw,980px);--bdH:min(70vh,760px);--overscan:1.5vmin;--tvCoverBot:12px;--bdInfoPadT:52px;--bdInfoPadB:48px;--appClockReserve:168px} /* TV title-safe margin (edge→rail on the left, edge→clock on the right). Owner wanted the left menu tighter to the edge — dropped 2.5vmin(~27px@1080p) → 1.5vmin(~16px). Content still clears the rail by the gutter (content left = rail + overscan). --tvCoverBot is a little air under poster years so 2026 is not on the bezel. Backdrop copy (Home, Movies, TV, Kids, Discover, Watchlist, libraries, details, Cast) uses --bdInfoPadT / --bdInfoPadB so the plot is not glued to the clock or the poster row. --tvRowWin lives on :root so JS can replace the fallback with the measured poster window. */
@@ -465,6 +467,7 @@ body.tv:not(.railOpen) #rail:not(.expanded) #railMain > *:not(#railAddLib){
   margin-top:0!important;margin-bottom:0!important}
 /* Opacity-0 still occupies flex space, so admin ✎✕ shoved the library icon off the
    left edge of the 48px TV slot (IR - TV Shows looked like a clipped bracket). */
+body.tv .railBtn .del,
 body.tv:not(.railOpen) #rail:not(.expanded) .railBtn .del,
 #rail:not(.expanded):not(:hover) .railBtn .del{display:none!important}
 /* ---- TV rail: flush to the edge, but the SAME GLASS as the web build (owner, 2026-08-06) ----
@@ -843,7 +846,7 @@ body[data-light="1"] #player #pGuide{--fg:18,22,28}
    pure artwork; the hovered/focused card reveals its title+year. Cast/season/episode cards keep
    their always-on labels — this applies to poster cards only. */
 .pcard .cap{font:600 12.5px "Albert Sans";line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;opacity:0;transition:opacity .18s ease}
-.pcard .sub{font:500 10.5px "JetBrains Mono";color:var(--muted);opacity:0;transition:opacity .18s ease}
+.pcard .sub{font:500 10.5px "JetBrains Mono";color:var(--muted);opacity:0;transition:opacity .18s ease;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pcard:hover .cap,.pcard.focus .cap,.pcard:focus-visible .cap,
 .pcard:hover .sub,.pcard.focus .sub,.pcard:focus-visible .sub{opacity:1}
 .pcard.focusable.focus{transform:translateZ(0) scale(1.05)}
@@ -1158,7 +1161,8 @@ body .castCard.focus .ph,body .castCard:focus-visible .ph,
 body .chCard.focus .chLogo,body .chCard:focus-visible .chLogo,
 body .playerEpCard.focus .peStill,body .playerEpCard:focus-visible .peStill,
 body .abCard.focus .art,body .abCard:focus-visible .art,
-body .mCard.focus .art,body .mCard:focus-visible .art{
+body .mCard.focus .art,body .mCard:focus-visible .art,
+body .calItem.focus .pp,body .calItem:focus-visible .pp{
   /* A HAIRLINE accent + real elevation — not a painted frame. The 2px saturated band read as a
      heavy gold border around every tile (owner: "looks disgusting"); depth does the work now and
      the accent is just enough to say "this one". */
@@ -2256,6 +2260,8 @@ body.tv .pcard.focusable.focus,body[data-spotlight] .pcard.focusable.focus{trans
 /* Browse filters are top chrome now: pinned just left of the fixed clock instead of
    floating over the backdrop/title band. */
 .browseHead{
+  position:relative;
+  z-index:24;
   justify-content:flex-start;
   margin-top:0;
   margin-bottom:0;
@@ -2271,6 +2277,9 @@ body.tv .pcard.focusable.focus,body[data-spotlight] .pcard.focusable.focus{trans
    the head on the same clock so the filters stay exactly put while the page slides. */
 .browseHead{transition:transform .26s cubic-bezier(.22,1,.36,1)}
 @media (min-width:601px){body.railOpen .browseHead{transform:translateX(-152px)}}
+/* Desktop rail hover puts a transform on #browse/.browseHead, turning .browseHead (at --pageTop)
+   into the fixed containing block; offset top by -var(--pageTop) so filters stay pinned above row 1. */
+@media (min-width:601px){body:not(.tv):not(.mobileShell).railOpen .browseHead .filterBar{top:calc(18px - var(--pageTop,72px) + var(--safeT) + var(--overscan))}}
 
 /* ---------- cross-platform touch + small-screen fixes ---------- */
 /* Touch devices have no hover: keep favorite stars and episode menus reachable. */
@@ -2753,7 +2762,7 @@ body.iosPhone .qToggle button{height:38px;padding:0 12px}
 .calEmpty{display:flex;align-items:center;min-height:56px;width:min(460px,100%);padding:0 2px;color:rgba(var(--fg),.42);font:650 13px "Albert Sans";text-align:left}
 .calItem .pp{width:100%;aspect-ratio:2/3;border-radius:10px;background-size:cover;background-position:center;background-color:var(--raise);box-shadow:none;transition:box-shadow .18s ease,filter .18s ease}
 .calItem:hover .pp,.calItem.focus .pp{box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45);filter:saturate(1.04)}
-.calItem .ci{min-width:0}
+.calItem .ci{min-width:0;padding-bottom:4px}
 .calItem .ct{font:750 13.5px/1.18 "Albert Sans";margin-bottom:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .calItem .cm{font:650 10.5px/1.2 "JetBrains Mono";color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .calItem .cbadge{position:absolute;top:8px;right:8px;font:800 10px "JetBrains Mono";color:var(--onAccent);background:var(--btnPrimary);padding:5px 8px;border-radius:999px;box-shadow:0 8px 18px rgba(0,0,0,.26)}
@@ -4687,8 +4696,10 @@ body[data-theme="graphite"] .pcard.focusable.focus,body[data-theme="graphite"] .
 body[data-theme="graphite"] .seasonCard.focusable.focus,body[data-theme="graphite"] .seasonCard:hover,
 body[data-theme="graphite"] .epCard.focusable.focus,body[data-theme="graphite"] .epCard:hover,
 body[data-theme="graphite"] .castCard.focusable.focus,body[data-theme="graphite"] .castCard:hover,
+body[data-theme="graphite"] .calItem.focusable.focus,body[data-theme="graphite"] .calItem:hover,
 body[data-theme="graphite"] .card.focusable.focus,body[data-theme="graphite"] .card:hover{transform:translateZ(0)}
 body[data-theme="graphite"] .pcard.focus .art,body[data-theme="graphite"] .pcard:hover .art,
+body[data-theme="graphite"] .calItem.focus .pp,body[data-theme="graphite"] .calItem:hover .pp,body[data-theme="graphite"] .calItem:focus-visible .pp,
 body[data-theme="graphite"] .seasonCard.focus .art,body[data-theme="graphite"] .seasonCard:hover .art{transform:none;box-shadow:0 0 0 3px var(--focus)!important}
 body[data-theme="graphite"] .card:hover,body[data-theme="graphite"] .card.focusable.focus{box-shadow:0 0 0 3px var(--focus)}
 /* Cast faces and episode cards on title pages: the same clear 3px white ring (was a faint 1px line). */
@@ -4700,7 +4711,7 @@ body[data-theme="graphite"] .epCard:hover,body[data-theme="graphite"] .epCard.fo
    cast faces, channels, player episodes, music and audiobook covers — the same shape as the buttons.
    The focus ring is a box-shadow, so it follows the corner. */
 body[data-theme="graphite"] :is(.pcard .art,.card,.seasonCard .art,.epCard,.epCard .still,.castCard .ph,.pPhoto,.thumb,
-  .chCard .chLogo,.playerEpCard,.playerEpCard .peStill,.abCard .art,.mCard .art){border-radius:6px!important}
+  .chCard .chLogo,.playerEpCard,.playerEpCard .peStill,.abCard .art,.mCard .art,.calItem .pp){border-radius:6px!important}
 /* Audiobooks and Music match the posters: no zoom, crisp corner, the same clear 3px white ring. */
 body[data-theme="graphite"] .abCard.focusable.focus,body[data-theme="graphite"] .abCard:hover,
 body[data-theme="graphite"] .mCard.focusable.focus,body[data-theme="graphite"] .mCard:hover{transform:translateZ(0)}
@@ -4814,8 +4825,13 @@ body[data-theme="graphite"] #filterMenuList button.sel{background:transparent;co
 body[data-theme="graphite"] #filterMenuList button .mark{margin-left:auto;color:#C13BD6;font-weight:800}
 body[data-theme="graphite"] #filterMenuList button:is(.focus,:hover){background:#EDEFF3!important;color:#14161A!important}
 body[data-theme="graphite"] #filterMenuList button:is(.focus,:hover) .mark{color:#14161A}
-body[data-theme="graphite"] .filterBar select{min-height:46px;padding:0 44px 0 18px;border:0;border-radius:6px;background-color:rgba(237,239,243,.08);font:600 15px "Sora",system-ui,sans-serif;color:var(--text);box-shadow:none}
-body[data-theme="graphite"] .filterBar select:is(.focus,:focus,:hover){background-color:#EDEFF3;color:#14161A;outline:0;box-shadow:none}
+body[data-theme="graphite"] .filterBar select{min-height:46px;height:46px;line-height:22px;padding:12px 44px 12px 18px;border:0;border-radius:6px;background-color:rgba(237,239,243,.08);font:600 15px/22px "Sora",system-ui,sans-serif;color:var(--text);box-shadow:none}
+body[data-theme="graphite"] .filterBar select:is(.focus,:focus,:hover){background-color:#EDEFF3!important;color:#14161A!important;outline:0;box-shadow:none;background-image:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" viewBox="0 0 12 8"><path d="M1 1.5 6 6.5 11 1.5" fill="none" stroke="%2314161A" stroke-width="2" stroke-linecap="round"/></svg>')!important;background-repeat:no-repeat!important;background-position:right 12px center!important}
+/* TV Settings tabs: keep the active tab soft translucent grey when focus moves to another tab or into the panel,
+   so only the focused tab (or active panel control) wears the solid white fill (matching the left rail). */
+body[data-theme="graphite"].tv #setTabs button.on:not(.focus):not(:focus):not(:focus-visible),
+body[data-theme="graphite"].tv #prefTabs button.on:not(.focus):not(:focus):not(:focus-visible){
+  background:rgba(237,239,243,.12)!important;color:var(--text)!important}
 /* 3.5.1 (owner, browser): the round back button on title/person pages becomes the same 6px square as the profile tile above it. */
 body[data-theme="graphite"] :is(#detail .back,#person .back){border-radius:6px;box-shadow:none}
 /* 3.5.1 (owner pick "guide C", Live TV page + in-player guide): short channel names with small tags,
@@ -5138,7 +5154,7 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctS
   body:not(.tv) #browse .browseHead{flex:0 0 auto;min-height:38px;margin-left:52px!important;margin-bottom:10px;align-items:center}
   body:not(.tv) #browse .filterBar{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;width:100%;max-width:100%;overflow-x:auto;scrollbar-width:none}
   body:not(.tv) #browse .filterBar::-webkit-scrollbar{display:none}
-  body:not(.tv) #browse .filterBar select{flex:1 1 110px;min-width:108px;max-width:none;min-height:36px;height:36px;padding:0 26px 0 10px;background-position:right 9px center;font-size:13px!important;line-height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  body:not(.tv) #browse .filterBar select{flex:1 1 110px;min-width:108px;max-width:none;min-height:36px;height:36px;padding:0 26px 0 10px;background-position:right 9px center;font-size:13px!important;line-height:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   body:not(.tv) #browse .filterBar .libAdminCtl{flex:0 0 auto;height:36px;padding:0 10px;font-size:12px;white-space:nowrap}
   body:not(.tv) #grid,body:not(.tv) #personGrid{-webkit-mask:none;mask:none}
 }
@@ -7901,6 +7917,20 @@ function releasePlaybackSession(sessionId, opts = {}) {
 }
 let bdFlip = false, bdCurrent = '';
 let _bdPendingUrl = null, _bdTimer = null;
+function isLowMemTv() {
+  if (window.__triboonTizen || window.__triboonWebOS) return true;
+  if (!document.body || !document.body.classList.contains('tv')) return false;
+  try {
+    if (navigator.deviceMemory && navigator.deviceMemory <= 2) return true;
+    const ua = String(navigator.userAgent || '');
+    if (/\b(AFT[A-Z0-9]+|Chromecast|Sabrina|Boreal|SmartTV|Tizen|Web0S)\b/i.test(ua)) return true;
+  } catch {}
+  return false;
+}
+function syncLowMemTvClass() {
+  if (document.body) document.body.classList.toggle('lowMemTv', isLowMemTv());
+}
+syncLowMemTvClass();
 function setBackdrop(url) {
   const safe = safeArtUrl(url);
   if (!safe) return;
@@ -7923,7 +7953,7 @@ function setBackdrop(url) {
     bdFlip = !bdFlip;
     showEl.style.backgroundImage = artBackground(u, artFallback('backdrop:' + u, 70));
     requestAnimationFrame(() => { showEl.classList.add('show'); hideEl.classList.remove('show'); });
-  }, (window.__triboonTizen || window.__triboonWebOS) ? 280 : 150);
+  }, (window.__triboonTizen || window.__triboonWebOS) ? 280 : (isLowMemTv() ? 240 : 150));
 }
 // Fade the backdrop out entirely — page switches must not keep the previous page's art
 // (settings/prefs stay clean ink; content pages fade their own art in as focus lands).
@@ -9663,7 +9693,7 @@ function resetProfileScopedState() {
   S._homeTvNext = undefined; S._homeTvNextFp = ''; S._homeTvNextAt = 0; S._homeTvNextJob = null;
   S._pendingHomeNext = null; S._homeRowsSig = ''; S.rows = [];
   S.focusedItem = null; S.detailItem = null;
-  S.libCache = {}; S.localMap = null; S.libByTmdb = {}; S.localDetailEpisodes = null; S.localGridAll = null;
+  S.libCache = {}; S._localPageCache = {}; S.localMap = null; S.libByTmdb = {}; S.localDetailEpisodes = null; S.localGridAll = null;
   S._preparedWarm = {};
   S._chSearchCache = null; S.liveChannels = null; S._liveAt = 0; S._liveHost = null;
   S._homeLiveFav = undefined; S._homeLiveFavRetryAfter = 0;
@@ -26224,6 +26254,7 @@ async function buildTrailerRow(list) {
 const PAGE_CACHE_MS = 5 * 60 * 1000;
 function clearPageCaches() {
   S.pageCache = {};
+  S._localPageCache = {};
   S.discoverData = null;
   S.discoverAt = 0;
   S.detailPageCache = {};
@@ -26798,7 +26829,10 @@ function renderGrid(items, root = $('grid')) {
   bootReady(); // hash-restored grid views are a boot landing too
   if (!S._keepLocalGridPaging && root === $('grid')) clearLocalGridPaging();
   S.gridRoot = root; clearGridDom(root); root.style.setProperty('--tf', '0px');
-  if (root === $('grid')) S._gridKind = S.view;
+  if (root === $('grid')) {
+    S._gridKind = S.view;
+    S._gridLibId = S.view === 'library' ? ((S.currentLib && S.currentLib.id) || '') : '';
+  }
   S.gridItems = items || [];
   S.gridIdx = 0; S.gridTopRow = 0; S.gridColMem = {}; resetGridVirtual(root);
   if (root === $('grid')) root.scrollTop = 0;
@@ -27521,9 +27555,39 @@ function libIconSvg(lib) {
 // visit. One fetch per library per 5 minutes now (scans invalidate it), and the boot-time
 // localMap build below warms it — so the first library open is instant. Cover art is handled
 // separately: the server mints STABLE art URLs, so the browser's HTTP cache keeps the images.
+const LOCAL_PAGE_CACHE_MS = 2 * 60 * 1000;
+function localPageCacheKey(lib, opts = {}) {
+  if (!lib || !lib.id || (opts.offset || 0) !== 0) return '';
+  const limit = Math.max(1, Math.min(500, opts.limit || localLibraryBatchSize()));
+  const sort = opts.showIdx !== undefined ? '' : (opts.sort || $('sortSel').value || 'added.desc');
+  const genre = opts.showIdx !== undefined ? '' : String(opts.genre !== undefined ? opts.genre : ($('genreSel').value || ''));
+  const showPart = opts.showIdx !== undefined ? String(opts.showIdx) : '';
+  const pf = (S.activeProfile && S.activeProfile.id) ? String(S.activeProfile.id) : '';
+  return `${pf}|${lib.id}|${showPart}|${sort}|${genre}|${limit}`;
+}
+function peekLocalLibraryPageCache(lib, opts = {}) {
+  const key = localPageCacheKey(lib, opts);
+  if (!key || !S._localPageCache) return null;
+  const hit = S._localPageCache[key];
+  if (hit && hit.data && Date.now() - (hit.at || 0) < LOCAL_PAGE_CACHE_MS) return hit.data;
+  if (hit) delete S._localPageCache[key];
+  return null;
+}
+function invalidateLocalPageCache(libId) {
+  if (!S._localPageCache) return;
+  if (!libId) { S._localPageCache = {}; return; }
+  const needle = `|${libId}|`;
+  for (const k of Object.keys(S._localPageCache)) {
+    if (k.includes(needle)) delete S._localPageCache[k];
+  }
+}
 async function localLibraryPage(lib, opts = {}) {
   const offset = Math.max(0, opts.offset || 0);
   const limit = Math.max(1, Math.min(500, opts.limit || localLibraryBatchSize()));
+  if (offset === 0 && !opts.fresh) {
+    const cached = peekLocalLibraryPageCache(lib, { ...opts, offset, limit });
+    if (cached) return cached;
+  }
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
   if (opts.showIdx !== undefined) params.set('showIdx', String(opts.showIdx));
   else {
@@ -27533,6 +27597,15 @@ async function localLibraryPage(lib, opts = {}) {
   }
   const started = performance.now();
   const data = await api(`/api/libraries/${lib.id}/items?${params.toString()}`);
+  if (offset === 0 && data && Array.isArray(data.items)) {
+    const cacheKey = localPageCacheKey(lib, { ...opts, offset, limit });
+    if (cacheKey) {
+      S._localPageCache = S._localPageCache || {};
+      const keys = Object.keys(S._localPageCache);
+      if (keys.length >= 24) delete S._localPageCache[keys[0]];
+      S._localPageCache[cacheKey] = { at: Date.now(), data };
+    }
+  }
   perfMark('library-page-ready', {
     lib: lib.id,
     items: (data.items || []).length,
@@ -27962,14 +28035,28 @@ async function runLocalLibraryPaged(lib, showIdx, opts = {}) {
   S.libDone = true; // TMDB library paging is separate from local folder paging.
   S.localShow = showIdx;
   S.libraryPreviewOnly = !!opts.preview;
+  // Reset virtual/grid state BEFORE async fetch so adaptRowWindows()/refreshVirtualGridGeometry()
+  // or D-pad navigation cannot resurrect the previous view's (Kids/Movies/other library) posters
+  // on top of the loading or error state.
+  S._gridKind = '';
+  S._gridLibId = '';
+  S.gridItems = [];
+  S.gridIdx = 0;
+  S.gridTopRow = 0;
+  S.gridColMem = {};
+  resetGridVirtual(grid);
+  clearLocalAdminBar();
+  clearBackdrop();
   clearLocalGridPaging();
   setSortOptions('local');
   $('browseTitle').textContent = lib.name;
   if (showIdx === undefined) populateLocalGenreIds(lib, []);
-  grid.innerHTML = '<div class="gridMore">loading...</div>';
+  const sort = $('sortSel').value || 'added.desc';
+  const genre = parseInt($('genreSel').value, 10) || 0;
+  if (!peekLocalLibraryPageCache(lib, { offset: 0, showIdx, sort, genre })) {
+    grid.innerHTML = '<div class="gridMore">loading...</div>';
+  }
   try {
-    const sort = $('sortSel').value || 'added.desc';
-    const genre = parseInt($('genreSel').value, 10) || 0;
     const r = await localLibraryPage(lib, { offset: 0, showIdx, sort, genre });
     if (reqId !== S.localLibReq || S.view !== 'library' || !S.currentLib || S.currentLib.id !== lib.id) return;
     mergeLocalItems(lib, r.items || []);
@@ -28019,7 +28106,13 @@ async function runLocalLibraryPaged(lib, showIdx, opts = {}) {
     renderLocalGridFooter();
     perfMark('local-library-render', { shown: S.localPageOffset, total: S.localPageTotal, preview: !!opts.preview });
     maybeFillBrowseWindow();
-  } catch (e) { grid.innerHTML = `<div class="gridMore">Failed: ${esc(e.message)}</div>`; }
+  } catch (e) {
+    S._gridKind = '';
+    S._gridLibId = '';
+    S.gridItems = [];
+    resetGridVirtual(grid);
+    grid.innerHTML = `<div class="gridMore">Failed: ${esc(e.message)}</div>`;
+  }
 }
 async function runLocalLibrary(lib, showIdx, opts = {}) {
   return runLocalLibraryPaged(lib, showIdx, opts);
@@ -28036,7 +28129,7 @@ async function scanLibrary(lib, mode = 'scan') {
         clearInterval(poll);
         if (st.error) return toast('Scan failed: ' + st.error);
         toast(`Scan complete — ${st.count} items${st.newItems ? ` (${st.newItems} new)` : ''}, ${st.matched} TMDB-matched`);
-        delete (S.libCache || {})[lib.id]; S.localMap = null; // fresh items everywhere
+        delete (S.libCache || {})[lib.id]; invalidateLocalPageCache(lib.id); S.localMap = null; // fresh items everywhere
         if (S.view === 'library' && S.currentLib && S.currentLib.id === lib.id) runLocalLibrary(lib);
         ensureLocalMap(); // refresh the local-first play map
       } catch { clearInterval(poll); }
@@ -28122,7 +28215,7 @@ async function applyMatch(tmdbId, pick) {
         if (st.running) return;
         clearInterval(poll);
         if (st.error) return toast('Failed: ' + st.error);
-        delete (S.libCache || {})[it._lib.id]; S.localMap = null; // identity changed everywhere
+        delete (S.libCache || {})[it._lib.id]; invalidateLocalPageCache(it._lib.id); S.localMap = null; // identity changed everywhere
         if (S.libByTmdb && it.tmdbId) delete S.libByTmdb[`${it.type || ''}:${it.tmdbId}`];
         ensureLocalMap();
         toast(tmdbId === null ? 'Now showing the folder info ✓' : 'Match fixed ✓');
@@ -28703,6 +28796,7 @@ window.__tvTrimMemory = () => {
     S.detailPageCache = {};
     S.seasonPageCache = {};
     S.pageCache = {};
+  S._localPageCache = {};
     S._localShowEpsCache = {};
     S._liveHost = null;
     if (S._discoverTrailerMemo && typeof S._discoverTrailerMemo.clear === 'function') S._discoverTrailerMemo.clear();
@@ -37640,6 +37734,8 @@ function switchView(v, push = true, opts = {}) {
   if (prevView === 'home' && v !== 'home') S._homeLoadRun = (S._homeLoadRun || 0) + 1;
   if (['movies', 'tv', 'kids'].includes(prevView) && prevView !== v) saveBrowseCache(prevView);
   if (['movies', 'tv', 'kids', 'watchlist', 'library'].includes(prevView) && prevView !== v) S._gridKind = '';
+  if (prevView === 'library' && v === 'library' && S._gridLibId !== ((S.currentLib && S.currentLib.id) || '')) S._gridKind = '';
+  if (!S._gridKind) S._gridLibId = '';
   // A leftover TV/Movies index (poster 40) used to come with you. Then the first
   // Back went to poster 0 instead of the menu. Fresh landings start at the first card.
   if (['movies', 'tv', 'kids', 'watchlist', 'library'].includes(v) && !opts.restoreFocus) S.gridIdx = 0;
@@ -37674,6 +37770,7 @@ function switchView(v, push = true, opts = {}) {
   // page's: as a cached page it kept the previous movie's art behind the results (owner, Shield).
   // clearBackdrop also hides the stale hero text that bled through.
   if (v === 'search') clearBackdrop();
+  if (v === 'calendar') clearBackdrop();
   // Cached Home/Movies keep their last still so the page does not flash ink. Settings,
   // Preferences, and Live TV are not cover pages — always drop the previous title so they
   // sit on clean background (owner: leftover Mario art was still showing on Settings and
@@ -37779,6 +37876,9 @@ function switchView(v, push = true, opts = {}) {
   if (['prefs', 'search', 'music', 'audiobooks'].includes(v)) bootReady(); // synchronous landings
   if (['movies', 'tv', 'kids', 'watchlist', 'discover', 'calendar', 'audiobooks', 'livetv', 'prefs'].includes(v) && !opts.keepRail && !opts.restoreFocus) {
     setTimeout(() => { if (S.view === v && S.zone !== 'rail') focusContent(); }, 80);
+  }
+  if (v === 'library' && !opts.keepRail && !opts.restoreFocus) {
+    setTimeout(() => { if (S.view === 'library' && S.zone !== 'rail') focusContent(); }, 80);
   }
 }
 document.querySelectorAll('.railBtn[data-nav]').forEach((b) => b.addEventListener('click', () => {
@@ -38001,6 +38101,14 @@ window.addEventListener('hashchange', () => {
 function clearFocus(all = false) {
   const m = !all && !S.pointer ? $('cwMenu') : null;
   const keep = m && m.classList.contains('open') ? m : null;
+  if (typeof document.getElementsByClassName === 'function') {
+    const live = document.getElementsByClassName('focus');
+    for (let i = live.length - 1; i >= 0; i--) {
+      const e = live[i];
+      if (!keep || !keep.contains(e)) e.classList.remove('focus');
+    }
+    return;
+  }
   document.querySelectorAll('.focus').forEach((e) => { if (!keep || !keep.contains(e)) e.classList.remove('focus'); });
 }
 // Land focus on the CURRENT view's natural element — used when entering content from the
@@ -38019,6 +38127,7 @@ function focusContent(retried) {
   if (S.zone === 'rail') S.zone = '';
   leaveRail();
   const browseGrid = ['movies', 'tv', 'kids', 'watchlist', 'library'].includes(S.view);
+  if (S.view === 'library' && S._gridKind === 'library' && S._gridLibId !== ((S.currentLib && S.currentLib.id) || '')) S._gridKind = '';
   const visGrid = document.querySelector('#grid .pcard.focus, #grid .card.focus');
   if (browseGrid && visGrid && visGrid.getBoundingClientRect().width > 40 && S._gridKind === S.view) return;
   if (browseGrid && S._gridKind !== S.view) {
@@ -38183,6 +38292,7 @@ const ROW_SLIDE_MS = 200;
 function rowSlideOk() {
   if (!document.body.classList.contains('tv') || document.body.dataset.theme !== 'graphite') return false;
   if (window.__triboonTizen || window.__triboonWebOS) return false;
+  if (isLowMemTv()) return false;
   try { if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false; } catch {}
   return true;
 }
@@ -38215,7 +38325,10 @@ function scrollHorizontalRowIntoView(el) {
   const row = horizontalRowScroller(el);
   if (!row || !el) return false;
   settleRowSlide(row); // measure from where the last slide was going, not from mid-flight
-  const kids = [...row.children].filter((c) => c.nodeType === 1 && c.offsetWidth > 2);
+  const kids = [];
+  for (let c = row.firstElementChild; c; c = c.nextElementSibling) {
+    if (c.nodeType === 1 && c.offsetWidth > 2) { kids.push(c); break; }
+  }
   if (!kids.length) return true;
   // First item returns to the opening alignment so it cannot sit under the rail.
   if (kids[0] === el) {
@@ -39756,6 +39869,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (k === 'Enter') { if (!e.repeat) focusRailEnter(); return; }
     if (k === 'ArrowRight' || k === 'Escape' || k === 'Backspace') {
+      if (S.view === 'library' && S.libraryPreviewOnly) S.libraryPreviewOnly = false;
       leaveRail(); S.zone = ''; clearFocus();
       return focusContent();
     }
