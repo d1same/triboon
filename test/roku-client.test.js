@@ -62,6 +62,8 @@ test('Roku channel: native SceneGraph components, background Task networking, an
   const sceneBrs = read('clients/roku/components/MainScene.brs');
   assert.match(sceneXml, /<component name="MainScene" extends="Scene">/);
   assert.match(sceneXml, /<RowList id="browseRows"/);
+  assert.match(sceneXml, /id="browseRows"[\s\S]*?drawFocusFeedback="false"/);
+  assert.match(sceneXml, /id="episodeRows"[\s\S]*?drawFocusFeedback="false"/);
   assert.match(sceneXml, /<Video id="videoPlayer"/);
   assert.match(sceneXml, /<ChannelStore id="channelStore"/);
   assert.match(sceneBrs, /signalBeacon\("AppLaunchComplete"\)/);
@@ -75,9 +77,32 @@ test('Roku channel: native SceneGraph components, background Task networking, an
   assert.match(sceneBrs, /mediaType:\s*mType/);
   assert.match(sceneBrs, /body\.ep\s*=\s*(epVal|Int\(Val\(epVal\.ToStr\(\)\)\))/);
   assert.match(sceneBrs, /onBrowseItemFocused/);
-  assert.match(utils, /vod=1/);
+  assert.match(sceneBrs, /syncBrowseHeroToFocused/);
+  assert.match(sceneBrs, /sub setBrowseContent\(/);
+  assert.match(sceneBrs, /meta\.backdrop/);
+  assert.match(sceneBrs, /append_to_response=credits,release_dates/);
+  assert.match(sceneBrs, /TriboonMovieComingSoonInfo/);
+  assert.match(sceneBrs, /all candidates failed/);
+  assert.match(sceneBrs, /m\.videoHasPlayed/);
+  assert.match(sceneBrs, /m\.videoSwitching/);
+  assert.match(sceneBrs, /sub setFormattedDescription\(/);
+  assert.match(sceneBrs, /sub handleLocalTmdbDetail\(/);
+  assert.match(sceneBrs, /function localEpisodeStillFor\(/);
+  assert.match(sceneBrs, /sub handleWatchArtLookup\(/);
+  assert.match(sceneBrs, /sub updateLocalShowButtons\(/);
+  assert.match(sceneBrs, /sub handleIptvEpg\(/);
+  assert.match(sceneBrs, /\/api\/iptv\/epg\//);
+  assert.match(utils, /function TriboonFormatParagraph\(/);
+  assert.match(utils, /function TriboonIsPrimaryRtl\(/);
+  assert.match(utils, /vod=1&noPad=1&audioSafe=1/);
+  assert.match(utils, /function TriboonMovieComingSoonInfo\(/);
   assert.match(utils, /function TriboonOrderedVodStreams\(/);
   assert.match(utils, /transcode=1&height=1080/);
+  assert.ok(
+    utils.indexOf('vod=1&noPad=1&audioSafe=1&fmt=ts') > 0 &&
+      utils.indexOf('vod=1&noPad=1&audioSafe=1&fmt=ts') < utils.indexOf('hlsBase + sep + "audioSafe=1&fmt=ts"'),
+    'Full-timeline vod=1&noPad=1&fmt=ts HLS must be preferred before rolling HLS on Roku'
+  );
   assert.match(utils, /function TriboonFormatText\(/);
   assert.match(utils, /Vazirmatn-Bold\.ttf/);
   assert.match(utils, /&h067E/);
@@ -113,10 +138,40 @@ test('Roku channel: native SceneGraph components, background Task networking, an
   assert.match(posterXml, /<component name="PosterItem" extends="Group">/);
   assert.match(posterXml, /scaleToZoom/);
   assert.match(posterBrs, /onItemContentChanged/);
+  assert.match(posterBrs, /onPosterLoadStatus/);
   assert.match(epXml, /<component name="EpisodeItem" extends="Group">/);
   assert.match(epXml, /scaleToZoom/);
   assert.match(epBrs, /onItemContentChanged/);
+  assert.match(epBrs, /onStillLoadStatus/);
   assert.match(sceneXml, /itemComponentName="EpisodeItem"/);
+  assert.match(sceneXml, /id="backdropFadeAnim"/);
+  assert.match(sceneXml, /id="sidebarBgExpanded"/);
+  assert.match(sceneXml, /id="profileCards"/);
+  assert.match(sceneXml, /hero-scrim\.png/);
+  assert.match(sceneXml, /pill-primary-focus\.png/);
+  assert.match(sceneBrs, /sub setDetailButtons\(/);
+  assert.match(sceneBrs, /sub setBadges\(/);
+  for (const uiAsset of [
+    'hero-scrim.png',
+    'detail-scrim.png',
+    'sidebar-expanded.png',
+    'sidebar-collapsed.png',
+    'card-overlay-poster.png',
+    'card-focus-poster.png',
+    'card-overlay-wide.png',
+    'card-focus-wide.png',
+    'pill-primary-focus.png',
+    'pill-glass-focus.png',
+    'avatar-tile-0.png',
+    'avatar-focus.png',
+    'ic-home.png',
+    'ic-play.png',
+    'triboon-mark.png',
+  ]) {
+    const rel = `clients/roku/images/ui/${uiAsset}`;
+    assert.ok(fs.existsSync(path.join(root, rel)), `Missing Roku UI asset: ${rel}`);
+    pngSize(rel);
+  }
 });
 
 test('Roku channel: store guide and pinned GitHub Actions packaging workflow exist', () => {
@@ -138,6 +193,9 @@ test('Roku BrightScript: no reserved builtin identifiers (pos, eval, val, etc.) 
     'clients/roku/components/MainScene.brs',
     'clients/roku/components/PosterItem.brs',
     'clients/roku/components/EpisodeItem.brs',
+    'clients/roku/components/GuideCatItem.brs',
+    'clients/roku/components/GuideRowItem.brs',
+    'clients/roku/components/SeasonTabItem.brs',
     'clients/roku/components/TriboonApiTask.brs',
   ];
   const reservedAssign = /^\s*(pos|eval|val|tab|rnd|stop|step|rem|dim|run)\s*=/im;
@@ -146,4 +204,159 @@ test('Roku BrightScript: no reserved builtin identifiers (pos, eval, val, etc.) 
     const m = src.match(reservedAssign);
     assert.strictEqual(m, null, `${rel} must not assign to reserved BrightScript keyword/builtin: ${m && m[0]}`);
   }
+});
+
+test('Roku Persian/local libraries: clean episode titles, audiobook CW filter, and fallback art hooks', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const main = read('clients/roku/components/MainScene.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  assert.match(utils, /function TriboonCleanLocalEpisodeTitle\(/);
+  assert.match(utils, /vod=1&noPad=1&audioSafe=1&fmt=ts/);
+  assert.match(main, /TriboonCleanLocalEpisodeTitle\(/);
+  assert.match(main, /Left\(wkRaw,\s*10\)\s*=\s*"audiobook:"/);
+  assert.match(main, /seasonFirstEps/);
+  assert.match(xml, /id="detailOverview"[^>]*width="640"/);
+});
+
+test('Roku VOD HLS audio fix: server supports fmt=ts MPEG-TS segments without breaking fMP4 default', () => {
+  const { fullTimelinePlaylist } = require('../server/jellyfin-api');
+  const tsSample = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg00000.ts\n';
+  const tsFull = fullTimelinePlaylist(tsSample, 10, 2, 'ts');
+  assert.match(tsFull, /seg00000\.ts/);
+  assert.match(tsFull, /seg00004\.ts/);
+  assert.doesNotMatch(tsFull, /\.m4s/);
+  assert.match(tsFull, /#EXT-X-ENDLIST/);
+
+  const m4sSample = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.000,\nseg00000.m4s\n';
+  const m4sFull = fullTimelinePlaylist(m4sSample, 10, 2);
+  assert.match(m4sFull, /seg00004\.m4s/);
+  assert.doesNotMatch(m4sFull, /\.ts/);
+
+  const transcodeSrc = read('server/transcode.js');
+  const serverSrc = read('server/index.js');
+  assert.match(transcodeSrc, /segmentType\s*=\s*'fmp4'/);
+  assert.match(transcodeSrc, /isTs\s*\?\s*'mpegts'\s*:\s*'fmp4'/);
+  assert.match(serverSrc, /ctx\.url\.searchParams\.get\('fmt'\)\s*===\s*'ts'/);
+  assert.match(serverSrc, /video\/mp2t/);
+});
+
+test('Roku video player HUD: Lucide control icons, scrub bar, and track pickers exist', () => {
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+  for (const icon of ['ic-rew.png', 'ic-pause.png', 'ic-play.png', 'ic-fwd.png', 'ic-cc.png', 'ic-audio.png', 'ic-back.png', 'hud-btn-idle.png', 'hud-btn-focus.png', 'hud-bar-track.png', 'hud-bar-fill.png', 'player-hud-scrim.png']) {
+    assert.ok(fs.existsSync(path.join(root, 'clients/roku/images/ui', icon)), `missing player HUD asset: ${icon}`);
+  }
+  assert.match(xml, /id="playerControls"/);
+  assert.match(xml, /id="playerScrubGroup"/);
+  assert.match(xml, /enableUI="false"/);
+  assert.match(brs, /sub showPlayerHud\(/);
+  assert.match(brs, /sub onPlayerHudButton\(/);
+  assert.match(brs, /sub openPlayerTrackPicker\(/);
+});
+
+test('Roku Detail parity: Cast, More Like This, Trailer, Watchlist, 1080p/4K toggle, and Wyzie SRT captions', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+  const transcodeSrc = read('server/transcode.js');
+  const serverSrc = read('server/index.js');
+
+  assert.match(utils, /function TriboonDeviceSupports4k\(/);
+  assert.match(utils, /function TriboonPickBestTrailer\(/);
+  assert.match(utils, /function TriboonBuildSubtitleTracks\(/);
+  assert.match(xml, /id="detailExtraRows"/);
+  assert.match(xml, /id="detailBtn4"/);
+  assert.match(brs, /append_to_response=credits,release_dates,recommendations,similar,videos/);
+  assert.match(brs, /sub buildDetailExtraRows\(/);
+  assert.match(brs, /sub toggleDetailWatchlist\(/);
+  assert.match(brs, /sub startTrailerPlayback\(/);
+  assert.match(brs, /\/api\/watchlist/);
+  assert.match(brs, /\/api\/trailer\//);
+  assert.match(brs, /preferResolutionRank:\s*m\.qualityPref/);
+  assert.match(brs, /content\.SubtitleTracks\s*=/);
+  assert.match(transcodeSrc, /isTs && !transcodeVideo \? \['-c:v', 'copy'\]/);
+  assert.match(serverSrc, /function sendSubtitleText\(/);
+  assert.match(serverSrc, /application\/x-subrip/);
+});
+
+test('Roku Live TV Guide: two-pane Categories + Channel/Now/Next EPG grid with 64-bit epoch ms parsing', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+  const catXml = read('clients/roku/components/GuideCatItem.xml');
+  const catBrs = read('clients/roku/components/GuideCatItem.brs');
+  const rowXml = read('clients/roku/components/GuideRowItem.xml');
+  const rowBrs = read('clients/roku/components/GuideRowItem.brs');
+
+  assert.match(utils, /function TriboonEpochMsToSec\(/);
+  assert.match(utils, /function TriboonFormatClockMs\(/);
+  assert.match(utils, /function TriboonExtractGuideNowNext\(/);
+  assert.match(utils, /1000\.0#/);
+  assert.match(xml, /id="liveGuideView"/);
+  assert.match(xml, /id="liveCatList"[^>]*itemComponentName="GuideCatItem"/);
+  assert.match(xml, /id="liveGuideList"[^>]*itemComponentName="GuideRowItem"/);
+  assert.match(brs, /\/api\/iptv\/guide\?chs=/);
+  assert.match(brs, /sub selectLiveGuideCategory\(/);
+  assert.match(brs, /sub handleIptvGuide\(/);
+  assert.match(catXml, /id="listHasFocus"/);
+  assert.match(catBrs, /observeField\("isSelected"/);
+  assert.match(rowXml, /id="nowProgFill"/);
+  assert.match(rowXml, /id="favStar"/);
+  assert.match(rowBrs, /observeField\("epgRev"/);
+});
+
+test('Roku full parity: IPTV favorites, channel search, live EPG HUD, unified search, next episode, sources picker, and CW removal', () => {
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+
+  for (const icon of ['ic-star.png', 'ic-refresh.png', 'ic-next.png']) {
+    assert.ok(fs.existsSync(path.join(root, 'clients/roku/images/ui', icon)), `missing parity icon: ${icon}`);
+  }
+  assert.match(xml, /id="playerEpgLine"/);
+  assert.match(xml, /id="hudBtn6"/);
+  assert.match(brs, /sub toggleLiveChannelFav\(/);
+  assert.match(brs, /\/api\/iptv\/fav/);
+  assert.match(brs, /sub applyLiveChannelSearch\(/);
+  assert.match(brs, /sub updateLivePlayerEpgLine\(/);
+  assert.match(brs, /sub recallLastLiveChannel\(/);
+  assert.match(brs, /sub reloadOrSwitchLiveStream\(/);
+  assert.match(brs, /sub renderUnifiedSearchResults\(/);
+  assert.match(brs, /"Local Libraries & Files"/);
+  assert.match(brs, /"Live TV Channels"/);
+  assert.match(brs, /sub playNextEpisode\(/);
+  assert.match(brs, /sub openSourcesPicker\(/);
+  assert.match(brs, /sub handleSourcesSearch\(/);
+  assert.match(brs, /remove:\s*true/);
+  assert.match(xml, /id="seasonTabs"[^>]*itemComponentName="SeasonTabItem"/);
+  assert.match(brs, /sub populateSeasonTabs\(/);
+  assert.match(brs, /sub selectSeasonByIndex\(/);
+  const seasonXml = read('clients/roku/components/SeasonTabItem.xml');
+  const seasonBrs = read('clients/roku/components/SeasonTabItem.brs');
+  assert.match(seasonXml, /id="tabAccent"/);
+  assert.match(seasonBrs, /observeField\("isSelected"/);
+  assert.match(xml, /id="browseFilterBar"/);
+  assert.match(brs, /sub openCatalogFilterPicker\(/);
+  assert.match(brs, /sub loadCatalogTabRows\(/);
+  assert.match(brs, /\/api\/tmdb\/discover\//);
+  assert.match(brs, /\/api\/tmdb\/genre\/movie\/list/);
+  assert.match(brs, /\/api\/tmdb\/genre\/tv\/list/);
+  assert.ok(fs.existsSync(path.join(root, 'clients/roku/images/ui', 'ic-check.png')), 'missing ic-check.png');
+  assert.match(read('clients/roku/components/PosterItem.xml'), /id="watchedBadge"/);
+  assert.match(read('clients/roku/components/EpisodeItem.xml'), /id="watchedBadge"/);
+  assert.match(xml, /id="filterBtn2"/);
+  assert.match(brs, /sub ingestWatchRows\(/);
+  assert.match(brs, /sub addWatchedCatalogRow\(/);
+  assert.match(brs, /sub toggleSeasonWatched\(/);
+  assert.match(brs, /\/api\/watch\/bulk/);
+  for (const icon of ['ic-sources.png', 'ic-bookmark.png', 'ic-trailer.png', 'detail-icon-idle.png', 'detail-icon-focus.png', 'seg-pill-idle.png', 'seg-pill-focus.png', 'seg-half-idle.png', 'seg-half-focus.png']) {
+    assert.ok(fs.existsSync(path.join(root, 'clients/roku/images/ui', icon)), `missing detail icon bar asset: ${icon}`);
+  }
+  assert.match(xml, /id="detailQualitySeg"/);
+  assert.match(brs, /function isCurrentDetailWatched\(/);
+  assert.match(brs, /sub updateDetailFocusHint\(/);
+  assert.match(xml, /id="navTab11"/);
+  assert.match(brs, /sub rebuildSidebarWithLibraries\(/);
+  assert.match(brs, /sub loadLibraryTabRows\(/);
+  assert.match(brs, /sub handleLibraryViewPage\(/);
+  assert.match(brs, /function isCatalogTabKey\(/);
 });

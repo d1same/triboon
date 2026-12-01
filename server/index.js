@@ -453,6 +453,14 @@ function vttToSrt(vtt) {
     // Drop VTT cue settings after the end time ("align:middle position:50%") — invalid in SRT.
     .replace(/(-->\s*\d{2,}:\d{2}:\d{2},\d{3})[^\n]*/g, '$1');
 }
+function sendSubtitleText(ctx, vtt, shift = 0, extraHeaders = {}) {
+  const shifted = shift ? shiftVtt(vtt, shift) : String(vtt || '');
+  const wantSrt = String(ctx.url.searchParams.get('format') || '').toLowerCase() === 'srt';
+  if (wantSrt) {
+    return send(ctx.res, 200, vttToSrt(shifted), { 'content-type': 'application/x-subrip; charset=utf-8', ...extraHeaders });
+  }
+  return send(ctx.res, 200, shifted, { 'content-type': 'text/vtt; charset=utf-8', ...extraHeaders });
+}
 // Align an already-fetched VTT to the mount's audio with alass, against the same localhost
 // tokened stream URL ffmpeg already uses for embedded subs. Heavy (alass reads the audio via
 // ffmpeg), so callers only invoke it for subs that aren't already in sync. Returns the corrected
@@ -5376,7 +5384,7 @@ async function highestHlsSegment(dir) {
   let names = [];
   try { names = await fs.promises.readdir(dir); } catch { return -1; }
   for (const name of names) {
-    const m = /^seg(\d+)\.m4s$/.exec(name);
+    const m = /^seg(\d+)\.(?:m4s|ts)$/.exec(name);
     if (!m) continue;
     const n = parseInt(m[1], 10);
     if (n > max) max = n;
@@ -5414,6 +5422,7 @@ function repositionHls(sess, index) {
         initName: 'seekinit.mp4',
         playlistName: `seek${index}.m3u8`,
         tsOffset: index * step,
+        segmentType: sess.tsSegments ? 'mpegts' : 'fmp4',
       });
       // index.m3u8 still lists the pieces made before the jump. Keep it; a drag
       // back to them must not wait 20s on a list that no longer names them.
@@ -5445,7 +5454,8 @@ async function ensureHlsSegment(sess, index, req) {
     if (!sess.seekLock) sess.seekLock = repositionHls(sess, index).finally(() => { sess.seekLock = null; });
     await sess.seekLock;
   }
-  const name = `seg${String(index).padStart(5, '0')}.m4s`;
+  const ext = sess.tsSegments ? 'ts' : 'm4s';
+  const name = `seg${String(index).padStart(5, '0')}.${ext}`;
   const full = path.join(sess.dir, name);
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
@@ -7955,7 +7965,7 @@ const H = {
     // Changes only when this process starts. The player's VOD watch remounts when it sees a NEW
     // id, never because a poll merely timed out — a slow answer is not a restart.
     boot: BOOT_ID,
-  }),
+  }, String(ctx.req.headers.origin || '') === 'null' ? { 'access-control-allow-origin': 'null' } : undefined),
 
   // Custom Web Receiver page (Cast Phase 2). PUBLIC by design: the Cast DEVICE (not a signed-in
   // browser) fetches this HTML when the sender launches the registered app-id, so it cannot carry
@@ -13359,6 +13369,12 @@ Object.assign(H, {
     // of the file, so the phone sat on a black picture at 0:00.
     const jellyfinPlaylist = fileReq === 'master.m3u8' || ctx.url.searchParams.get('vod') === '1';
     if (fileReq === 'master.m3u8') fileReq = '';
+    // Roku's native HLS player drops muxed audio inside fMP4 segments (audio="none"),
+    // so Roku requests fmt=ts to get MPEG-TS HLS segments with stereo AAC-LC audio.
+    const tsSegments = ctx.url.searchParams.get('fmt') === 'ts';
+    const segExt = tsSegments ? 'ts' : 'm4s';
+    const segMatchRe = tsSegments ? /seg\d+\.ts/g : /seg\d+\.m4s/g;
+    const segTestRe = tsSegments ? /seg\d+\.ts/ : /seg\d+\.m4s/;
     const transcodeVideo = !jellyfinPlaylist && ctx.url.searchParams.get('transcode') === '1';
     const reqHeight = parseInt(ctx.url.searchParams.get('height') || '1080', 10) || 1080;
     const height = LADDER[reqHeight] ? reqHeight : 1080;
@@ -13388,12 +13404,12 @@ Object.assign(H, {
     // segments meet the same session. A floored key let two starts inside one second share a window
     // that began up to a second early (SUBG-1). sessionStart itself still goes to ffmpeg unchanged.
     const startKey = Math.round(sessionStart * 1000) / 1000;
-    const key = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : (transcodeVideo ? `tc${height}` : 'roll')}`;
+    const key = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : (transcodeVideo ? `tc${height}` : 'roll')}${tsSegments ? ':ts' : ''}`;
 
     // --- segment / init request: serve the file from the session dir with Range + CORS.
     if (fileReq) {
       // Only ever serve the playlist/init/segment filenames this route produces — never traverse.
-      if (!/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d{1,6}\.m4s|index\.m3u8)$/.test(fileReq)) {
+      if (!/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d{1,6}\.(?:m4s|ts)|index\.m3u8)$/.test(fileReq)) {
         return send(ctx.res, 404, { error: 'not found' });
       }
       const sess = vf._hls.get(key);
@@ -13408,13 +13424,13 @@ Object.assign(H, {
       }
       let stat;
       try { stat = await fsp.stat(full); } catch { stat = null; }
-      if ((!stat || !stat.size) && sess.hold && /^seg(\d+)\.m4s$/.test(fileReq)) {
+      if ((!stat || !stat.size) && sess.hold && /^seg(\d+)\.(?:m4s|ts)$/.test(fileReq)) {
         stat = await ensureHlsSegment(sess, parseInt(fileReq.slice(3), 10), ctx.req);
         if (ctx.req.destroyed || ctx.req.aborted) return;
       }
       if (!stat || !stat.size) return send(ctx.res, 404, { error: 'segment not found' });
       const type = fileReq.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl'
-        : (fileReq.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment');
+        : (fileReq.endsWith('.ts') ? 'video/mp2t' : (fileReq.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment'));
       const total = stat.size;
       let start = 0, end = total, code = 200;
       const headers = { 'content-type': type, 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
@@ -13457,7 +13473,7 @@ Object.assign(H, {
           || (vid && /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || '')))
         ));
         const allowVideoEncode = videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
-        const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && allowVideoEncode);
+        const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && !tsSegments && allowVideoEncode);
         let acquiredHlsSlot = false;
         if (hlsWillEncodeVideo) {
           if (!tryAcquireVideoTranscodeSlot()) {
@@ -13469,11 +13485,11 @@ Object.assign(H, {
         let ff;
         // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
         // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
-        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist, allowVideoEncode }); }
+        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
         catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); return send(ctx.res, 503, { error: e.message }); }
         if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
         sess = {
-          dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, input: selfUrl,
+          dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
           audioTrack, transcodeAudio, segmentTime: 2, sessionStart, encodeAt: 0,
           duration: knownDur, exited: false, exitCode: null,
         };
@@ -13521,12 +13537,13 @@ Object.assign(H, {
     // list, which shows up as a spinner every two seconds. Hand it several
     // pieces before the first list so it can load ahead. Other players still
     // start on the first piece.
-    const minPieces = jellyfinPlaylist ? 5 : 1;
+    const minPieces = jellyfinPlaylist ? (tsSegments ? 3 : 5) : 1;
     // Resume must answer before the phone gives up (about eight seconds), and the
     // first list needs several real pieces so playback is not stuck on the newest one.
     // A later reload uses the last good list. A missing read must not answer 504
     // and kill a play that already started.
     const resume = jellyfinPlaylist && sessionStart >= 1;
+    const skipLoadingPad = tsSegments || ctx.url.searchParams.get('noPad') === '1';
     const already = sess.list && /#EXTINF:/.test(sess.list);
     const waitTicks = resume ? (already ? 1 : 70) : (jellyfinPlaylist ? 200 : 100);
     raw = sess.list || null;
@@ -13535,26 +13552,27 @@ Object.assign(H, {
         const next = await fsp.readFile(playlistPath, 'utf8');
         if (/#EXTINF:/.test(next)) { raw = next; sess.list = next; }
         const pieces = raw ? (raw.match(/#EXTINF:/g) || []).length : 0;
-        const realPieces = raw ? (raw.match(/seg\d+\.m4s/g) || []).length : 0;
+        const realPieces = raw ? (raw.match(segMatchRe) || []).length : 0;
         if (pieces >= minPieces || (raw && /#EXT-X-ENDLIST/.test(raw))) break;
         // No picture yet. Answer with the Loading card instead of holding the
         // phone on a frozen poster until the movie opens. A resume waits for
         // one real piece: a card that ends at the saved minute makes the phone
         // jump off the end and quit.
-        if (jellyfinPlaylist && !resume && realPieces === 0 && (sess.loadHold || i >= 8)) break;
+        if (!tsSegments && !skipLoadingPad && jellyfinPlaylist && !resume && realPieces === 0 && (sess.loadHold || i >= 8)) break;
         // The desktop gives up if this list takes about ten seconds. Answer
         // with the card, or with the pieces already made.
-        if (jellyfinPlaylist && sessionStart < 1 && i >= 8 && realPieces < minPieces) break;
-        if (jellyfinPlaylist && sessionStart < 1 && sess.loadHold && realPieces < minPieces) break;
+        if (!tsSegments && jellyfinPlaylist && sessionStart < 1 && i >= 8 && realPieces < minPieces) break;
+        if (!tsSegments && jellyfinPlaylist && sessionStart < 1 && sess.loadHold && realPieces < minPieces) break;
+        if (tsSegments && realPieces >= 1 && i >= 25) break;
       } catch {}
       if (sess.exited && (!raw || !/#EXTINF:/.test(raw))) break;
       if (i + 1 < waitTicks) await new Promise((r) => setTimeout(r, 100));
     }
-    const realPieces = raw ? (raw.match(/seg\d+\.m4s/g) || []).length : 0;
+    const realPieces = raw ? (raw.match(segMatchRe) || []).length : 0;
     // Once any movie piece exists, keep it. Replacing it with a longer card
     // and later swapping the card for the movie is what the desktop calls
     // "loading failed".
-    if (jellyfinPlaylist && sessionStart < 1 && realPieces === 0) {
+    if (!tsSegments && jellyfinPlaylist && sessionStart < 1 && realPieces === 0) {
       if (await ensureResumePad()) {
         sess.loadHold = Math.min(40, (sess.loadHold || 0) + 2);
         raw = loadingHoldPlaylist(sess.loadHold);
@@ -13564,7 +13582,7 @@ Object.assign(H, {
     } else if (!raw || !/#EXTINF:/.test(raw)) {
       // No picture piece yet. Still answer, with the clock filled, so the phone
       // does not get "not ready" and give up. The picture joins the next list.
-      if (!resume) return send(ctx.res, 504, { error: 'HLS playlist not ready' });
+      if (!resume || tsSegments) return send(ctx.res, 504, { error: 'HLS playlist not ready' });
       raw = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n';
     }
     // Resume: the picture already starts at the saved minute. Fill the clock
@@ -13573,53 +13591,58 @@ Object.assign(H, {
     // second. The Jellyfin
     // list re-encodes from the saved second (measured 12.42s for a 12.5s ask).
     // Do not move the encode to the keyframe before it.
-    if (jellyfinPlaylist && sessionStart >= 1 && realPieces === 0 && await ensureResumePad()) {
+    if (!tsSegments && jellyfinPlaylist && sessionStart >= 1 && realPieces === 0 && await ensureResumePad()) {
       sess.loadHold = Math.min(40, (sess.loadHold || 0) + 2);
       raw = loadingHoldPlaylist(sess.loadHold);
     }
-    if (jellyfinPlaylist && sessionStart >= 1 && await ensureResumePad()) raw = resumeClockPlaylist(raw, sessionStart);
+    if (!tsSegments && jellyfinPlaylist && sessionStart >= 1 && await ensureResumePad()) raw = resumeClockPlaylist(raw, sessionStart);
     // Name every piece through the real runtime. The bar is then the whole
     // movie, and a drag asks for that minute instead of stopping early.
     // iOS keeps the short rolling list and must not get this.
     if (jellyfinPlaylist && (sess.duration || knownDur) >= 1 && /seg\d+\.m4s/.test(raw)) raw = fullTimelinePlaylist(raw, sess.duration || knownDur, 2);
+    if (tsSegments && jellyfinPlaylist && /seg\d+\.ts/.test(raw)) {
+      const tsDur = sessionStart >= 1 ? Math.max(0, (sess.duration || knownDur) - sessionStart) : (sess.duration || knownDur);
+      if (tsDur >= 1) raw = fullTimelinePlaylist(raw, tsDur, 2, segExt);
+    }
     // The first answer was the Loading card. Keep those same pieces, then the
     // movie. Swapping piece 0 for the movie is the desktop "loading failed" dialog.
     // Android TV opens a black picture while the first movie piece buffers.
     // Put the Loading card in front even when those pieces are already named.
-    const skipLoadingPad = ctx.url.searchParams.get('noPad') === '1';
-    if (jellyfinPlaylist && !skipLoadingPad && sessionStart < 1 && !sess.loadHold && realPieces > 0 && await ensureResumePad()) {
+    if (!tsSegments && jellyfinPlaylist && !skipLoadingPad && sessionStart < 1 && !sess.loadHold && realPieces > 0 && await ensureResumePad()) {
       sess.loadHold = 2;
     }
-    if (jellyfinPlaylist && !skipLoadingPad && sessionStart < 1 && sess.loadHold && /seg\d+\.m4s/.test(raw)) raw = pictureAfterLoadingCard(sess.loadHold, raw);
+    if (!tsSegments && jellyfinPlaylist && !skipLoadingPad && sessionStart < 1 && sess.loadHold && segTestRe.test(raw)) raw = pictureAfterLoadingCard(sess.loadHold, raw);
     // A growing list with no end is a live channel to the phone. It then sits
     // a few seconds from the newest piece and spins whenever that piece is
     // late. TIME-OFFSET=0 starts at the beginning, so the phone can keep a
     // pile of pieces ahead. A resume starts at the saved minute. iOS keeps the
     // rolling list and must not get this.
     if (jellyfinPlaylist && !/#EXT-X-START:/.test(raw)) {
-      const startAt = sessionStart >= 1 ? String(Math.round(sessionStart * 1000) / 1000) : '0';
+      const startAt = (!tsSegments && sessionStart >= 1) ? String(Math.round(sessionStart * 1000) / 1000) : '0';
       const tag = startAt === '0'
         ? '#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'
         : `#EXT-X-START:TIME-OFFSET=${startAt},PRECISE=YES`;
       raw = raw.replace(/(#EXTM3U\r?\n)/, `$1${tag}\n`);
     }
-    if (jellyfinPlaylist && /#EXT-X-ENDLIST/.test(raw) && /seg\d+\.m4s/.test(raw)) {
+    if (jellyfinPlaylist && /#EXT-X-ENDLIST/.test(raw) && segTestRe.test(raw)) {
       sess.timeline = raw;
       sess.clockShift = playlistClockShift(raw, sessionStart) || 0;
+      if (tsSegments) sess.clockShift = 0;
     }
     }
     // Rewrite bare segment/init filenames to tokened, same-scope route URLs the receiver can pull.
     const token = ctx.url.searchParams.get('t') || auth.streamToken(ctx.claims.uid, vf.id);
     const vod = jellyfinPlaylist ? '&vod=1' : '';
     const tc = transcodeVideo ? `&transcode=1&height=${height}` : '';
-    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}`;
+    const fmtQ = tsSegments ? '&fmt=ts' : '';
+    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}`;
     // Keep the movie id on every piece. The phone reads it from the address,
     // and a piece without one makes play say "source error".
     const movie = ctx.m[2] ? `/${ctx.m[2]}` : '';
     // The phone playlist names the house it already opened. A bare /api/hls
     // path is read as a file on the TV, so the picture never starts.
     const origin = jellyfinPlaylist ? clientAddress(ctx) : '';
-    const rewritten = raw.replace(/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d+\.m4s)$/gm, (m) => `${origin}/api/hls/${vf.id}${movie}/${m}${q}`)
+    const rewritten = raw.replace(/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d+\.(?:m4s|ts))$/gm, (m) => `${origin}/api/hls/${vf.id}${movie}/${m}${q}`)
       .replace(/URI="(init\.mp4|padinit\.mp4)"/g, (m, f) => `URI="${origin}/api/hls/${vf.id}${movie}/${f}${q}"`);
     send(ctx.res, 200, rewritten, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
   },
@@ -13747,7 +13770,7 @@ Object.assign(H, {
       }
     }
     const vtt = vf._releaseSubCache.get(id);
-    send(ctx.res, 200, shift ? shiftVtt(vtt, shift) : vtt, { 'content-type': 'text/vtt; charset=utf-8' });
+    sendSubtitleText(ctx, vtt, shift);
   },
 
   // Online subtitles (Wyzie) -> WebVTT. The practical CC path: BluRay releases carry
@@ -14325,9 +14348,10 @@ Object.assign(H, {
       console.log(`[subs] ${line}`);
       story.noteMount(vf.id, line);
     }
-    send(ctx.res, 200, shift ? shiftVtt(vtt, shift) : vtt,
-      { 'content-type': 'text/vtt; charset=utf-8', 'x-triboon-subsync': syncHdr,
-        ...(syncHdr === 'failed' && (_sf.disagree || 0) >= 2 ? { 'x-triboon-subsync-reason': 'misfit' } : {}) });
+    sendSubtitleText(ctx, vtt, shift, {
+      'x-triboon-subsync': syncHdr,
+      ...(syncHdr === 'failed' && (_sf.disagree || 0) >= 2 ? { 'x-triboon-subsync-reason': 'misfit' } : {}),
+    });
   },
 
   // Embedded subtitle track → WebVTT. ffmpeg must read the whole stream (subs are interleaved),
@@ -14402,7 +14426,7 @@ Object.assign(H, {
       extendSubtitleResponseTimeout(ctx, waitMs + 15000);
       const job = ensureSubtitleVtt(vf, track, ctx.claims.uid, { mode });
       const vtt = await waitForSubtitleStartup(job, waitMs);
-      if (!ctx.res.writableEnded) send(ctx.res, 200, vtt, { 'content-type': 'text/vtt; charset=utf-8' });
+      if (!ctx.res.writableEnded) sendSubtitleText(ctx, vtt, 0);
     } catch (e) {
       if (e && e.code === 'SUBTITLE_PREPARING') {
         if (!ctx.res.writableEnded) send(ctx.res, 504, { error: 'subtitle still preparing', detail: 'built-in subtitles are still preparing' });

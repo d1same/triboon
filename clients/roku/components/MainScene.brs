@@ -8,7 +8,14 @@ sub init()
     m.currentUser = invalid
     m.activeView = "connect"
     m.activeTab = "home"
-    m.navFocusIdx = 0
+    m.navFocusIdx = 1
+    m.connectBtnIdx = 0
+    m.loginBtnIdx = 0
+    m.detailBtnIdx = 0
+    m.detailBtnCount = 2
+    m.profileFocusIdx = 0
+    m.profileCount = 0
+    m.lastBackdropUrl = ""
     m.qcCode = ""
     m.pendingLoginName = ""
     m.pending2faChallenge = ""
@@ -26,9 +33,51 @@ sub init()
     m.searchCache = {}
     m.homeLibsMeta = []
     m.librariesMeta = []
+    m.browseHasRows = false
+    m.videoHasPlayed = false
+    m.videoSwitching = false
+    m.playSeq = 0
+    m.activePlaySeq = 0
+    m.epgReqKey = ""
+    m.liveEpgCache = {}
+    m.liveGroups = []
+    m.liveAllChannels = []
+    m.liveFavIds = {}
+    m.liveSearchQuery = ""
+    m.lastLiveChannel = invalid
+    m.liveSelectedCatIdx = 0
+    m.liveGuideBatchCache = {}
+    m.liveGuideLoadedOffset = -1
+    m.liveGuideBatchSeq = 0
+    m.lastSearchQuery = ""
+    m.actionMenuMode = ""
+    m.actionMenuData = []
+    m.sourcePickCandidates = []
+    m.sourcePickCtx = invalid
+    m.filterBtnIdx = 0
+    m.catalogFilters = {
+        movies: { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All" },
+        tv: { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All" }
+    }
+    m.tmdbGenres = { movie: [], tv: [] }
+    m.discoverCache = {}
+    m.discoverReqSeq = 0
+    m.libViewReqSeq = 0
+    m.libViewItems = []
+    m.libViewTotal = 0
+    m.libViewHasMore = false
+    m.libViewLoading = false
+    m.libViewGenres = []
+    m.watchedMap = {}
+    m.watchedShowIds = {}
+    m.watchedItems = []
+    m.localArtByKey = {}
 
     bindNodes()
     setupControls()
+
+    ' Roku certification beacon: must fire before any AppDialogInitiate beacon.
+    m.top.signalBeacon("AppLaunchComplete")
 
     if m.serverUrl <> "" and m.authToken <> ""
         showView("browse")
@@ -40,61 +89,146 @@ sub init()
     else
         showView("connect")
     end if
-
-    ' Roku certification beacon: fired as soon as the first view is ready.
-    m.top.signalBeacon("AppLaunchComplete")
 end sub
 
 sub bindNodes()
     m.connectView = m.top.findNode("connectView")
     m.connectServerDisplay = m.top.findNode("connectServerDisplay")
     m.connectButtons = m.top.findNode("connectButtons")
+    m.connBtnFocus = [m.top.findNode("connBtnFocus0"), m.top.findNode("connBtnFocus1")]
+    m.connBtnIdle = [m.top.findNode("connBtnIdle0"), m.top.findNode("connBtnIdle1")]
+    m.connBtnLbl = [m.top.findNode("connBtnLbl0"), m.top.findNode("connBtnLbl1")]
     m.connectStatus = m.top.findNode("connectStatus")
 
     m.loginView = m.top.findNode("loginView")
     m.loginServerLabel = m.top.findNode("loginServerLabel")
     m.qcCodeLabel = m.top.findNode("qcCodeLabel")
     m.loginButtons = m.top.findNode("loginButtons")
+    m.loginBtnFocus = [m.top.findNode("loginBtnFocus0"), m.top.findNode("loginBtnFocus1"), m.top.findNode("loginBtnFocus2")]
+    m.loginBtnIdle = [m.top.findNode("loginBtnIdle0"), m.top.findNode("loginBtnIdle1"), m.top.findNode("loginBtnIdle2")]
+    m.loginBtnLbl = [m.top.findNode("loginBtnLbl0"), m.top.findNode("loginBtnLbl1"), m.top.findNode("loginBtnLbl2")]
     m.loginStatus = m.top.findNode("loginStatus")
 
     m.profileView = m.top.findNode("profileView")
-    m.profileList = m.top.findNode("profileList")
+    m.profileCards = m.top.findNode("profileCards")
+    m.profCards = []
+    m.profGlows = []
+    m.profInits = []
+    m.profNames = []
+    for i = 0 to 4
+        m.profCards.Push(m.top.findNode("profCard" + i.ToStr()))
+        m.profGlows.Push(m.top.findNode("profGlow" + i.ToStr()))
+        m.profInits.Push(m.top.findNode("profInit" + i.ToStr()))
+        m.profNames.Push(m.top.findNode("profName" + i.ToStr()))
+    end for
 
     m.browseView = m.top.findNode("browseView")
     m.browseBackdrop = m.top.findNode("browseBackdrop")
+    m.backdropFadeAnim = m.top.findNode("backdropFadeAnim")
+    m.browseSectionLabel = m.top.findNode("browseSectionLabel")
     m.browseHeroTitle = m.top.findNode("browseHeroTitle")
-    m.browseHeroMeta = m.top.findNode("browseHeroMeta")
+    m.heroBadgeGroups = [m.top.findNode("heroBadge0"), m.top.findNode("heroBadge1"), m.top.findNode("heroBadge2")]
+    m.heroBadgeLabels = [m.top.findNode("heroBadgeLbl0"), m.top.findNode("heroBadgeLbl1"), m.top.findNode("heroBadgeLbl2")]
     m.browseHeroOverview = m.top.findNode("browseHeroOverview")
+
     m.navBar = m.top.findNode("navBar")
-    m.navBgs = []
+    m.sidebarBgCollapsed = m.top.findNode("sidebarBgCollapsed")
+    m.sidebarBgExpanded = m.top.findNode("sidebarBgExpanded")
+    m.sidebarBrandText = m.top.findNode("sidebarBrandText")
+    m.navTabGroups = []
+    m.navIconBgs = []
+    m.navPillFocus = []
+    m.navPillActive = []
+    m.navIcons = []
     m.navLbls = []
-    m.navBars = []
-    for i = 0 to 6
-        m.navBgs.Push(m.top.findNode("navBg" + i.ToStr()))
+    for i = 0 to 11
+        m.navTabGroups.Push(m.top.findNode("navTab" + i.ToStr()))
+        m.navIconBgs.Push(m.top.findNode("navIconBg" + i.ToStr()))
+        m.navPillFocus.Push(m.top.findNode("navPillFocus" + i.ToStr()))
+        m.navPillActive.Push(m.top.findNode("navPillActive" + i.ToStr()))
+        m.navIcons.Push(m.top.findNode("navIcon" + i.ToStr()))
         m.navLbls.Push(m.top.findNode("navLbl" + i.ToStr()))
-        m.navBars.Push(m.top.findNode("navBar" + i.ToStr()))
     end for
     m.browseStatus = m.top.findNode("browseStatus")
+    m.browseFilterBar = m.top.findNode("browseFilterBar")
+    m.filterBgs = [m.top.findNode("filterBg0"), m.top.findNode("filterBg1"), m.top.findNode("filterBg2")]
+    m.filterAccents = [m.top.findNode("filterAccent0"), m.top.findNode("filterAccent1"), m.top.findNode("filterAccent2")]
+    m.filterLbls = [m.top.findNode("filterLbl0"), m.top.findNode("filterLbl1"), m.top.findNode("filterLbl2")]
     m.browseRows = m.top.findNode("browseRows")
+    m.liveGuideView = m.top.findNode("liveGuideView")
+    m.liveGuideHeader = m.top.findNode("liveGuideHeader")
+    m.liveGuideClock = m.top.findNode("liveGuideClock")
+    m.liveGuideFocusTitle = m.top.findNode("liveGuideFocusTitle")
+    m.liveGuideFocusDesc = m.top.findNode("liveGuideFocusDesc")
+    m.liveGuideStatus = m.top.findNode("liveGuideStatus")
+    m.liveCatList = m.top.findNode("liveCatList")
+    m.liveGuideList = m.top.findNode("liveGuideList")
 
     m.detailView = m.top.findNode("detailView")
     m.detailBackdrop = m.top.findNode("detailBackdrop")
     m.detailPoster = m.top.findNode("detailPoster")
     m.detailTitle = m.top.findNode("detailTitle")
-    m.detailMeta = m.top.findNode("detailMeta")
+    m.detailBadgeGroups = [m.top.findNode("detailBadge0"), m.top.findNode("detailBadge1"), m.top.findNode("detailBadge2")]
+    m.detailBadgeLabels = [m.top.findNode("detailBadgeLbl0"), m.top.findNode("detailBadgeLbl1"), m.top.findNode("detailBadgeLbl2")]
     m.detailOverview = m.top.findNode("detailOverview")
     m.detailButtons = m.top.findNode("detailButtons")
+    m.detailBtnGroups = [m.top.findNode("detailBtn0"), m.top.findNode("detailBtn1"), m.top.findNode("detailBtn2"), m.top.findNode("detailBtn3"), m.top.findNode("detailBtn4")]
+    m.detailBtnFocus = [m.top.findNode("detailBtnFocus0"), m.top.findNode("detailBtnFocus1"), m.top.findNode("detailBtnFocus2"), m.top.findNode("detailBtnFocus3"), m.top.findNode("detailBtnFocus4")]
+    m.detailBtnIdle = [m.top.findNode("detailBtnIdle0"), m.top.findNode("detailBtnIdle1"), m.top.findNode("detailBtnIdle2"), m.top.findNode("detailBtnIdle3"), m.top.findNode("detailBtnIdle4")]
+    m.detailBtnLbl0 = m.top.findNode("detailBtnLbl0")
+    m.detailBtnIcons = [invalid, m.top.findNode("detailBtnIcon1"), m.top.findNode("detailBtnIcon2"), m.top.findNode("detailBtnIcon3"), m.top.findNode("detailBtnIcon4")]
+    m.detailQualitySeg = m.top.findNode("detailQualitySeg")
+    m.detailQualFocus = m.top.findNode("detailQualFocus")
+    m.detailQualActiveIdle = m.top.findNode("detailQualActiveIdle")
+    m.detailQualActiveFocus = m.top.findNode("detailQualActiveFocus")
+    m.detailQualLbl1080 = m.top.findNode("detailQualLbl1080")
+    m.detailQualLbl4k = m.top.findNode("detailQualLbl4k")
+    m.detailSlotMap = []
     m.detailStatus = m.top.findNode("detailStatus")
+    m.seasonTabs = m.top.findNode("seasonTabs")
     m.episodeRows = m.top.findNode("episodeRows")
+    m.detailExtraRows = m.top.findNode("detailExtraRows")
+    m.detailActions = []
+    m.detailHasExtras = false
+    m.watchlistMap = {}
+    m.rokuSupports4k = TriboonDeviceSupports4k()
+    savedQ = TriboonRegRead("quality_pref")
+    if savedQ = "4" and m.rokuSupports4k
+        m.qualityPref = 4
+    else
+        m.qualityPref = 3
+    end if
 
     m.playerView = m.top.findNode("playerView")
     m.videoPlayer = m.top.findNode("videoPlayer")
     m.playerOverlay = m.top.findNode("playerOverlay")
+    m.playerLiveBadge = m.top.findNode("playerLiveBadge")
     m.playerTitle = m.top.findNode("playerTitle")
     m.playerStatus = m.top.findNode("playerStatus")
+    m.playerEpgLine = m.top.findNode("playerEpgLine")
+    m.playerScrubGroup = m.top.findNode("playerScrubGroup")
+    m.playerTimeElapsed = m.top.findNode("playerTimeElapsed")
+    m.playerTimeTotal = m.top.findNode("playerTimeTotal")
+    m.playerBarFill = m.top.findNode("playerBarFill")
+    m.playerControls = m.top.findNode("playerControls")
+    m.playerBtnHint = m.top.findNode("playerBtnHint")
+    m.hudBtnFocus = []
+    m.hudBtnIdle = []
+    m.hudIcons = []
+    for i = 0 to 6
+        m.hudBtnFocus.Push(m.top.findNode("hudBtnFocus" + i.ToStr()))
+        m.hudBtnIdle.Push(m.top.findNode("hudBtnIdle" + i.ToStr()))
+        m.hudIcons.Push(m.top.findNode("hudIcon" + i.ToStr()))
+    end for
+    m.hudBtnIdx = 1
+    m.hudVisible = false
+    m.hudIdleTicks = 0
+    m.hudTrackMode = ""
+    m.hudTrackIds = []
 
     m.qcPollTimer = m.top.findNode("qcPollTimer")
     m.watchSaveTimer = m.top.findNode("watchSaveTimer")
+    m.hudTickTimer = m.top.findNode("hudTickTimer")
     m.channelStore = m.top.findNode("channelStore")
     m.rfiEmail = ""
     m.dialogBeaconOpen = false
@@ -103,73 +237,392 @@ end sub
 
 sub setupControls()
     ' Apply bundled Vazirmatn fonts so both Persian and Latin render crisply everywhere
-    btnFont = TriboonMakeFont(24, true)
     rowFont = TriboonMakeFont(28, true)
-    listFont = TriboonMakeFont(26, true)
-
-    m.connectButtons.textFont = btnFont
-    m.connectButtons.focusedTextFont = btnFont
-    m.connectButtons.buttons = ["Enter Server Address", "Connect"]
-    m.connectButtons.observeField("buttonSelected", "onConnectButton")
-
-    m.loginButtons.textFont = btnFont
-    m.loginButtons.focusedTextFont = btnFont
-    m.loginButtons.buttons = ["New Quick Connect Code", "Sign In with Password", "Change Server"]
-    m.loginButtons.observeField("buttonSelected", "onLoginButton")
-
-    m.detailButtons.textFont = btnFont
-    m.detailButtons.focusedTextFont = btnFont
-
-    m.profileList.font = listFont
-    m.profileList.focusedFont = listFont
-    m.profileList.observeField("itemSelected", "onProfileSelected")
 
     m.browseRows.rowLabelFont = rowFont
     m.browseRows.rowLabelColor = "0xF5F5F7FF"
     m.episodeRows.rowLabelFont = rowFont
     m.episodeRows.rowLabelColor = "0xF5F5F7FF"
+    if m.detailExtraRows <> invalid
+        m.detailExtraRows.rowLabelFont = rowFont
+        m.detailExtraRows.rowLabelColor = "0xF5F5F7FF"
+        m.detailExtraRows.observeField("rowItemSelected", "onDetailExtraSelected")
+        m.detailExtraRows.observeField("rowItemFocused", "onDetailExtraFocused")
+    end if
 
-    m.tabKeys = ["home", "movies", "tv", "libraries", "livetv", "search", "account"]
+    m.tabKeys = ["search", "home", "movies", "tv", "libraries", "livetv", "account"]
+    m.tabTitles = ["SEARCH", "HOME", "MOVIES", "TV SHOWS", "LIBRARIES", "LIVE TV", "ACCOUNT"]
     updateNavBarVisuals(false)
+    updateConnectButtonsVisuals()
+    updateLoginButtonsVisuals()
 
     m.browseRows.observeField("rowItemSelected", "onBrowseItemSelected")
     m.browseRows.observeField("rowItemFocused", "onBrowseItemFocused")
-    m.detailButtons.observeField("buttonSelected", "onDetailButton")
+    if m.liveCatList <> invalid
+        m.liveCatList.observeField("itemFocused", "onLiveCatFocused")
+        m.liveCatList.observeField("itemSelected", "onLiveCatSelected")
+    end if
+    if m.liveGuideList <> invalid
+        m.liveGuideList.observeField("itemFocused", "onLiveGuideRowFocused")
+        m.liveGuideList.observeField("itemSelected", "onLiveGuideRowSelected")
+    end if
+    if m.seasonTabs <> invalid
+        m.seasonTabs.observeField("rowItemSelected", "onSeasonTabSelected")
+        m.seasonTabs.observeField("rowItemFocused", "onSeasonTabFocused")
+    end if
     m.episodeRows.observeField("rowItemSelected", "onEpisodeItemSelected")
     m.episodeRows.observeField("rowItemFocused", "onEpisodeItemFocused")
 
     m.videoPlayer.observeField("state", "onVideoStateChanged")
     m.qcPollTimer.observeField("fire", "onQuickConnectPollTick")
     m.watchSaveTimer.observeField("fire", "onWatchSaveTick")
+    if m.hudTickTimer <> invalid
+        m.hudTickTimer.observeField("fire", "onHudTick")
+    end if
     if m.channelStore <> invalid
         m.channelStore.observeField("userData", "onRokuUserData")
     end if
 end sub
 
+sub setBadges(groups as Object, labels as Object, parts as Object)
+    for i = 0 to 2
+        g = groups[i]
+        l = labels[i]
+        if g = invalid or l = invalid then continue for
+        if parts <> invalid and i < parts.Count() and parts[i] <> ""
+            l.text = parts[i]
+            g.visible = true
+        else
+            l.text = ""
+            g.visible = false
+        end if
+    end for
+end sub
+
+sub updateConnectButtonsVisuals()
+    for i = 0 to 1
+        foc = (i = m.connectBtnIdx)
+        if m.connBtnFocus[i] <> invalid then m.connBtnFocus[i].visible = foc
+        if m.connBtnIdle[i] <> invalid then m.connBtnIdle[i].visible = true
+        if m.connBtnLbl[i] <> invalid
+            if foc then m.connBtnLbl[i].color = "0x14161AFF" else m.connBtnLbl[i].color = "0xEDEFF3FF"
+        end if
+    end for
+end sub
+
+sub updateLoginButtonsVisuals()
+    for i = 0 to 2
+        foc = (i = m.loginBtnIdx)
+        if m.loginBtnFocus[i] <> invalid then m.loginBtnFocus[i].visible = foc
+        if m.loginBtnIdle[i] <> invalid then m.loginBtnIdle[i].visible = true
+        if m.loginBtnLbl[i] <> invalid
+            if foc then m.loginBtnLbl[i].color = "0x14161AFF" else m.loginBtnLbl[i].color = "0xEDEFF3FF"
+        end if
+    end for
+end sub
+
+sub setDetailButtons(labels as Object)
+    acts = []
+    for i = 0 to labels.Count() - 1
+        k = "icon"
+        if i = 0 then k = "play"
+        acts.Push({ id: "slot_" + i.ToStr(), kind: k, label: labels[i], icon: "pkg:/images/ui/ic-sources.png", hint: labels[i], active: false })
+    end for
+    setDetailActions(acts)
+end sub
+
+sub setDetailActions(actions as Object)
+    m.detailActions = actions
+    m.detailBtnCount = actions.Count()
+    if m.detailBtnCount > 6 then m.detailBtnCount = 6
+    if m.detailBtnIdx >= m.detailBtnCount then m.detailBtnIdx = 0
+    m.detailSlotMap = []
+
+    if m.detailQualitySeg <> invalid then m.detailQualitySeg.visible = false
+    for s = 0 to 4
+        if m.detailBtnGroups[s] <> invalid then m.detailBtnGroups[s].visible = false
+    end for
+
+    curX = 0
+    gap = 12
+    nextIconSlot = 1
+    for i = 0 to m.detailBtnCount - 1
+        act = actions[i]
+        kind = "icon"
+        if act.kind <> invalid then kind = act.kind.ToStr()
+        if kind = "play"
+            g = m.detailBtnGroups[0]
+            if g <> invalid
+                g.translation = [curX, 0]
+                g.visible = true
+            end if
+            if m.detailBtnLbl0 <> invalid and act.label <> invalid then m.detailBtnLbl0.text = act.label
+            m.detailSlotMap.Push({ kind: "play", slot: 0 })
+            curX = curX + 176 + gap
+        else if kind = "quality"
+            if m.detailQualitySeg <> invalid
+                m.detailQualitySeg.translation = [curX, 0]
+                m.detailQualitySeg.visible = true
+            end if
+            m.detailSlotMap.Push({ kind: "quality", slot: -1 })
+            curX = curX + 154 + gap
+        else
+            if nextIconSlot <= 4
+                g = m.detailBtnGroups[nextIconSlot]
+                ic = m.detailBtnIcons[nextIconSlot]
+                if g <> invalid
+                    g.translation = [curX, 0]
+                    g.visible = true
+                end if
+                if ic <> invalid and act.icon <> invalid and act.icon.ToStr() <> ""
+                    ic.uri = act.icon.ToStr()
+                end if
+                m.detailSlotMap.Push({ kind: "icon", slot: nextIconSlot })
+                nextIconSlot = nextIconSlot + 1
+                curX = curX + 52 + gap
+            else
+                m.detailSlotMap.Push({ kind: "none", slot: -1 })
+            end if
+        end if
+    end for
+
+    onBtns = (m.activeView = "detail" and not m.episodeRows.isInFocusChain() and (m.seasonTabs = invalid or not m.seasonTabs.isInFocusChain()) and (m.detailExtraRows = invalid or not m.detailExtraRows.isInFocusChain()))
+    updateDetailButtonsVisuals(onBtns)
+end sub
+
+sub updateDetailFocusHint()
+    if m.detailStatus = invalid or m.detailActions = invalid then return
+    if m.detailBtnIdx < 0 or m.detailBtnIdx >= m.detailActions.Count() then return
+    act = m.detailActions[m.detailBtnIdx]
+    if act <> invalid and act.hint <> invalid
+        m.detailStatus.text = act.hint.ToStr()
+    end if
+end sub
+
+sub updateDetailButtonsVisuals(barHasFocus as Boolean)
+    for i = 0 to m.detailBtnCount - 1
+        if i >= m.detailSlotMap.Count() then exit for
+        sm = m.detailSlotMap[i]
+        foc = barHasFocus and (i = m.detailBtnIdx)
+        isAct = false
+        if i < m.detailActions.Count() and m.detailActions[i].active = true then isAct = true
+
+        if sm.kind = "play"
+            if m.detailBtnFocus[0] <> invalid then m.detailBtnFocus[0].visible = foc
+            if m.detailBtnIdle[0] <> invalid then m.detailBtnIdle[0].visible = true
+            if m.detailBtnLbl0 <> invalid
+                if foc then m.detailBtnLbl0.color = "0x14161AFF" else m.detailBtnLbl0.color = "0xFFFFFFFF"
+            end if
+        else if sm.kind = "quality"
+            is4k = (m.qualityPref = 4)
+            pillX = 6
+            if is4k then pillX = 78
+            if m.detailQualFocus <> invalid then m.detailQualFocus.visible = foc
+            if m.detailQualActiveIdle <> invalid
+                m.detailQualActiveIdle.translation = [pillX, 6]
+                m.detailQualActiveIdle.visible = not foc
+            end if
+            if m.detailQualActiveFocus <> invalid
+                m.detailQualActiveFocus.translation = [pillX, 6]
+                m.detailQualActiveFocus.visible = foc
+            end if
+            if m.detailQualLbl1080 <> invalid and m.detailQualLbl4k <> invalid
+                if foc
+                    if is4k
+                        m.detailQualLbl1080.color = "0x585C68FF"
+                        m.detailQualLbl4k.color = "0xFFFFFFFF"
+                    else
+                        m.detailQualLbl1080.color = "0xFFFFFFFF"
+                        m.detailQualLbl4k.color = "0x585C68FF"
+                    end if
+                else
+                    if is4k
+                        m.detailQualLbl1080.color = "0x8A8E9BFF"
+                        m.detailQualLbl4k.color = "0xEDEFF3FF"
+                    else
+                        m.detailQualLbl1080.color = "0xEDEFF3FF"
+                        m.detailQualLbl4k.color = "0x8A8E9BFF"
+                    end if
+                end if
+            end if
+        else if sm.kind = "icon" and sm.slot >= 1 and sm.slot <= 4
+            s = sm.slot
+            if m.detailBtnFocus[s] <> invalid then m.detailBtnFocus[s].visible = foc
+            if m.detailBtnIdle[s] <> invalid then m.detailBtnIdle[s].visible = true
+            if m.detailBtnIcons[s] <> invalid
+                if isAct
+                    m.detailBtnIcons[s].blendColor = "0xC13BD6FF"
+                else if foc
+                    m.detailBtnIcons[s].blendColor = "0x14161AFF"
+                else
+                    m.detailBtnIcons[s].blendColor = "0xEDEFF3FF"
+                end if
+            end if
+        end if
+    end for
+end sub
+
+sub updateProfileVisuals()
+    for i = 0 to 4
+        if i >= m.profileCount then continue for
+        foc = (i = m.profileFocusIdx)
+        if m.profGlows[i] <> invalid
+            if foc then m.profGlows[i].opacity = 1.0 else m.profGlows[i].opacity = 0.0
+        end if
+        if m.profCards[i] <> invalid
+            m.profCards[i].scale = [1.0, 1.0]
+        end if
+        if m.profNames[i] <> invalid
+            if foc then m.profNames[i].color = "0xEDEFF3FF" else m.profNames[i].color = "0x9B8FADFF"
+        end if
+    end for
+end sub
+
+function iconUriForLibrary(lib as Object) as String
+    if lib = invalid then return "pkg:/images/ui/ic-libraries.png"
+    icKey = ""
+    if lib.icon <> invalid and lib.icon.ToStr() <> "" and LCase(lib.icon.ToStr()) <> "auto"
+        icKey = LCase(lib.icon.ToStr())
+    else if lib.kind <> invalid and lib.kind.ToStr() <> ""
+        icKey = LCase(lib.kind.ToStr())
+    else if lib.mediaType <> invalid and lib.mediaType.ToStr() <> ""
+        icKey = LCase(lib.mediaType.ToStr())
+    end if
+    nm = ""
+    if lib.name <> invalid then nm = LCase(lib.name.ToStr())
+    if icKey = "tv" or icKey = "show" or icKey = "shows" or icKey = "series" or Instr(1, nm, "tv") > 0 or Instr(1, nm, "show") > 0 or Instr(1, nm, "series") > 0
+        return "pkg:/images/ui/ic-tv.png"
+    else if icKey = "movie" or icKey = "movies" or icKey = "film" or Instr(1, nm, "movie") > 0 or Instr(1, nm, "film") > 0
+        return "pkg:/images/ui/ic-movies.png"
+    end if
+    return "pkg:/images/ui/ic-libraries.png"
+end function
+
+sub rebuildSidebarWithLibraries(libs as Object)
+    validLibs = []
+    if libs <> invalid and type(libs) = "roArray"
+        for each lib in libs
+            if lib <> invalid and lib.id <> invalid and lib.id.ToStr() <> "" and lib.name <> invalid and lib.name.ToStr().Trim() <> ""
+                validLibs.Push(lib)
+            end if
+        end for
+    end if
+    m.librariesMeta = validLibs
+
+    entries = [
+        { key: "search", label: "Search", title: "SEARCH", icon: "pkg:/images/ui/ic-search.png" },
+        { key: "home", label: "Home", title: "HOME", icon: "pkg:/images/ui/ic-home.png" },
+        { key: "movies", label: "Movies", title: "MOVIES", icon: "pkg:/images/ui/ic-movies.png" },
+        { key: "tv", label: "TV Shows", title: "TV SHOWS", icon: "pkg:/images/ui/ic-tv.png" }
+    ]
+
+    maxDirectLibs = 6
+    if validLibs.Count() > maxDirectLibs
+        for i = 0 to 4
+            lib = validLibs[i]
+            dispName = TriboonFormatText(lib.name.ToStr().Trim())
+            entries.Push({ key: "lib:" + lib.id.ToStr(), label: dispName, title: UCase(dispName), icon: iconUriForLibrary(lib) })
+        end for
+        entries.Push({ key: "libraries", label: "All Libraries", title: "LIBRARIES", icon: "pkg:/images/ui/ic-libraries.png" })
+    else
+        for each lib in validLibs
+            dispName = TriboonFormatText(lib.name.ToStr().Trim())
+            entries.Push({ key: "lib:" + lib.id.ToStr(), label: dispName, title: UCase(dispName), icon: iconUriForLibrary(lib) })
+        end for
+    end if
+
+    entries.Push({ key: "livetv", label: "Live TV", title: "LIVE TV", icon: "pkg:/images/ui/ic-live.png" })
+    entries.Push({ key: "account", label: "Account", title: "ACCOUNT", icon: "pkg:/images/ui/ic-account.png" })
+
+    m.tabKeys = []
+    m.tabTitles = []
+    total = entries.Count()
+    if total > 12 then total = 12
+
+    stride = 74
+    startY = 128
+    if total >= 11
+        stride = 62
+        startY = 114
+    else if total >= 9
+        stride = 68
+        startY = 120
+    end if
+
+    for i = 0 to 11
+        grp = m.navTabGroups[i]
+        icNode = m.navIcons[i]
+        lblNode = m.navLbls[i]
+        if i < total
+            e = entries[i]
+            m.tabKeys.Push(e.key)
+            m.tabTitles.Push(e.title)
+            if grp <> invalid
+                grp.translation = [0, startY + i * stride]
+                grp.visible = true
+            end if
+            if icNode <> invalid then icNode.uri = e.icon
+            if lblNode <> invalid then lblNode.text = e.label
+        else
+            if grp <> invalid then grp.visible = false
+        end if
+    end for
+
+    if m.navFocusIdx >= m.tabKeys.Count() then m.navFocusIdx = 1
+    for i = 0 to m.tabKeys.Count() - 1
+        if m.tabKeys[i] = m.activeTab
+            if not m.navBar.isInFocusChain() then m.navFocusIdx = i
+            exit for
+        end if
+    end for
+    updateNavBarVisuals(m.navBar <> invalid and m.navBar.isInFocusChain())
+end sub
+
 sub updateNavBarVisuals(barHasFocus as Boolean)
-    activeIdx = 0
+    activeIdx = 1
     for i = 0 to m.tabKeys.Count() - 1
         if m.tabKeys[i] = m.activeTab then activeIdx = i
     end for
-    for i = 0 to 6
-        bgNode = m.navBgs[i]
+    if m.browseSectionLabel <> invalid and activeIdx < m.tabTitles.Count()
+        m.browseSectionLabel.text = m.tabTitles[activeIdx]
+    end if
+    if m.sidebarBgCollapsed <> invalid then m.sidebarBgCollapsed.visible = not barHasFocus
+    if m.sidebarBgExpanded <> invalid then m.sidebarBgExpanded.visible = barHasFocus
+    if m.sidebarBrandText <> invalid then m.sidebarBrandText.visible = barHasFocus
+
+    tabCount = m.tabKeys.Count()
+    for i = 0 to 11
+        if i >= tabCount
+            if m.navTabGroups[i] <> invalid then m.navTabGroups[i].visible = false
+            continue for
+        end if
+        iconBg = m.navIconBgs[i]
+        pillFoc = m.navPillFocus[i]
+        pillAct = m.navPillActive[i]
+        icNode = m.navIcons[i]
         lblNode = m.navLbls[i]
-        barNode = m.navBars[i]
-        if bgNode = invalid or lblNode = invalid or barNode = invalid then continue for
+        if iconBg = invalid or pillFoc = invalid or pillAct = invalid or icNode = invalid or lblNode = invalid then continue for
+
         isFocused = barHasFocus and (i = m.navFocusIdx)
         isActive = (i = activeIdx)
+
+        iconBg.visible = (not barHasFocus) and isActive
+        pillFoc.visible = isFocused
+        pillAct.visible = barHasFocus and isActive and (not isFocused)
+        lblNode.visible = barHasFocus
+
         if isFocused
-            bgNode.color = "0xE11D74FF"
-            lblNode.color = "0xFFFFFFFF"
-            barNode.color = "0xFFFFFFFF"
+            icNode.blendColor = "0x14161AFF"
+            icNode.opacity = 1.0
+            lblNode.color = "0x14161AFF"
         else if isActive
-            bgNode.color = "0xFFFFFF12"
-            lblNode.color = "0xFFFFFFFF"
-            barNode.color = "0xE11D74FF"
+            icNode.blendColor = "0xEDEFF3FF"
+            icNode.opacity = 1.0
+            lblNode.color = "0xEDEFF3FF"
         else
-            bgNode.color = "0xFFFFFF00"
-            lblNode.color = "0x9DA0AEFF"
-            barNode.color = "0xE11D7400"
+            icNode.blendColor = "0x9B8FADFF"
+            icNode.opacity = 0.85
+            lblNode.color = "0x9B8FADFF"
         end if
     end for
 end sub
@@ -248,6 +701,8 @@ sub showView(name as String)
     end if
     if name <> "player"
         m.watchSaveTimer.control = "stop"
+        if m.hudTickTimer <> invalid then m.hudTickTimer.control = "stop"
+        m.hudVisible = false
     end if
 
     if name = "connect" or name = "login" or name = "profiles"
@@ -268,19 +723,38 @@ sub showView(name as String)
         else
             m.connectServerDisplay.text = "Example: http://192.168.1.50:7777"
         end if
+        m.connectBtnIdx = 0
+        updateConnectButtonsVisuals()
         m.connectButtons.setFocus(true)
     else if name = "login"
         m.loginServerLabel.text = "Server: " + m.serverUrl
+        m.loginBtnIdx = 0
+        updateLoginButtonsVisuals()
         m.loginButtons.setFocus(true)
     else if name = "profiles"
-        m.profileList.setFocus(true)
+        updateProfileVisuals()
+        m.profileCards.setFocus(true)
     else if name = "browse"
         updateNavBarVisuals(false)
-        m.browseRows.setFocus(true)
+        if m.activeTab = "livetv" and m.liveGuideView <> invalid
+            m.liveGuideView.visible = true
+            m.browseRows.visible = false
+            if m.liveGuideList <> invalid and m.liveGuideList.content <> invalid and m.liveGuideList.content.getChildCount() > 0
+                m.liveGuideList.setFocus(true)
+            else if m.liveCatList <> invalid
+                m.liveCatList.setFocus(true)
+            end if
+        else
+            if m.liveGuideView <> invalid then m.liveGuideView.visible = false
+            m.browseRows.visible = true
+            m.browseRows.setFocus(true)
+        end if
     else if name = "detail"
+        m.detailBtnIdx = 0
+        updateDetailButtonsVisuals(true)
         m.detailButtons.setFocus(true)
     else if name = "player"
-        m.videoPlayer.setFocus(true)
+        m.playerView.setFocus(true)
     end if
 end sub
 
@@ -328,6 +802,16 @@ sub onApiResponse(event as Object)
         handleLoginResponse(res)
     else if tag = "me"
         handleMeResponse(res)
+    else if tag = "home_watch_local_art"
+        handleWatchArtLookup(res)
+    else if tag = "home_watchlist"
+        handleHomeWatchlist(res)
+    else if tag = "watchlist_toggle"
+        handleWatchlistToggle(res)
+    else if tag = "trailer_resolve"
+        handleTrailerResolve(res)
+    else if tag = "play_tracks"
+        handlePlayTracks(res)
     else if Left(tag, 5) = "home_"
         if tag = "home_libs"
             handleHomeLibrariesList(res)
@@ -338,8 +822,14 @@ sub onApiResponse(event as Object)
         handleCatalogRowResponse("movies", tag, res)
     else if Left(tag, 3) = "tv_"
         handleCatalogRowResponse("tv", tag, res)
+    else if tag = "genres_movie" or tag = "genres_tv"
+        handleTmdbGenres(tag, res)
+    else if Left(tag, 9) = "discover_"
+        handleDiscoverCatalogRow(tag, res)
     else if tag = "libraries_list"
         handleLibrariesList(res)
+    else if Left(tag, 9) = "lib_view_"
+        handleLibraryViewPage(tag, res)
     else if Left(tag, 8) = "lib_row_"
         handleLibraryItemsRow(tag, res)
     else if tag = "local_show_eps"
@@ -348,12 +838,26 @@ sub onApiResponse(event as Object)
         handleWatchLocalLookup(res)
     else if tag = "iptv_channels"
         handleIptvChannels(res)
+    else if tag = "iptv_channels_search"
+        handleSearchIptvChannels(res)
+    else if Left(tag, 11) = "iptv_guide_"
+        handleIptvGuide(res)
+    else if tag = "iptv_fav"
+        handleIptvFav(res)
+    else if tag = "iptv_epg"
+        handleIptvEpg(res)
     else if tag = "iptv_play"
         handleIptvPlay(res)
+    else if tag = "sources_search"
+        handleSourcesSearch(res)
+    else if tag = "watch_remove"
+        handleWatchRemove(res)
     else if tag = "search_multi" or tag = "search_local"
         handleSearchResults(tag, res)
     else if tag = "tmdb_detail"
         handleTmdbDetail(res)
+    else if tag = "local_tmdb_detail"
+        handleLocalTmdbDetail(res)
     else if tag = "tmdb_season"
         handleTmdbSeason(res)
     else if tag = "play_vod"
@@ -365,8 +869,7 @@ end sub
 ' CONNECT & AUTH FLOWS
 ' =============================================================================
 
-sub onConnectButton()
-    idx = m.connectButtons.buttonSelected
+sub onConnectButtonIdx(idx as Integer)
     if idx = 0
         openKeyboardDialog("server_url", "Triboon Server Address", "http://192.168.1.50:7777", m.serverUrl, false)
     else if idx = 1
@@ -438,8 +941,7 @@ sub handleQuickConnectPoll(res as Object)
     end if
 end sub
 
-sub onLoginButton()
-    idx = m.loginButtons.buttonSelected
+sub onLoginButtonIdx(idx as Integer)
     if idx = 0
         startQuickConnect()
     else if idx = 1
@@ -523,21 +1025,37 @@ end sub
 
 sub openProfilePicker(profiles as Object)
     m.profilesListData = profiles
-    root = CreateObject("roSGNode", "ContentNode")
+    shown = profiles.Count()
+    if shown > 5 then shown = 5
+    m.profileCount = shown
     savedIdx = 0
-    for i = 0 to profiles.Count() - 1
-        p = profiles[i]
-        n = root.createChild("ContentNode")
-        n.title = TriboonFormatText(p.name)
-        if p.id <> invalid and p.id.ToStr() = m.profileId then savedIdx = i
+
+    cardW = 216
+    gap = 56
+    totalW = shown * cardW + (shown - 1) * gap
+    startX = Int((1920 - totalW) / 2)
+    m.profileCards.translation = [startX, 384]
+
+    for i = 0 to 4
+        if i < shown
+            p = profiles[i]
+            pName = "Profile"
+            if p.name <> invalid and p.name.ToStr().Trim() <> "" then pName = p.name.ToStr().Trim()
+            m.profCards[i].translation = [i * (cardW + gap), 0]
+            m.profCards[i].visible = true
+            m.profNames[i].text = TriboonFormatText(pName)
+            m.profInits[i].text = UCase(Left(pName, 1))
+            if p.id <> invalid and p.id.ToStr() = m.profileId then savedIdx = i
+        else
+            m.profCards[i].visible = false
+        end if
     end for
-    m.profileList.content = root
-    m.profileList.jumpToItem = savedIdx
+
+    m.profileFocusIdx = savedIdx
     showView("profiles")
 end sub
 
-sub onProfileSelected()
-    idx = m.profileList.itemSelected
+sub onProfileSelectedIdx(idx as Integer)
     if m.profilesListData <> invalid and idx >= 0 and idx < m.profilesListData.Count()
         p = m.profilesListData[idx]
         if p.id <> invalid
@@ -557,44 +1075,119 @@ end sub
 
 sub loadTab(tabKey as String)
     m.activeTab = tabKey
+    activeIdx = 1
     for i = 0 to m.tabKeys.Count() - 1
-        if m.tabKeys[i] = tabKey then m.navFocusIdx = i
+        if m.tabKeys[i] = tabKey
+            m.navFocusIdx = i
+            activeIdx = i
+        end if
     end for
     updateNavBarVisuals(false)
+    m.browseHasRows = false
     m.homeRowsCache = {}
     m.searchCache = {}
     m.browseRows.content = CreateObject("roSGNode", "ContentNode")
+
+    ' Clear stale hero artwork and metadata from the previous tab immediately
+    if activeIdx < m.tabTitles.Count()
+        m.browseHeroTitle.text = m.tabTitles[activeIdx]
+    else
+        m.browseHeroTitle.text = "Triboon"
+    end if
+    setBadges(m.heroBadgeGroups, m.heroBadgeLabels, [])
+    m.browseHeroOverview.text = ""
+    if m.browseBackdrop <> invalid
+        m.lastBackdropUrl = ""
+        m.browseBackdrop.uri = ""
+    end if
+    isLiveTab = (tabKey = "livetv")
+    isCatalogTab = isCatalogTabKey(tabKey)
+    if m.liveGuideView <> invalid
+        m.liveGuideView.visible = isLiveTab
+    end if
+    if m.browseFilterBar <> invalid
+        m.browseFilterBar.visible = isCatalogTab
+    end if
+    m.browseRows.visible = not isLiveTab
+    if isCatalogTab
+        ensureTabFilter(tabKey)
+        updateBrowseFilterBarVisuals(false)
+    end if
+    if tabKey <> "search" and m.activeView = "browse"
+        if isLiveTab and m.liveGuideList <> invalid
+            m.liveGuideList.setFocus(true)
+        else
+            m.browseRows.setFocus(true)
+        end if
+    end if
 
     if tabKey = "home"
         m.browseStatus.text = "Loading Home..."
         m.homeLibsMeta = []
         apiRequest("home_watch", "GET", "/api/watch?profile=" + m.profileId, invalid, true, 12)
+        apiRequest("home_watchlist", "GET", "/api/watchlist", invalid, true, 12)
         apiRequest("home_libs", "GET", "/api/libraries", invalid, true, 12)
         apiRequest("home_trending", "GET", "/api/tmdb/trending/all/day", invalid, true, 12)
         apiRequest("home_movies", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
         apiRequest("home_tv", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
     else if tabKey = "movies"
-        m.browseStatus.text = "Loading Movies..."
-        apiRequest("movies_pop", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
-        apiRequest("movies_now", "GET", "/api/tmdb/movie/now_playing", invalid, true, 12)
-        apiRequest("movies_top", "GET", "/api/tmdb/movie/top_rated", invalid, true, 12)
+        if m.tmdbGenres.movie.Count() = 0
+            apiRequest("genres_movie", "GET", "/api/tmdb/genre/movie/list", invalid, true, 12)
+        end if
+        loadCatalogTabRows("movies")
     else if tabKey = "tv"
-        m.browseStatus.text = "Loading TV Shows..."
-        apiRequest("tv_pop", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
-        apiRequest("tv_air", "GET", "/api/tmdb/tv/airing_today", invalid, true, 12)
-        apiRequest("tv_top", "GET", "/api/tmdb/tv/top_rated", invalid, true, 12)
+        if m.tmdbGenres.tv.Count() = 0
+            apiRequest("genres_tv", "GET", "/api/tmdb/genre/tv/list", invalid, true, 12)
+        end if
+        loadCatalogTabRows("tv")
+    else if Left(tabKey, 4) = "lib:"
+        if m.tmdbGenres.movie.Count() = 0
+            apiRequest("genres_movie", "GET", "/api/tmdb/genre/movie/list", invalid, true, 12)
+        end if
+        if m.tmdbGenres.tv.Count() = 0
+            apiRequest("genres_tv", "GET", "/api/tmdb/genre/tv/list", invalid, true, 12)
+        end if
+        loadLibraryTabRows(tabKey, 0)
     else if tabKey = "libraries"
         m.browseStatus.text = "Loading Libraries..."
         apiRequest("libraries_list", "GET", "/api/libraries", invalid, true, 12)
     else if tabKey = "livetv"
-        m.browseStatus.text = "Loading Live TV Channels..."
-        apiRequest("iptv_channels", "GET", "/api/iptv/channels", invalid, true, 15)
+        m.browseStatus.text = ""
+        if m.liveGuideHeader <> invalid then m.liveGuideHeader.text = "LIVE TV GUIDE"
+        if m.liveGuideClock <> invalid then m.liveGuideClock.text = formatLiveGuideClock() + "   •   * Fav / Search   •   OK Watch"
+        if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "Loading Live TV Guide..."
+        if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = ""
+        if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Loading channels..."
+        apiRequest("iptv_channels", "GET", "/api/iptv/channels?lean=1", invalid, true, 15)
     else if tabKey = "search"
-        m.browseStatus.text = "Enter a movie or show title to search."
-        openKeyboardDialog("search_query", "Search Triboon", "Movie or TV show title", "", false)
+        m.browseStatus.text = "Search movies, TV shows, local/Persian files & Live TV channels."
+        openKeyboardDialog("search_query", "Search Triboon", "Movies, TV shows, local/Persian files, or Live TV channels", m.lastSearchQuery, false)
     else if tabKey = "account"
         renderAccountTab()
     end if
+end sub
+
+sub setBrowseContent(root as Object)
+    prevRow = 0
+    prevCol = 0
+    keepFocus = false
+    if m.browseHasRows and m.browseRows.rowItemFocused <> invalid and m.browseRows.rowItemFocused.Count() >= 2
+        prevRow = m.browseRows.rowItemFocused[0]
+        prevCol = m.browseRows.rowItemFocused[1]
+        if prevRow > 0 or prevCol > 0 then keepFocus = true
+    end if
+    m.browseRows.content = root
+    if root <> invalid and root.getChildCount() > 0
+        m.browseHasRows = true
+        if keepFocus and prevRow < root.getChildCount()
+            rowNode = root.getChild(prevRow)
+            if rowNode <> invalid and prevCol < rowNode.getChildCount()
+                m.browseRows.jumpToRowItem = [prevRow, prevCol]
+            end if
+        end if
+    end if
+    syncBrowseHeroToFocused()
+    if m.activeView = "browse" and not m.navBar.isInFocusChain() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain()) then m.browseRows.setFocus(true)
 end sub
 
 sub renderAccountTab()
@@ -605,18 +1198,17 @@ sub renderAccountTab()
     skipLbl = "Skip Startup Picker: Off"
     if m.skipProfilePicker then skipLbl = "Skip Startup Picker: On"
     actions = [
-        { title: "Switch Profile", action: "switch_profile" },
-        { title: skipLbl, action: "toggle_skip_picker" },
-        { title: "Change Server", action: "change_server" },
-        { title: "Sign Out", action: "sign_out" }
+        { title: "Switch Profile", action: "switch_profile", desc: "Switch to another profile on this Triboon account." },
+        { title: skipLbl, action: "toggle_skip_picker", desc: "Skip the profile picker when opening Triboon on this Roku." },
+        { title: "Change Server", action: "change_server", desc: "Connect this Roku to a different Triboon server address." },
+        { title: "Sign Out", action: "sign_out", desc: "Sign out of this account on this Roku device." }
     ]
     for each a in actions
         item = row.createChild("ContentNode")
         item.title = a.title
-        item.addFields({ itemKind: "account_action", actionId: a.action, rawTitle: a.title })
+        item.addFields({ itemKind: "account_action", actionId: a.action, rawTitle: a.title, overview: a.desc })
     end for
-    m.browseRows.content = root
-    m.browseRows.setFocus(true)
+    setBrowseContent(root)
 end sub
 
 function smartLibraryDiscoverPath(lib as Object) as String
@@ -633,7 +1225,6 @@ function smartLibraryDiscoverPath(lib as Object) as String
 end function
 
 sub handleHomeLibrariesList(res as Object)
-    if m.activeTab <> "home" then return
     if not res.ok or res.data = invalid then return
     libs = invalid
     if type(res.data) = "roArray"
@@ -642,6 +1233,8 @@ sub handleHomeLibrariesList(res as Object)
         libs = res.data.libraries
     end if
     if libs = invalid or type(libs) <> "roArray" then return
+    rebuildSidebarWithLibraries(libs)
+    if m.activeTab <> "home" then return
     m.homeLibsMeta = libs
     for each lib in m.homeLibsMeta
         if lib.id <> invalid
@@ -654,15 +1247,243 @@ sub handleHomeLibrariesList(res as Object)
     end for
 end sub
 
+sub ingestWatchRows(watchRows as Object)
+    m.watchedMap = {}
+    m.watchedShowIds = {}
+    m.watchedItems = []
+    if watchRows = invalid or type(watchRows) <> "roArray" then return
+    for each w in watchRows
+        if w = invalid or w.key = invalid then continue for
+        wk = w.key.ToStr()
+        if w.watched = true
+            m.watchedMap[wk] = true
+            m.watchedItems.Push(w)
+            if Left(wk, 8) = "tmdb:tv:"
+                parts = wk.Split(":")
+                if parts.Count() >= 3
+                    m.watchedShowIds["tmdb:tv:" + parts[2]] = true
+                end if
+            end if
+        end if
+    end for
+end sub
+
+function isTmdbWatched(mType as String, tmdbId as Integer) as Boolean
+    if tmdbId <= 0 then return false
+    k = "tmdb:" + mType + ":" + tmdbId.ToStr()
+    if m.watchedMap.DoesExist(k) then return true
+    if mType = "tv" and m.watchedShowIds.DoesExist(k) then return true
+    return false
+end function
+
 sub handleHomeRowResponse(tag as String, res as Object)
+    if tag = "home_watch" and res.ok and res.data <> invalid and type(res.data) = "roArray"
+        ingestWatchRows(res.data)
+    end if
     if m.activeTab <> "home" then return
     if res.ok and res.data <> invalid
         m.homeRowsCache[tag] = res.data
+        if tag = "home_watch" and type(res.data) = "roArray"
+            requestMissingWatchLocalArt(res.data)
+        end if
     end if
+    rebuildHomeRows()
+end sub
 
+sub requestMissingWatchLocalArt(watchRows as Object)
+    missing = []
+    for each w in watchRows
+        if w <> invalid and w.watched <> true and w.key <> invalid
+            wk = w.key.ToStr()
+            if Left(LCase(wk), 6) = "local:" and not m.localArtByKey.DoesExist(wk)
+                missing.Push(wk)
+                if missing.Count() >= 25 then exit for
+            end if
+        end if
+    end for
+    if missing.Count() > 0
+        apiRequest("home_watch_local_art", "GET", "/api/libraries/local-lookup?keys=" + missing.Join(",").EncodeUriComponent(), invalid, true, 12)
+    end if
+end sub
+
+sub handleWatchArtLookup(res as Object)
+    if not res.ok or res.data = invalid or res.data.items = invalid then return
+    updated = false
+    for each k in res.data.items
+        it = res.data.items[k]
+        if it <> invalid
+            cacheLocalArtEntry(k, it)
+            updated = true
+        end if
+    end for
+    if updated and m.activeTab = "home"
+        rebuildHomeRows()
+    end if
+end sub
+
+sub cacheLocalArtEntry(keyStr as String, it as Object)
+    if keyStr = "" or it = invalid then return
+    artU = localPosterFor(it)
+    thumbU = ""
+    if it.thumbUrl <> invalid and it.thumbUrl.ToStr() <> ""
+        thumbU = TriboonResolveUrl(m.serverUrl, it.thumbUrl)
+    end if
+    bgU = ""
+    if it.backdrop <> invalid and it.backdrop.ToStr() <> ""
+        bgU = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, "w1280"))
+    else if it.backdropUrl <> invalid and it.backdropUrl.ToStr() <> ""
+        bgU = TriboonResolveUrl(m.serverUrl, it.backdropUrl)
+    else if thumbU <> ""
+        bgU = thumbU
+    end if
+    ovU = ""
+    if it.overview <> invalid and it.overview.ToStr() <> ""
+        ovU = it.overview.ToStr()
+    else if it.description <> invalid and it.description.ToStr() <> ""
+        ovU = it.description.ToStr()
+    else if it.plot <> invalid and it.plot.ToStr() <> ""
+        ovU = it.plot.ToStr()
+    end if
+    yrU = 0
+    if it.year <> invalid then yrU = Int(Val(it.year.ToStr()))
+    m.localArtByKey[keyStr] = {
+        poster: artU,
+        thumb: thumbU,
+        backdrop: bgU,
+        overview: ovU,
+        year: yrU
+    }
+end sub
+
+sub handleHomeWatchlist(res as Object)
+    if not res.ok or res.data = invalid or type(res.data) <> "roArray" then return
+    m.watchlistMap = {}
+    for each w in res.data
+        if w <> invalid and w.key <> invalid and w.key.ToStr() <> ""
+            m.watchlistMap[w.key.ToStr()] = true
+        end if
+    end for
+    m.homeRowsCache["home_watchlist"] = res.data
+    if m.activeTab = "home"
+        rebuildHomeRows()
+    end if
+end sub
+
+sub handleWatchlistToggle(res as Object)
+    if not res.ok or res.data = invalid or res.data.key = invalid then return
+    wk = res.data.key.ToStr()
+    if res.data.on = true
+        m.watchlistMap[wk] = true
+        if m.activeView = "detail" then m.detailStatus.text = "Added to Watchlist"
+    else
+        m.watchlistMap.Delete(wk)
+        if m.activeView = "detail" then m.detailStatus.text = "Removed from Watchlist"
+    end if
+    if m.activeView = "detail" and m.detailContext <> invalid
+        refreshDetailActionBar()
+    end if
+end sub
+
+sub addWatchlistRow(root as Object, rowTitle as String, rows as Dynamic)
+    if type(rows) <> "roArray" or rows.Count() = 0 then return
+    row = CreateObject("roSGNode", "ContentNode")
+    row.title = TriboonFormatText(rowTitle)
+    added = 0
+    for each w in rows
+        if w = invalid or w.key = invalid then continue for
+        wk = w.key.ToStr()
+        meta = w.meta
+        if meta = invalid then continue for
+        wType = ""
+        if meta.type <> invalid then wType = LCase(meta.type.ToStr())
+        if Left(LCase(wk), 10) = "audiobook:" or wType = "audiobook" then continue for
+        rawTitle = "Saved"
+        if meta.title <> invalid and meta.title.ToStr() <> "" then rawTitle = meta.title.ToStr()
+        item = row.createChild("ContentNode")
+        item.title = TriboonFormatText(rawTitle)
+        wPoster = ""
+        if meta.poster <> invalid and meta.poster.ToStr() <> ""
+            pRaw = meta.poster.ToStr()
+            if Left(pRaw, 5) = "/api/" or Left(LCase(pRaw), 4) = "http"
+                wPoster = TriboonResolveUrl(m.serverUrl, pRaw)
+            else
+                wPoster = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pRaw, "w342"))
+            end if
+        end if
+        if wPoster <> "" then item.HDPosterUrl = wPoster
+        wBg = ""
+        if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
+            bRaw = meta.backdrop.ToStr()
+            if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
+                wBg = TriboonResolveUrl(m.serverUrl, bRaw)
+            else
+                wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
+            end if
+        end if
+        wYear = 0
+        if meta.year <> invalid then wYear = Int(Val(meta.year.ToStr()))
+        wOv = ""
+        if meta.overview <> invalid then wOv = meta.overview.ToStr()
+        tmdbIdNum = 0
+        if meta.tmdbId <> invalid then tmdbIdNum = Int(Val(meta.tmdbId.ToStr()))
+        if tmdbIdNum = 0 and Left(LCase(wk), 5) = "tmdb:"
+            kp = wk.Split(":")
+            if kp.Count() >= 3
+                wType = LCase(kp[1])
+                tmdbIdNum = Int(Val(kp[2]))
+            end if
+        end if
+        if tmdbIdNum > 0
+            mType = "movie"
+            if wType = "tv" or wType = "series" then mType = "tv"
+            pPath = ""
+            if meta.poster <> invalid then pPath = meta.poster.ToStr()
+            item.addFields({
+                itemKind: "tmdb",
+                rawTitle: rawTitle,
+                tmdbId: tmdbIdNum,
+                mediaType: mType,
+                year: wYear,
+                overview: wOv,
+                posterPath: pPath,
+                backdropUrl: wBg,
+                voteAverage: 0.0,
+                progress: 0.0
+            })
+            added = added + 1
+        else if meta.libId <> invalid and meta.idx <> invalid
+            locKind = "movie"
+            if wType = "tv" or wType = "series" or wType = "show" then locKind = "show"
+            item.addFields({
+                itemKind: "local",
+                rawTitle: rawTitle,
+                libId: meta.libId.ToStr(),
+                libName: "Library",
+                localIdx: Int(Val(meta.idx.ToStr())),
+                localKind: locKind,
+                tmdbId: 0,
+                voteAverage: 0.0,
+                watchKey: wk,
+                year: wYear,
+                overview: wOv,
+                backdropUrl: wBg,
+                fallbackThumbUrl: wBg,
+                progress: 0.0
+            })
+            added = added + 1
+        end if
+        if added >= 20 then exit for
+    end for
+    if added > 0 then root.appendChild(row)
+end sub
+
+sub rebuildHomeRows()
     root = CreateObject("roSGNode", "ContentNode")
     if m.homeRowsCache.DoesExist("home_watch")
         addWatchRow(root, "Continue Watching", m.homeRowsCache["home_watch"])
+    end if
+    if m.homeRowsCache.DoesExist("home_watchlist")
+        addWatchlistRow(root, "My Watchlist", m.homeRowsCache["home_watchlist"])
     end if
     if m.homeLibsMeta <> invalid and type(m.homeLibsMeta) = "roArray"
         for each lib in m.homeLibsMeta
@@ -690,9 +1511,8 @@ sub handleHomeRowResponse(tag as String, res as Object)
     if m.homeRowsCache.DoesExist("home_tv")
         addTmdbRow(root, "Popular TV Shows", m.homeRowsCache["home_tv"], "tv")
     end if
-    m.browseRows.content = root
     m.browseStatus.text = ""
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseRows.setFocus(true)
+    setBrowseContent(root)
 end sub
 
 function localPosterFor(it as Object) as String
@@ -707,12 +1527,50 @@ function localPosterFor(it as Object) as String
     return ""
 end function
 
+function localEpisodeStillFor(ep as Object) as String
+    if ep = invalid then return ""
+    if ep.thumbUrl <> invalid and ep.thumbUrl.ToStr() <> ""
+        return TriboonResolveUrl(m.serverUrl, ep.thumbUrl)
+    else if ep.backdrop <> invalid and ep.backdrop.ToStr() <> ""
+        return TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(ep.backdrop, "w500"))
+    else if ep.artUrl <> invalid and ep.artUrl.ToStr() <> ""
+        return TriboonResolveUrl(m.serverUrl, ep.artUrl)
+    else if ep.poster <> invalid and ep.poster.ToStr() <> ""
+        return TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(ep.poster, "w342"))
+    end if
+    return ""
+end function
+
+sub setFormattedDescription(lblNode as Object, rawText as Dynamic, maxChars = 62 as Integer, maxLines = 3 as Integer)
+    if lblNode = invalid then return
+    txt = ""
+    if rawText <> invalid then txt = rawText.ToStr().Trim()
+    if txt = ""
+        lblNode.text = ""
+        lblNode.horizAlign = "left"
+        return
+    end if
+    if TriboonHasRtl(txt)
+        lblNode.text = TriboonFormatParagraph(txt, maxChars, maxLines)
+        if TriboonIsPrimaryRtl(txt)
+            lblNode.horizAlign = "right"
+        else
+            lblNode.horizAlign = "left"
+        end if
+    else
+        lblNode.text = txt
+        lblNode.horizAlign = "left"
+    end if
+end sub
+
 sub addLocalItemsRow(root as Object, lib as Object, items as Dynamic)
     if items = invalid or type(items) <> "roArray" or items.Count() = 0 then return
     row = root.createChild("ContentNode")
     rowName = "Library"
     if lib <> invalid and lib.name <> invalid then rowName = lib.name.ToStr()
-    row.title = TriboonFormatText(rowName)
+    rowTitleStr = rowName
+    if lib <> invalid and lib.rowTitle <> invalid and lib.rowTitle.ToStr() <> "" then rowTitleStr = lib.rowTitle.ToStr()
+    row.title = TriboonFormatText(rowTitleStr)
     for each it in items
         node = row.createChild("ContentNode")
         rawT = "Untitled"
@@ -720,51 +1578,599 @@ sub addLocalItemsRow(root as Object, lib as Object, items as Dynamic)
         node.title = TriboonFormatText(rawT)
         node.HDPosterUrl = localPosterFor(it)
         libIdStr = ""
-        if lib <> invalid and lib.id <> invalid
+        if lib <> invalid and lib.id <> invalid and lib.id.ToStr() <> ""
             libIdStr = lib.id.ToStr()
-        else if it.libraryId <> invalid
+        else if it.libraryId <> invalid and it.libraryId.ToStr() <> ""
             libIdStr = it.libraryId.ToStr()
         end if
+        itemLibName = rowName
+        if it.libraryName <> invalid and it.libraryName.ToStr() <> "" then itemLibName = it.libraryName.ToStr()
         wk = ""
         if it.watchKey <> invalid and it.watchKey.ToStr() <> "" then wk = it.watchKey.ToStr()
         ovStr = ""
-        if it.overview <> invalid then ovStr = it.overview.ToStr()
+        if it.overview <> invalid and it.overview.ToStr() <> ""
+            ovStr = it.overview.ToStr()
+        else if it.description <> invalid and it.description.ToStr() <> ""
+            ovStr = it.description.ToStr()
+        else if it.plot <> invalid and it.plot.ToStr() <> ""
+            ovStr = it.plot.ToStr()
+        end if
         yrVal = 0
         if it.year <> invalid then yrVal = Int(Val(it.year.ToStr()))
+        tmdbNum = 0
+        if it.tmdbId <> invalid then tmdbNum = Int(Val(it.tmdbId.ToStr()))
+        voteVal = 0.0
+        if it.voteAverage <> invalid
+            voteVal = Val(it.voteAverage.ToStr())
+        else if it.rating <> invalid
+            voteVal = Val(it.rating.ToStr())
+        end if
         locKind = "movie"
         if it.kind <> invalid and it.kind.ToStr() <> "" then locKind = LCase(it.kind.ToStr())
+        thumbStr = ""
+        if it.thumbUrl <> invalid and it.thumbUrl.ToStr() <> ""
+            thumbStr = TriboonResolveUrl(m.serverUrl, it.thumbUrl)
+        end if
+        bgStr = ""
+        if it.backdrop <> invalid and it.backdrop.ToStr() <> ""
+            bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, "w1280"))
+        else if it.backdropUrl <> invalid and it.backdropUrl.ToStr() <> ""
+            bgStr = TriboonResolveUrl(m.serverUrl, it.backdropUrl)
+        else if thumbStr <> ""
+            ' 16:9 server-generated frame thumbnail gives every custom/Persian movie or show a real cinema backdrop
+            bgStr = thumbStr
+        end if
+        if wk <> "" then cacheLocalArtEntry(wk, it)
+        if libIdStr <> "" then cacheLocalArtEntry("local:" + libIdStr + ":" + Int(Val(it.idx.ToStr())).ToStr(), it)
         node.addFields({
             itemKind: "local",
             rawTitle: rawT,
             libId: libIdStr,
+            libName: itemLibName,
             localIdx: Int(Val(it.idx.ToStr())),
             localKind: locKind,
+            tmdbId: tmdbNum,
+            voteAverage: voteVal,
             watchKey: wk,
             year: yrVal,
             overview: ovStr,
-            backdropUrl: TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, "w1280")),
+            backdropUrl: bgStr,
+            fallbackThumbUrl: thumbStr,
+            isWatched: (wk <> "" and m.watchedMap.DoesExist(wk)),
             progress: 0.0
         })
     end for
 end sub
 
-sub handleCatalogRowResponse(tabKey as String, tag as String, res as Object)
-    if m.activeTab <> tabKey then return
-    if res.ok and res.data <> invalid then m.homeRowsCache[tag] = res.data
+function todayIsoDate() as String
+    dt = CreateObject("roDateTime")
+    dt.ToLocalTime()
+    y = dt.GetYear().ToStr()
+    mo = dt.GetMonth().ToStr()
+    if Len(mo) < 2 then mo = "0" + mo
+    da = dt.GetDayOfMonth().ToStr()
+    if Len(da) < 2 then da = "0" + da
+    return y + "-" + mo + "-" + da
+end function
+
+function isCatalogTabKey(tabKey as String) as Boolean
+    return (tabKey = "movies" or tabKey = "tv" or Left(tabKey, 4) = "lib:")
+end function
+
+function getLibraryMetaByTab(tabKey as String) as Dynamic
+    if Left(tabKey, 4) <> "lib:" or m.librariesMeta = invalid then return invalid
+    lid = Mid(tabKey, 5)
+    for each lib in m.librariesMeta
+        if lib <> invalid and lib.id <> invalid and lib.id.ToStr() = lid
+            return lib
+        end if
+    end for
+    return invalid
+end function
+
+function isLocalLibraryMeta(lib as Dynamic) as Boolean
+    if lib = invalid then return false
+    return (lib.path <> invalid and lib.path.ToStr().Trim() <> "")
+end function
+
+sub ensureTabFilter(tabKey as String)
+    if m.catalogFilters.DoesExist(tabKey) then return
+    lib = getLibraryMetaByTab(tabKey)
+    if isLocalLibraryMeta(lib)
+        m.catalogFilters[tabKey] = { genreId: "", genreName: "All", sortKey: "added.desc", sortLabel: "Recent", watchFilter: "all", watchLabel: "All", isLocal: true }
+    else
+        m.catalogFilters[tabKey] = { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All", isLocal: false }
+    end if
+end sub
+
+function genreNameForId(gid as String) as String
+    if gid = "" then return "All"
+    for each g in m.tmdbGenres.movie
+        if g.id = gid then return g.name
+    end for
+    for each g in m.tmdbGenres.tv
+        if g.id = gid then return g.name
+    end for
+    fallback = {
+        "28": "Action", "12": "Adventure", "16": "Animation", "35": "Comedy",
+        "80": "Crime", "99": "Documentary", "18": "Drama", "10751": "Family",
+        "14": "Fantasy", "36": "History", "27": "Horror", "10402": "Music",
+        "9648": "Mystery", "10749": "Romance", "878": "Sci-Fi", "53": "Thriller",
+        "10752": "War", "37": "Western", "10759": "Action & Adventure",
+        "10762": "Kids", "10763": "News", "10764": "Reality", "10765": "Sci-Fi & Fantasy",
+        "10766": "Soap", "10767": "Talk", "10768": "War & Politics"
+    }
+    if fallback.DoesExist(gid) then return fallback[gid]
+    return "Genre " + gid
+end function
+
+sub updateBrowseFilterBarVisuals(barHasFocus as Boolean)
+    if m.browseFilterBar = invalid then return
+    if not isCatalogTabKey(m.activeTab) then return
+    ensureTabFilter(m.activeTab)
+    f = m.catalogFilters[m.activeTab]
+    if f = invalid then return
+    if m.filterLbls[0] <> invalid then m.filterLbls[0].text = "Genre: " + f.genreName
+    if m.filterLbls[1] <> invalid then m.filterLbls[1].text = "Sort: " + f.sortLabel
+    if m.filterLbls[2] <> invalid then m.filterLbls[2].text = "Status: " + f.watchLabel
+    isDefaultSort = (f.sortKey = "default" or f.sortKey = "added.desc")
+    act = [(f.genreId <> ""), (not isDefaultSort), (f.watchFilter <> "all")]
+    for i = 0 to 2
+        foc = barHasFocus and (i = m.filterBtnIdx)
+        if m.filterBgs[i] <> invalid
+            if foc
+                m.filterBgs[i].color = "0xEDEFF3FF"
+            else if act[i]
+                m.filterBgs[i].color = "0x2C2D33F2"
+            else
+                m.filterBgs[i].color = "0x18191FE6"
+            end if
+        end if
+        if m.filterLbls[i] <> invalid
+            if foc then m.filterLbls[i].color = "0x14161AFF" else m.filterLbls[i].color = "0xEDEFF3FF"
+        end if
+        if m.filterAccents[i] <> invalid
+            m.filterAccents[i].visible = act[i]
+        end if
+    end for
+end sub
+
+sub loadLibraryTabRows(tabKey as String, appendOffset = 0 as Integer)
+    lib = getLibraryMetaByTab(tabKey)
+    if lib = invalid
+        m.browseStatus.text = "Library not found."
+        return
+    end if
+    ensureTabFilter(tabKey)
+    f = m.catalogFilters[tabKey]
+
+    if isLocalLibraryMeta(lib)
+        if appendOffset <= 0
+            m.libViewReqSeq = m.libViewReqSeq + 1
+            m.libViewItems = []
+            m.libViewTotal = 0
+            m.libViewHasMore = false
+            m.libViewGenres = []
+            m.browseHasRows = false
+            m.browseRows.content = CreateObject("roSGNode", "ContentNode")
+            m.browseStatus.text = "Loading " + TriboonFormatText(lib.name.ToStr()) + "..."
+        end if
+        m.libViewLoading = true
+        sortKey = f.sortKey
+        if sortKey = "" or sortKey = "default" then sortKey = "added.desc"
+        qUrl = "/api/libraries/" + lib.id.ToStr() + "/items?offset=" + appendOffset.ToStr() + "&limit=240&sort=" + sortKey.EncodeUriComponent()
+        if f.genreId <> "" then qUrl = qUrl + "&genre=" + f.genreId.EncodeUriComponent()
+        apiRequest("lib_view_" + m.libViewReqSeq.ToStr() + "_" + appendOffset.ToStr(), "GET", qUrl, invalid, true, 15)
+        return
+    end if
+
+    ' Smart TMDB library: load 3 pages with library defaults + any user overrides
+    m.homeRowsCache = {}
+    m.discoverCache = {}
+    m.browseHasRows = false
+    m.browseRows.content = CreateObject("roSGNode", "ContentNode")
+    m.discoverReqSeq = m.discoverReqSeq + 1
+    seqStr = m.discoverReqSeq.ToStr()
+    mType = "movie"
+    if lib.mediaType <> invalid and LCase(lib.mediaType.ToStr()) = "tv" then mType = "tv"
+    if lib.kind <> invalid and LCase(lib.kind.ToStr()) = "tv" then mType = "tv"
+    sortParam = f.sortKey
+    if sortParam = "default" or sortParam = ""
+        sortParam = "popularity.desc"
+        if lib.sort <> invalid and lib.sort.ToStr() <> "" then sortParam = lib.sort.ToStr()
+    end if
+    if mType = "tv" and Left(sortParam, 20) = "primary_release_date" then sortParam = "first_air_date.desc"
+    gId = f.genreId
+    if gId = "" and lib.genreId <> invalid and lib.genreId.ToStr() <> "" then gId = lib.genreId.ToStr()
+    baseQ = "/api/tmdb/discover/" + mType + "?sort_by=" + sortParam.EncodeUriComponent() + "&vote_count.gte=20"
+    if Instr(1, sortParam, "date") > 0
+        if mType = "tv" then baseQ = baseQ + "&first_air_date.lte=" + todayIsoDate() else baseQ = baseQ + "&primary_release_date.lte=" + todayIsoDate()
+    end if
+    if gId <> "" then baseQ = baseQ + "&with_genres=" + gId.EncodeUriComponent()
+    m.browseStatus.text = "Loading " + TriboonFormatText(lib.name.ToStr()) + "..."
+    apiRequest("discover_" + seqStr + "_1", "GET", baseQ + "&page=1", invalid, true, 12)
+    apiRequest("discover_" + seqStr + "_2", "GET", baseQ + "&page=2", invalid, true, 12)
+    apiRequest("discover_" + seqStr + "_3", "GET", baseQ + "&page=3", invalid, true, 12)
+end sub
+
+sub handleLibraryViewPage(tag as String, res as Object)
+    if Left(m.activeTab, 4) <> "lib:" then return
+    expectedPrefix = "lib_view_" + m.libViewReqSeq.ToStr() + "_"
+    if Left(tag, Len(expectedPrefix)) <> expectedPrefix then return
+    m.libViewLoading = false
+    if not res.ok or res.data = invalid or res.data.items = invalid
+        if m.libViewItems.Count() = 0
+            m.browseStatus.text = "Could not load library items."
+        end if
+        return
+    end if
+
+    if res.data.genres <> invalid and type(res.data.genres) = "roArray"
+        m.libViewGenres = res.data.genres
+    end if
+    if res.data.total <> invalid then m.libViewTotal = Int(Val(res.data.total.ToStr()))
+    m.libViewHasMore = (res.data.hasMore = true)
+
+    for each it in res.data.items
+        if it <> invalid then m.libViewItems.Push(it)
+    end for
+    renderLibraryViewRows()
+end sub
+
+sub renderLibraryViewRows()
+    lib = getLibraryMetaByTab(m.activeTab)
+    if lib = invalid then return
+    ensureTabFilter(m.activeTab)
+    f = m.catalogFilters[m.activeTab]
+    wf = "all"
+    if f <> invalid and f.watchFilter <> invalid then wf = f.watchFilter
+
+    filtered = []
+    for each it in m.libViewItems
+        if it = invalid then continue for
+        wk = ""
+        if it.watchKey <> invalid and it.watchKey.ToStr() <> "" then wk = it.watchKey.ToStr()
+        isW = (wk <> "" and m.watchedMap.DoesExist(wk))
+        if not isW and it.tmdbId <> invalid
+            tidN = Int(Val(it.tmdbId.ToStr()))
+            if tidN > 0
+                lk = "movie"
+                if it.kind <> invalid and (LCase(it.kind.ToStr()) = "show" or LCase(it.kind.ToStr()) = "tv") then lk = "tv"
+                isW = isTmdbWatched(lk, tidN)
+            end if
+        end if
+        if wf = "unwatched" and isW then continue for
+        if wf = "watched" and not isW then continue for
+        filtered.Push(it)
+    end for
 
     root = CreateObject("roSGNode", "ContentNode")
-    if tabKey = "movies"
-        if m.homeRowsCache.DoesExist("movies_pop") then addTmdbRow(root, "Popular Movies", m.homeRowsCache["movies_pop"], "movie")
-        if m.homeRowsCache.DoesExist("movies_now") then addTmdbRow(root, "Now Playing", m.homeRowsCache["movies_now"], "movie")
-        if m.homeRowsCache.DoesExist("movies_top") then addTmdbRow(root, "Top Rated Movies", m.homeRowsCache["movies_top"], "movie")
-    else
-        if m.homeRowsCache.DoesExist("tv_pop") then addTmdbRow(root, "Popular TV Shows", m.homeRowsCache["tv_pop"], "tv")
-        if m.homeRowsCache.DoesExist("tv_air") then addTmdbRow(root, "Airing Today", m.homeRowsCache["tv_air"], "tv")
-        if m.homeRowsCache.DoesExist("tv_top") then addTmdbRow(root, "Top Rated TV Shows", m.homeRowsCache["tv_top"], "tv")
+    libDisp = lib.name.ToStr().Trim()
+    totalDisp = filtered.Count()
+    if wf = "all" and m.libViewTotal > totalDisp then totalDisp = m.libViewTotal
+
+    if filtered.Count() = 0
+        m.browseRows.content = root
+        if wf <> "all" or f.genreId <> ""
+            m.browseStatus.text = "No matching titles in " + TriboonFormatText(libDisp) + ". Press UP to change Genre, Sort, or Status."
+        else
+            m.browseStatus.text = TriboonFormatText(libDisp) + " has no scanned items yet."
+        end if
+        return
     end if
-    m.browseRows.content = root
-    m.browseStatus.text = ""
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseRows.setFocus(true)
+
+    chunkSize = 20
+    idx = 0
+    rowNum = 0
+    while idx < filtered.Count()
+        endIdx = idx + chunkSize - 1
+        if endIdx >= filtered.Count() then endIdx = filtered.Count() - 1
+        chunk = []
+        for j = idx to endIdx
+            chunk.Push(filtered[j])
+        end for
+        rTitle = libDisp + " (" + (idx + 1).ToStr() + "–" + (endIdx + 1).ToStr() + " of " + totalDisp.ToStr() + ")"
+        if rowNum = 0
+            hdr = libDisp
+            if f.genreId <> "" then hdr = hdr + " • " + f.genreName
+            if f.sortLabel <> "" then hdr = hdr + " • " + f.sortLabel
+            if wf = "unwatched" then hdr = hdr + " • Unwatched"
+            if wf = "watched" then hdr = hdr + " • Watched"
+            rTitle = hdr + " (" + (idx + 1).ToStr() + "–" + (endIdx + 1).ToStr() + " of " + totalDisp.ToStr() + ")"
+        end if
+        rowLib = { id: lib.id, name: libDisp, rowTitle: rTitle }
+        addLocalItemsRow(root, rowLib, chunk)
+        idx = endIdx + 1
+        rowNum = rowNum + 1
+    end while
+
+    m.browseStatus.text = totalDisp.ToStr() + " titles   •   UP for Genre / Sort / Status   •   * Mark Watched"
+    setBrowseContent(root)
+end sub
+
+sub addWatchedCatalogRow(root as Object, mType as String)
+    if m.watchedItems = invalid or m.watchedItems.Count() = 0 then return
+    row = CreateObject("roSGNode", "ContentNode")
+    if mType = "tv" then row.title = "Your Watched TV Shows" else row.title = "Your Watched Movies"
+    seen = {}
+    added = 0
+    for each w in m.watchedItems
+        if w = invalid or w.watched <> true or w.meta = invalid then continue for
+        meta = w.meta
+        mt = ""
+        if meta.type <> invalid then mt = LCase(meta.type.ToStr())
+        if mt <> mType then continue for
+        tid = 0
+        if meta.tmdbId <> invalid then tid = Int(Val(meta.tmdbId.ToStr()))
+        if tid <= 0 then continue for
+        dk = tid.ToStr()
+        if seen.DoesExist(dk) then continue for
+        seen[dk] = true
+
+        titleStr = "Untitled"
+        if meta.title <> invalid and meta.title.ToStr() <> "" then titleStr = meta.title.ToStr()
+        posterStr = ""
+        if meta.poster <> invalid and meta.poster.ToStr() <> ""
+            posterStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(meta.poster.ToStr(), "w342"))
+        end if
+        bgStr = ""
+        if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
+            bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(meta.backdrop.ToStr(), "w1280"))
+        end if
+        yrVal = 0
+        if meta.year <> invalid then yrVal = Int(Val(meta.year.ToStr()))
+        ovStr = ""
+        if meta.overview <> invalid then ovStr = meta.overview.ToStr()
+        item = row.createChild("ContentNode")
+        item.title = TriboonFormatText(titleStr)
+        item.HDPosterUrl = posterStr
+        item.addFields({
+            itemKind: "tmdb",
+            rawTitle: titleStr,
+            tmdbId: tid,
+            mediaType: mType,
+            year: yrVal,
+            overview: ovStr,
+            backdropUrl: bgStr,
+            posterPath: meta.poster,
+            voteAverage: 0.0,
+            isWatched: true,
+            progress: 0.0
+        })
+        added = added + 1
+        if added >= 24 then exit for
+    end for
+    if added > 0 then root.appendChild(row)
+end sub
+
+sub loadCatalogTabRows(tabKey as String)
+    f = m.catalogFilters[tabKey]
+    if f = invalid then return
+    m.homeRowsCache = {}
+    m.discoverCache = {}
+    m.browseHasRows = false
+    m.browseRows.content = CreateObject("roSGNode", "ContentNode")
+    updateBrowseFilterBarVisuals(false)
+
+    if f.genreId = "" and f.sortKey = "default"
+        if tabKey = "movies"
+            m.browseStatus.text = "Loading Movies..."
+            apiRequest("movies_pop", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
+            apiRequest("movies_now", "GET", "/api/tmdb/movie/now_playing", invalid, true, 12)
+            apiRequest("movies_top", "GET", "/api/tmdb/movie/top_rated", invalid, true, 12)
+        else
+            m.browseStatus.text = "Loading TV Shows..."
+            apiRequest("tv_pop", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
+            apiRequest("tv_air", "GET", "/api/tmdb/tv/airing_today", invalid, true, 12)
+            apiRequest("tv_top", "GET", "/api/tmdb/tv/top_rated", invalid, true, 12)
+        end if
+        return
+    end if
+
+    m.discoverReqSeq = m.discoverReqSeq + 1
+    seqStr = m.discoverReqSeq.ToStr()
+    mType = "movie"
+    if tabKey = "tv" then mType = "tv"
+
+    sortParam = f.sortKey
+    if sortParam = "default" then sortParam = "popularity.desc"
+    if mType = "tv" and Left(sortParam, 20) = "primary_release_date"
+        sortParam = "first_air_date.desc"
+    end if
+
+    minVotes = "40"
+    if sortParam = "vote_average.desc" then minVotes = "200"
+    baseQ = "/api/tmdb/discover/" + mType + "?sort_by=" + sortParam + "&vote_count.gte=" + minVotes
+    if Instr(1, sortParam, "date") > 0
+        if mType = "tv"
+            baseQ = baseQ + "&first_air_date.lte=" + todayIsoDate()
+        else
+            baseQ = baseQ + "&primary_release_date.lte=" + todayIsoDate()
+        end if
+    end if
+    if f.genreId <> "" then baseQ = baseQ + "&with_genres=" + f.genreId
+
+    m.browseStatus.text = "Loading " + f.genreName + " • " + f.sortLabel + "..."
+    apiRequest("discover_" + seqStr + "_1", "GET", baseQ + "&page=1", invalid, true, 12)
+    apiRequest("discover_" + seqStr + "_2", "GET", baseQ + "&page=2", invalid, true, 12)
+    apiRequest("discover_" + seqStr + "_3", "GET", baseQ + "&page=3", invalid, true, 12)
+end sub
+
+sub handleTmdbGenres(tag as String, res as Object)
+    if not res.ok or res.data = invalid or res.data.genres = invalid then return
+    list = []
+    for each g in res.data.genres
+        if g <> invalid and g.id <> invalid and g.name <> invalid and g.name.ToStr().Trim() <> ""
+            list.Push({ id: Int(Val(g.id.ToStr())).ToStr(), name: g.name.ToStr().Trim() })
+        end if
+    end for
+    if tag = "genres_movie"
+        m.tmdbGenres.movie = list
+    else if tag = "genres_tv"
+        m.tmdbGenres.tv = list
+    end if
+end sub
+
+sub handleDiscoverCatalogRow(tag as String, res as Object)
+    if not isCatalogTabKey(m.activeTab) then return
+    expectedPrefix = "discover_" + m.discoverReqSeq.ToStr() + "_"
+    if Left(tag, Len(expectedPrefix)) <> expectedPrefix then return
+    pageStr = Mid(tag, Len(expectedPrefix) + 1)
+    if res.ok and res.data <> invalid then m.discoverCache[pageStr] = res.data
+
+    ensureTabFilter(m.activeTab)
+    f = m.catalogFilters[m.activeTab]
+    mType = "movie"
+    kindNoun = "Movies"
+    if m.activeTab = "tv"
+        mType = "tv"
+        kindNoun = "TV Shows"
+    else if Left(m.activeTab, 4) = "lib:"
+        lib = getLibraryMetaByTab(m.activeTab)
+        if lib <> invalid
+            kindNoun = lib.name.ToStr()
+            if (lib.mediaType <> invalid and LCase(lib.mediaType.ToStr()) = "tv") or (lib.kind <> invalid and LCase(lib.kind.ToStr()) = "tv")
+                mType = "tv"
+            end if
+        end if
+    end if
+    wf = "all"
+    if f.watchFilter <> invalid then wf = f.watchFilter
+    prefixLbl = kindNoun
+    if f.genreId <> "" then prefixLbl = f.genreName + " " + kindNoun
+    if f.sortKey <> "default" then prefixLbl = prefixLbl + " • " + f.sortLabel
+    if wf = "unwatched" then prefixLbl = prefixLbl + " • Unwatched"
+    if wf = "watched" then prefixLbl = prefixLbl + " • Watched"
+
+    root = CreateObject("roSGNode", "ContentNode")
+    if wf = "watched" then addWatchedCatalogRow(root, mType)
+    if m.discoverCache.DoesExist("1") then addTmdbRow(root, prefixLbl, m.discoverCache["1"], mType, wf)
+    if m.discoverCache.DoesExist("2") then addTmdbRow(root, "More " + prefixLbl + " (Page 2)", m.discoverCache["2"], mType, wf)
+    if m.discoverCache.DoesExist("3") then addTmdbRow(root, "More " + prefixLbl + " (Page 3)", m.discoverCache["3"], mType, wf)
+    if root.getChildCount() > 0
+        m.browseStatus.text = "UP for Genre / Sort / Status   •   * Mark Watched"
+        setBrowseContent(root)
+    else if m.discoverCache.DoesExist("1")
+        m.browseStatus.text = "No matching titles for this filter. Press UP to change Genre, Sort, or Status."
+    end if
+end sub
+
+sub openCatalogFilterPicker(kind as String)
+    if not isCatalogTabKey(m.activeTab) then return
+    lib = getLibraryMetaByTab(m.activeTab)
+    isLocLib = isLocalLibraryMeta(lib)
+    dispCat = "Movies"
+    if m.activeTab = "tv" then dispCat = "TV Shows"
+    if lib <> invalid and lib.name <> invalid then dispCat = TriboonFormatText(lib.name.ToStr())
+
+    btns = []
+    acts = []
+    if kind = "genre"
+        btns.Push("All Genres")
+        acts.Push({ act: "set_genre", id: "", name: "All" })
+        if isLocLib and m.libViewGenres <> invalid and m.libViewGenres.Count() > 0
+            for each gidRaw in m.libViewGenres
+                if gidRaw = invalid then continue for
+                gidStr = Int(Val(gidRaw.ToStr())).ToStr()
+                if gidStr = "0" then continue for
+                gName = genreNameForId(gidStr)
+                btns.Push(gName)
+                acts.Push({ act: "set_genre", id: gidStr, name: gName })
+            end for
+        else
+            useTvGenres = (m.activeTab = "tv")
+            if lib <> invalid
+                if (lib.mediaType <> invalid and LCase(lib.mediaType.ToStr()) = "tv") or (lib.kind <> invalid and LCase(lib.kind.ToStr()) = "tv") then useTvGenres = true
+            end if
+            gList = m.tmdbGenres.movie
+            if useTvGenres then gList = m.tmdbGenres.tv
+            if gList = invalid or gList.Count() = 0
+                if useTvGenres
+                    gList = [
+                        { id: "10759", name: "Action & Adventure" }, { id: "16", name: "Animation" },
+                        { id: "35", name: "Comedy" }, { id: "80", name: "Crime" },
+                        { id: "99", name: "Documentary" }, { id: "18", name: "Drama" },
+                        { id: "10751", name: "Family" }, { id: "9648", name: "Mystery" },
+                        { id: "10765", name: "Sci-Fi & Fantasy" }
+                    ]
+                else
+                    gList = [
+                        { id: "28", name: "Action" }, { id: "12", name: "Adventure" },
+                        { id: "16", name: "Animation" }, { id: "35", name: "Comedy" },
+                        { id: "80", name: "Crime" }, { id: "99", name: "Documentary" },
+                        { id: "18", name: "Drama" }, { id: "10751", name: "Family" },
+                        { id: "14", name: "Fantasy" }, { id: "27", name: "Horror" },
+                        { id: "9648", name: "Mystery" }, { id: "10749", name: "Romance" },
+                        { id: "878", name: "Science Fiction" }, { id: "53", name: "Thriller" }
+                    ]
+                end if
+            end if
+            for each g in gList
+                btns.Push(g.name)
+                acts.Push({ act: "set_genre", id: g.id, name: g.name })
+            end for
+        end if
+        showActionMenu("Filter " + dispCat + " by Genre", "Choose a genre", btns, acts)
+    else if kind = "status"
+        btns = ["All Titles", "Unwatched Only", "Watched Only"]
+        acts = [
+            { act: "set_status", key: "all", label: "All" },
+            { act: "set_status", key: "unwatched", label: "Unwatched" },
+            { act: "set_status", key: "watched", label: "Watched" }
+        ]
+        showActionMenu("Watched Status Filter", "Show all, unwatched, or watched titles", btns, acts)
+    else if isLocLib
+        btns = ["Recently Added", "Newest (Year)", "Top Rated", "A – Z"]
+        acts = [
+            { act: "set_sort", key: "added.desc", label: "Recent" },
+            { act: "set_sort", key: "year.desc", label: "Newest" },
+            { act: "set_sort", key: "rating.desc", label: "Top Rated" },
+            { act: "set_sort", key: "title.asc", label: "A–Z" }
+        ]
+        showActionMenu("Sort " + dispCat, "Choose sort order", btns, acts)
+    else
+        btns = ["Default (Curated)", "Newest", "Most Popular", "Top Rated"]
+        acts = [
+            { act: "set_sort", key: "default", label: "Default" },
+            { act: "set_sort", key: "primary_release_date.desc", label: "Newest" },
+            { act: "set_sort", key: "popularity.desc", label: "Popular" },
+            { act: "set_sort", key: "vote_average.desc", label: "Top Rated" }
+        ]
+        if m.activeTab = "movies"
+            btns.Push("Highest Grossing")
+            acts.Push({ act: "set_sort", key: "revenue.desc", label: "Grossing" })
+        end if
+        showActionMenu("Sort " + dispCat, "Choose sort order", btns, acts)
+    end if
+end sub
+
+sub handleCatalogRowResponse(tabKey as String, tag as String, res as Object)
+    if m.activeTab <> tabKey then return
+    f = m.catalogFilters[tabKey]
+    if f <> invalid and (f.genreId <> "" or f.sortKey <> "default") then return
+    if res.ok and res.data <> invalid then m.homeRowsCache[tag] = res.data
+
+    wf = "all"
+    if f <> invalid and f.watchFilter <> invalid then wf = f.watchFilter
+    root = CreateObject("roSGNode", "ContentNode")
+    if tabKey = "movies"
+        if wf = "watched" then addWatchedCatalogRow(root, "movie")
+        if m.homeRowsCache.DoesExist("movies_pop") then addTmdbRow(root, "Popular Movies", m.homeRowsCache["movies_pop"], "movie", wf)
+        if m.homeRowsCache.DoesExist("movies_now") then addTmdbRow(root, "Now Playing", m.homeRowsCache["movies_now"], "movie", wf)
+        if m.homeRowsCache.DoesExist("movies_top") then addTmdbRow(root, "Top Rated Movies", m.homeRowsCache["movies_top"], "movie", wf)
+    else
+        if wf = "watched" then addWatchedCatalogRow(root, "tv")
+        if m.homeRowsCache.DoesExist("tv_pop") then addTmdbRow(root, "Popular TV Shows", m.homeRowsCache["tv_pop"], "tv", wf)
+        if m.homeRowsCache.DoesExist("tv_air") then addTmdbRow(root, "Airing Today", m.homeRowsCache["tv_air"], "tv", wf)
+        if m.homeRowsCache.DoesExist("tv_top") then addTmdbRow(root, "Top Rated TV Shows", m.homeRowsCache["tv_top"], "tv", wf)
+    end if
+    if root.getChildCount() = 0
+        m.browseRows.content = root
+        m.browseStatus.text = "No matching titles for this status filter. Press UP to switch Status."
+    else
+        m.browseStatus.text = "Press UP for Genre / Sort / Status   •   * Mark Watched"
+        setBrowseContent(root)
+    end if
 end sub
 
 sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
@@ -781,6 +2187,12 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
             prog = 0.0
             if playDur > 1 then prog = playPos / playDur
             meta = w.meta
+            wkRaw = ""
+            if w.key <> invalid then wkRaw = LCase(w.key.ToStr())
+            mTypeRaw = ""
+            if meta <> invalid and meta.type <> invalid then mTypeRaw = LCase(meta.type.ToStr())
+            ' Keep audiobooks out of video Continue Watching (matching web UI)
+            if Left(wkRaw, 10) = "audiobook:" or mTypeRaw = "audiobook" then continue for
             if playPos >= 15 and prog < 0.94 and meta <> invalid
                 item = row.createChild("ContentNode")
                 rawTitle = "Resume"
@@ -792,13 +2204,58 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
                     end if
                 end if
                 item.title = TriboonFormatText(displayStr)
-                if meta.poster <> invalid and meta.poster.ToStr() <> ""
+                freshLoc = invalid
+                if w.key <> invalid and m.localArtByKey.DoesExist(w.key.ToStr())
+                    freshLoc = m.localArtByKey[w.key.ToStr()]
+                end if
+
+                wPoster = ""
+                wFallbackThumb = ""
+                if freshLoc <> invalid
+                    if freshLoc.poster <> "" then wPoster = freshLoc.poster
+                    if freshLoc.thumb <> "" then wFallbackThumb = freshLoc.thumb
+                end if
+                if wPoster = "" and meta.artUrl <> invalid and meta.artUrl.ToStr() <> ""
+                    wPoster = TriboonResolveUrl(m.serverUrl, meta.artUrl)
+                end if
+                if wPoster = "" and meta.poster <> invalid and meta.poster.ToStr() <> ""
                     pRaw = meta.poster.ToStr()
                     if Left(pRaw, 5) = "/api/" or Left(LCase(pRaw), 4) = "http"
-                        item.HDPosterUrl = TriboonResolveUrl(m.serverUrl, pRaw)
+                        wPoster = TriboonResolveUrl(m.serverUrl, pRaw)
                     else
-                        item.HDPosterUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pRaw, "w342"))
+                        wPoster = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pRaw, "w342"))
                     end if
+                end if
+                if wFallbackThumb = "" and meta.thumbUrl <> invalid and meta.thumbUrl.ToStr() <> ""
+                    wFallbackThumb = TriboonResolveUrl(m.serverUrl, meta.thumbUrl)
+                end if
+                if wPoster = "" and wFallbackThumb <> "" then wPoster = wFallbackThumb
+                if wPoster <> "" then item.HDPosterUrl = wPoster
+
+                wBg = ""
+                if freshLoc <> invalid and freshLoc.backdrop <> ""
+                    wBg = freshLoc.backdrop
+                else if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
+                    bRaw = meta.backdrop.ToStr()
+                    if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
+                        wBg = TriboonResolveUrl(m.serverUrl, bRaw)
+                    else
+                        wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
+                    end if
+                else if wFallbackThumb <> ""
+                    wBg = wFallbackThumb
+                end if
+                wYear = 0
+                if meta.year <> invalid then wYear = Int(Val(meta.year.ToStr()))
+                if wYear <= 0 and freshLoc <> invalid and freshLoc.year > 0 then wYear = freshLoc.year
+                wType = ""
+                if meta.type <> invalid then wType = LCase(meta.type.ToStr())
+                wOv = ""
+                if freshLoc <> invalid and freshLoc.overview <> "" then wOv = freshLoc.overview
+                if wOv = "" and meta.overview <> invalid then wOv = meta.overview.ToStr()
+                if wOv = "" and playDur > 60
+                    remMin = Int((playDur - playPos) / 60)
+                    if remMin > 0 then wOv = remMin.ToStr() + " min remaining — press OK to resume."
                 end if
                 item.addFields({
                     itemKind: "watch",
@@ -807,6 +2264,11 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
                     resumePos: Int(playPos),
                     resumeDur: Int(playDur),
                     progress: prog,
+                    year: wYear,
+                    mediaType: wType,
+                    overview: wOv,
+                    backdropUrl: wBg,
+                    fallbackThumbUrl: wFallbackThumb,
                     metaJson: FormatJson(meta)
                 })
                 added = added + 1
@@ -817,7 +2279,7 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
     if added > 0 then root.appendChild(row)
 end sub
 
-sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String)
+sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String, watchFilter = "all" as String)
     if pageObj = invalid or pageObj.results = invalid or type(pageObj.results) <> "roArray" then return
     row = CreateObject("roSGNode", "ContentNode")
     row.title = TriboonFormatText(rowTitle)
@@ -829,6 +2291,11 @@ sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultTy
             if mType = ""
                 if it.name <> invalid and it.title = invalid then mType = "tv" else mType = "movie"
             end if
+
+            tidNum = Int(Val(it.id.ToStr()))
+            isW = isTmdbWatched(mType, tidNum)
+            if watchFilter = "unwatched" and isW then continue for
+            if watchFilter = "watched" and not isW then continue for
 
             titleStr = "Untitled"
             if it.title <> invalid and it.title.ToStr() <> ""
@@ -853,13 +2320,14 @@ sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultTy
             item.addFields({
                 itemKind: "tmdb",
                 rawTitle: titleStr,
-                tmdbId: Int(Val(it.id.ToStr())),
+                tmdbId: tidNum,
                 mediaType: mType,
                 year: yearVal,
                 overview: ovStr,
                 backdropUrl: TriboonTmdbImage(it.backdrop_path, "w1280"),
                 posterPath: it.poster_path,
                 voteAverage: voteVal,
+                isWatched: isW,
                 progress: 0.0
             })
             added = added + 1
@@ -883,7 +2351,7 @@ sub handleLibrariesList(res as Object)
         m.browseStatus.text = "No libraries configured on this Triboon server."
         return
     end if
-    m.librariesMeta = libs
+    rebuildSidebarWithLibraries(libs)
     m.homeRowsCache = {}
     for each lib in m.librariesMeta
         if lib.id <> invalid
@@ -914,93 +2382,571 @@ sub handleLibraryItemsRow(tag as String, res as Object)
             end if
         end if
     end for
-    m.browseRows.content = root
     m.browseStatus.text = ""
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseRows.setFocus(true)
+    setBrowseContent(root)
 end sub
+
+function formatLiveGuideClock() as String
+    dt = CreateObject("roDateTime")
+    dt.ToLocalTime()
+    hr = dt.GetHours()
+    mn = dt.GetMinutes()
+    ampm = "AM"
+    if hr >= 12
+        ampm = "PM"
+        if hr > 12 then hr = hr - 12
+    end if
+    if hr = 0 then hr = 12
+    mnStr = mn.ToStr()
+    if mn < 10 then mnStr = "0" + mnStr
+    return hr.ToStr() + ":" + mnStr + " " + ampm
+end function
 
 sub handleIptvChannels(res as Object)
     if m.activeTab <> "livetv" then return
     if not res.ok or res.data = invalid or res.data.channels = invalid or res.data.channels.Count() = 0
+        if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "No Live TV channels available"
+        if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = "Add an IPTV playlist in Triboon Settings to see channels and guide data here."
+        if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = ""
         m.browseStatus.text = "No Live TV channels available."
         return
     end if
-    m.liveChannels = res.data.channels
 
-    groups = {}
-    groupOrder = []
-    favList = []
-    for each ch in res.data.channels
-        if ch.fav = true then favList.Push(ch)
-        gName = "All Channels"
-        if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then gName = ch.group.ToStr().Trim()
-        if not groups.DoesExist(gName)
-            groups[gName] = []
-            groupOrder.Push(gName)
+    m.liveAllChannels = res.data.channels
+    m.liveFavIds = {}
+    for each ch in m.liveAllChannels
+        if ch.fav = true and ch.id <> invalid and ch.id.ToStr() <> ""
+            m.liveFavIds[ch.id.ToStr()] = true
         end if
-        if groups[gName].Count() < 40 then groups[gName].Push(ch)
     end for
-
-    root = CreateObject("roSGNode", "ContentNode")
-    if favList.Count() > 0 then addLiveChannelRow(root, "Favorites", favList)
-    rowCount = 0
-    for each gName in groupOrder
-        addLiveChannelRow(root, gName, groups[gName])
-        rowCount = rowCount + 1
-        if rowCount >= 12 then exit for
-    end for
-    m.browseRows.content = root
-    m.browseStatus.text = ""
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseRows.setFocus(true)
+    m.liveSearchQuery = ""
+    rebuildLiveGuideGroups(0, true)
 end sub
 
-sub addLiveChannelRow(root as Object, rowTitle as String, channels as Object)
-    row = root.createChild("ContentNode")
-    row.title = TriboonFormatText(rowTitle)
-    for each ch in channels
-        node = row.createChild("ContentNode")
+sub rebuildLiveGuideGroups(selectIdx as Integer, focusGuide as Boolean)
+    groupsMap = {}
+    groupOrder = []
+    favList = []
+    for each ch in m.liveAllChannels
+        cid = ""
+        if ch.id <> invalid then cid = ch.id.ToStr()
+        if cid <> "" and m.liveFavIds.DoesExist(cid)
+            favList.Push(ch)
+        end if
+        gName = "General"
+        if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then gName = ch.group.ToStr().Trim()
+        if not groupsMap.DoesExist(gName)
+            groupsMap[gName] = []
+            groupOrder.Push(gName)
+        end if
+        groupsMap[gName].Push(ch)
+    end for
+
+    m.liveGroups = []
+    m.liveGroups.Push({ name: "All Channels", channels: m.liveAllChannels })
+    if favList.Count() > 0
+        m.liveGroups.Push({ name: "Favorites", channels: favList })
+    end if
+    for each gName in groupOrder
+        m.liveGroups.Push({ name: gName, channels: groupsMap[gName] })
+    end for
+
+    if selectIdx < 0 or selectIdx >= m.liveGroups.Count() then selectIdx = 0
+    catRoot = CreateObject("roSGNode", "ContentNode")
+    for i = 0 to m.liveGroups.Count() - 1
+        g = m.liveGroups[i]
+        cNode = catRoot.createChild("ContentNode")
+        cNode.title = TriboonFormatText(g.name)
+        cNode.addFields({
+            rawName: g.name,
+            chCount: g.channels.Count(),
+            isSelected: (i = selectIdx)
+        })
+    end for
+    if m.liveCatList <> invalid
+        m.liveCatList.content = catRoot
+        m.liveCatList.jumpToItem = selectIdx
+    end if
+
+    m.liveSelectedCatIdx = -1
+    selectLiveGuideCategory(selectIdx, focusGuide)
+end sub
+
+sub populateLiveGuideRows(headerLabel as String, chanList as Object, focusGuide as Boolean)
+    m.liveChannels = chanList
+    if m.liveGuideHeader <> invalid
+        m.liveGuideHeader.text = "LIVE TV GUIDE   •   " + TriboonFormatText(headerLabel) + " (" + chanList.Count().ToStr() + ")"
+    end if
+    if m.liveGuideClock <> invalid
+        m.liveGuideClock.text = formatLiveGuideClock() + "   •   * Fav / Search   •   OK Watch"
+    end if
+
+    guideRoot = CreateObject("roSGNode", "ContentNode")
+    limit = chanList.Count()
+    if limit > 150 then limit = 150
+    for i = 0 to limit - 1
+        ch = chanList[i]
+        node = guideRoot.createChild("ContentNode")
         rawName = "Channel"
         if ch.name <> invalid and ch.name.ToStr() <> "" then rawName = ch.name.ToStr()
+        chIdx = Int(Val(ch.idx.ToStr()))
+        chId = ""
+        if ch.id <> invalid then chId = ch.id.ToStr()
+        chGrp = headerLabel
+        if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then chGrp = ch.group.ToStr().Trim()
         node.title = TriboonFormatText(rawName)
         if ch.logo <> invalid and ch.logo.ToStr() <> ""
             node.HDPosterUrl = TriboonResolveUrl(m.serverUrl, ch.logo)
         end if
+
+        nowTitle = ""
+        nowTime = ""
+        nowDesc = ""
+        nowPct = 0.0
+        nextTitle = ""
+        nextTime = ""
+        cacheKey = chIdx.ToStr()
+        if m.liveGuideBatchCache.DoesExist(cacheKey)
+            ep = m.liveGuideBatchCache[cacheKey]
+            nowTitle = ep.nowTitle
+            nowTime = ep.nowTime
+            nowDesc = ep.nowDesc
+            nowPct = ep.nowPct
+            nextTitle = ep.nextTitle
+            nextTime = ep.nextTime
+        end if
+
         node.addFields({
             itemKind: "livetv",
-            rawTitle: rawName,
-            channelIdx: Int(Val(ch.idx.ToStr())),
-            channelId: ch.id.ToStr(),
-            progress: 0.0
+            rawName: rawName,
+            groupName: TriboonFormatText(chGrp),
+            channelIdx: chIdx,
+            channelId: chId,
+            isFav: (chId <> "" and m.liveFavIds.DoesExist(chId)),
+            nowTitle: nowTitle,
+            nowTime: nowTime,
+            nowDesc: nowDesc,
+            nowPct: nowPct,
+            nextTitle: nextTitle,
+            nextTime: nextTime,
+            epgRev: 0
         })
     end for
+
+    if m.liveGuideList <> invalid
+        m.liveGuideList.content = guideRoot
+        m.liveGuideList.jumpToItem = 0
+        if focusGuide and m.activeView = "browse" and not m.navBar.isInFocusChain()
+            m.liveGuideList.setFocus(true)
+        end if
+    end if
+
+    m.liveGuideLoadedOffset = -1
+    if limit > 0
+        syncLiveGuideFocusHeader(0)
+        fetchLiveGuideBatch(0)
+    else
+        if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "No matching channels"
+        if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = "Press * (Options) to clear the channel search or pick another category."
+    end if
+end sub
+
+sub selectLiveGuideCategory(catIdx as Integer, focusGuide as Boolean)
+    if m.liveGroups = invalid or catIdx < 0 or catIdx >= m.liveGroups.Count() then return
+    m.liveSearchQuery = ""
+    if catIdx = m.liveSelectedCatIdx
+        if focusGuide and m.liveGuideList <> invalid then m.liveGuideList.setFocus(true)
+        return
+    end if
+    m.liveSelectedCatIdx = catIdx
+    grp = m.liveGroups[catIdx]
+
+    if m.liveCatList <> invalid and m.liveCatList.content <> invalid
+        cc = m.liveCatList.content.getChildCount()
+        for i = 0 to cc - 1
+            cn = m.liveCatList.content.getChild(i)
+            if cn <> invalid and cn.HasField("isSelected")
+                cn.isSelected = (i = catIdx)
+            end if
+        end for
+    end if
+
+    populateLiveGuideRows(grp.name, grp.channels, focusGuide)
+end sub
+
+sub applyLiveChannelSearch(query as String)
+    qClean = query.Trim()
+    m.liveSearchQuery = qClean
+    if qClean = ""
+        m.liveSelectedCatIdx = -1
+        selectLiveGuideCategory(0, true)
+        return
+    end if
+    qLow = LCase(qClean)
+    matches = []
+    for each ch in m.liveAllChannels
+        nm = ""
+        gp = ""
+        if ch.name <> invalid then nm = LCase(ch.name.ToStr())
+        if ch.group <> invalid then gp = LCase(ch.group.ToStr())
+        if Instr(1, nm, qLow) > 0 or Instr(1, gp, qLow) > 0
+            matches.Push(ch)
+        end if
+    end for
+    m.liveSelectedCatIdx = -1
+    populateLiveGuideRows("Search: " + qClean, matches, true)
+end sub
+
+sub toggleLiveChannelFav(chId as String, chName as String)
+    if chId = "" then return
+    wasFav = m.liveFavIds.DoesExist(chId)
+    nowFav = not wasFav
+    if nowFav
+        m.liveFavIds[chId] = true
+    else
+        m.liveFavIds.Delete(chId)
+    end if
+    for each ch in m.liveAllChannels
+        if ch.id <> invalid and ch.id.ToStr() = chId
+            ch.fav = nowFav
+            exit for
+        end if
+    end for
+
+    if m.liveGuideList <> invalid and m.liveGuideList.content <> invalid
+        cnt = m.liveGuideList.content.getChildCount()
+        for i = 0 to cnt - 1
+            nd = m.liveGuideList.content.getChild(i)
+            if nd <> invalid and nd.HasField("channelId") and nd.channelId = chId
+                nd.isFav = nowFav
+                nd.epgRev = nd.epgRev + 1
+            end if
+        end for
+    end if
+
+    favMsg = "Removed " + TriboonFormatText(chName) + " from Favorites"
+    if nowFav then favMsg = "Added " + TriboonFormatText(chName) + " to Favorites"
+    if m.activeView = "player"
+        m.playerStatus.text = favMsg
+        updatePlayerHudVisuals()
+    else if m.liveGuideStatus <> invalid
+        m.liveGuideStatus.text = favMsg
+    end if
+
+    ' Refresh Favorites category count without resetting active channel scroll
+    favList = []
+    for each ch in m.liveAllChannels
+        cid = ""
+        if ch.id <> invalid then cid = ch.id.ToStr()
+        if cid <> "" and m.liveFavIds.DoesExist(cid) then favList.Push(ch)
+    end for
+    hasFavGroup = (m.liveGroups.Count() > 1 and m.liveGroups[1].name = "Favorites")
+    if hasFavGroup and favList.Count() > 0
+        m.liveGroups[1].channels = favList
+        if m.liveCatList <> invalid and m.liveCatList.content <> invalid and m.liveCatList.content.getChildCount() > 1
+            fNode = m.liveCatList.content.getChild(1)
+            if fNode <> invalid then fNode.chCount = favList.Count()
+        end if
+    else if (not hasFavGroup and favList.Count() > 0) or (hasFavGroup and favList.Count() = 0)
+        curIdx = m.liveSelectedCatIdx
+        if curIdx < 0 then curIdx = 0
+        if m.activeView = "browse" and m.activeTab = "livetv" and m.liveSearchQuery = ""
+            rebuildLiveGuideGroups(curIdx, true)
+        end if
+    end if
+
+    apiRequest("iptv_fav", "POST", "/api/iptv/fav", { id: chId, on: nowFav }, true, 12)
+end sub
+
+sub handleIptvFav(res as Object)
+    if not res.ok or res.data = invalid then return
+    if res.data.id <> invalid
+        cid = res.data.id.ToStr()
+        if res.data.on = true
+            m.liveFavIds[cid] = true
+        else
+            m.liveFavIds.Delete(cid)
+        end if
+    end if
+end sub
+
+sub fetchLiveGuideBatch(startOffset as Integer)
+    if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
+    total = m.liveGuideList.content.getChildCount()
+    if startOffset >= total then return
+    if startOffset <= m.liveGuideLoadedOffset then return
+    m.liveGuideLoadedOffset = startOffset
+
+    endIdx = startOffset + 39
+    if endIdx >= total then endIdx = total - 1
+
+    chs = []
+    cids = []
+    for i = startOffset to endIdx
+        nd = m.liveGuideList.content.getChild(i)
+        if nd = invalid then continue for
+        k = nd.channelIdx.ToStr()
+        if not m.liveGuideBatchCache.DoesExist(k)
+            chs.Push(k)
+            cids.Push(nd.channelId.EncodeUriComponent())
+        end if
+    end for
+    if chs.Count() = 0
+        if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = ""
+        return
+    end if
+
+    m.liveGuideBatchSeq = m.liveGuideBatchSeq + 1
+    if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Loading guide..."
+    path = "/api/iptv/guide?chs=" + chs.Join(",") + "&cids=" + cids.Join(",")
+    apiRequest("iptv_guide_" + m.liveGuideBatchSeq.ToStr(), "GET", path, invalid, true, 15)
+end sub
+
+sub handleIptvGuide(res as Object)
+    if m.activeTab <> "livetv" then return
+    if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = ""
+    if not res.ok or res.data = invalid or res.data.channels = invalid then return
+
+    updatedByIdx = {}
+    for each entry in res.data.channels
+        if entry = invalid or entry.idx = invalid then continue for
+        idxKey = Int(Val(entry.idx.ToStr())).ToStr()
+        info = TriboonExtractGuideNowNext(entry.programmes)
+        rec = {
+            nowTitle: TriboonFormatText(info.nowTitle),
+            nowTime: info.nowTime,
+            nowDesc: info.nowDesc,
+            nowPct: info.nowPct,
+            nextTitle: TriboonFormatText(info.nextTitle),
+            nextTime: info.nextTime
+        }
+        m.liveGuideBatchCache[idxKey] = rec
+        updatedByIdx[idxKey] = rec
+    end for
+
+    if m.liveGuideList <> invalid and m.liveGuideList.content <> invalid
+        cnt = m.liveGuideList.content.getChildCount()
+        for i = 0 to cnt - 1
+            nd = m.liveGuideList.content.getChild(i)
+            if nd = invalid then continue for
+            k = nd.channelIdx.ToStr()
+            if updatedByIdx.DoesExist(k)
+                rec = updatedByIdx[k]
+                nd.nowTitle = rec.nowTitle
+                nd.nowTime = rec.nowTime
+                nd.nowDesc = rec.nowDesc
+                nd.nowPct = rec.nowPct
+                nd.nextTitle = rec.nextTitle
+                nd.nextTime = rec.nextTime
+                nd.epgRev = nd.epgRev + 1
+            end if
+        end for
+        syncLiveGuideFocusHeader(m.liveGuideList.itemFocused)
+    end if
+end sub
+
+sub syncLiveGuideFocusHeader(rowIdx as Integer)
+    if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
+    if rowIdx < 0 or rowIdx >= m.liveGuideList.content.getChildCount() then return
+    nd = m.liveGuideList.content.getChild(rowIdx)
+    if nd = invalid then return
+
+    titleStr = nd.title
+    if nd.HasField("nowTitle") and nd.nowTitle <> invalid and nd.nowTitle.ToStr() <> ""
+        titleStr = nd.title + "   •   " + nd.nowTitle.ToStr()
+    end if
+    if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = titleStr
+
+    descStr = ""
+    if nd.HasField("nowDesc") and nd.nowDesc <> invalid and nd.nowDesc.ToStr().Trim() <> ""
+        descStr = nd.nowDesc.ToStr().Trim()
+    else if nd.HasField("nowTitle") and nd.nowTitle <> invalid and nd.nowTitle.ToStr() <> ""
+        timePart = ""
+        if nd.HasField("nowTime") and nd.nowTime <> invalid and nd.nowTime.ToStr() <> ""
+            timePart = "On now (" + nd.nowTime.ToStr() + ")"
+        else
+            timePart = "On now"
+        end if
+        if nd.HasField("nextTitle") and nd.nextTitle <> invalid and nd.nextTitle.ToStr() <> ""
+            descStr = timePart + "   •   Up next: " + nd.nextTitle.ToStr()
+        else
+            descStr = timePart
+        end if
+    else
+        descStr = "Press OK to watch live. Use UP/DOWN inside the player to surf channels."
+    end if
+    if m.liveGuideFocusDesc <> invalid
+        setFormattedDescription(m.liveGuideFocusDesc, descStr, 96, 2)
+    end if
+end sub
+
+sub onLiveCatFocused()
+    if m.liveCatList = invalid then return
+    idx = m.liveCatList.itemFocused
+    if idx >= 0 and idx < m.liveGroups.Count() and idx <> m.liveSelectedCatIdx
+        selectLiveGuideCategory(idx, false)
+    end if
+end sub
+
+sub onLiveCatSelected()
+    if m.liveCatList = invalid then return
+    idx = m.liveCatList.itemSelected
+    if idx >= 0 and idx < m.liveGroups.Count()
+        selectLiveGuideCategory(idx, true)
+    end if
+end sub
+
+sub onLiveGuideRowFocused()
+    if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
+    idx = m.liveGuideList.itemFocused
+    if idx < 0 or idx >= m.liveGuideList.content.getChildCount() then return
+    syncLiveGuideFocusHeader(idx)
+    if m.liveGuideClock <> invalid
+        m.liveGuideClock.text = formatLiveGuideClock() + "   •   * Fav / Search   •   OK Watch"
+    end if
+    if idx >= m.liveGuideLoadedOffset + 28
+        fetchLiveGuideBatch(m.liveGuideLoadedOffset + 40)
+    end if
+end sub
+
+sub onLiveGuideRowSelected()
+    if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
+    idx = m.liveGuideList.itemSelected
+    if idx < 0 or idx >= m.liveGuideList.content.getChildCount() then return
+    nd = m.liveGuideList.content.getChild(idx)
+    if nd = invalid then return
+    m.liveChannelPos = idx
+    rawTitle = nd.title
+    if nd.HasField("rawName") and nd.rawName <> invalid and nd.rawName.ToStr() <> ""
+        rawTitle = nd.rawName.ToStr()
+    end if
+    tuneLiveChannel(nd.channelIdx, nd.channelId, rawTitle)
+end sub
+
+sub handleSearchIptvChannels(res as Object)
+    if res.ok and res.data <> invalid and res.data.channels <> invalid
+        m.liveAllChannels = res.data.channels
+        m.liveFavIds = {}
+        for each ch in m.liveAllChannels
+            if ch.fav = true and ch.id <> invalid and ch.id.ToStr() <> ""
+                m.liveFavIds[ch.id.ToStr()] = true
+            end if
+        end for
+    end if
+    if m.activeTab = "search" and m.lastSearchQuery <> ""
+        renderUnifiedSearchResults()
+    end if
 end sub
 
 sub handleSearchResults(tag as String, res as Object)
     if m.activeTab <> "search" then return
     if res.ok and res.data <> invalid
         m.searchCache[tag] = res.data
+    else
+        m.searchCache[tag] = {}
     end if
+    renderUnifiedSearchResults()
+end sub
+
+sub renderUnifiedSearchResults()
+    if m.activeTab <> "search" then return
     root = CreateObject("roSGNode", "ContentNode")
-    if m.searchCache.DoesExist("search_local") and m.searchCache["search_local"].items <> invalid
-        addLocalItemsRow(root, { id: "", name: "Local Libraries" }, m.searchCache["search_local"].items)
+
+    ' 1. Local Libraries & Media Files (Persian movies/shows, local files)
+    if m.searchCache.DoesExist("search_local") and m.searchCache["search_local"].items <> invalid and m.searchCache["search_local"].items.Count() > 0
+        addLocalItemsRow(root, { id: "", name: "Local Libraries & Files" }, m.searchCache["search_local"].items)
     end if
-    if m.searchCache.DoesExist("search_multi")
-        addTmdbRow(root, "Movies & TV", m.searchCache["search_multi"], "")
+
+    ' 2 & 3. Split TMDB multi-search into Movies and TV Shows rows
+    if m.searchCache.DoesExist("search_multi") and m.searchCache["search_multi"].results <> invalid
+        moviesOnly = []
+        tvOnly = []
+        for each item in m.searchCache["search_multi"].results
+            mt = ""
+            if item.media_type <> invalid then mt = LCase(item.media_type.ToStr())
+            if mt = "movie"
+                moviesOnly.Push(item)
+            else if mt = "tv"
+                tvOnly.Push(item)
+            end if
+        end for
+        if moviesOnly.Count() > 0 then addTmdbRow(root, "Movies", { results: moviesOnly }, "movie")
+        if tvOnly.Count() > 0 then addTmdbRow(root, "TV Shows", { results: tvOnly }, "tv")
     end if
-    m.browseRows.content = root
+
+    ' 4. Matching Live TV Channels across all channels
+    if m.lastSearchQuery <> "" and m.liveAllChannels <> invalid and m.liveAllChannels.Count() > 0
+        qLow = LCase(m.lastSearchQuery)
+        chanMatches = []
+        for each ch in m.liveAllChannels
+            nm = ""
+            gp = ""
+            if ch.name <> invalid then nm = LCase(ch.name.ToStr())
+            if ch.group <> invalid then gp = LCase(ch.group.ToStr())
+            if Instr(1, nm, qLow) > 0 or Instr(1, gp, qLow) > 0
+                chanMatches.Push(ch)
+                if chanMatches.Count() >= 30 then exit for
+            end if
+        end for
+        if chanMatches.Count() > 0
+            chRow = root.createChild("ContentNode")
+            chRow.title = "Live TV Channels"
+            for each ch in chanMatches
+                nd = chRow.createChild("ContentNode")
+                rawName = "Channel"
+                if ch.name <> invalid and ch.name.ToStr() <> "" then rawName = ch.name.ToStr()
+                nd.title = TriboonFormatText(rawName)
+                if ch.logo <> invalid and ch.logo.ToStr() <> ""
+                    nd.HDPosterUrl = TriboonResolveUrl(m.serverUrl, ch.logo)
+                end if
+                grpLbl = "Live TV"
+                if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then grpLbl = ch.group.ToStr().Trim()
+                nd.addFields({
+                    itemKind: "livetv",
+                    rawTitle: rawName,
+                    groupName: grpLbl,
+                    channelIdx: Int(Val(ch.idx.ToStr())),
+                    channelId: ch.id.ToStr(),
+                    progress: 0.0
+                })
+            end for
+        end if
+    end if
+
     if root.getChildCount() = 0
+        m.browseRows.content = root
         if m.searchCache.DoesExist("search_local") and m.searchCache.DoesExist("search_multi")
-            m.browseStatus.text = "No matching titles found."
+            m.browseStatus.text = "No matching movies, shows, local files, or channels found. Press * to search again."
         end if
     else
-        m.browseStatus.text = ""
-        if not m.navBar.isInFocusChain() then m.browseRows.setFocus(true)
+        m.browseStatus.text = "Results for """ + TriboonFormatText(m.lastSearchQuery) + """   •   Press * for New Search"
+        setBrowseContent(root)
     end if
 end sub
 
 ' =============================================================================
 ' SELECTION, DETAIL VIEW & PLAYBACK
 ' =============================================================================
+
+sub syncBrowseHeroToFocused()
+    if m.browseRows = invalid or m.browseRows.content = invalid then return
+    if m.browseRows.content.getChildCount() = 0 then return
+    rowIdx = 0
+    colIdx = 0
+    foc = m.browseRows.rowItemFocused
+    if foc <> invalid and foc.Count() >= 2
+        if foc[0] >= 0 and foc[0] < m.browseRows.content.getChildCount()
+            rowIdx = foc[0]
+            colIdx = foc[1]
+            if colIdx < 0 then colIdx = 0
+        end if
+    end if
+    row = m.browseRows.content.getChild(rowIdx)
+    if row = invalid or row.getChildCount() = 0 then return
+    if colIdx >= row.getChildCount() then colIdx = 0
+    item = row.getChild(colIdx)
+    if item <> invalid then applyBrowseHeroItem(item)
+end sub
 
 sub onBrowseItemFocused()
     if m.browseRows = invalid or m.browseRows.content = invalid then return
@@ -1010,42 +2956,97 @@ sub onBrowseItemFocused()
     if row = invalid then return
     item = row.getChild(foc[1])
     if item = invalid then return
-
-    m.browseHeroTitle.text = item.title
-    metaParts = []
-    if item.HasField("voteAverage") and item.voteAverage <> invalid and item.voteAverage > 0
-        metaParts.Push(Left(item.voteAverage.ToStr(), 3) + "/10")
-    end if
-    if item.HasField("year") and item.year <> invalid and item.year.ToStr() <> "" and item.year.ToStr() <> "0"
-        metaParts.Push(item.year.ToStr())
-    end if
-    if item.HasField("itemKind") and item.itemKind = "local" and item.HasField("localKind")
-        if item.localKind = "show"
-            metaParts.Push("Series")
-        else
-            metaParts.Push("Movie")
+    applyBrowseHeroItem(item)
+    if Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
+        totalRows = m.browseRows.content.getChildCount()
+        if foc[0] >= totalRows - 2
+            loadLibraryTabRows(m.activeTab, m.libViewItems.Count())
         end if
-    else if item.HasField("mediaType") and item.mediaType <> invalid and item.mediaType <> ""
-        metaParts.Push(UCase(item.mediaType.ToStr()))
     end if
-    metaStr = ""
-    for each part in metaParts
-        if metaStr <> "" then metaStr = metaStr + "  •  "
-        metaStr = metaStr + part
-    end for
-    m.browseHeroMeta.text = metaStr
+end sub
+
+sub applyBrowseHeroItem(item as Object)
+    m.browseHeroTitle.text = item.title
+    kind = ""
+    if item.HasField("itemKind") and item.itemKind <> invalid then kind = item.itemKind.ToStr()
+    badgeParts = []
+    if kind = "livetv"
+        badgeParts.Push("LIVE")
+        badgeParts.Push("HD")
+    else if kind = "account_action"
+        badgeParts.Push("ACCOUNT")
+    else if item.HasField("voteAverage") and item.voteAverage <> invalid and item.voteAverage > 0
+        badgeParts.Push(Left(item.voteAverage.ToStr(), 3) + " / 10")
+    else if kind = "watch"
+        badgeParts.Push("RESUME")
+    else if kind = "local"
+        badgeParts.Push("LIBRARY")
+    end if
+    if kind <> "livetv" and kind <> "account_action"
+        if item.HasField("year") and item.year <> invalid and item.year.ToStr() <> "" and item.year.ToStr() <> "0"
+            badgeParts.Push(item.year.ToStr())
+        end if
+        if kind = "local" and item.HasField("localKind")
+            if item.localKind = "show"
+                badgeParts.Push("SERIES")
+            else
+                badgeParts.Push("MOVIE")
+            end if
+        else if item.HasField("mediaType") and item.mediaType <> invalid and item.mediaType <> ""
+            if LCase(item.mediaType.ToStr()) = "tv" or LCase(item.mediaType.ToStr()) = "episode"
+                badgeParts.Push("TV SERIES")
+            else
+                badgeParts.Push("MOVIE")
+            end if
+        end if
+    end if
+    setBadges(m.heroBadgeGroups, m.heroBadgeLabels, badgeParts)
 
     ov = ""
-    if item.HasField("overview") and item.overview <> invalid then ov = TriboonFormatText(item.overview.ToStr())
-    m.browseHeroOverview.text = ov
-
-    bgUrl = ""
-    if item.HasField("backdropUrl") and item.backdropUrl <> invalid and item.backdropUrl <> ""
-        bgUrl = item.backdropUrl.ToStr()
-    else if item.HDPosterUrl <> invalid and item.HDPosterUrl <> ""
-        bgUrl = item.HDPosterUrl.ToStr()
+    if item.HasField("overview") and item.overview <> invalid then ov = item.overview.ToStr().Trim()
+    if ov = "" and kind = "local"
+        libLbl = "Local Library"
+        if item.HasField("libName") and item.libName <> invalid and item.libName.ToStr() <> "" then libLbl = item.libName.ToStr()
+        if item.HasField("localKind") and item.localKind = "show"
+            ov = libLbl + "  •  Press OK to browse seasons & episodes."
+        else
+            ov = libLbl + "  •  Press OK for details and playback."
+        end if
+    else if ov = "" and kind = "livetv"
+        grpPrefix = ""
+        if item.HasField("groupName") and item.groupName <> invalid and item.groupName.ToStr() <> ""
+            grpPrefix = item.groupName.ToStr() + "  •  "
+        end if
+        ov = grpPrefix + "Press OK to watch live. Use UP or DOWN while watching to zap channels."
     end if
-    if m.browseBackdrop <> invalid then m.browseBackdrop.uri = bgUrl
+
+    if kind = "livetv" and item.HasField("channelIdx") and item.HasField("channelId")
+        epgKey = item.channelIdx.ToStr() + ":" + item.channelId.ToStr()
+        m.epgReqKey = epgKey
+        if m.liveEpgCache.DoesExist(epgKey)
+            cachedEpg = m.liveEpgCache[epgKey]
+            if cachedEpg <> "" then ov = cachedEpg
+        else
+            apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + item.channelIdx.ToStr() + "?cid=" + item.channelId.ToStr().EncodeUriComponent(), invalid, true, 8)
+        end if
+    else
+        m.epgReqKey = ""
+    end if
+    setFormattedDescription(m.browseHeroOverview, ov, 58, 3)
+
+    ' Only feed genuine 16:9 landscape backdrops into the full-bleed hero Poster.
+    ' Never stretch portrait posters or square channel logos into 1920x1080.
+    bgUrl = ""
+    if item.HasField("backdropUrl") and item.backdropUrl <> invalid and item.backdropUrl.ToStr() <> ""
+        bgUrl = item.backdropUrl.ToStr()
+    end if
+    if m.browseBackdrop <> invalid and bgUrl <> m.lastBackdropUrl
+        m.lastBackdropUrl = bgUrl
+        m.browseBackdrop.uri = bgUrl
+        if m.backdropFadeAnim <> invalid and bgUrl <> ""
+            m.backdropFadeAnim.control = "start"
+        end if
+    end if
 end sub
 
 sub onBrowseItemSelected()
@@ -1243,31 +3244,359 @@ sub openTmdbDetail(item as Object, rawTitle as String)
         title: rawTitle,
         year: Int(Val(item.year.ToStr())),
         posterPath: item.posterPath,
+        backdropPath: "",
         backdropUrl: item.backdropUrl,
         overview: item.overview,
+        voteAverage: 0.0,
+        isComingSoon: false,
+        comingSoonLabel: "",
+        trailer: invalid,
         activeSeason: 1,
         seasons: []
     }
-    m.detailTitle.text = TriboonFormatText(rawTitle)
-    metaTxt = UCase(item.mediaType)
-    if item.year <> invalid and item.year > 0 then metaTxt = metaTxt + "  •  " + item.year.ToStr()
-    if item.HasField("voteAverage") and item.voteAverage <> invalid and item.voteAverage > 0
-        metaTxt = metaTxt + "  •  " + Left(item.voteAverage.ToStr(), 3) + "/10"
+    if item.HasField("voteAverage") and item.voteAverage <> invalid
+        m.detailContext.voteAverage = item.voteAverage
     end if
-    m.detailMeta.text = metaTxt
-    if item.overview <> invalid then m.detailOverview.text = TriboonFormatText(item.overview.ToStr()) else m.detailOverview.text = ""
+    m.detailTitle.text = TriboonFormatText(rawTitle)
+    dBadges = []
+    if m.detailContext.voteAverage > 0
+        dBadges.Push(Left(m.detailContext.voteAverage.ToStr(), 3) + " / 10")
+    else if item.mediaType = "tv"
+        dBadges.Push("TV SERIES")
+    else
+        dBadges.Push("MOVIE")
+    end if
+    if item.year <> invalid and item.year > 0 then dBadges.Push(item.year.ToStr())
+    if m.detailContext.voteAverage > 0
+        if item.mediaType = "tv" then dBadges.Push("TV SERIES") else dBadges.Push("MOVIE")
+    end if
+    setBadges(m.detailBadgeGroups, m.detailBadgeLabels, dBadges)
+    if item.overview <> invalid
+        setFormattedDescription(m.detailOverview, item.overview.ToStr(), 50, 4)
+    else
+        setFormattedDescription(m.detailOverview, "", 50, 4)
+    end if
     m.detailPoster.uri = item.HDPosterUrl
     m.detailBackdrop.uri = item.backdropUrl
     m.detailStatus.text = ""
+    if m.seasonTabs <> invalid
+        m.seasonTabs.visible = false
+        m.seasonTabs.content = invalid
+    end if
     m.episodeRows.visible = false
+    if m.detailExtraRows <> invalid
+        m.detailExtraRows.translation = [82, 492]
+        m.detailExtraRows.visible = false
+    end if
+    m.detailHasExtras = false
+    refreshDetailActionBar()
     if item.mediaType = "tv"
-        m.detailButtons.buttons = ["Play S1 E1", "Back"]
         m.detailStatus.text = "Loading seasons & episodes..."
-    else
-        m.detailButtons.buttons = ["Play", "Back"]
     end if
     showView("detail")
-    apiRequest("tmdb_detail", "GET", "/api/tmdb/" + item.mediaType + "/" + m.detailContext.tmdbId.ToStr() + "?append_to_response=credits", invalid, true, 12)
+    apiRequest("tmdb_detail", "GET", "/api/tmdb/" + item.mediaType + "/" + m.detailContext.tmdbId.ToStr() + "?append_to_response=credits,release_dates,recommendations,similar,videos", invalid, true, 12)
+end sub
+
+function detailWatchlistKey() as String
+    if m.detailContext = invalid then return ""
+    if m.detailContext.kind = "tmdb"
+        return "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
+    else if m.detailContext.kind = "local_movie"
+        if m.detailContext.watchKey <> invalid and m.detailContext.watchKey <> "" then return m.detailContext.watchKey
+        return "local:" + m.detailContext.libId + ":" + m.detailContext.localIdx.ToStr()
+    else if m.detailContext.kind = "local_show"
+        return "local:" + m.detailContext.libId + ":" + m.detailContext.showIdx.ToStr()
+    end if
+    return ""
+end function
+
+function isCurrentDetailWatched() as Boolean
+    if m.detailContext = invalid then return false
+    if m.detailContext.kind = "tmdb" and m.detailContext.mediaType = "movie"
+        if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0
+            return m.watchedMap.DoesExist("tmdb:movie:" + m.detailContext.tmdbId.ToStr())
+        end if
+        return false
+    else if m.detailContext.kind = "local_movie"
+        wk = ""
+        if m.detailContext.watchKey <> invalid then wk = m.detailContext.watchKey.ToStr()
+        return (wk <> "" and m.watchedMap.DoesExist(wk))
+    else if m.detailContext.kind = "tmdb" or m.detailContext.kind = "local_show"
+        rowIdx = 0
+        if m.detailContext.kind = "local_show" and m.detailContext.activeSeasonIdx <> invalid
+            rowIdx = m.detailContext.activeSeasonIdx
+        end if
+        if m.episodeRows <> invalid and m.episodeRows.content <> invalid and rowIdx >= 0 and rowIdx < m.episodeRows.content.getChildCount()
+            epRow = m.episodeRows.content.getChild(rowIdx)
+            if epRow <> invalid and epRow.getChildCount() > 0
+                allW = true
+                for i = 0 to epRow.getChildCount() - 1
+                    epNd = epRow.getChild(i)
+                    epW = false
+                    if epNd <> invalid and epNd.HasField("isWatched") and epNd.isWatched = true then epW = true
+                    if not epW and epNd <> invalid and epNd.HasField("watchKey") and epNd.watchKey <> invalid and m.watchedMap.DoesExist(epNd.watchKey.ToStr()) then epW = true
+                    if not epW
+                        allW = false
+                        exit for
+                    end if
+                end for
+                return allW
+            end if
+        end if
+        if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0
+            return m.watchedShowIds.DoesExist("tmdb:tv:" + m.detailContext.tmdbId.ToStr())
+        end if
+    end if
+    return false
+end function
+
+sub refreshDetailActionBar()
+    if m.detailContext = invalid then return
+    acts = []
+    wlKey = detailWatchlistKey()
+    inWl = (wlKey <> "" and m.watchlistMap.DoesExist(wlKey))
+    wlHint = "Add to Watchlist"
+    if inWl then wlHint = "In Watchlist  •  Press OK to remove"
+    isWatched = isCurrentDetailWatched()
+    qHint = "Quality: 1080p  •  Press OK for 4K"
+    if m.qualityPref = 4 then qHint = "Quality: 4K UHD  •  Press OK for 1080p"
+
+    if m.detailContext.kind = "tmdb"
+        if m.detailContext.mediaType = "tv"
+            sNum = m.detailContext.activeSeason
+            if sNum = invalid or sNum < 1 then sNum = 1
+            wHint = "Mark Season " + sNum.ToStr() + " as Watched"
+            if isWatched then wHint = "Season " + sNum.ToStr() + " Watched  •  Press OK to unmark"
+            acts.Push({ id: "play", kind: "play", label: "Play S" + sNum.ToStr() + " E1", hint: "Press OK to Play  •  * More Options", active: false })
+            acts.Push({ id: "quality", kind: "quality", label: "", hint: qHint, active: false })
+            acts.Push({ id: "sources", kind: "icon", icon: "pkg:/images/ui/ic-sources.png", hint: "Sources  •  Choose a specific release", active: false })
+            acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
+            acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
+            if m.detailContext.trailer <> invalid
+                acts.Push({ id: "trailer", kind: "icon", icon: "pkg:/images/ui/ic-trailer.png", hint: "Watch Trailer", active: false })
+            end if
+        else
+            wHint = "Mark as Watched"
+            if isWatched then wHint = "Watched  •  Press OK to mark Unwatched"
+            acts.Push({ id: "play", kind: "play", label: "Play", hint: "Press OK to Play  •  * More Options", active: false })
+            acts.Push({ id: "quality", kind: "quality", label: "", hint: qHint, active: false })
+            acts.Push({ id: "sources", kind: "icon", icon: "pkg:/images/ui/ic-sources.png", hint: "Sources  •  Choose a specific release", active: false })
+            acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
+            acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
+            if m.detailContext.trailer <> invalid
+                acts.Push({ id: "trailer", kind: "icon", icon: "pkg:/images/ui/ic-trailer.png", hint: "Watch Trailer", active: false })
+            end if
+        end if
+    else if m.detailContext.kind = "local_show"
+        playLbl = "Play Ep 1"
+        firstEp = m.detailContext.firstEp
+        if firstEp <> invalid and firstEp.s <> invalid and firstEp.e <> invalid
+            playLbl = "Play S" + Int(Val(firstEp.s.ToStr())).ToStr() + " E" + Int(Val(firstEp.e.ToStr())).ToStr()
+        end if
+        wHint = "Mark Season as Watched"
+        if isWatched then wHint = "Season Watched  •  Press OK to unmark"
+        acts.Push({ id: "play", kind: "play", label: playLbl, hint: "Press OK to Play  •  * More Options", active: false })
+        acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
+        acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
+    else if m.detailContext.kind = "local_movie"
+        wHint = "Mark as Watched"
+        if isWatched then wHint = "Watched  •  Press OK to mark Unwatched"
+        acts.Push({ id: "play", kind: "play", label: "Play", hint: "Press OK to Play  •  * More Options", active: false })
+        acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
+        acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
+    end if
+    setDetailActions(acts)
+end sub
+
+sub buildDetailExtraRows(d as Object)
+    if m.detailExtraRows = invalid or d = invalid then return
+    root = CreateObject("roSGNode", "ContentNode")
+    rowCount = 0
+
+    ' Row 0: Cast (actor portraits + role subtitle on focus)
+    if d.credits <> invalid and d.credits.cast <> invalid and type(d.credits.cast) = "roArray" and d.credits.cast.Count() > 0
+        castRow = CreateObject("roSGNode", "ContentNode")
+        castRow.title = "Cast"
+        castAdded = 0
+        for each c in d.credits.cast
+            if c = invalid or c.name = invalid or c.name.ToStr().Trim() = "" then continue for
+            cn = castRow.createChild("ContentNode")
+            actorName = c.name.ToStr().Trim()
+            charName = ""
+            if c.character <> invalid then charName = c.character.ToStr().Trim()
+            cn.title = TriboonFormatText(actorName)
+            if c.profile_path <> invalid and c.profile_path.ToStr() <> ""
+                cn.HDPosterUrl = TriboonTmdbImage(c.profile_path, "w342")
+            end if
+            cn.addFields({
+                itemKind: "cast",
+                actorName: actorName,
+                characterName: charName,
+                progress: 0.0
+            })
+            castAdded = castAdded + 1
+            if castAdded >= 18 then exit for
+        end for
+        if castAdded > 0
+            root.appendChild(castRow)
+            rowCount = rowCount + 1
+        end if
+    end if
+
+    ' Row 1: More Like This (recommendations preferred, fallback to similar)
+    relList = invalid
+    if d.recommendations <> invalid and d.recommendations.results <> invalid and type(d.recommendations.results) = "roArray" and d.recommendations.results.Count() > 0
+        relList = d.recommendations.results
+    else if d.similar <> invalid and d.similar.results <> invalid and type(d.similar.results) = "roArray" and d.similar.results.Count() > 0
+        relList = d.similar.results
+    end if
+    if relList <> invalid
+        relRow = CreateObject("roSGNode", "ContentNode")
+        relRow.title = "More Like This"
+        relAdded = 0
+        for each r in relList
+            if r = invalid or r.id = invalid then continue for
+            mType = m.detailContext.mediaType
+            if r.media_type <> invalid and (r.media_type = "movie" or r.media_type = "tv") then mType = r.media_type
+            rawT = ""
+            if r.title <> invalid then rawT = r.title.ToStr()
+            if rawT = "" and r.name <> invalid then rawT = r.name.ToStr()
+            if rawT = "" then continue for
+            rn = relRow.createChild("ContentNode")
+            rn.title = TriboonFormatText(rawT)
+            pPath = ""
+            if r.poster_path <> invalid then pPath = r.poster_path.ToStr()
+            if pPath <> "" then rn.HDPosterUrl = TriboonTmdbImage(pPath, "w342")
+            bUrl = ""
+            if r.backdrop_path <> invalid and r.backdrop_path.ToStr() <> "" then bUrl = TriboonTmdbImage(r.backdrop_path, "w1280")
+            yr = 0
+            dt = ""
+            if r.release_date <> invalid then dt = r.release_date.ToStr()
+            if dt = "" and r.first_air_date <> invalid then dt = r.first_air_date.ToStr()
+            if Len(dt) >= 4 then yr = Int(Val(Left(dt, 4)))
+            ov = ""
+            if r.overview <> invalid then ov = r.overview.ToStr()
+            va = 0.0
+            if r.vote_average <> invalid then va = Val(r.vote_average.ToStr())
+            rn.addFields({
+                itemKind: "tmdb",
+                rawTitle: rawT,
+                tmdbId: Int(Val(r.id.ToStr())),
+                mediaType: mType,
+                year: yr,
+                overview: ov,
+                posterPath: pPath,
+                backdropUrl: bUrl,
+                voteAverage: va,
+                progress: 0.0
+            })
+            relAdded = relAdded + 1
+            if relAdded >= 18 then exit for
+        end for
+        if relAdded > 0
+            root.appendChild(relRow)
+            rowCount = rowCount + 1
+        end if
+    end if
+
+    m.detailHasExtras = (rowCount > 0)
+    if m.detailHasExtras
+        m.detailExtraRows.content = root
+        ' For movies (no episodes), show Cast & More Like This immediately below the hero buttons!
+        if m.detailContext.mediaType = "movie" and not m.episodeRows.visible
+            m.detailExtraRows.visible = true
+        end if
+    else
+        m.detailExtraRows.visible = false
+    end if
+end sub
+
+sub onDetailExtraFocused()
+    if m.detailExtraRows = invalid or m.detailExtraRows.content = invalid then return
+    foc = m.detailExtraRows.rowItemFocused
+    if foc = invalid or foc.Count() < 2 then return
+    row = m.detailExtraRows.content.getChild(foc[0])
+    if row = invalid then return
+    it = row.getChild(foc[1])
+    if it = invalid then return
+    if it.HasField("itemKind") and it.itemKind = "cast"
+        line = it.actorName
+        if it.HasField("characterName") and it.characterName <> invalid and it.characterName <> ""
+            line = line + "  —  as " + it.characterName
+        end if
+        m.detailStatus.text = TriboonFormatText(line)
+    else if it.HasField("rawTitle") and it.rawTitle <> invalid
+        yrTxt = ""
+        if it.HasField("year") and it.year > 0 then yrTxt = " (" + it.year.ToStr() + ")"
+        m.detailStatus.text = TriboonFormatText(it.rawTitle.ToStr() + yrTxt) + "  •  Press OK to open"
+    end if
+end sub
+
+sub onDetailExtraSelected()
+    if m.detailExtraRows = invalid or m.detailExtraRows.content = invalid then return
+    sel = m.detailExtraRows.rowItemSelected
+    if sel = invalid or sel.Count() < 2 then return
+    row = m.detailExtraRows.content.getChild(sel[0])
+    if row = invalid then return
+    it = row.getChild(sel[1])
+    if it = invalid then return
+    if it.HasField("itemKind") and it.itemKind = "tmdb"
+        rawT = it.title
+        if it.HasField("rawTitle") and it.rawTitle <> invalid and it.rawTitle <> "" then rawT = it.rawTitle.ToStr()
+        openTmdbDetail(it, rawT)
+    end if
+end sub
+
+sub toggleDetailWatchlist()
+    wk = detailWatchlistKey()
+    if wk = "" or m.detailContext = invalid then return
+    wantOn = not m.watchlistMap.DoesExist(wk)
+    meta = { title: m.detailContext.title, year: m.detailContext.year, overview: m.detailContext.overview }
+    if m.detailContext.kind = "tmdb"
+        meta.type = m.detailContext.mediaType
+        meta.tmdbId = m.detailContext.tmdbId
+        meta.poster = m.detailContext.posterPath
+        meta.backdrop = m.detailContext.backdropUrl
+        if m.detailContext.backdropPath <> invalid and m.detailContext.backdropPath <> "" then meta.backdrop = m.detailContext.backdropPath
+    else if m.detailContext.kind = "local_movie"
+        meta.type = "movie"
+        meta.libId = m.detailContext.libId
+        meta.idx = m.detailContext.localIdx
+        meta.poster = m.detailContext.posterUrl
+        meta.backdrop = m.detailContext.backdropUrl
+    else if m.detailContext.kind = "local_show"
+        meta.type = "tv"
+        meta.libId = m.detailContext.libId
+        meta.idx = m.detailContext.showIdx
+        meta.poster = m.detailContext.posterUrl
+        meta.backdrop = m.detailContext.backdropUrl
+    end if
+    apiRequest("watchlist_toggle", "POST", "/api/watchlist", { key: wk, on: wantOn, meta: meta }, true, 10)
+end sub
+
+sub startTrailerPlayback()
+    if m.detailContext = invalid or m.detailContext.trailer = invalid then return
+    tr = m.detailContext.trailer
+    m.playSeq = m.playSeq + 1
+    m.activePlaySeq = m.playSeq
+    m.detailStatus.text = "Loading trailer..."
+    m.playContext = { kind: "trailer", title: m.detailContext.title + " — Trailer", watchKey: "", startSec: 0, hlsOffsetSec: 0, originView: "detail", playSeq: m.playSeq }
+    if tr.site = "vimeo"
+        apiRequest("trailer_resolve", "GET", "/api/trailer/vimeo/" + tr.key.EncodeUriComponent(), invalid, true, 15)
+    else
+        apiRequest("trailer_resolve", "GET", "/api/trailer/" + tr.key.EncodeUriComponent(), invalid, true, 15)
+    end if
+end sub
+
+sub handleTrailerResolve(res as Object)
+    if m.playContext = invalid or m.playContext.kind <> "trailer" or m.playContext.playSeq <> m.activePlaySeq then return
+    if not res.ok or res.data = invalid or res.data.streamUrl = invalid or res.data.streamUrl.ToStr() = ""
+        m.detailStatus.text = "Trailer unavailable right now."
+        return
+    end if
+    m.detailStatus.text = ""
+    tUrl = TriboonResolveUrl(m.serverUrl, res.data.streamUrl)
+    startNativeVideo(tUrl, "mp4", m.playContext.title, false, 0)
 end sub
 
 sub handleTmdbDetail(res as Object)
@@ -1275,34 +3604,162 @@ sub handleTmdbDetail(res as Object)
     d = res.data
     if d.overview <> invalid and d.overview.ToStr() <> ""
         m.detailContext.overview = d.overview.ToStr()
-        m.detailOverview.text = TriboonFormatText(d.overview.ToStr())
+        setFormattedDescription(m.detailOverview, d.overview.ToStr(), 50, 4)
     end if
-    if m.detailContext.mediaType = "tv" and d.seasons <> invalid and type(d.seasons) = "roArray"
+    if d.backdrop_path <> invalid and d.backdrop_path.ToStr() <> ""
+        m.detailContext.backdropPath = d.backdrop_path.ToStr()
+        if m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = ""
+            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, "w1280")
+            m.detailBackdrop.uri = m.detailContext.backdropUrl
+        end if
+    end if
+    m.detailContext.trailer = TriboonPickBestTrailer(d.videos)
+    buildDetailExtraRows(d)
+    if m.detailContext.mediaType = "movie"
+        cs = TriboonMovieComingSoonInfo(d)
+        if cs.comingSoon
+            m.detailContext.isComingSoon = true
+            m.detailContext.comingSoonLabel = cs.label
+            csBadges = ["COMING SOON"]
+            if m.detailContext.year > 0 then csBadges.Push(m.detailContext.year.ToStr())
+            csBadges.Push("MOVIE")
+            setBadges(m.detailBadgeGroups, m.detailBadgeLabels, csBadges)
+            m.detailStatus.text = cs.label + " — not yet available to stream."
+        end if
+        refreshDetailActionBar()
+    else if m.detailContext.mediaType = "tv" and d.seasons <> invalid and type(d.seasons) = "roArray"
         validSeasons = []
+        seasonLabels = []
+        seasonEpCounts = []
         for each s in d.seasons
             if s.season_number <> invalid and Int(Val(s.season_number.ToStr())) >= 1
-                validSeasons.Push(Int(Val(s.season_number.ToStr())))
+                sn = Int(Val(s.season_number.ToStr()))
+                validSeasons.Push(sn)
+                seasonLabels.Push("Season " + sn.ToStr())
+                epCnt = 0
+                if s.episode_count <> invalid then epCnt = Int(Val(s.episode_count.ToStr()))
+                seasonEpCounts.Push(epCnt)
             end if
         end for
-        if validSeasons.Count() = 0 then validSeasons.Push(1)
+        if validSeasons.Count() = 0
+            validSeasons.Push(1)
+            seasonLabels.Push("Season 1")
+            seasonEpCounts.Push(0)
+        end if
         m.detailContext.seasons = validSeasons
+        m.detailContext.seasonEpCounts = seasonEpCounts
         firstSeason = validSeasons[0]
         m.detailContext.activeSeason = firstSeason
+        m.detailContext.activeSeasonIdx = 0
+        populateSeasonTabs(seasonLabels, 0, seasonEpCounts)
         updateTmdbTvButtons()
         apiRequest("tmdb_season", "GET", "/api/tmdb/tv/" + m.detailContext.tmdbId.ToStr() + "/season/" + firstSeason.ToStr(), invalid, true, 12)
+    else
+        refreshDetailActionBar()
+    end if
+end sub
+
+sub populateSeasonTabs(labels as Object, activeIdx as Integer, epCounts = invalid as Dynamic)
+    if m.seasonTabs = invalid then return
+    if labels = invalid or labels.Count() = 0
+        m.seasonTabs.visible = false
+        m.seasonTabs.content = invalid
+        if m.detailExtraRows <> invalid then m.detailExtraRows.translation = [82, 492]
+        return
+    end if
+    root = CreateObject("roSGNode", "ContentNode")
+    row = root.createChild("ContentNode")
+    for i = 0 to labels.Count() - 1
+        nd = row.createChild("ContentNode")
+        nd.title = TriboonFormatText(labels[i])
+        ec = 0
+        if epCounts <> invalid and i < epCounts.Count() then ec = epCounts[i]
+        nd.addFields({
+            seasonIdx: i,
+            epCount: ec,
+            isSelected: (i = activeIdx)
+        })
+    end for
+    m.seasonTabs.content = root
+    m.seasonTabs.visible = true
+    m.seasonTabs.jumpToRowItem = [0, activeIdx]
+    if m.detailExtraRows <> invalid then m.detailExtraRows.translation = [82, 562]
+end sub
+
+sub syncSeasonTabSelection(activeIdx as Integer)
+    if m.seasonTabs = invalid or m.seasonTabs.content = invalid or m.seasonTabs.content.getChildCount() = 0 then return
+    row = m.seasonTabs.content.getChild(0)
+    if row = invalid then return
+    for i = 0 to row.getChildCount() - 1
+        nd = row.getChild(i)
+        if nd <> invalid and nd.HasField("isSelected")
+            nd.isSelected = (i = activeIdx)
+        end if
+    end for
+end sub
+
+sub selectSeasonByIndex(idx as Integer)
+    if m.detailContext = invalid or m.detailContext.seasons = invalid then return
+    if idx < 0 or idx >= m.detailContext.seasons.Count() then return
+    if m.detailContext.kind = "local_show"
+        m.detailContext.activeSeasonIdx = idx
+        if m.detailContext.seasonFirstEps <> invalid and idx < m.detailContext.seasonFirstEps.Count()
+            m.detailContext.firstEp = m.detailContext.seasonFirstEps[idx]
+        end if
+        syncSeasonTabSelection(idx)
+        updateLocalShowButtons()
+        if m.episodeRows <> invalid
+            m.episodeRows.visible = true
+            if m.detailExtraRows <> invalid then m.detailExtraRows.visible = false
+            m.episodeRows.jumpToRowItem = [idx, 0]
+        end if
+        return
+    end if
+    picked = m.detailContext.seasons[idx]
+    prevSeason = m.detailContext.activeSeason
+    m.detailContext.activeSeason = picked
+    m.detailContext.activeSeasonIdx = idx
+    syncSeasonTabSelection(idx)
+    updateTmdbTvButtons()
+    if m.episodeRows <> invalid then m.episodeRows.visible = true
+    if m.detailExtraRows <> invalid then m.detailExtraRows.visible = false
+    if prevSeason <> picked or m.episodeRows.content = invalid or m.episodeRows.content.getChildCount() = 0
+        m.detailStatus.text = "Loading Season " + picked.ToStr() + "..."
+        apiRequest("tmdb_season", "GET", "/api/tmdb/tv/" + m.detailContext.tmdbId.ToStr() + "/season/" + picked.ToStr(), invalid, true, 12)
+    end if
+end sub
+
+sub onSeasonTabFocused()
+    if m.seasonTabs = invalid or m.seasonTabs.content = invalid or m.seasonTabs.content.getChildCount() = 0 then return
+    foc = m.seasonTabs.rowItemFocused
+    if foc = invalid or foc.Count() < 2 then return
+    col = foc[1]
+    row = m.seasonTabs.content.getChild(0)
+    if row = invalid or col < 0 or col >= row.getChildCount() then return
+    nd = row.getChild(col)
+    if nd = invalid then return
+    lbl = nd.title
+    if nd.HasField("epCount") and nd.epCount <> invalid and nd.epCount > 0
+        lbl = lbl + " (" + nd.epCount.ToStr() + " Episodes)"
+    end if
+    m.detailStatus.text = lbl + "   •   Press OK or DOWN to browse episodes"
+    if m.detailContext <> invalid and m.detailContext.kind = "local_show" and m.detailContext.activeSeasonIdx <> col
+        selectSeasonByIndex(col)
+    end if
+end sub
+
+sub onSeasonTabSelected()
+    if m.seasonTabs = invalid then return
+    sel = m.seasonTabs.rowItemSelected
+    if sel = invalid or sel.Count() < 2 then return
+    selectSeasonByIndex(sel[1])
+    if m.episodeRows <> invalid and m.episodeRows.visible
+        m.episodeRows.setFocus(true)
     end if
 end sub
 
 sub updateTmdbTvButtons()
-    if m.detailContext = invalid or m.detailContext.kind <> "tmdb" or m.detailContext.mediaType <> "tv" then return
-    sNum = m.detailContext.activeSeason
-    if sNum = invalid or sNum < 1 then sNum = 1
-    seasons = m.detailContext.seasons
-    if seasons <> invalid and seasons.Count() > 1
-        m.detailButtons.buttons = ["Play S" + sNum.ToStr() + " E1", "Season " + sNum.ToStr() + " of " + seasons.Count().ToStr(), "Back"]
-    else
-        m.detailButtons.buttons = ["Play S" + sNum.ToStr() + " E1", "Back"]
-    end if
+    refreshDetailActionBar()
 end sub
 
 sub openSeasonPickerDialog()
@@ -1311,8 +3768,12 @@ sub openSeasonPickerDialog()
     dlg.title = "Select Season"
     dlg.message = ["Choose a season for " + TriboonFormatText(m.detailContext.title)]
     btns = []
-    for each sNum in m.detailContext.seasons
-        btns.Push("Season " + sNum.ToStr())
+    for each sVal in m.detailContext.seasons
+        if type(sVal) = "roString" or type(sVal) = "String"
+            btns.Push(sVal)
+        else
+            btns.Push("Season " + sVal.ToStr())
+        end if
     end for
     dlg.buttons = btns
     dlg.observeField("buttonSelected", "onSeasonDialogButton")
@@ -1326,12 +3787,15 @@ sub onSeasonDialogButton()
     m.top.dialog = invalid
     if m.detailContext = invalid or m.detailContext.seasons = invalid then return
     if idx >= 0 and idx < m.detailContext.seasons.Count()
-        picked = m.detailContext.seasons[idx]
-        m.detailContext.activeSeason = picked
-        updateTmdbTvButtons()
-        m.detailStatus.text = "Loading Season " + picked.ToStr() + "..."
-        apiRequest("tmdb_season", "GET", "/api/tmdb/tv/" + m.detailContext.tmdbId.ToStr() + "/season/" + picked.ToStr(), invalid, true, 12)
+        selectSeasonByIndex(idx)
+        if m.seasonTabs <> invalid and m.seasonTabs.visible
+            m.seasonTabs.jumpToRowItem = [0, idx]
+        end if
     end if
+end sub
+
+sub updateLocalShowButtons()
+    refreshDetailActionBar()
 end sub
 
 sub handleTmdbSeason(res as Object)
@@ -1346,14 +3810,19 @@ sub handleTmdbSeason(res as Object)
         epNum = Int(Val(ep.episode_number.ToStr()))
         epRaw = "Episode " + epNum.ToStr()
         if ep.name <> invalid and ep.name.ToStr() <> "" then epRaw = "E" + epNum.ToStr() + " • " + ep.name.ToStr()
-        n.title = TriboonFormatText(epRaw)
+        n.title = TriboonFormatParagraph(epRaw, 30, 2)
+        fbPoster = ""
+        if m.detailContext.posterPath <> invalid and m.detailContext.posterPath.ToStr() <> ""
+            fbPoster = TriboonTmdbImage(m.detailContext.posterPath, "w342")
+        end if
         if ep.still_path <> invalid and ep.still_path.ToStr() <> ""
             n.HDPosterUrl = TriboonTmdbImage(ep.still_path, "w500")
-        else if m.detailContext.posterPath <> invalid and m.detailContext.posterPath.ToStr() <> ""
-            n.HDPosterUrl = TriboonTmdbImage(m.detailContext.posterPath, "w342")
+        else if fbPoster <> ""
+            n.HDPosterUrl = fbPoster
         end if
         epOv = ""
         if ep.overview <> invalid then epOv = ep.overview.ToStr()
+        epKey = "tmdb:tv:" + m.detailContext.tmdbId.ToStr() + ":s" + seaNum.ToStr() + "e" + epNum.ToStr()
         n.addFields({
             epKind: "tmdb_ep",
             rawTitle: epRaw,
@@ -1361,63 +3830,156 @@ sub handleTmdbSeason(res as Object)
             episodeNum: epNum,
             epTitle: ep.name,
             epOverview: epOv,
+            watchKey: epKey,
+            isWatched: m.watchedMap.DoesExist(epKey),
+            fallbackPosterUrl: fbPoster,
             progress: 0.0
         })
     end for
     m.episodeRows.content = root
     m.episodeRows.visible = true
+    refreshDetailActionBar()
     m.detailStatus.text = "Press DOWN to choose an episode"
 end sub
 
 sub openLocalMovieDetail(item as Object, rawTitle as String)
     wk = ""
     if item.HasField("watchKey") and item.watchKey <> invalid then wk = item.watchKey.ToStr()
+    locTmdb = 0
+    if item.HasField("tmdbId") and item.tmdbId <> invalid then locTmdb = Int(Val(item.tmdbId.ToStr()))
+    locLibName = "Library"
+    if item.HasField("libName") and item.libName <> invalid and item.libName.ToStr() <> "" then locLibName = item.libName.ToStr()
+    locOv = ""
+    if item.HasField("overview") and item.overview <> invalid then locOv = item.overview.ToStr().Trim()
     m.detailContext = {
         kind: "local_movie",
         libId: item.libId,
+        libName: locLibName,
         localIdx: Int(Val(item.localIdx.ToStr())),
+        tmdbId: locTmdb,
         watchKey: wk,
         title: rawTitle,
         year: Int(Val(item.year.ToStr())),
-        posterUrl: item.HDPosterUrl
+        overview: locOv,
+        posterUrl: item.HDPosterUrl,
+        backdropUrl: item.backdropUrl
     }
     m.detailTitle.text = TriboonFormatText(rawTitle)
-    metaTxt = "LOCAL LIBRARY"
-    if item.year <> invalid and item.year > 0 then metaTxt = metaTxt + "  •  " + item.year.ToStr()
-    m.detailMeta.text = metaTxt
-    if item.overview <> invalid then m.detailOverview.text = TriboonFormatText(item.overview.ToStr()) else m.detailOverview.text = ""
+    lmBadges = ["LIBRARY"]
+    if item.year <> invalid and item.year > 0 then lmBadges.Push(item.year.ToStr())
+    lmBadges.Push("MOVIE")
+    setBadges(m.detailBadgeGroups, m.detailBadgeLabels, lmBadges)
+    if locOv <> ""
+        setFormattedDescription(m.detailOverview, locOv, 50, 4)
+    else
+        setFormattedDescription(m.detailOverview, locLibName + "  •  Ready to play from your local library.", 50, 4)
+    end if
     m.detailPoster.uri = item.HDPosterUrl
     m.detailBackdrop.uri = item.backdropUrl
     m.detailStatus.text = ""
+    if m.seasonTabs <> invalid
+        m.seasonTabs.visible = false
+        m.seasonTabs.content = invalid
+    end if
     m.episodeRows.visible = false
-    m.detailButtons.buttons = ["Play", "Back"]
+    if m.detailExtraRows <> invalid
+        m.detailExtraRows.translation = [82, 492]
+        m.detailExtraRows.visible = false
+    end if
+    m.detailHasExtras = false
+    refreshDetailActionBar()
     showView("detail")
+    if locTmdb > 0 and (locOv = "" or item.backdropUrl = invalid or item.backdropUrl = "")
+        apiRequest("local_tmdb_detail", "GET", "/api/tmdb/movie/" + locTmdb.ToStr(), invalid, true, 10)
+    end if
 end sub
 
 sub openLocalShowDetail(item as Object, rawTitle as String)
+    locTmdb = 0
+    if item.HasField("tmdbId") and item.tmdbId <> invalid then locTmdb = Int(Val(item.tmdbId.ToStr()))
+    locLibName = "Library"
+    if item.HasField("libName") and item.libName <> invalid and item.libName.ToStr() <> "" then locLibName = item.libName.ToStr()
+    locOv = ""
+    if item.HasField("overview") and item.overview <> invalid then locOv = item.overview.ToStr().Trim()
     m.detailContext = {
         kind: "local_show",
         libId: item.libId,
+        libName: locLibName,
         showIdx: Int(Val(item.localIdx.ToStr())),
+        tmdbId: locTmdb,
         title: rawTitle,
-        overview: item.overview,
+        year: Int(Val(item.year.ToStr())),
+        overview: locOv,
         posterUrl: item.HDPosterUrl,
+        backdropUrl: item.backdropUrl,
         firstEp: invalid
     }
     m.detailTitle.text = TriboonFormatText(rawTitle)
-    m.detailMeta.text = "LOCAL SERIES"
-    if item.overview <> invalid then m.detailOverview.text = TriboonFormatText(item.overview.ToStr()) else m.detailOverview.text = ""
+    lsBadges = ["LIBRARY"]
+    if item.year <> invalid and item.year > 0 then lsBadges.Push(item.year.ToStr())
+    lsBadges.Push("SERIES")
+    setBadges(m.detailBadgeGroups, m.detailBadgeLabels, lsBadges)
+    if locOv <> ""
+        setFormattedDescription(m.detailOverview, locOv, 50, 4)
+    else
+        setFormattedDescription(m.detailOverview, locLibName + "  •  Choose an episode below to play.", 50, 4)
+    end if
     m.detailPoster.uri = item.HDPosterUrl
     m.detailBackdrop.uri = item.backdropUrl
     m.detailStatus.text = "Loading episodes..."
+    if m.seasonTabs <> invalid
+        m.seasonTabs.visible = false
+        m.seasonTabs.content = invalid
+    end if
     m.episodeRows.visible = false
-    m.detailButtons.buttons = ["Play Episode 1", "Back"]
+    if m.detailExtraRows <> invalid
+        m.detailExtraRows.translation = [82, 492]
+        m.detailExtraRows.visible = false
+    end if
+    m.detailHasExtras = false
+    refreshDetailActionBar()
     showView("detail")
     apiRequest("local_show_eps", "GET", "/api/libraries/" + item.libId + "/items?showIdx=" + m.detailContext.showIdx.ToStr() + "&limit=200", invalid, true, 15)
+    if locTmdb > 0 and (locOv = "" or item.backdropUrl = invalid or item.backdropUrl = "")
+        apiRequest("local_tmdb_detail", "GET", "/api/tmdb/tv/" + locTmdb.ToStr(), invalid, true, 10)
+    end if
+end sub
+
+sub handleLocalTmdbDetail(res as Object)
+    if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid then return
+    if m.detailContext.kind <> "local_movie" and m.detailContext.kind <> "local_show" then return
+    d = res.data
+    if d.overview <> invalid and d.overview.ToStr().Trim() <> ""
+        m.detailContext.overview = d.overview.ToStr().Trim()
+        setFormattedDescription(m.detailOverview, m.detailContext.overview, 50, 4)
+    end if
+    if d.backdrop_path <> invalid and d.backdrop_path.ToStr() <> ""
+        if m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = ""
+            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, "w1280")
+            m.detailBackdrop.uri = m.detailContext.backdropUrl
+        end if
+    end if
+    if d.vote_average <> invalid and Val(d.vote_average.ToStr()) > 0
+        b = [Left(Val(d.vote_average.ToStr()).ToStr(), 3) + " / 10"]
+        if m.detailContext.year > 0 then b.Push(m.detailContext.year.ToStr())
+        if m.detailContext.kind = "local_show" then b.Push("SERIES") else b.Push("MOVIE")
+        setBadges(m.detailBadgeGroups, m.detailBadgeLabels, b)
+    end if
 end sub
 
 sub handleLocalShowEpisodes(res as Object)
     if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid or res.data.items = invalid then return
+    if res.data.show <> invalid
+        sh = res.data.show
+        if sh.overview <> invalid and sh.overview.ToStr().Trim() <> "" and (m.detailContext.overview = invalid or m.detailContext.overview = "")
+            m.detailContext.overview = sh.overview.ToStr().Trim()
+            setFormattedDescription(m.detailOverview, m.detailContext.overview, 50, 4)
+        end if
+        if sh.backdrop <> invalid and sh.backdrop.ToStr() <> "" and (m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = "")
+            m.detailContext.backdropUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop, "w1280"))
+            m.detailBackdrop.uri = m.detailContext.backdropUrl
+        end if
+    end if
     items = res.data.items
     if items.Count() = 0
         m.detailStatus.text = "No playable episodes found for this series."
@@ -1441,12 +4003,27 @@ sub handleLocalShowEpisodes(res as Object)
         seasonBuckets[sKey].Push(ep)
     end for
 
+    seasonFirstEps = []
+    seasonCounts = []
+    for each sKey in seasonOrder
+        bList = seasonBuckets[sKey]
+        seasonCounts.Push(bList.Count())
+        if bList.Count() > 0 then seasonFirstEps.Push(bList[0]) else seasonFirstEps.Push(firstEp)
+    end for
+
     m.detailContext.firstEp = firstEp
-    playLbl = "Play Episode 1"
-    if firstEp <> invalid and firstEp.s <> invalid and firstEp.e <> invalid
-        playLbl = "Play S" + Int(Val(firstEp.s.ToStr())).ToStr() + " E" + Int(Val(firstEp.e.ToStr())).ToStr()
+    m.detailContext.seasons = seasonOrder
+    m.detailContext.seasonFirstEps = seasonFirstEps
+    m.detailContext.activeSeasonIdx = 0
+    populateSeasonTabs(seasonOrder, 0, seasonCounts)
+    if firstEp <> invalid and (m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = "")
+        firstStill = localEpisodeStillFor(firstEp)
+        if firstStill <> ""
+            m.detailContext.backdropUrl = firstStill
+            m.detailBackdrop.uri = firstStill
+        end if
     end if
-    m.detailButtons.buttons = [playLbl, "Back"]
+    updateLocalShowButtons()
 
     root = CreateObject("roSGNode", "ContentNode")
     for each sKey in seasonOrder
@@ -1455,26 +4032,45 @@ sub handleLocalShowEpisodes(res as Object)
         row.title = sKey + " (" + epList.Count().ToStr() + ")"
         for each ep in epList
             n = row.createChild("ContentNode")
+            epTitleRaw = TriboonCleanLocalEpisodeTitle(ep.title, m.detailContext.title, ep.e)
             lbl = "Episode"
-            if ep.title <> invalid and ep.title.ToStr() <> "" then lbl = ep.title.ToStr()
             if ep.s <> invalid and ep.e <> invalid
-                lbl = "S" + Int(Val(ep.s.ToStr())).ToStr() + "E" + Int(Val(ep.e.ToStr())).ToStr() + " • " + lbl
+                seTag = "S" + Int(Val(ep.s.ToStr())).ToStr() + "E" + Int(Val(ep.e.ToStr())).ToStr()
+                if epTitleRaw <> ""
+                    lbl = seTag + " • " + epTitleRaw
+                else
+                    lbl = seTag + " • Episode " + Int(Val(ep.e.ToStr())).ToStr()
+                end if
+            else if epTitleRaw <> ""
+                lbl = epTitleRaw
             end if
-            n.title = TriboonFormatText(lbl)
-            epImg = localPosterFor(ep)
-            if epImg = "" and m.detailContext.posterUrl <> invalid then epImg = m.detailContext.posterUrl
+            n.title = TriboonFormatParagraph(lbl, 30, 2)
+            epImg = localEpisodeStillFor(ep)
+            fbShowPoster = ""
+            if m.detailContext.posterUrl <> invalid then fbShowPoster = m.detailContext.posterUrl
+            if epImg = "" then epImg = fbShowPoster
             n.HDPosterUrl = epImg
             epWk = ""
-            if ep.watchKey <> invalid and ep.watchKey.ToStr() <> "" then epWk = ep.watchKey.ToStr()
+            if ep.watchKey <> invalid and ep.watchKey.ToStr() <> ""
+                epWk = ep.watchKey.ToStr()
+            else
+                epWk = "local:" + m.detailContext.libId + ":" + Int(Val(ep.idx.ToStr())).ToStr()
+            end if
             epOv = ""
-            if ep.overview <> invalid then epOv = ep.overview.ToStr()
+            if ep.overview <> invalid and ep.overview.ToStr() <> ""
+                epOv = ep.overview.ToStr()
+            else if ep.description <> invalid and ep.description.ToStr() <> ""
+                epOv = ep.description.ToStr()
+            end if
             n.addFields({
                 epKind: "local_ep",
                 rawTitle: lbl,
                 libId: m.detailContext.libId,
                 localIdx: Int(Val(ep.idx.ToStr())),
                 watchKey: epWk,
+                isWatched: (epWk <> "" and m.watchedMap.DoesExist(epWk)),
                 epOverview: epOv,
+                fallbackPosterUrl: fbShowPoster,
                 progress: 0.0
             })
         end for
@@ -1492,63 +4088,131 @@ sub onEpisodeItemFocused()
     if row = invalid then return
     ep = row.getChild(foc[1])
     if ep = invalid then return
-    m.detailStatus.text = ep.title
-    if ep.HasField("epOverview") and ep.epOverview <> invalid and ep.epOverview.ToStr() <> ""
-        m.detailOverview.text = TriboonFormatText(ep.epOverview.ToStr())
-    else if m.detailContext <> invalid and m.detailContext.overview <> invalid
-        m.detailOverview.text = TriboonFormatText(m.detailContext.overview.ToStr())
+    if m.detailContext <> invalid and m.detailContext.kind = "local_show" and m.detailContext.seasons <> invalid and foc[0] >= 0 and foc[0] < m.detailContext.seasons.Count()
+        if m.detailContext.activeSeasonIdx <> foc[0]
+            m.detailContext.activeSeasonIdx = foc[0]
+            if m.detailContext.seasonFirstEps <> invalid and foc[0] < m.detailContext.seasonFirstEps.Count()
+                m.detailContext.firstEp = m.detailContext.seasonFirstEps[foc[0]]
+            end if
+            syncSeasonTabSelection(foc[0])
+            if m.seasonTabs <> invalid and m.seasonTabs.visible
+                m.seasonTabs.jumpToRowItem = [0, foc[0]]
+            end if
+            updateLocalShowButtons()
+        end if
+    end if
+    if ep.HasField("rawTitle") and ep.rawTitle <> invalid and ep.rawTitle.ToStr() <> ""
+        m.detailStatus.text = TriboonFormatText(ep.rawTitle.ToStr())
+    else
+        m.detailStatus.text = ep.title
+    end if
+    if ep.HasField("epOverview") and ep.epOverview <> invalid and ep.epOverview.ToStr().Trim() <> ""
+        setFormattedDescription(m.detailOverview, ep.epOverview.ToStr(), 50, 4)
+    else if m.detailContext <> invalid and m.detailContext.overview <> invalid and m.detailContext.overview <> ""
+        setFormattedDescription(m.detailOverview, m.detailContext.overview.ToStr(), 50, 4)
     end if
 end sub
 
-sub onDetailButton()
-    idx = m.detailButtons.buttonSelected
+sub onDetailButtonIdx(idx as Integer)
     if m.detailContext = invalid then return
+    actId = "play"
+    if m.detailActions <> invalid and idx >= 0 and idx < m.detailActions.Count()
+        actId = m.detailActions[idx].id
+    end if
+
+    if actId = "back"
+        showView("browse")
+        return
+    else if actId = "season"
+        openSeasonPickerDialog()
+        return
+    else if actId = "sources"
+        openSourcesPicker()
+        return
+    else if actId = "watchlist"
+        toggleDetailWatchlist()
+        return
+    else if actId = "watched"
+        newW = not isCurrentDetailWatched()
+        if m.detailContext.kind = "tmdb" and m.detailContext.mediaType = "movie" and m.detailContext.tmdbId <> invalid
+            toggleWatchedDetail("tmdb:movie:" + m.detailContext.tmdbId.ToStr(), newW)
+        else if m.detailContext.kind = "local_movie" and m.detailContext.watchKey <> invalid
+            toggleWatchedDetail(m.detailContext.watchKey.ToStr(), newW)
+        else
+            rowIdx = 0
+            if m.detailContext.kind = "local_show" and m.detailContext.activeSeasonIdx <> invalid
+                rowIdx = m.detailContext.activeSeasonIdx
+            end if
+            toggleSeasonWatched(rowIdx, newW)
+        end if
+        return
+    else if actId = "trailer"
+        startTrailerPlayback()
+        return
+    else if actId = "quality"
+        if m.qualityPref = 4
+            m.qualityPref = 3
+            TriboonRegWrite("quality_pref", "3")
+            m.detailStatus.text = "Quality set to 1080p"
+        else if m.rokuSupports4k
+            m.qualityPref = 4
+            TriboonRegWrite("quality_pref", "4")
+            m.detailStatus.text = "Quality set to 4K UHD"
+        else
+            m.qualityPref = 3
+            m.detailStatus.text = "This Roku display supports up to 1080p"
+        end if
+        refreshDetailActionBar()
+        return
+    end if
 
     if m.detailContext.kind = "local_show"
-        if idx = 0
-            ep = m.detailContext.firstEp
-            if ep = invalid
-                m.detailStatus.text = "Still loading episodes..."
-                return
-            end if
-            epIdx = Int(Val(ep.idx.ToStr()))
-            key = "local:" + m.detailContext.libId + ":" + epIdx.ToStr()
-            if ep.watchKey <> invalid and ep.watchKey.ToStr() <> "" then key = ep.watchKey.ToStr()
-            epTitle = m.detailContext.title
-            if ep.title <> invalid and ep.title.ToStr() <> "" then epTitle = ep.title.ToStr()
-            meta = { title: epTitle, showTitle: m.detailContext.title, type: "tv", libId: m.detailContext.libId, idx: epIdx }
-            if ep.s <> invalid then meta.season = Int(Val(ep.s.ToStr()))
-            if ep.e <> invalid then meta.episode = Int(Val(ep.e.ToStr()))
-            startLocalPlayback(m.detailContext.libId, epIdx, epTitle, key, 0, meta)
-        else
-            showView("browse")
+        ep = m.detailContext.firstEp
+        if ep = invalid
+            m.detailStatus.text = "Still loading episodes..."
+            return
         end if
+        epIdx = Int(Val(ep.idx.ToStr()))
+        key = "local:" + m.detailContext.libId + ":" + epIdx.ToStr()
+        if ep.watchKey <> invalid and ep.watchKey.ToStr() <> "" then key = ep.watchKey.ToStr()
+        epTitle = m.detailContext.title
+        if ep.title <> invalid and ep.title.ToStr() <> "" then epTitle = ep.title.ToStr()
+        meta = {
+            title: epTitle,
+            showTitle: m.detailContext.title,
+            type: "tv",
+            libId: m.detailContext.libId,
+            idx: epIdx,
+            year: m.detailContext.year,
+            poster: m.detailContext.posterUrl,
+            backdrop: m.detailContext.backdropUrl,
+            overview: m.detailContext.overview
+        }
+        if ep.s <> invalid then meta.season = Int(Val(ep.s.ToStr()))
+        if ep.e <> invalid then meta.episode = Int(Val(ep.e.ToStr()))
+        startLocalPlayback(m.detailContext.libId, epIdx, epTitle, key, 0, meta)
+        if m.playContext <> invalid then m.playContext.episodeIndex = 0
         return
     end if
 
     if m.detailContext.kind = "local_movie"
-        if idx = 1
-            showView("browse")
-            return
-        end if
         key = "local:" + m.detailContext.libId + ":" + m.detailContext.localIdx.ToStr()
         if m.detailContext.watchKey <> invalid and m.detailContext.watchKey <> "" then key = m.detailContext.watchKey
-        meta = { title: m.detailContext.title, type: "movie", libId: m.detailContext.libId, idx: m.detailContext.localIdx }
+        meta = {
+            title: m.detailContext.title,
+            type: "movie",
+            libId: m.detailContext.libId,
+            idx: m.detailContext.localIdx,
+            year: m.detailContext.year,
+            poster: m.detailContext.posterUrl,
+            backdrop: m.detailContext.backdropUrl,
+            overview: m.detailContext.overview
+        }
         startLocalPlayback(m.detailContext.libId, m.detailContext.localIdx, m.detailContext.title, key, 0, meta)
         return
     end if
 
     if m.detailContext.kind = "tmdb"
-        hasSeasonBtn = (m.detailContext.mediaType = "tv" and m.detailContext.seasons <> invalid and m.detailContext.seasons.Count() > 1)
-        if hasSeasonBtn and idx = 1
-            openSeasonPickerDialog()
-            return
-        end if
-        if (hasSeasonBtn and idx = 2) or (not hasSeasonBtn and idx = 1)
-            showView("browse")
-            return
-        end if
-
         seasonNum = invalid
         episodeNum = invalid
         key = "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
@@ -1565,20 +4229,25 @@ sub onDetailButton()
             type: m.detailContext.mediaType,
             tmdbId: m.detailContext.tmdbId,
             year: m.detailContext.year,
-            poster: m.detailContext.posterPath
+            poster: m.detailContext.posterPath,
+            backdrop: m.detailContext.backdropUrl,
+            overview: m.detailContext.overview
         }
+        if m.detailContext.backdropPath <> invalid and m.detailContext.backdropPath <> ""
+            meta.backdrop = m.detailContext.backdropPath
+        end if
         if seasonNum <> invalid then meta.season = seasonNum
         if episodeNum <> invalid then meta.episode = episodeNum
         startCatalogPlayback(m.detailContext.title, m.detailContext.mediaType, m.detailContext.year, m.detailContext.tmdbId, seasonNum, episodeNum, key, 0, meta)
+        if m.detailContext.mediaType = "tv" and m.playContext <> invalid then m.playContext.episodeIndex = 0
     end if
 end sub
 
-sub onEpisodeItemSelected()
-    sel = m.episodeRows.rowItemSelected
-    if sel = invalid or sel.Count() < 2 then return
-    row = m.episodeRows.content.getChild(sel[0])
-    if row = invalid then return
-    ep = row.getChild(sel[1])
+sub playEpisodeNodeAt(rowIdx as Integer, epIdx as Integer)
+    if m.episodeRows = invalid or m.episodeRows.content = invalid or rowIdx < 0 or rowIdx >= m.episodeRows.content.getChildCount() then return
+    row = m.episodeRows.content.getChild(rowIdx)
+    if row = invalid or epIdx < 0 or epIdx >= row.getChildCount() then return
+    ep = row.getChild(epIdx)
     if ep = invalid then return
 
     rawEpTitle = ep.title
@@ -1589,8 +4258,22 @@ sub onEpisodeItemSelected()
     if ep.epKind = "local_ep"
         key = "local:" + ep.libId + ":" + ep.localIdx.ToStr()
         if ep.HasField("watchKey") and ep.watchKey <> invalid and ep.watchKey.ToStr() <> "" then key = ep.watchKey.ToStr()
-        meta = { title: rawEpTitle, showTitle: m.detailContext.title, type: "tv", libId: ep.libId, idx: ep.localIdx }
+        meta = {
+            title: rawEpTitle,
+            showTitle: m.detailContext.title,
+            type: "tv",
+            libId: ep.libId,
+            idx: ep.localIdx,
+            year: m.detailContext.year,
+            poster: m.detailContext.posterUrl,
+            backdrop: ep.HDPosterUrl,
+            overview: m.detailContext.overview
+        }
         startLocalPlayback(ep.libId, ep.localIdx, rawEpTitle, key, 0, meta)
+        if m.playContext <> invalid
+            m.playContext.episodeRowIndex = rowIdx
+            m.playContext.episodeIndex = epIdx
+        end if
     else if ep.epKind = "tmdb_ep"
         seaNum = Int(Val(ep.seasonNum.ToStr()))
         epNum = Int(Val(ep.episodeNum.ToStr()))
@@ -1602,27 +4285,99 @@ sub onEpisodeItemSelected()
             tmdbId: m.detailContext.tmdbId,
             season: seaNum,
             episode: epNum,
-            poster: m.detailContext.posterPath
+            poster: m.detailContext.posterPath,
+            backdrop: m.detailContext.backdropUrl,
+            overview: m.detailContext.overview
         }
+        if m.detailContext.backdropPath <> invalid and m.detailContext.backdropPath <> ""
+            meta.backdrop = m.detailContext.backdropPath
+        end if
         dispTitle = m.detailContext.title + " S" + seaNum.ToStr() + "E" + epNum.ToStr()
         startCatalogPlayback(m.detailContext.title, "tv", m.detailContext.year, m.detailContext.tmdbId, seaNum, epNum, key, 0, meta, dispTitle)
+        if m.playContext <> invalid
+            m.playContext.episodeRowIndex = rowIdx
+            m.playContext.episodeIndex = epIdx
+        end if
     end if
 end sub
 
-sub startCatalogPlayback(title as String, mType as String, yearVal as Dynamic, tmdbId as Integer, seasonVal as Dynamic, epVal as Dynamic, watchKey as String, startSec as Integer, meta as Object, displayTitle = "" as String)
-    m.detailStatus.text = "Finding best healthy stream..."
-    if m.activeView = "browse" then m.browseStatus.text = "Finding best healthy stream..."
+function getNextEpisodeNode() as Dynamic
+    if m.playContext = invalid or m.playContext.kind <> "vod" then return invalid
+    if m.playContext.episodeIndex = invalid then return invalid
+    if m.episodeRows = invalid or m.episodeRows.content = invalid or m.episodeRows.content.getChildCount() = 0 then return invalid
+    rIdx = 0
+    if m.playContext.episodeRowIndex <> invalid then rIdx = m.playContext.episodeRowIndex
+    if rIdx < 0 or rIdx >= m.episodeRows.content.getChildCount() then return invalid
+    row = m.episodeRows.content.getChild(rIdx)
+    if row = invalid then return invalid
+    nxtIdx = m.playContext.episodeIndex + 1
+    if nxtIdx < 0 or nxtIdx >= row.getChildCount() then return invalid
+    return row.getChild(nxtIdx)
+end function
+
+sub playNextEpisode()
+    nxt = getNextEpisodeNode()
+    if nxt = invalid
+        m.playerStatus.text = "No next episode in this season"
+        showPlayerHud()
+        return
+    end if
+    rIdx = 0
+    if m.playContext.episodeRowIndex <> invalid then rIdx = m.playContext.episodeRowIndex
+    nxtIdx = m.playContext.episodeIndex + 1
+    nxtTitle = nxt.title
+    showPlaybackLoadingScreen(nxtTitle, "Loading next episode...", false)
+    playEpisodeNodeAt(rIdx, nxtIdx)
+end sub
+
+sub onEpisodeItemSelected()
+    sel = m.episodeRows.rowItemSelected
+    if sel = invalid or sel.Count() < 2 then return
+    playEpisodeNodeAt(sel[0], sel[1])
+end sub
+
+sub showPlaybackLoadingScreen(title as String, statusMsg as String, isLive as Boolean)
+    m.videoHasPlayed = false
+    m.videoSwitching = true
+    m.videoPlayer.control = "stop"
+    m.videoPlayer.content = invalid
+    m.playerTitle.text = TriboonFormatText(title)
+    m.playerStatus.text = statusMsg
+    if m.playerLiveBadge <> invalid then m.playerLiveBadge.visible = isLive
+    if m.playerEpgLine <> invalid then m.playerEpgLine.visible = isLive
+    if m.playerScrubGroup <> invalid then m.playerScrubGroup.visible = not isLive
+    if m.playerBarFill <> invalid then m.playerBarFill.width = 0
+    if m.playerTimeElapsed <> invalid then m.playerTimeElapsed.text = "0:00"
+    if m.playerTimeTotal <> invalid then m.playerTimeTotal.text = "0:00"
+    m.hudBtnIdx = 1
+    showPlayerHud()
+    showView("player")
+end sub
+
+sub startCatalogPlayback(title as String, mType as String, yearVal as Dynamic, tmdbId as Integer, seasonVal as Dynamic, epVal as Dynamic, watchKey as String, startSec as Integer, meta as Object, displayTitle = "" as String, pickKey = "" as String)
+    m.playSeq = m.playSeq + 1
+    m.activePlaySeq = m.playSeq
+    originView = m.activeView
     shownTitle = title
     if displayTitle <> "" then shownTitle = displayTitle
-    m.playContext = { kind: "vod", title: shownTitle, watchKey: watchKey, startSec: startSec, hlsOffsetSec: 0, meta: meta }
+    m.detailStatus.text = "Finding best healthy stream..."
+    if originView = "browse" or originView = "player"
+        if originView = "browse" then m.detailContext = invalid
+        m.browseStatus.text = "Finding best healthy stream..."
+        showPlaybackLoadingScreen(shownTitle, "Finding best healthy stream...", false)
+    end if
+    m.playContext = { kind: "vod", title: shownTitle, watchKey: watchKey, startSec: startSec, hlsOffsetSec: 0, meta: meta, originView: originView, playSeq: m.playSeq, episodeIndex: invalid }
     body = {
         q: title,
         mediaType: mType,
         tmdbId: tmdbId,
         profileId: m.profileId,
         client: "roku",
+        preferResolutionRank: m.qualityPref,
+        maxResolutionRank: m.qualityPref,
         caps: TriboonRokuCaps()
     }
+    if pickKey <> "" then body.pickKey = pickKey
     if yearVal <> invalid and Int(Val(yearVal.ToStr())) > 0 then body.year = Int(Val(yearVal.ToStr()))
     if seasonVal <> invalid then body.season = Int(Val(seasonVal.ToStr()))
     if epVal <> invalid then body.ep = Int(Val(epVal.ToStr()))
@@ -1630,18 +4385,40 @@ sub startCatalogPlayback(title as String, mType as String, yearVal as Dynamic, t
 end sub
 
 sub startLocalPlayback(libId as String, localIdx as Integer, title as String, watchKey as String, startSec as Integer, meta as Object)
+    m.playSeq = m.playSeq + 1
+    m.activePlaySeq = m.playSeq
+    originView = m.activeView
     m.detailStatus.text = "Starting playback..."
-    if m.activeView = "browse" then m.browseStatus.text = "Starting playback..."
-    m.playContext = { kind: "vod", title: title, watchKey: watchKey, startSec: startSec, hlsOffsetSec: 0, meta: meta }
+    if originView = "browse"
+        m.detailContext = invalid
+        m.browseStatus.text = "Starting playback..."
+        showPlaybackLoadingScreen(title, "Starting playback...", false)
+    end if
+    m.playContext = { kind: "vod", title: title, watchKey: watchKey, startSec: startSec, hlsOffsetSec: 0, meta: meta, originView: originView, playSeq: m.playSeq }
     body = { profileId: m.profileId, client: "roku", caps: TriboonRokuCaps() }
     apiRequest("play_vod", "POST", "/api/local/" + libId + "/" + localIdx.ToStr() + "/play", body, true, 30)
 end sub
 
 function friendlyRokuError(raw as Dynamic, fallback as String) as String
-    if raw = invalid then return fallback
+    isComingSoon = (m.detailContext <> invalid and m.detailContext.isComingSoon = true)
+    csLabel = "Coming Soon"
+    if m.detailContext <> invalid and m.detailContext.comingSoonLabel <> invalid and m.detailContext.comingSoonLabel <> ""
+        csLabel = m.detailContext.comingSoonLabel
+    end if
+    if raw = invalid
+        if isComingSoon then return csLabel + " — not available to stream yet."
+        return fallback
+    end if
     s = raw.ToStr().Trim()
-    if s = "" then return fallback
+    if s = ""
+        if isComingSoon then return csLabel + " — not available to stream yet."
+        return fallback
+    end if
     lower = LCase(s)
+    if Instr(1, lower, "all candidates failed") > 0 or Instr(1, lower, "no playable") > 0 or Instr(1, lower, "no healthy") > 0 or Instr(1, lower, "no results") > 0 or Instr(1, lower, "cinema copies") > 0 or Instr(1, lower, "coming soon") > 0
+        if isComingSoon then return csLabel + " — not available to stream yet."
+        return "Not available to stream right now."
+    end if
     if Instr(1, lower, "timed out") > 0 or Instr(1, lower, "timeout") > 0 or Instr(1, lower, "could not connect") > 0 or Instr(1, lower, "network") > 0
         return "Could not reach the server. Check your connection."
     end if
@@ -1656,8 +4433,12 @@ function friendlyRokuError(raw as Dynamic, fallback as String) as String
 end function
 
 sub handlePlayVodResponse(res as Object)
+    if m.playContext = invalid or m.playContext.playSeq <> m.activePlaySeq then return
     if not res.ok or res.data = invalid
         errMsg = friendlyRokuError(res.error, "Playback could not start.")
+        if m.activeView = "player"
+            stopPlayerAndReturn()
+        end if
         m.detailStatus.text = errMsg
         if m.activeView = "browse" then m.browseStatus.text = errMsg
         return
@@ -1667,41 +4448,196 @@ sub handlePlayVodResponse(res as Object)
     m.vodCandidates = TriboonOrderedVodStreams(m.serverUrl, res.data, startSec)
     m.vodCandidateIdx = 0
     if m.vodCandidates.Count() = 0
-        m.detailStatus.text = "This title isn't playable right now."
-        if m.activeView = "browse" then m.browseStatus.text = "This title isn't playable right now."
+        errMsg = friendlyRokuError("no playable", "This title isn't playable right now.")
+        if m.activeView = "player"
+            stopPlayerAndReturn()
+        end if
+        m.detailStatus.text = errMsg
+        if m.activeView = "browse" then m.browseStatus.text = errMsg
         return
     end if
     m.detailStatus.text = ""
     m.browseStatus.text = ""
+    m.playContext.subTracks = TriboonBuildSubtitleTracks(m.serverUrl, res.data, m.playContext.meta)
+    m.playContext.streamToken = ""
+    if res.data.streamToken <> invalid then m.playContext.streamToken = res.data.streamToken.ToStr()
+    m.playContext.subtitleBase = ""
+    if res.data.subtitleBase <> invalid then m.playContext.subtitleBase = res.data.subtitleBase.ToStr()
+    if res.data.tracksUrl <> invalid and res.data.tracksUrl.ToStr() <> ""
+        apiRequest("play_tracks", "GET", res.data.tracksUrl.ToStr(), invalid, true, 12)
+    end if
     cand = m.vodCandidates[0]
     startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, startSec)
 end sub
 
+sub handlePlayTracks(res as Object)
+    if m.playContext = invalid or not res.ok or res.data = invalid then return
+    if m.playContext.subtitleBase = invalid or m.playContext.subtitleBase = "" or m.playContext.streamToken = invalid or m.playContext.streamToken = "" then return
+    if res.data.subs = invalid or type(res.data.subs) <> "roArray" then return
+    existing = m.playContext.subTracks
+    if existing = invalid then existing = []
+    tokEnc = m.playContext.streamToken.EncodeUriComponent()
+    added = false
+    for each s in res.data.subs
+        if s <> invalid and s.index <> invalid
+            codec = ""
+            if s.codec <> invalid then codec = LCase(s.codec.ToStr())
+            ' Skip bitmap PGS/VobSub tracks that cannot become SRT text captions
+            if codec = "hdmv_pgs_subtitle" or codec = "dvd_subtitle" or codec = "pgssub" then continue for
+            langCode = "eng"
+            lbl = "Embedded Subtitle"
+            if s.lang <> invalid and s.lang.ToStr() <> ""
+                langCode = LCase(Left(s.lang.ToStr(), 3))
+                lbl = UCase(s.lang.ToStr()) + " (Embedded)"
+            end if
+            if s.title <> invalid and s.title.ToStr() <> "" then lbl = s.title.ToStr() + " (Embedded)"
+            u = TriboonResolveUrl(m.serverUrl, m.playContext.subtitleBase + "/" + Int(Val(s.index.ToStr())).ToStr() + "?t=" + tokEnc + "&format=srt")
+            existing.Push({ Language: langCode, Description: lbl, TrackName: u })
+            added = true
+        end if
+    end for
+    if added
+        m.playContext.subTracks = existing
+        if m.videoPlayer <> invalid and m.videoPlayer.content <> invalid
+            m.videoPlayer.content.SubtitleTracks = existing
+        end if
+    end if
+end sub
+
+sub handleIptvEpg(res as Object)
+    if not res.ok or res.data = invalid then return
+    nowT = ""
+    nowTm = ""
+    nowD = ""
+    nxtT = ""
+    nxtTm = ""
+    if res.data.now <> invalid and type(res.data.now) = "roAssociativeArray" and res.data.now.title <> invalid
+        nowT = TriboonFormatText(res.data.now.title.ToStr().Trim())
+        if res.data.now.desc <> invalid then nowD = res.data.now.desc.ToStr().Trim()
+        if res.data.now.start <> invalid and res.data.now.stop <> invalid
+            nowTm = TriboonFormatClockMs(res.data.now.start) + " – " + TriboonFormatClockMs(res.data.now.stop)
+        end if
+    end if
+    if res.data.next <> invalid and type(res.data.next) = "roAssociativeArray" and res.data.next.title <> invalid
+        nxtT = TriboonFormatText(res.data.next.title.ToStr().Trim())
+        if res.data.next.start <> invalid then nxtTm = "Up next • " + TriboonFormatClockMs(res.data.next.start)
+    end if
+    if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
+        k = m.playContext.channelIdx.ToStr()
+        if nowT <> "" or nxtT <> ""
+            m.liveGuideBatchCache[k] = {
+                nowTitle: nowT, nowTime: nowTm, nowDesc: nowD, nowPct: 0.0,
+                nextTitle: nxtT, nextTime: nxtTm
+            }
+            updateLivePlayerEpgLine()
+        end if
+    end if
+end sub
+
 sub handleIptvPlay(res as Object)
+    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.playSeq <> m.activePlaySeq then return
     if not res.ok or res.data = invalid
-        m.browseStatus.text = friendlyRokuError(res.error, "Live TV channel is unavailable.")
+        errMsg = friendlyRokuError(res.error, "Live TV channel is unavailable.")
+        if m.activeView = "player" then stopPlayerAndReturn()
+        m.browseStatus.text = errMsg
+        if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = errMsg
         return
     end if
     m.liveCandidates = TriboonOrderedLiveStreams(m.serverUrl, res.data)
     m.liveCandidateIdx = 0
     if m.liveCandidates.Count() = 0
+        if m.activeView = "player" then stopPlayerAndReturn()
         m.browseStatus.text = "Live TV channel is unavailable right now."
+        if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Channel unavailable right now."
         return
     end if
     m.browseStatus.text = ""
+    if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = ""
     cand = m.liveCandidates[0]
     startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
 end sub
 
 sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
+    if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
+        if m.playContext.channelIdx <> channelIdx
+            m.lastLiveChannel = {
+                idx: m.playContext.channelIdx,
+                id: m.playContext.channelId,
+                title: m.playContext.title,
+                pos: m.liveChannelPos
+            }
+        end if
+    end if
+    m.playSeq = m.playSeq + 1
+    m.activePlaySeq = m.playSeq
     fmtTitle = TriboonFormatText(title)
     m.browseStatus.text = "Tuning " + fmtTitle + "..."
-    m.playerTitle.text = fmtTitle
-    m.playerStatus.text = "Tuning..."
-    if m.activeView = "player" then m.playerOverlay.visible = true
-    m.playContext = { kind: "livetv", title: title, watchKey: "", startSec: 0, hlsOffsetSec: 0 }
+    m.playContext = { kind: "livetv", title: title, channelIdx: channelIdx, channelId: channelId, watchKey: "", startSec: 0, hlsOffsetSec: 0, playSeq: m.playSeq }
+    showPlaybackLoadingScreen(title, "Tuning channel...", true)
+    updateLivePlayerEpgLine()
     cid = channelId.EncodeUriComponent()
     apiRequest("iptv_play", "GET", "/api/iptv/play/" + channelIdx.ToStr() + "?cid=" + cid, invalid, true, 15)
+    if not m.liveGuideBatchCache.DoesExist(channelIdx.ToStr())
+        m.epgReqKey = channelIdx.ToStr() + ":" + channelId
+        apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + channelIdx.ToStr() + "?cid=" + cid, invalid, true, 10)
+    end if
+end sub
+
+sub updateLivePlayerEpgLine()
+    if m.playerEpgLine = invalid then return
+    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid
+        m.playerEpgLine.visible = false
+        m.playerEpgLine.text = ""
+        return
+    end if
+    k = m.playContext.channelIdx.ToStr()
+    if m.liveGuideBatchCache.DoesExist(k)
+        ep = m.liveGuideBatchCache[k]
+        parts = []
+        if ep.nowTitle <> ""
+            nowPart = "On Now: " + ep.nowTitle
+            if ep.nowTime <> "" then nowPart = nowPart + " (" + ep.nowTime + ")"
+            parts.Push(nowPart)
+        end if
+        if ep.nextTitle <> ""
+            nxtPart = "Up Next: " + ep.nextTitle
+            parts.Push(nxtPart)
+        end if
+        if parts.Count() > 0
+            m.playerEpgLine.text = parts.Join("   •   ")
+            m.playerEpgLine.visible = true
+            return
+        end if
+    end if
+    m.playerEpgLine.text = "UP/DOWN Surf Channels   •   REPLAY Last Channel   •   OK Controls"
+    m.playerEpgLine.visible = true
+end sub
+
+sub recallLastLiveChannel()
+    if m.lastLiveChannel = invalid
+        m.playerStatus.text = "No previous channel yet"
+        showPlayerHud()
+        return
+    end if
+    prev = m.lastLiveChannel
+    m.liveChannelPos = prev.pos
+    tuneLiveChannel(prev.idx, prev.id, prev.title)
+end sub
+
+sub reloadOrSwitchLiveStream()
+    if m.playContext = invalid or m.playContext.kind <> "livetv" then return
+    if m.liveCandidates <> invalid and m.liveCandidates.Count() > 1
+        m.liveCandidateIdx = (m.liveCandidateIdx + 1) mod m.liveCandidates.Count()
+        cand = m.liveCandidates[m.liveCandidateIdx]
+        m.playerStatus.text = "Switching stream (" + (m.liveCandidateIdx + 1).ToStr() + "/" + m.liveCandidates.Count().ToStr() + ")..."
+        startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
+    else if m.liveCandidates <> invalid and m.liveCandidates.Count() = 1
+        cand = m.liveCandidates[0]
+        m.playerStatus.text = "Reloading live stream..."
+        startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
+    else if m.playContext.channelIdx <> invalid
+        tuneLiveChannel(m.playContext.channelIdx, m.playContext.channelId, m.playContext.title)
+    end if
 end sub
 
 sub stepLiveChannel(delta as Integer)
@@ -1719,24 +4655,41 @@ sub stepLiveChannel(delta as Integer)
 end sub
 
 sub startNativeVideo(url as String, streamFormat as String, title as String, isLive as Boolean, startSec as Integer)
+    m.videoHasPlayed = false
+    m.videoSwitching = true
+    m.videoPlayer.control = "stop"
     content = CreateObject("roSGNode", "ContentNode")
     content.url = url
     content.streamFormat = streamFormat
     content.title = TriboonFormatText(title)
     content.live = isLive
     content.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
-    if not isLive and startSec > 1 and streamFormat = "mp4"
-        content.playStart = startSec
+    if not isLive and m.playContext <> invalid and m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray" and m.playContext.subTracks.Count() > 0
+        content.SubtitleTracks = m.playContext.subTracks
+    end if
+    if not isLive and startSec > 1 and Instr(1, url, "fmt=ts") > 0 and Instr(1, url, "&start=") > 0
+        ' MPEG-TS VOD HLS starts segment 0 at startSec without fMP4 pad.m4s clock padding
+        if m.playContext <> invalid then m.playContext.hlsOffsetSec = startSec
+    else if not isLive and startSec > 1 and Instr(1, url, "vod=1") > 0
+        ' Full-timeline fMP4 vod=1 HLS embeds the absolute movie clock and starts at startSec automatically
         if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
     else if not isLive and startSec > 1 and Instr(1, url, "&start=") > 0
         if m.playContext <> invalid then m.playContext.hlsOffsetSec = startSec
+    else if not isLive and startSec > 1 and streamFormat = "mp4"
+        content.playStart = startSec
+        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
     else
         if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
     end if
 
     m.playerTitle.text = TriboonFormatText(title)
     m.playerStatus.text = "Buffering..."
-    m.playerOverlay.visible = true
+    if m.playerLiveBadge <> invalid then m.playerLiveBadge.visible = isLive
+    if m.playerEpgLine <> invalid then m.playerEpgLine.visible = isLive
+    if isLive then updateLivePlayerEpgLine()
+    if m.playerScrubGroup <> invalid then m.playerScrubGroup.visible = not isLive
+    m.hudBtnIdx = 1
+    showPlayerHud()
     showView("player")
 
     m.videoPlayer.content = content
@@ -1744,17 +4697,353 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
     if not isLive then m.watchSaveTimer.control = "start"
 end sub
 
+function formatClockSec(secVal as Dynamic) as String
+    total = Int(Val(secVal.ToStr()))
+    if total < 0 then total = 0
+    hrs = Int(total / 3600)
+    mins = Int((total mod 3600) / 60)
+    secs = total mod 60
+    sStr = secs.ToStr()
+    if secs < 10 then sStr = "0" + sStr
+    if hrs > 0
+        mStr = mins.ToStr()
+        if mins < 10 then mStr = "0" + mStr
+        return hrs.ToStr() + ":" + mStr + ":" + sStr
+    end if
+    return mins.ToStr() + ":" + sStr
+end function
+
+sub showPlayerHud()
+    m.hudVisible = true
+    m.hudIdleTicks = 0
+    if m.playerOverlay <> invalid then m.playerOverlay.visible = true
+    updatePlayerHudVisuals()
+    updatePlayerHudProgress()
+    if m.hudTickTimer <> invalid then m.hudTickTimer.control = "start"
+end sub
+
+sub hidePlayerHud()
+    m.hudVisible = false
+    m.hudIdleTicks = 0
+    if m.playerOverlay <> invalid then m.playerOverlay.visible = false
+    if m.hudTickTimer <> invalid then m.hudTickTimer.control = "stop"
+end sub
+
+sub updatePlayerHudVisuals()
+    isLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
+    isPaused = (m.videoPlayer <> invalid and m.videoPlayer.state = "paused")
+    if m.playerScrubGroup <> invalid then m.playerScrubGroup.visible = not isLive
+    if m.playerEpgLine <> invalid then m.playerEpgLine.visible = isLive
+    if isLive then updateLivePlayerEpgLine()
+
+    isCurFav = false
+    if isLive and m.playContext.channelId <> invalid and m.liveFavIds.DoesExist(m.playContext.channelId)
+        isCurFav = true
+    end if
+    nxtEp = getNextEpisodeNode()
+
+    if m.hudIcons <> invalid and m.hudIcons.Count() >= 7
+        if isPaused
+            m.hudIcons[1].uri = "pkg:/images/ui/ic-play.png"
+        else
+            m.hudIcons[1].uri = "pkg:/images/ui/ic-pause.png"
+        end if
+        if isLive
+            m.hudIcons[3].uri = "pkg:/images/ui/ic-star.png"
+            m.hudIcons[4].uri = "pkg:/images/ui/ic-refresh.png"
+            m.hudIcons[5].uri = "pkg:/images/ui/ic-audio.png"
+            m.hudIcons[6].uri = "pkg:/images/ui/ic-back.png"
+        else
+            m.hudIcons[3].uri = "pkg:/images/ui/ic-next.png"
+            m.hudIcons[4].uri = "pkg:/images/ui/ic-cc.png"
+            m.hudIcons[5].uri = "pkg:/images/ui/ic-audio.png"
+            m.hudIcons[6].uri = "pkg:/images/ui/ic-back.png"
+        end if
+    end if
+
+    if isLive
+        favLbl = "Add to Favorites"
+        if isCurFav then favLbl = "Remove Favorite"
+        hints = ["Previous Channel", "Pause", "Next Channel", favLbl, "Reload / Switch Stream", "Audio / Captions", "Back to Guide"]
+    else
+        nxtLbl = "Next Episode (End of Season)"
+        if nxtEp <> invalid then nxtLbl = "Next Episode: " + nxtEp.title
+        hints = ["Rewind 10s", "Pause", "Forward 10s", nxtLbl, "Subtitles (CC)", "Audio Track", "Back"]
+    end if
+    if isPaused then hints[1] = "Resume"
+
+    for i = 0 to 6
+        foc = (i = m.hudBtnIdx)
+        if m.hudBtnFocus[i] <> invalid then m.hudBtnFocus[i].visible = foc
+        if m.hudBtnIdle[i] <> invalid then m.hudBtnIdle[i].visible = true
+        if m.hudIcons[i] <> invalid
+            if isLive and i = 3 and isCurFav
+                m.hudIcons[i].blendColor = "0xC13BD6FF"
+            else if not isLive and i = 3 and nxtEp = invalid and not foc
+                m.hudIcons[i].blendColor = "0x666873FF"
+            else if foc
+                m.hudIcons[i].blendColor = "0x14161AFF"
+            else
+                m.hudIcons[i].blendColor = "0xEDEFF3FF"
+            end if
+        end if
+    end for
+    if m.playerBtnHint <> invalid and m.hudBtnIdx >= 0 and m.hudBtnIdx < hints.Count()
+        m.playerBtnHint.text = hints[m.hudBtnIdx]
+    end if
+end sub
+
+sub updatePlayerHudProgress()
+    if m.videoPlayer = invalid or m.playContext = invalid then return
+    if m.playContext.kind = "livetv" then return
+    offsetSec = 0
+    if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
+    rawPos = m.videoPlayer.position
+    rawDur = m.videoPlayer.duration
+    if offsetSec > 0 and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30) then offsetSec = 0
+    effPos = rawPos + offsetSec
+    effDur = rawDur
+    if offsetSec > 0 and effDur > 0 then effDur = effDur + offsetSec
+    if effPos < 0 then effPos = 0
+    if effDur < 0 then effDur = 0
+    if m.playerTimeElapsed <> invalid then m.playerTimeElapsed.text = formatClockSec(effPos)
+    if m.playerTimeTotal <> invalid then m.playerTimeTotal.text = formatClockSec(effDur)
+    if m.playerBarFill <> invalid
+        pct = 0.0
+        if effDur > 1
+            pct = effPos / effDur
+            if pct < 0.0 then pct = 0.0
+            if pct > 1.0 then pct = 1.0
+        end if
+        m.playerBarFill.width = Int(1512 * pct)
+    end if
+end sub
+
+sub onHudTick()
+    if m.activeView <> "player" or not m.hudVisible then return
+    updatePlayerHudProgress()
+    updatePlayerHudVisuals()
+    st = ""
+    if m.videoPlayer <> invalid then st = m.videoPlayer.state
+    if st = "playing"
+        m.hudIdleTicks = m.hudIdleTicks + 1
+        if m.hudIdleTicks >= 5
+            hidePlayerHud()
+        end if
+    else
+        m.hudIdleTicks = 0
+    end if
+end sub
+
+sub togglePlayerPause()
+    if m.videoPlayer = invalid then return
+    if m.videoPlayer.state = "paused"
+        m.videoPlayer.control = "resume"
+        m.playerStatus.text = ""
+    else
+        m.videoPlayer.control = "pause"
+        m.playerStatus.text = "Paused"
+    end if
+    showPlayerHud()
+end sub
+
+sub seekPlayerRelative(deltaSec as Integer)
+    if m.videoPlayer = invalid or m.playContext = invalid then return
+    if m.playContext.kind = "livetv"
+        if deltaSec < 0 then stepLiveChannel(-1) else stepLiveChannel(1)
+        return
+    end if
+    cur = m.videoPlayer.position
+    dur = m.videoPlayer.duration
+    target = cur + deltaSec
+    if target < 0 then target = 0
+    if dur > 2 and target > (dur - 2) then target = dur - 2
+    m.videoPlayer.seek = target
+    showPlayerHud()
+end sub
+
+sub openPlayerTrackPicker(trackMode as String)
+    if m.videoPlayer = invalid then return
+    dlg = CreateObject("roSGNode", "StandardMessageDialog")
+    btns = []
+    ids = []
+    if trackMode = "cc"
+        dlg.title = "Subtitles & Captions"
+        btns.Push("Off")
+        ids.Push("__off__")
+        seen = {}
+        tracks = m.videoPlayer.availableSubtitleTracks
+        if tracks <> invalid and type(tracks) = "roArray"
+            for each tr in tracks
+                lbl = "Track"
+                if tr.Description <> invalid and tr.Description.ToStr() <> ""
+                    lbl = tr.Description.ToStr()
+                else if tr.Language <> invalid and tr.Language.ToStr() <> ""
+                    lbl = UCase(tr.Language.ToStr())
+                end if
+                tid = ""
+                if tr.TrackName <> invalid then tid = tr.TrackName.ToStr()
+                if tid <> "" and not seen.DoesExist(tid)
+                    seen[tid] = true
+                    btns.Push(TriboonFormatText(lbl))
+                    ids.Push(tid)
+                end if
+            end for
+        end if
+        if m.playContext <> invalid and m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray"
+            for each tr in m.playContext.subTracks
+                tid = ""
+                if tr.TrackName <> invalid then tid = tr.TrackName.ToStr()
+                if tid <> "" and not seen.DoesExist(tid)
+                    seen[tid] = true
+                    lbl = "Subtitle"
+                    if tr.Description <> invalid and tr.Description.ToStr() <> "" then lbl = tr.Description.ToStr()
+                    btns.Push(TriboonFormatText(lbl))
+                    ids.Push(tid)
+                end if
+            end for
+        end if
+        if btns.Count() = 1
+            btns.Push("On (Closed Captions)")
+            ids.Push("__cc_on__")
+        end if
+        dlg.message = ["Choose a subtitle track (Wyzie / Embedded / CC)"]
+    else
+        dlg.title = "Audio Track"
+        tracks = m.videoPlayer.availableAudioTracks
+        if tracks <> invalid and type(tracks) = "roArray" and tracks.Count() > 0
+            idxNum = 1
+            for each tr in tracks
+                lbl = "Audio " + idxNum.ToStr()
+                if tr.Language <> invalid and tr.Language.ToStr() <> "" then lbl = UCase(tr.Language.ToStr())
+                if tr.Codec <> invalid and tr.Codec.ToStr() <> "" then lbl = lbl + " (" + UCase(tr.Codec.ToStr()) + ")"
+                tid = ""
+                if tr.Track <> invalid then tid = tr.Track.ToStr()
+                if tid = "" and tr.Name <> invalid then tid = tr.Name.ToStr()
+                btns.Push(lbl)
+                ids.Push(tid)
+                idxNum = idxNum + 1
+            end for
+            dlg.message = ["Select an audio stream"]
+        else
+            btns.Push("OK")
+            ids.Push("__noop__")
+            dlg.message = ["Using default stereo audio track."]
+        end if
+    end if
+    m.hudTrackMode = trackMode
+    m.hudTrackIds = ids
+    dlg.buttons = btns
+    dlg.observeField("buttonSelected", "onPlayerTrackSelected")
+    m.top.dialog = dlg
+end sub
+
+sub onPlayerTrackSelected()
+    dlg = m.top.dialog
+    if dlg = invalid then return
+    idx = dlg.buttonSelected
+    m.top.dialog = invalid
+    if idx < 0 or idx >= m.hudTrackIds.Count() then return
+    picked = m.hudTrackIds[idx]
+    if m.hudTrackMode = "cc"
+        if picked = "__off__"
+            m.videoPlayer.globalCaptionMode = "Off"
+            m.playerStatus.text = "Subtitles: Off"
+        else if picked = "__cc_on__"
+            m.videoPlayer.globalCaptionMode = "On"
+            m.playerStatus.text = "Captions: On"
+        else
+            m.videoPlayer.globalCaptionMode = "On"
+            m.videoPlayer.subtitleTrack = picked
+            m.playerStatus.text = "Subtitles updated"
+        end if
+    else if m.hudTrackMode = "audio" and picked <> "__noop__" and picked <> ""
+        m.videoPlayer.audioTrack = picked
+        m.playerStatus.text = "Audio track updated"
+    end if
+    showPlayerHud()
+end sub
+
+sub onPlayerHudButton(idx as Integer)
+    isLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
+    if idx = 0
+        seekPlayerRelative(-10)
+    else if idx = 1
+        togglePlayerPause()
+    else if idx = 2
+        seekPlayerRelative(10)
+    else if idx = 3
+        if isLive
+            if m.playContext.channelId <> invalid and m.playContext.channelId <> ""
+                toggleLiveChannelFav(m.playContext.channelId, m.playContext.title)
+            end if
+        else
+            playNextEpisode()
+        end if
+    else if idx = 4
+        if isLive
+            reloadOrSwitchLiveStream()
+        else
+            openPlayerTrackPicker("cc")
+        end if
+    else if idx = 5
+        openPlayerTrackPicker("audio")
+    else if idx = 6
+        saveWatchProgress(false)
+        stopPlayerAndReturn()
+    end if
+end sub
+
 sub onVideoStateChanged()
     st = m.videoPlayer.state
-    if st = "playing"
-        m.playerOverlay.visible = false
-    else if st = "buffering"
+    if st = "buffering"
+        m.videoSwitching = false
         m.playerStatus.text = "Buffering..."
-        m.playerOverlay.visible = true
+        showPlayerHud()
+    else if st = "playing"
+        m.videoSwitching = false
+        m.videoHasPlayed = true
+        if m.playContext <> invalid and m.playContext.kind = "livetv"
+            ' Keep Live TV channel banner up briefly then auto-hide via hudTickTimer
+            showPlayerHud()
+        else
+            m.playerStatus.text = ""
+            hidePlayerHud()
+        end if
+    else if st = "paused"
+        m.playerStatus.text = "Paused"
+        showPlayerHud()
     else if st = "finished"
+        if m.videoSwitching = true or m.videoHasPlayed <> true or m.videoPlayer.errorCode <> 0
+            return
+        end if
+        ' Guard against unexpected mid-stream finish (never wipe Continue Watching or bounce silently)
+        playDur = m.videoPlayer.duration
+        playPos = m.videoPlayer.position
+        if m.playContext <> invalid and m.playContext.kind = "vod" and playDur > 60 and playPos < (playDur - 30)
+            m.vodCandidateIdx = m.vodCandidateIdx + 1
+            if m.vodCandidateIdx < m.vodCandidates.Count()
+                cand = m.vodCandidates[m.vodCandidateIdx]
+                m.playerStatus.text = "Reconnecting stream..."
+                resumeAt = Int(playPos)
+                if m.playContext.hlsOffsetSec <> invalid then resumeAt = resumeAt + m.playContext.hlsOffsetSec
+                if resumeAt < m.playContext.startSec then resumeAt = m.playContext.startSec
+                startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, resumeAt)
+                return
+            end if
+            saveWatchProgress(false)
+            m.playerStatus.text = "Stream ended unexpectedly. Press Back to return."
+            m.playerOverlay.visible = true
+            return
+        end if
         saveWatchProgress(true)
+        if getNextEpisodeNode() <> invalid
+            playNextEpisode()
+            return
+        end if
         stopPlayerAndReturn()
     else if st = "error"
+        if m.videoSwitching = true then return
         if m.playContext <> invalid and m.playContext.kind = "livetv"
             m.liveCandidateIdx = m.liveCandidateIdx + 1
             if m.liveCandidateIdx < m.liveCandidates.Count()
@@ -1787,10 +5076,17 @@ end sub
 
 sub saveWatchProgress(finished as Boolean)
     if m.playContext = invalid or m.playContext.kind <> "vod" or m.playContext.watchKey = "" then return
+    if not m.videoHasPlayed and not finished then return
     offsetSec = 0
     if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
-    playPos = m.videoPlayer.position + offsetSec
-    playDur = m.videoPlayer.duration
+    rawPos = m.videoPlayer.position
+    rawDur = m.videoPlayer.duration
+    ' Guard against double-counting offset if an older server ignored fmt=ts and embedded absolute clock
+    if offsetSec > 0 and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30)
+        offsetSec = 0
+    end if
+    playPos = rawPos + offsetSec
+    playDur = rawDur
     if offsetSec > 0 and playDur > 0 then playDur = playDur + offsetSec
     if playPos < 5 and not finished then return
     isWatched = finished
@@ -1804,11 +5100,18 @@ sub saveWatchProgress(finished as Boolean)
         watched: isWatched
     }
     if m.playContext.meta <> invalid then payload.meta = m.playContext.meta
+    if finished
+        m.watchedMap[m.playContext.watchKey] = true
+    end if
     apiRequest("watch_save", "POST", "/api/watch", payload, true, 10)
 end sub
 
 sub stopPlayerAndReturn()
+    m.playSeq = m.playSeq + 1
+    m.videoSwitching = false
+    m.videoHasPlayed = false
     m.watchSaveTimer.control = "stop"
+    hidePlayerHud()
     m.videoPlayer.control = "stop"
     m.videoPlayer.content = invalid
     if m.playContext <> invalid and m.playContext.kind = "livetv"
@@ -1852,7 +5155,16 @@ sub onKeyboardDialogButton()
     idx = dlg.buttonSelected
     inputVal = dlg.text.Trim()
     m.top.dialog = invalid
-    if idx <> 0 then return
+    if idx <> 0
+        if m.activeView = "browse"
+            if m.activeTab = "livetv" and m.liveGuideList <> invalid
+                m.liveGuideList.setFocus(true)
+            else
+                m.browseRows.setFocus(true)
+            end if
+        end if
+        return
+    end if
 
     if m.keyboardPurpose = "server_url"
         verifyAndConnect(inputVal)
@@ -1865,62 +5177,811 @@ sub onKeyboardDialogButton()
     else if m.keyboardPurpose = "login_2fa"
         m.loginStatus.text = "Verifying 2FA code..."
         apiRequest("login_2fa", "POST", "/api/login/2fa", { challenge: m.pending2faChallenge, code: inputVal }, false, 12)
+    else if m.keyboardPurpose = "live_search"
+        applyLiveChannelSearch(inputVal)
     else if m.keyboardPurpose = "search_query"
         if inputVal <> ""
+            m.lastSearchQuery = inputVal
             m.searchCache = {}
-            m.browseStatus.text = "Searching for """ + TriboonFormatText(inputVal) + """..."
+            m.browseStatus.text = "Searching movies, shows, local files & channels for """ + TriboonFormatText(inputVal) + """..."
             qEnc = inputVal.EncodeUriComponent()
             apiRequest("search_local", "GET", "/api/libraries/search?q=" + qEnc, invalid, true, 12)
             apiRequest("search_multi", "GET", "/api/tmdb/search/multi?query=" + qEnc, invalid, true, 12)
+            if m.liveAllChannels = invalid or m.liveAllChannels.Count() = 0
+                apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1", invalid, true, 15)
+            end if
         end if
     end if
+end sub
+
+sub openContextOptionsMenu()
+    if m.activeView = "browse" and m.activeTab = "livetv"
+        btns = []
+        acts = []
+        focNode = invalid
+        if m.liveGuideList <> invalid and m.liveGuideList.content <> invalid and m.liveGuideList.itemFocused >= 0 and m.liveGuideList.itemFocused < m.liveGuideList.content.getChildCount()
+            focNode = m.liveGuideList.content.getChild(m.liveGuideList.itemFocused)
+        end if
+        if focNode <> invalid and focNode.HasField("channelId") and focNode.channelId <> ""
+            isFav = m.liveFavIds.DoesExist(focNode.channelId)
+            favLbl = "Add """ + focNode.title + """ to Favorites"
+            if isFav then favLbl = "Remove """ + focNode.title + """ from Favorites"
+            btns.Push(favLbl)
+            rawNm = focNode.title
+            if focNode.HasField("rawName") and focNode.rawName <> invalid and focNode.rawName.ToStr() <> "" then rawNm = focNode.rawName.ToStr()
+            acts.Push({ act: "live_fav", id: focNode.channelId, name: rawNm })
+        end if
+        btns.Push("Search All Channels (" + m.liveAllChannels.Count().ToStr() + ")...")
+        acts.Push({ act: "live_search" })
+        if m.liveSearchQuery <> ""
+            btns.Push("Clear Channel Search")
+            acts.Push({ act: "live_clear_search" })
+        end if
+        btns.Push("Search Movies, Shows & Local Files...")
+        acts.Push({ act: "global_search" })
+        btns.Push("Cancel")
+        acts.Push({ act: "cancel" })
+        showActionMenu("Live TV Options", "Favorite channels or search across all Live TV channels.", btns, acts)
+        return
+    end if
+
+    if m.activeView = "browse" and m.activeTab = "home"
+        foc = m.browseRows.rowItemFocused
+        if foc <> invalid and foc.Count() >= 2 and m.browseRows.content <> invalid
+            row = m.browseRows.content.getChild(foc[0])
+            if row <> invalid and row.title = "Continue Watching"
+                it = row.getChild(foc[1])
+                if it <> invalid and it.HasField("watchKey") and it.watchKey <> invalid and it.watchKey.ToStr() <> ""
+                    btns = ["Remove from Continue Watching", "Search Movies, Shows & Files...", "Cancel"]
+                    acts = [{ act: "cw_remove", key: it.watchKey.ToStr(), title: it.title }, { act: "global_search" }, { act: "cancel" }]
+                    showActionMenu(it.title, "Manage Continue Watching item", btns, acts)
+                    return
+                end if
+            end if
+        end if
+    end if
+
+    if m.activeView = "browse" and isCatalogTabKey(m.activeTab)
+        ensureTabFilter(m.activeTab)
+        f = m.catalogFilters[m.activeTab]
+        btns = []
+        acts = []
+        focNode = getFocusedBrowseNode()
+        if focNode <> invalid and focNode.HasField("itemKind") and (focNode.itemKind = "tmdb" or focNode.itemKind = "local")
+            wk = watchKeyForBrowseNode(focNode)
+            if wk <> ""
+                isW = m.watchedMap.DoesExist(wk)
+                if focNode.itemKind = "tmdb" and focNode.mediaType = "tv" then isW = isTmdbWatched("tv", focNode.tmdbId)
+                wLbl = "Mark as Watched"
+                if isW then wLbl = "Mark as Unwatched"
+                btns.Push(wLbl)
+                acts.Push({ act: "toggle_watched_node", key: wk, watched: not isW, node: focNode })
+            end if
+        end if
+        btns.Push("Filter by Genre (" + f.genreName + ")...")
+        acts.Push({ act: "open_genre" })
+        btns.Push("Sort by (" + f.sortLabel + ")...")
+        acts.Push({ act: "open_sort" })
+        btns.Push("Watched Status (" + f.watchLabel + ")...")
+        acts.Push({ act: "open_status" })
+        isDefSort = (f.sortKey = "default" or f.sortKey = "added.desc")
+        if f.genreId <> "" or not isDefSort or f.watchFilter <> "all"
+            btns.Push("Reset Filters")
+            acts.Push({ act: "reset_filter" })
+        end if
+        btns.Push("Search Movies, Shows & Local Files...")
+        acts.Push({ act: "global_search" })
+        btns.Push("Cancel")
+        acts.Push({ act: "cancel" })
+        catTitle = "Movies Options"
+        if m.activeTab = "tv" then catTitle = "TV Shows Options"
+        catMsg = "Filter by genre, sort order, or watched status."
+        if focNode <> invalid and focNode.title <> "" then catMsg = focNode.title
+        showActionMenu(catTitle, catMsg, btns, acts)
+        return
+    end if
+
+    if m.activeView = "browse" and m.activeTab = "search"
+        openKeyboardDialog("search_query", "Search Triboon", "Movies, TV shows, local/Persian files, or Live TV channels", m.lastSearchQuery, false)
+        return
+    end if
+
+    if m.activeView = "browse"
+        focNode = getFocusedBrowseNode()
+        if focNode <> invalid and focNode.HasField("itemKind") and (focNode.itemKind = "tmdb" or focNode.itemKind = "local")
+            wk = watchKeyForBrowseNode(focNode)
+            if wk <> ""
+                isW = m.watchedMap.DoesExist(wk)
+                wLbl = "Mark as Watched"
+                if isW then wLbl = "Mark as Unwatched"
+                showActionMenu(focNode.title, "Title options", [wLbl, "Search Movies, Shows & Local Files...", "Cancel"], [{ act: "toggle_watched_node", key: wk, watched: not isW, node: focNode }, { act: "global_search" }, { act: "cancel" }])
+                return
+            end if
+        end if
+    end if
+
+    if m.activeView = "detail" and m.detailContext <> invalid
+        btns = []
+        acts = []
+        if m.episodeRows <> invalid and m.episodeRows.isInFocusChain() and m.episodeRows.content <> invalid and m.episodeRows.rowItemFocused <> invalid and m.episodeRows.rowItemFocused.Count() >= 2
+            epRow = m.episodeRows.content.getChild(m.episodeRows.rowItemFocused[0])
+            if epRow <> invalid
+                epNd = epRow.getChild(m.episodeRows.rowItemFocused[1])
+                if epNd <> invalid and epNd.HasField("watchKey") and epNd.watchKey <> invalid and epNd.watchKey.ToStr() <> ""
+                    epKey = epNd.watchKey.ToStr()
+                    epW = m.watchedMap.DoesExist(epKey)
+                    epLbl = "Mark Episode as Watched"
+                    if epW then epLbl = "Mark Episode as Unwatched"
+                    btns.Push(epLbl)
+                    acts.Push({ act: "toggle_watched_ep", key: epKey, watched: not epW, node: epNd })
+                end if
+                allW = true
+                for i = 0 to epRow.getChildCount() - 1
+                    cEp = epRow.getChild(i)
+                    if cEp <> invalid and cEp.HasField("watchKey") and cEp.watchKey <> invalid and not m.watchedMap.DoesExist(cEp.watchKey.ToStr())
+                        allW = false
+                        exit for
+                    end if
+                end for
+                seaLbl = "Mark Whole Season as Watched"
+                if allW then seaLbl = "Mark Whole Season as Unwatched"
+                btns.Push(seaLbl)
+                acts.Push({ act: "toggle_season_watched", watched: not allW, rowIdx: m.episodeRows.rowItemFocused[0] })
+            end if
+        else if m.detailContext.kind = "tmdb" and m.detailContext.mediaType = "movie"
+            mvKey = "tmdb:movie:" + m.detailContext.tmdbId.ToStr()
+            mvW = m.watchedMap.DoesExist(mvKey)
+            mvLbl = "Mark Movie as Watched"
+            if mvW then mvLbl = "Mark Movie as Unwatched"
+            btns.Push(mvLbl)
+            acts.Push({ act: "toggle_watched_detail", key: mvKey, watched: not mvW })
+        else if m.detailContext.kind = "local_movie"
+            lmKey = "local:" + m.detailContext.libId + ":" + m.detailContext.localIdx.ToStr()
+            if m.detailContext.watchKey <> invalid and m.detailContext.watchKey <> "" then lmKey = m.detailContext.watchKey
+            lmW = m.watchedMap.DoesExist(lmKey)
+            lmLbl = "Mark Movie as Watched"
+            if lmW then lmLbl = "Mark Movie as Unwatched"
+            btns.Push(lmLbl)
+            acts.Push({ act: "toggle_watched_detail", key: lmKey, watched: not lmW })
+        else if (m.detailContext.kind = "tmdb" and m.detailContext.mediaType = "tv") or m.detailContext.kind = "local_show"
+            if m.episodeRows <> invalid and m.episodeRows.content <> invalid and m.episodeRows.content.getChildCount() > 0
+                rIdx = 0
+                if m.detailContext.kind = "local_show" and m.detailContext.activeSeasonIdx <> invalid then rIdx = m.detailContext.activeSeasonIdx
+                if rIdx >= 0 and rIdx < m.episodeRows.content.getChildCount()
+                    epRow = m.episodeRows.content.getChild(rIdx)
+                    allW = true
+                    for i = 0 to epRow.getChildCount() - 1
+                        cEp = epRow.getChild(i)
+                        if cEp <> invalid and cEp.HasField("watchKey") and cEp.watchKey <> invalid and not m.watchedMap.DoesExist(cEp.watchKey.ToStr())
+                            allW = false
+                            exit for
+                        end if
+                    end for
+                    seaLbl = "Mark Current Season as Watched"
+                    if allW then seaLbl = "Mark Current Season as Unwatched"
+                    btns.Push(seaLbl)
+                    acts.Push({ act: "toggle_season_watched", watched: not allW, rowIdx: rIdx })
+                end if
+            end if
+        end if
+        if m.detailContext.kind = "tmdb"
+            btns.Push("Choose Source / Release...")
+            acts.Push({ act: "pick_source" })
+        end if
+        btns.Push("Search Movies, Shows & Local Files...")
+        acts.Push({ act: "global_search" })
+        btns.Push("Cancel")
+        acts.Push({ act: "cancel" })
+        showActionMenu(TriboonFormatText(m.detailContext.title), "Title options", btns, acts)
+        return
+    end if
+
+    loadTab("search")
+end sub
+
+sub showActionMenu(title as String, msg as String, btns as Object, acts as Object)
+    dlg = CreateObject("roSGNode", "StandardMessageDialog")
+    dlg.title = title
+    dlg.message = [msg]
+    dlg.buttons = btns
+    m.actionMenuMode = "context"
+    m.actionMenuData = acts
+    dlg.observeField("buttonSelected", "onActionMenuSelected")
+    m.top.dialog = dlg
+end sub
+
+sub onActionMenuSelected()
+    dlg = m.top.dialog
+    if dlg = invalid then return
+    idx = dlg.buttonSelected
+    m.top.dialog = invalid
+    if idx < 0 or idx >= m.actionMenuData.Count() then return
+    item = m.actionMenuData[idx]
+    if item = invalid then return
+
+    if m.actionMenuMode = "sources"
+        if item.act = "play_pick" and m.sourcePickCtx <> invalid
+            sc = m.sourcePickCtx
+            startCatalogPlayback(sc.title, sc.mediaType, sc.year, sc.tmdbId, sc.season, sc.ep, sc.watchKey, 0, sc.meta, sc.dispTitle, item.pickKey)
+        end if
+        return
+    end if
+
+    if item.act = "live_fav"
+        toggleLiveChannelFav(item.id, item.name)
+    else if item.act = "live_search"
+        openKeyboardDialog("live_search", "Search Live TV Channels", "Enter channel name or category (e.g. ESPN, HBO, News)", m.liveSearchQuery, false)
+    else if item.act = "live_clear_search"
+        applyLiveChannelSearch("")
+    else if item.act = "global_search"
+        showView("browse")
+        loadTab("search")
+    else if item.act = "cw_remove"
+        m.browseStatus.text = "Removing """ + item.title + """ from Continue Watching..."
+        apiRequest("watch_remove", "POST", "/api/watch", { profile: m.profileId, key: item.key, remove: true }, true, 12)
+    else if item.act = "pick_source"
+        openSourcesPicker()
+    else if item.act = "open_genre"
+        openCatalogFilterPicker("genre")
+    else if item.act = "open_sort"
+        openCatalogFilterPicker("sort")
+    else if item.act = "open_status"
+        openCatalogFilterPicker("status")
+    else if item.act = "reset_filter"
+        if isCatalogTabKey(m.activeTab)
+            lib = getLibraryMetaByTab(m.activeTab)
+            if isLocalLibraryMeta(lib)
+                m.catalogFilters[m.activeTab] = { genreId: "", genreName: "All", sortKey: "added.desc", sortLabel: "Recent", watchFilter: "all", watchLabel: "All", isLocal: true }
+                updateBrowseFilterBarVisuals(false)
+                loadLibraryTabRows(m.activeTab, 0)
+            else
+                m.catalogFilters[m.activeTab] = { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All", isLocal: false }
+                updateBrowseFilterBarVisuals(false)
+                if Left(m.activeTab, 4) = "lib:" then loadLibraryTabRows(m.activeTab, 0) else loadCatalogTabRows(m.activeTab)
+            end if
+            m.browseRows.setFocus(true)
+        end if
+    else if item.act = "set_genre"
+        if isCatalogTabKey(m.activeTab)
+            ensureTabFilter(m.activeTab)
+            m.catalogFilters[m.activeTab].genreId = item.id
+            m.catalogFilters[m.activeTab].genreName = item.name
+            updateBrowseFilterBarVisuals(false)
+            if Left(m.activeTab, 4) = "lib:" then loadLibraryTabRows(m.activeTab, 0) else loadCatalogTabRows(m.activeTab)
+            m.browseRows.setFocus(true)
+        end if
+    else if item.act = "set_sort"
+        if isCatalogTabKey(m.activeTab)
+            ensureTabFilter(m.activeTab)
+            m.catalogFilters[m.activeTab].sortKey = item.key
+            m.catalogFilters[m.activeTab].sortLabel = item.label
+            updateBrowseFilterBarVisuals(false)
+            if Left(m.activeTab, 4) = "lib:" then loadLibraryTabRows(m.activeTab, 0) else loadCatalogTabRows(m.activeTab)
+            m.browseRows.setFocus(true)
+        end if
+    else if item.act = "set_status"
+        if isCatalogTabKey(m.activeTab)
+            ensureTabFilter(m.activeTab)
+            m.catalogFilters[m.activeTab].watchFilter = item.key
+            m.catalogFilters[m.activeTab].watchLabel = item.label
+            updateBrowseFilterBarVisuals(false)
+            lib = getLibraryMetaByTab(m.activeTab)
+            if isLocalLibraryMeta(lib)
+                renderLibraryViewRows()
+            else if Left(m.activeTab, 4) = "lib:"
+                loadLibraryTabRows(m.activeTab, 0)
+            else
+                loadCatalogTabRows(m.activeTab)
+            end if
+            m.browseRows.setFocus(true)
+        end if
+    else if item.act = "toggle_watched_node"
+        toggleWatchedFromBrowseNode(item.key, item.watched, item.node)
+    else if item.act = "toggle_watched_ep"
+        toggleWatchedEpisode(item.key, item.watched, item.node)
+    else if item.act = "toggle_watched_detail"
+        toggleWatchedDetail(item.key, item.watched)
+    else if item.act = "toggle_season_watched"
+        toggleSeasonWatched(item.rowIdx, item.watched)
+    end if
+end sub
+
+function getFocusedBrowseNode() as Dynamic
+    if m.browseRows = invalid or m.browseRows.content = invalid then return invalid
+    foc = m.browseRows.rowItemFocused
+    if foc = invalid or foc.Count() < 2 then return invalid
+    row = m.browseRows.content.getChild(foc[0])
+    if row = invalid then return invalid
+    return row.getChild(foc[1])
+end function
+
+function watchKeyForBrowseNode(nd as Object) as String
+    if nd = invalid then return ""
+    if nd.HasField("watchKey") and nd.watchKey <> invalid and nd.watchKey.ToStr() <> "" then return nd.watchKey.ToStr()
+    if nd.HasField("itemKind") and nd.itemKind = "tmdb" and nd.HasField("tmdbId") and nd.tmdbId > 0
+        mt = "movie"
+        if nd.HasField("mediaType") and nd.mediaType <> invalid and nd.mediaType.ToStr() <> "" then mt = nd.mediaType.ToStr()
+        return "tmdb:" + mt + ":" + nd.tmdbId.ToStr()
+    end if
+    if nd.HasField("itemKind") and nd.itemKind = "local" and nd.HasField("libId") and nd.libId <> "" and nd.HasField("localIdx")
+        return "local:" + nd.libId.ToStr() + ":" + nd.localIdx.ToStr()
+    end if
+    return ""
+end function
+
+sub applyLocalWatchState(wk as String, newWatched as Boolean, meta as Object)
+    if newWatched
+        m.watchedMap[wk] = true
+        if Left(wk, 8) = "tmdb:tv:"
+            parts = wk.Split(":")
+            if parts.Count() >= 3 then m.watchedShowIds["tmdb:tv:" + parts[2]] = true
+        end if
+        m.watchedItems.Unshift({ key: wk, watched: true, meta: meta })
+    else
+        m.watchedMap.Delete(wk)
+        if Left(wk, 8) = "tmdb:tv:"
+            parts = wk.Split(":")
+            if parts.Count() >= 3 then m.watchedShowIds.Delete("tmdb:tv:" + parts[2])
+        end if
+        kept = []
+        for each w in m.watchedItems
+            if w <> invalid and w.key <> invalid and w.key.ToStr() <> wk then kept.Push(w)
+        end for
+        m.watchedItems = kept
+    end if
+    payload = { profile: m.profileId, key: wk, watched: newWatched, position: 0, duration: 0, meta: meta }
+    if not newWatched then payload.unwatch = true
+    apiRequest("watch_save", "POST", "/api/watch", payload, true, 10)
+end sub
+
+sub toggleWatchedFromBrowseNode(wk as String, newWatched as Boolean, nd as Object)
+    if wk = "" then return
+    meta = { title: nd.title, type: "movie" }
+    if nd.HasField("rawTitle") and nd.rawTitle <> invalid and nd.rawTitle.ToStr() <> "" then meta.title = nd.rawTitle.ToStr()
+    if nd.HasField("mediaType") and nd.mediaType <> invalid and nd.mediaType.ToStr() <> "" then meta.type = nd.mediaType.ToStr()
+    if nd.HasField("tmdbId") and nd.tmdbId <> invalid and nd.tmdbId > 0 then meta.tmdbId = nd.tmdbId
+    if nd.HasField("year") and nd.year <> invalid and nd.year > 0 then meta.year = nd.year
+    if nd.HasField("posterPath") and nd.posterPath <> invalid and nd.posterPath.ToStr() <> "" then meta.poster = nd.posterPath.ToStr()
+    if nd.HasField("backdropUrl") and nd.backdropUrl <> invalid and nd.backdropUrl.ToStr() <> "" then meta.backdrop = nd.backdropUrl.ToStr()
+    if nd.HasField("overview") and nd.overview <> invalid then meta.overview = nd.overview.ToStr()
+    applyLocalWatchState(wk, newWatched, meta)
+    if nd <> invalid and nd.HasField("isWatched") then nd.isWatched = newWatched
+    if newWatched
+        m.browseStatus.text = "Marked """ + nd.title + """ as Watched"
+    else
+        m.browseStatus.text = "Marked """ + nd.title + """ as Unwatched"
+    end if
+end sub
+
+sub toggleWatchedEpisode(wk as String, newWatched as Boolean, epNd as Object)
+    if wk = "" then return
+    meta = { title: m.detailContext.title, type: "tv" }
+    if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0 then meta.tmdbId = m.detailContext.tmdbId
+    if epNd.HasField("seasonNum") and epNd.seasonNum <> invalid then meta.season = epNd.seasonNum
+    if epNd.HasField("episodeNum") and epNd.episodeNum <> invalid then meta.episode = epNd.episodeNum
+    if m.detailContext.posterPath <> invalid and m.detailContext.posterPath <> "" then meta.poster = m.detailContext.posterPath
+    applyLocalWatchState(wk, newWatched, meta)
+    if epNd <> invalid and epNd.HasField("isWatched") then epNd.isWatched = newWatched
+    if newWatched
+        m.detailStatus.text = "Marked episode as Watched"
+    else
+        m.detailStatus.text = "Marked episode as Unwatched"
+    end if
+    refreshDetailActionBar()
+end sub
+
+sub toggleWatchedDetail(wk as String, newWatched as Boolean)
+    if wk = "" or m.detailContext = invalid then return
+    meta = { title: m.detailContext.title, type: "movie", year: m.detailContext.year, overview: m.detailContext.overview }
+    if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0 then meta.tmdbId = m.detailContext.tmdbId
+    if m.detailContext.posterPath <> invalid and m.detailContext.posterPath <> "" then meta.poster = m.detailContext.posterPath
+    if m.detailContext.backdropUrl <> invalid and m.detailContext.backdropUrl <> "" then meta.backdrop = m.detailContext.backdropUrl
+    applyLocalWatchState(wk, newWatched, meta)
+    if newWatched
+        m.detailStatus.text = "Marked as Watched"
+    else
+        m.detailStatus.text = "Marked as Unwatched"
+    end if
+    refreshDetailActionBar()
+end sub
+
+sub toggleSeasonWatched(rowIdx as Integer, newWatched as Boolean)
+    if m.episodeRows = invalid or m.episodeRows.content = invalid then return
+    if rowIdx < 0 or rowIdx >= m.episodeRows.content.getChildCount() then return
+    epRow = m.episodeRows.content.getChild(rowIdx)
+    if epRow = invalid then return
+    bulkItems = []
+    for i = 0 to epRow.getChildCount() - 1
+        epNd = epRow.getChild(i)
+        if epNd = invalid or not epNd.HasField("watchKey") or epNd.watchKey = invalid then continue for
+        epKey = epNd.watchKey.ToStr()
+        if epKey = "" then continue for
+        meta = { title: m.detailContext.title, type: "tv" }
+        if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0 then meta.tmdbId = m.detailContext.tmdbId
+        if epNd.HasField("seasonNum") and epNd.seasonNum <> invalid then meta.season = epNd.seasonNum
+        if epNd.HasField("episodeNum") and epNd.episodeNum <> invalid then meta.episode = epNd.episodeNum
+        if m.detailContext.posterPath <> invalid and m.detailContext.posterPath <> "" then meta.poster = m.detailContext.posterPath
+        if newWatched
+            m.watchedMap[epKey] = true
+        else
+            m.watchedMap.Delete(epKey)
+        end if
+        if epNd.HasField("isWatched") then epNd.isWatched = newWatched
+        bulkItems.Push({ key: epKey, meta: meta })
+    end for
+    if bulkItems.Count() = 0 then return
+    if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0
+        sk = "tmdb:tv:" + m.detailContext.tmdbId.ToStr()
+        if newWatched then m.watchedShowIds[sk] = true else m.watchedShowIds.Delete(sk)
+    end if
+    apiRequest("watch_bulk", "POST", "/api/watch/bulk", { profile: m.profileId, watched: newWatched, items: bulkItems }, true, 15)
+    if newWatched
+        m.detailStatus.text = "Marked entire season as Watched (" + bulkItems.Count().ToStr() + " episodes)"
+    else
+        m.detailStatus.text = "Marked entire season as Unwatched (" + bulkItems.Count().ToStr() + " episodes)"
+    end if
+    refreshDetailActionBar()
+end sub
+
+sub handleWatchRemove(res as Object)
+    if res.ok
+        m.browseStatus.text = "Removed from Continue Watching."
+        if m.activeTab = "home"
+            apiRequest("home_watch", "GET", "/api/watch?profile=" + m.profileId, invalid, true, 12)
+        end if
+    else
+        m.browseStatus.text = "Could not remove item."
+    end if
+end sub
+
+sub openSourcesPicker()
+    if m.detailContext = invalid or m.detailContext.kind <> "tmdb" then return
+    m.detailStatus.text = "Searching available releases..."
+    seaNum = invalid
+    epNum = invalid
+    key = "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
+    dispTitle = m.detailContext.title
+    if m.detailContext.mediaType = "tv"
+        seaNum = 1
+        if m.detailContext.activeSeason <> invalid and m.detailContext.activeSeason >= 1
+            seaNum = Int(Val(m.detailContext.activeSeason.ToStr()))
+        end if
+        epNum = 1
+        if m.episodeRows <> invalid and m.episodeRows.isInFocusChain() and m.episodeRows.rowItemFocused <> invalid and m.episodeRows.rowItemFocused.Count() >= 2
+            epRow = m.episodeRows.content.getChild(0)
+            if epRow <> invalid
+                epNd = epRow.getChild(m.episodeRows.rowItemFocused[1])
+                if epNd <> invalid and epNd.HasField("episodeNum") then epNum = Int(Val(epNd.episodeNum.ToStr()))
+            end if
+        end if
+        key = key + ":s" + seaNum.ToStr() + "e" + epNum.ToStr()
+        dispTitle = m.detailContext.title + " S" + seaNum.ToStr() + "E" + epNum.ToStr()
+    end if
+    meta = {
+        title: m.detailContext.title,
+        type: m.detailContext.mediaType,
+        tmdbId: m.detailContext.tmdbId,
+        year: m.detailContext.year,
+        poster: m.detailContext.posterPath,
+        backdrop: m.detailContext.backdropUrl,
+        overview: m.detailContext.overview
+    }
+    if m.detailContext.backdropPath <> invalid and m.detailContext.backdropPath <> "" then meta.backdrop = m.detailContext.backdropPath
+    if seaNum <> invalid then meta.season = seaNum
+    if epNum <> invalid then meta.episode = epNum
+    m.sourcePickCtx = {
+        title: m.detailContext.title,
+        mediaType: m.detailContext.mediaType,
+        year: m.detailContext.year,
+        tmdbId: m.detailContext.tmdbId,
+        season: seaNum,
+        ep: epNum,
+        watchKey: key,
+        meta: meta,
+        dispTitle: dispTitle
+    }
+    path = "/api/search?q=" + m.detailContext.title.EncodeUriComponent() + "&tmdbId=" + m.detailContext.tmdbId.ToStr() + "&mediaType=" + m.detailContext.mediaType + "&profileId=" + m.profileId.EncodeUriComponent()
+    if m.detailContext.year <> invalid and Int(Val(m.detailContext.year.ToStr())) > 0
+        path = path + "&year=" + Int(Val(m.detailContext.year.ToStr())).ToStr()
+    end if
+    if seaNum <> invalid then path = path + "&season=" + seaNum.ToStr() + "&ep=" + epNum.ToStr()
+    apiRequest("sources_search", "GET", path, invalid, true, 25)
+end sub
+
+sub handleSourcesSearch(res as Object)
+    if m.activeView <> "detail" then return
+    m.detailStatus.text = ""
+    if not res.ok or res.data = invalid or res.data.candidates = invalid or res.data.candidates.Count() = 0
+        m.detailStatus.text = "No sources found for this title."
+        return
+    end if
+    btns = []
+    acts = []
+    limit = res.data.candidates.Count()
+    if limit > 10 then limit = 10
+    for i = 0 to limit - 1
+        c = res.data.candidates[i]
+        if c = invalid or c.pickKey = invalid then continue for
+        szStr = ""
+        if c.sizeBytes <> invalid
+            szBytes = Val(c.sizeBytes.ToStr())
+            if szBytes > 0
+                gb = szBytes / 1073741824.0
+                if gb >= 0.1
+                    gbTenths = Int(gb * 10.0 + 0.5)
+                    szStr = Int(gbTenths / 10).ToStr() + "." + (gbTenths mod 10).ToStr() + " GB"
+                end if
+            end if
+        end if
+        nm = "Release"
+        if c.name <> invalid and c.name.ToStr() <> "" then nm = c.name.ToStr()
+        if Len(nm) > 48 then nm = Left(nm, 45) + "..."
+        lbl = nm
+        if szStr <> "" then lbl = szStr + "  •  " + nm
+        btns.Push(lbl)
+        acts.Push({ act: "play_pick", pickKey: c.pickKey.ToStr() })
+    end for
+    btns.Push("Cancel")
+    acts.Push({ act: "cancel" })
+    dlg = CreateObject("roSGNode", "StandardMessageDialog")
+    dlg.title = "Choose Source / Release"
+    dlg.message = ["Select a release to stream directly"]
+    dlg.buttons = btns
+    m.actionMenuMode = "sources"
+    m.actionMenuData = acts
+    dlg.observeField("buttonSelected", "onActionMenuSelected")
+    m.top.dialog = dlg
 end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
 
-    if key = "options" and m.activeView = "browse"
-        loadTab("search")
+    if key = "options" and (m.activeView = "browse" or m.activeView = "detail")
+        openContextOptionsMenu()
         return true
     end if
 
-    if m.activeView = "browse"
+    if m.activeView = "connect"
+        if key = "up"
+            if m.connectBtnIdx > 0 then m.connectBtnIdx = m.connectBtnIdx - 1
+            updateConnectButtonsVisuals()
+            return true
+        else if key = "down"
+            if m.connectBtnIdx < 1 then m.connectBtnIdx = m.connectBtnIdx + 1
+            updateConnectButtonsVisuals()
+            return true
+        else if key = "OK"
+            onConnectButtonIdx(m.connectBtnIdx)
+            return true
+        end if
+    else if m.activeView = "login"
+        if key = "up"
+            if m.loginBtnIdx > 0 then m.loginBtnIdx = m.loginBtnIdx - 1
+            updateLoginButtonsVisuals()
+            return true
+        else if key = "down"
+            if m.loginBtnIdx < 2 then m.loginBtnIdx = m.loginBtnIdx + 1
+            updateLoginButtonsVisuals()
+            return true
+        else if key = "OK"
+            onLoginButtonIdx(m.loginBtnIdx)
+            return true
+        end if
+    else if m.activeView = "profiles"
+        if key = "left"
+            if m.profileFocusIdx > 0 then m.profileFocusIdx = m.profileFocusIdx - 1
+            updateProfileVisuals()
+            return true
+        else if key = "right"
+            if m.profileFocusIdx < m.profileCount - 1 then m.profileFocusIdx = m.profileFocusIdx + 1
+            updateProfileVisuals()
+            return true
+        else if key = "OK"
+            onProfileSelectedIdx(m.profileFocusIdx)
+            return true
+        end if
+    else if m.activeView = "browse"
         if m.navBar.isInFocusChain()
-            if key = "left"
+            if key = "up"
                 if m.navFocusIdx > 0 then m.navFocusIdx = m.navFocusIdx - 1
                 updateNavBarVisuals(true)
                 return true
-            else if key = "right"
+            else if key = "down"
                 if m.navFocusIdx < m.tabKeys.Count() - 1 then m.navFocusIdx = m.navFocusIdx + 1
                 updateNavBarVisuals(true)
                 return true
             else if key = "OK"
                 loadTab(m.tabKeys[m.navFocusIdx])
                 return true
-            else if key = "down"
+            else if key = "right"
                 updateNavBarVisuals(false)
+                if m.activeTab = "livetv" and m.liveGuideList <> invalid
+                    if m.liveGuideList.content <> invalid and m.liveGuideList.content.getChildCount() > 0
+                        m.liveGuideList.setFocus(true)
+                    else if m.liveCatList <> invalid
+                        m.liveCatList.setFocus(true)
+                    end if
+                else
+                    m.browseRows.setFocus(true)
+                end if
+                return true
+            end if
+        else if m.activeTab = "livetv" and m.liveCatList <> invalid and m.liveCatList.isInFocusChain()
+            if key = "left"
+                m.navBar.setFocus(true)
+                updateNavBarVisuals(true)
+                return true
+            else if key = "right"
+                selectLiveGuideCategory(m.liveCatList.itemFocused, true)
+                return true
+            end if
+        else if m.activeTab = "livetv" and m.liveGuideList <> invalid and m.liveGuideList.isInFocusChain()
+            if key = "left"
+                if m.liveCatList <> invalid
+                    m.liveCatList.setFocus(true)
+                else
+                    m.navBar.setFocus(true)
+                    updateNavBarVisuals(true)
+                end if
+                return true
+            end if
+        else if m.browseFilterBar <> invalid and m.browseFilterBar.isInFocusChain()
+            if key = "left"
+                if m.filterBtnIdx > 0
+                    m.filterBtnIdx = m.filterBtnIdx - 1
+                    updateBrowseFilterBarVisuals(true)
+                else
+                    updateBrowseFilterBarVisuals(false)
+                    m.navBar.setFocus(true)
+                    updateNavBarVisuals(true)
+                end if
+                return true
+            else if key = "right"
+                if m.filterBtnIdx < 2 then m.filterBtnIdx = m.filterBtnIdx + 1
+                updateBrowseFilterBarVisuals(true)
+                return true
+            else if key = "OK"
+                if m.filterBtnIdx = 0
+                    openCatalogFilterPicker("genre")
+                else if m.filterBtnIdx = 1
+                    openCatalogFilterPicker("sort")
+                else
+                    openCatalogFilterPicker("status")
+                end if
+                return true
+            else if key = "down" or key = "back"
+                updateBrowseFilterBarVisuals(false)
                 m.browseRows.setFocus(true)
                 return true
             end if
-        else if key = "up" and m.browseRows.isInFocusChain()
-            m.navBar.setFocus(true)
-            updateNavBarVisuals(true)
-            return true
+        else if m.browseRows.isInFocusChain()
+            if key = "up" and m.browseFilterBar <> invalid and m.browseFilterBar.visible
+                m.browseFilterBar.setFocus(true)
+                updateBrowseFilterBarVisuals(true)
+                return true
+            else if key = "left" or key = "up"
+                m.navBar.setFocus(true)
+                updateNavBarVisuals(true)
+                return true
+            end if
         end if
     else if m.activeView = "detail"
-        if key = "down" and m.detailButtons.isInFocusChain() and m.episodeRows.visible
-            m.episodeRows.setFocus(true)
-            return true
-        else if key = "up" and m.episodeRows.isInFocusChain()
-            m.detailButtons.setFocus(true)
-            return true
+        if m.detailButtons.isInFocusChain()
+            if key = "left"
+                if m.detailBtnIdx > 0 then m.detailBtnIdx = m.detailBtnIdx - 1
+                updateDetailButtonsVisuals(true)
+                updateDetailFocusHint()
+                return true
+            else if key = "right"
+                if m.detailBtnIdx < m.detailBtnCount - 1 then m.detailBtnIdx = m.detailBtnIdx + 1
+                updateDetailButtonsVisuals(true)
+                updateDetailFocusHint()
+                return true
+            else if key = "OK"
+                onDetailButtonIdx(m.detailBtnIdx)
+                return true
+            else if key = "down"
+                if m.seasonTabs <> invalid and m.seasonTabs.visible
+                    updateDetailButtonsVisuals(false)
+                    m.seasonTabs.setFocus(true)
+                    return true
+                else if m.episodeRows.visible
+                    updateDetailButtonsVisuals(false)
+                    m.episodeRows.setFocus(true)
+                    return true
+                else if m.detailExtraRows <> invalid and m.detailExtraRows.visible
+                    updateDetailButtonsVisuals(false)
+                    m.detailExtraRows.setFocus(true)
+                    return true
+                end if
+            end if
+        else if m.seasonTabs <> invalid and m.seasonTabs.isInFocusChain()
+            if key = "up"
+                updateDetailButtonsVisuals(true)
+                m.detailButtons.setFocus(true)
+                return true
+            else if key = "down"
+                foc = m.seasonTabs.rowItemFocused
+                if foc <> invalid and foc.Count() >= 2
+                    selectSeasonByIndex(foc[1])
+                end if
+                if m.episodeRows.visible
+                    m.episodeRows.setFocus(true)
+                else if m.detailExtraRows <> invalid and m.detailExtraRows.visible
+                    m.detailExtraRows.setFocus(true)
+                end if
+                return true
+            end if
+        else if m.episodeRows.isInFocusChain()
+            if key = "up"
+                if m.seasonTabs <> invalid and m.seasonTabs.visible
+                    m.seasonTabs.setFocus(true)
+                else
+                    updateDetailButtonsVisuals(true)
+                    m.detailButtons.setFocus(true)
+                end if
+                return true
+            else if key = "down" and m.detailHasExtras and m.detailExtraRows <> invalid
+                m.episodeRows.visible = false
+                m.detailExtraRows.visible = true
+                m.detailExtraRows.jumpToRowItem = [0, 0]
+                m.detailExtraRows.setFocus(true)
+                return true
+            end if
+        else if m.detailExtraRows <> invalid and m.detailExtraRows.isInFocusChain()
+            if key = "up"
+                if m.episodeRows.content <> invalid and m.episodeRows.content.getChildCount() > 0
+                    m.detailExtraRows.visible = false
+                    m.episodeRows.visible = true
+                    m.episodeRows.setFocus(true)
+                else
+                    updateDetailButtonsVisuals(true)
+                    m.detailButtons.setFocus(true)
+                end if
+                return true
+            end if
         end if
-    else if m.activeView = "player" and m.playContext <> invalid and m.playContext.kind = "livetv"
-        if key = "up" or key = "channelup"
+    else if m.activeView = "player"
+        isLiveNow = (m.playContext <> invalid and m.playContext.kind = "livetv")
+        if key = "play"
+            togglePlayerPause()
+            return true
+        else if key = "instantreplay" and isLiveNow
+            recallLastLiveChannel()
+            return true
+        else if key = "rev" or key = "instantreplay"
+            seekPlayerRelative(-10)
+            return true
+        else if key = "fastforward"
+            seekPlayerRelative(10)
+            return true
+        else if isLiveNow and (key = "channelup" or (key = "up" and not m.hudVisible))
             stepLiveChannel(-1)
             return true
-        else if key = "down" or key = "channeldown"
+        else if isLiveNow and (key = "channeldown" or (key = "down" and not m.hudVisible))
             stepLiveChannel(1)
+            return true
+        else if m.hudVisible
+            if key = "left"
+                if m.hudBtnIdx > 0 then m.hudBtnIdx = m.hudBtnIdx - 1
+                m.hudIdleTicks = 0
+                updatePlayerHudVisuals()
+                return true
+            else if key = "right"
+                if m.hudBtnIdx < 6 then m.hudBtnIdx = m.hudBtnIdx + 1
+                m.hudIdleTicks = 0
+                updatePlayerHudVisuals()
+                return true
+            else if key = "OK"
+                onPlayerHudButton(m.hudBtnIdx)
+                return true
+            else if key = "down"
+                hidePlayerHud()
+                return true
+            end if
+        else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right" or key = "options"
+            m.hudBtnIdx = 1
+            showPlayerHud()
             return true
         end if
     end if
@@ -1944,7 +6005,14 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if m.activeView = "browse" and m.navBar.isInFocusChain()
             updateNavBarVisuals(false)
-            m.browseRows.setFocus(true)
+            if m.activeTab = "livetv" and m.liveGuideList <> invalid
+                m.liveGuideList.setFocus(true)
+            else
+                m.browseRows.setFocus(true)
+            end if
+            return true
+        else if m.activeView = "browse" and m.activeTab = "livetv" and m.liveGuideList <> invalid and m.liveGuideList.isInFocusChain() and m.liveCatList <> invalid
+            m.liveCatList.setFocus(true)
             return true
         else if m.activeView = "browse" and m.activeTab <> "home"
             loadTab("home")

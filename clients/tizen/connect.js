@@ -67,6 +67,38 @@
     } catch {}
   }
 
+  function probeReachableFallback(origin) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        reject(new Error('Could not reach your Triboon server (timed out). Check that the server is running and on the same network.'));
+      }, PROBE_TIMEOUT_MS);
+      const finish = (err, data) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(data);
+      };
+      if (typeof window.fetch === 'function') {
+        window.fetch(origin + '/api/server', { mode: 'no-cors', cache: 'no-store' })
+          .then(() => finish(null, { app: 'triboon', version: '' }))
+          .catch(() => finish(new Error('Could not connect to ' + origin + '. Check the address and network connection.')));
+        return;
+      }
+      try {
+        const img = new Image();
+        img.onload = () => finish(null, { app: 'triboon', version: '' });
+        img.onerror = () => finish(new Error('Could not connect to ' + origin + '. Check the address and network connection.'));
+        img.src = origin + '/T-Logo.svg?t=' + Date.now();
+      } catch (e) {
+        finish(new Error((e && e.message) || 'Could not reach server.'));
+      }
+    });
+  }
+
   function probeServer(origin) {
     return new Promise((resolve, reject) => {
       let done = false;
@@ -84,6 +116,12 @@
         else resolve(data);
       };
 
+      const tryCorsFallback = () => {
+        probeReachableFallback(origin)
+          .then((info) => finish(null, info))
+          .catch((err) => finish(err));
+      };
+
       try {
         const xhr = new XMLHttpRequest();
         xhr.open('GET', origin + '/api/server', true);
@@ -91,8 +129,12 @@
         xhr.setRequestHeader('Accept', 'application/json');
         xhr.onreadystatechange = function () {
           if (xhr.readyState !== 4) return;
+          if (xhr.status === 0) {
+            tryCorsFallback();
+            return;
+          }
           if (xhr.status < 200 || xhr.status >= 300) {
-            finish(new Error('Server responded with HTTP ' + (xhr.status || 'network error') + '.'));
+            finish(new Error('Server responded with HTTP ' + xhr.status + '.'));
             return;
           }
           try {
@@ -107,7 +149,7 @@
           }
         };
         xhr.onerror = function () {
-          finish(new Error('Could not connect to ' + origin + '. Check the address and network connection.'));
+          tryCorsFallback();
         };
         xhr.ontimeout = function () {
           finish(new Error('Connection timed out reaching ' + origin + '.'));

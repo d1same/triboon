@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="SeasonTabItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onItemContentChanged" />
+        <field id="focusPercent" type="float" onChange="onFocusChanged" />
+        <field id="itemHasFocus" type="boolean" onChange="onFocusChanged" />
+        <field id="rowListHasFocus" type="boolean" onChange="onFocusChanged" />
+    </interface>
+    <children>
+        <Rectangle id="tabBg" width="162" height="44" translation="[0, 2]" color="0x18191FFF" />
+        <Rectangle id="tabAccent" width="162" height="3" translation="[0, 43]" color="0xC13BD6FF" visible="false" />
+        <Label id="tabLabel" width="146" height="44" translation="[8, 2]" horizAlign="center" vertAlign="center"
+               color="0xA2A6B3FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="20" />
+        </Label>
+    </children>
+    <script type="text/brightscript" uri="pkg:/components/SeasonTabItem.brs" />
+</component>

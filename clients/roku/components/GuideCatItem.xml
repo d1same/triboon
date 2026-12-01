@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="GuideCatItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onItemContentChanged" />
+        <field id="focusPercent" type="float" onChange="onFocusChanged" />
+        <field id="itemHasFocus" type="boolean" onChange="onFocusChanged" />
+        <field id="listHasFocus" type="boolean" onChange="onFocusChanged" />
+    </interface>
+    <children>
+        <Rectangle id="catBg" width="308" height="54" translation="[0, 3]" color="0x00000000" />
+        <Label id="catName" translation="[16, 0]" width="218" height="60" vertAlign="center"
+               color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="21" />
+        </Label>
+        <Label id="catCount" translation="[236, 0]" width="58" height="60" horizAlign="right" vertAlign="center"
+               color="0x9B8FADFF">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="18" />
+        </Label>
+    </children>
+    <script type="text/brightscript" uri="pkg:/components/GuideCatItem.brs" />
+</component>

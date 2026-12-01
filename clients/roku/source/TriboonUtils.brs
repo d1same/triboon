@@ -272,6 +272,93 @@ function TriboonJoinCodes(codes as Object) as String
     return s
 end function
 
+function TriboonIsPrimaryRtl(raw as Dynamic) as Boolean
+    if raw = invalid then return false
+    s = raw.ToStr()
+    if s = "" then return false
+    rtlCount = 0
+    ltrCount = 0
+    n = Len(s)
+    if n > 240 then n = 240
+    for i = 1 to n
+        cp = Asc(Mid(s, i, 1))
+        if (cp >= &h0600 and cp <= &h065F) or (cp >= &h066A and cp <= &h06EF) or (cp >= &h06FA and cp <= &h06FF) or (cp >= &hFB50 and cp <= &hFEFF)
+            rtlCount = rtlCount + 1
+        else if (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122)
+            ltrCount = ltrCount + 1
+        end if
+    end for
+    return rtlCount > 0 and rtlCount >= ltrCount
+end function
+
+function TriboonWrapLogicalLines(para as String, maxChars as Integer) as Object
+    outLines = []
+    trimmed = para.Trim()
+    if trimmed = "" then return outLines
+    if Len(trimmed) <= maxChars
+        outLines.Push(trimmed)
+        return outLines
+    end if
+    words = trimmed.Split(" ")
+    cur = ""
+    for each w in words
+        if w = "" then continue for
+        if cur = ""
+            cur = w
+        else if Len(cur) + 1 + Len(w) <= maxChars
+            cur = cur + " " + w
+        else
+            outLines.Push(cur)
+            cur = w
+        end if
+    end for
+    if cur <> "" then outLines.Push(cur)
+    return outLines
+end function
+
+function TriboonFormatParagraph(raw as Dynamic, maxChars = 60 as Integer, maxLines = 3 as Integer) as String
+    if raw = invalid then return ""
+    s = raw.ToStr().Trim()
+    if s = "" then return ""
+    if not TriboonHasRtl(s) then return s
+
+    ' Word-wrap in logical order FIRST, then shape/reverse each visual line individually
+    ' so multi-line Persian/Arabic descriptions read top-to-bottom instead of backwards.
+    rawParas = s.Split(Chr(10))
+    logicalLines = []
+    for each p in rawParas
+        wrapped = TriboonWrapLogicalLines(p, maxChars)
+        for each wl in wrapped
+            logicalLines.Push(wl)
+        end for
+    end for
+    if logicalLines.Count() = 0 then return ""
+
+    if maxLines > 0 and logicalLines.Count() > maxLines
+        while logicalLines.Count() > maxLines
+            logicalLines.Pop()
+        end while
+        lastIdx = logicalLines.Count() - 1
+        if lastIdx >= 0
+            lastLn = logicalLines[lastIdx]
+            if Len(lastLn) > maxChars - 3 then lastLn = Left(lastLn, maxChars - 3).Trim()
+            logicalLines[lastIdx] = lastLn + "..."
+        end if
+    end if
+
+    out = ""
+    for i = 0 to logicalLines.Count() - 1
+        if i > 0 then out = out + Chr(10)
+        ln = logicalLines[i]
+        if TriboonHasRtl(ln)
+            out = out + TriboonShapeArabicLine(ln)
+        else
+            out = out + ln
+        end if
+    end for
+    return out
+end function
+
 function TriboonFormatText(raw as Dynamic) as String
     if raw = invalid then return ""
     s = raw.ToStr()
@@ -290,6 +377,57 @@ function TriboonFormatText(raw as Dynamic) as String
         end if
     end for
     return out
+end function
+
+function TriboonCleanLocalEpisodeTitle(epTitle as Dynamic, showTitle as Dynamic, epNum as Dynamic) as String
+    if epTitle = invalid then return ""
+    t = epTitle.ToStr().Trim()
+    if t = "" then return ""
+
+    st = ""
+    if showTitle <> invalid then st = showTitle.ToStr().Trim()
+    if st <> ""
+        tLow = LCase(t)
+        stLow = LCase(st)
+        if tLow = stLow then return ""
+        if Len(t) > Len(st) and Left(tLow, Len(stLow)) = stLow
+            t = Mid(t, Len(st) + 1).Trim()
+        end if
+    end if
+
+    ' Trim leading separators left after removing the show name
+    while Len(t) > 0
+        ch = Left(t, 1)
+        if ch = "-" or ch = ":" or ch = "." or ch = "_" or ch = "|" or ch = "/" or ch = " " or ch = Chr(&h00B7) or ch = Chr(&h2013) or ch = Chr(&h2014) or ch = Chr(&h2022)
+            t = Mid(t, 2).Trim()
+        else
+            exit while
+        end if
+    end while
+    if t = "" then return ""
+
+    ' Strip redundant SxxExx / Exx / Episode N markers when they carry no extra episode name
+    remText = t
+    reSe = CreateObject("roRegex", "^(?i)(?:s\d{1,3}\s*e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep|e)\s*\.?\s*\d{1,3})(?:\s*[-:._|/]?\s*)", "")
+    if reSe <> invalid and reSe.IsMatch(remText)
+        remText = reSe.Replace(remText, "").Trim()
+    end if
+    if remText = "" then return ""
+
+    ' Bare number matching the episode number (e.g. "01" or "1")
+    if epNum <> invalid
+        epN = Int(Val(epNum.ToStr()))
+        reNum = CreateObject("roRegex", "^\d{1,4}$", "")
+        if reNum <> invalid and reNum.IsMatch(remText) and Int(Val(remText)) = epN
+            return ""
+        end if
+    end if
+
+    ' If the remaining string is just Persian "قسمت N" with no unique title, normalize cleanly
+    reFa = CreateObject("roRegex", "^قسمت\s*\d{1,4}$", "")
+    if reFa <> invalid and reFa.IsMatch(remText) then return ""
+
+    return remText
 end function
 
 function TriboonNormalizeServerUrl(raw as String) as String
@@ -335,20 +473,123 @@ function TriboonResolveUrl(baseOrigin as String, rawPath as Dynamic) as String
     return baseOrigin + "/" + p
 end function
 
+function TriboonDeviceSupports4k() as Boolean
+    di = CreateObject("roDeviceInfo")
+    if di = invalid then return false
+    vm = LCase(di.GetVideoMode())
+    if Instr(1, vm, "2160") > 0 or Instr(1, vm, "4k") > 0 or Instr(1, vm, "uhd") > 0 then return true
+    hevcInfo = di.CanDecodeVideo({ Codec: "hevc" })
+    if hevcInfo <> invalid and hevcInfo.result = true then return true
+    return false
+end function
+
 function TriboonRokuCaps() as Object
     ' Report ac3/eac3/dts false so Triboon always remuxes Dolby/DTS tracks to Roku-universal stereo AAC
     ' instead of sending silent AC-3/E-AC-3 direct MP4s to stereo TVs without an AVR/soundbar.
+    di = CreateObject("roDeviceInfo")
+    canHevc = true
+    if di <> invalid
+        hi = di.CanDecodeVideo({ Codec: "hevc" })
+        if hi <> invalid and hi.result <> invalid then canHevc = (hi.result = true)
+    end if
+    is4k = TriboonDeviceSupports4k()
+    maxH = 1080
+    if is4k then maxH = 2160
     return {
         mkv: false,
         mp4: true,
         h264: true,
-        hevc: true,
+        hevc: canHevc,
+        uhd: is4k,
+        maxHeight: maxH,
         aac: true,
         ac3: false,
         eac3: false,
         dts: false,
         hls: true
     }
+end function
+
+function TriboonPickBestTrailer(videosObj as Dynamic) as Dynamic
+    if videosObj = invalid or type(videosObj) <> "roAssociativeArray" then return invalid
+    results = videosObj.results
+    if results = invalid or type(results) <> "roArray" or results.Count() = 0 then return invalid
+    best = invalid
+    bestScore = -1
+    for each v in results
+        if v = invalid or v.key = invalid or v.key.ToStr().Trim() = "" then continue for
+        site = ""
+        if v.site <> invalid then site = LCase(v.site.ToStr().Trim())
+        if site <> "youtube" and site <> "vimeo" then continue for
+        vType = ""
+        if v.type <> invalid then vType = LCase(v.type.ToStr().Trim())
+        if vType <> "trailer" and vType <> "teaser" then continue for
+        score = 0
+        if vType = "trailer" then score = score + 60 else score = score + 10
+        if v.official = true then score = score + 50
+        if site = "youtube" then score = score + 20
+        vName = ""
+        if v.name <> invalid then vName = LCase(v.name.ToStr())
+        if Instr(1, vName, "official trailer") > 0 then score = score + 30
+        if score > bestScore
+            bestScore = score
+            best = { key: v.key.ToStr().Trim(), site: site, name: vName }
+        end if
+    end for
+    return best
+end function
+
+function TriboonBuildSubtitleTracks(baseOrigin as String, playRes as Object, meta as Dynamic) as Object
+    tracks = []
+    if playRes = invalid then return tracks
+    st = ""
+    if playRes.streamToken <> invalid then st = playRes.streamToken.ToStr()
+    mountId = ""
+    if playRes.mountId <> invalid and playRes.mountId.ToStr() <> ""
+        mountId = playRes.mountId.ToStr()
+    else if playRes.id <> invalid and playRes.id.ToStr() <> ""
+        mountId = playRes.id.ToStr()
+    else if playRes.tracksUrl <> invalid
+        tu = playRes.tracksUrl.ToStr()
+        if Left(tu, 12) = "/api/tracks/" then mountId = Mid(tu, 13)
+    end if
+    if mountId = "" or st = "" then return tracks
+
+    tokEnc = st.EncodeUriComponent()
+    ' 1. Same-release sidecar subtitles (exact release match, zero sync drift)
+    if playRes.releaseSubs <> invalid and type(playRes.releaseSubs) = "roArray"
+        for each rs in playRes.releaseSubs
+            if rs <> invalid and rs.id <> invalid
+                langCode = "eng"
+                lbl = "Release Subtitle"
+                if rs.lang <> invalid and rs.lang.ToStr() <> ""
+                    langCode = LCase(Left(rs.lang.ToStr(), 3))
+                    lbl = UCase(rs.lang.ToStr()) + " (Release)"
+                end if
+                if rs.label <> invalid and rs.label.ToStr() <> "" then lbl = rs.label.ToStr()
+                u = TriboonResolveUrl(baseOrigin, "/api/releasesub/" + mountId + "/" + rs.id.ToStr() + "?t=" + tokEnc + "&format=srt")
+                tracks.Push({ Language: langCode, Description: lbl, TrackName: u })
+            end if
+        end for
+    end if
+
+    ' 2. Online subtitles (Wyzie / OpenSubtitles SRT via Triboon server — lazy-fetched by Roku only when selected)
+    extraQ = ""
+    if meta <> invalid and type(meta) = "roAssociativeArray"
+        if meta.tmdbId <> invalid and Int(Val(meta.tmdbId.ToStr())) > 0
+            extraQ = extraQ + "&tmdb=" + Int(Val(meta.tmdbId.ToStr())).ToStr()
+        end if
+        if meta.season <> invalid and meta.episode <> invalid
+            extraQ = extraQ + "&season=" + Int(Val(meta.season.ToStr())).ToStr() + "&episode=" + Int(Val(meta.episode.ToStr())).ToStr()
+        end if
+    end if
+    enUrl = TriboonResolveUrl(baseOrigin, "/api/ossubs/" + mountId + "?t=" + tokEnc + "&lang=en&format=srt" + extraQ)
+    faUrl = TriboonResolveUrl(baseOrigin, "/api/ossubs/" + mountId + "?t=" + tokEnc + "&lang=fa&format=srt" + extraQ)
+    esUrl = TriboonResolveUrl(baseOrigin, "/api/ossubs/" + mountId + "?t=" + tokEnc + "&lang=es&format=srt" + extraQ)
+    tracks.Push({ Language: "eng", Description: "English (Online)", TrackName: enUrl })
+    tracks.Push({ Language: "fas", Description: "Persian / فارسی (Online)", TrackName: faUrl })
+    tracks.Push({ Language: "spa", Description: "Spanish (Online)", TrackName: esUrl })
+    return tracks
 end function
 
 function TriboonPreferredVodStream(baseOrigin as String, playRes as Object, startSec as Integer) as Object
@@ -373,34 +614,27 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         end if
     end if
 
-    ' 1. Direct MP4 ONLY when container is MP4/M4V/MOV, starting near 0, and server confirmed method="direct"
-    '    (guarantees AAC/MP3 audio instead of silent AC-3/E-AC-3 on stereo Roku TVs).
-    if directMp4 and startSec <= 0 and playMethod = "direct" and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
+    ' 1. Direct MP4 ONLY when container is MP4/M4V/MOV and server confirmed method="direct"
+    '    (guarantees AAC/MP3 audio instead of silent AC-3/E-AC-3 on stereo Roku TVs; supports playStart resume).
+    if directMp4 and playMethod = "direct" and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
         TriboonAppendLiveCandidate(list, baseOrigin, playRes.streamUrl, "mp4")
     end if
 
-    ' 2. HLS with forced stereo 48kHz AAC (audioSafe=1) and NO padinit.mp4 discontinuity
-    '    (Roku's fMP4 player can drop audio across vod=1's silent loading-card discontinuity).
+    ' 2. Full-timeline MPEG-TS VOD HLS with forced stereo 48kHz AAC-LC (vod=1&noPad=1&audioSafe=1&fmt=ts).
+    '    Roku's native HLS player drops muxed audio inside fMP4 segments (audio="none"); MPEG-TS (.ts)
+    '    segments carry muxed H.264/HEVC + stereo AAC audio reliably across every Roku model & OS.
     if playRes.hlsUrl <> invalid and playRes.hlsUrl <> ""
         hlsBase = TriboonResolveUrl(baseOrigin, playRes.hlsUrl)
         sep = "?"
         if Instr(1, hlsBase, "?") > 0 then sep = "&"
         startQ = ""
         if startSec > 1 then startQ = "&start=" + startSec.ToStr()
-        if playMethod = "transcode"
-            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "transcode=1&height=1080&audioSafe=1" + startQ, "hls")
-            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1" + startQ, "hls")
-        else
-            ' Original video quality + guaranteed stereo AAC audio (works on existing & new servers)
-            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1" + startQ, "hls")
-            ' 1080p H.264/AAC transcode fallback (handles Persian/local Xvid, MPEG-4, High10, exotic codecs)
-            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "transcode=1&height=1080&audioSafe=1" + startQ, "hls")
-        end if
-        ' VOD fallback with noPad=1 (skips loading-card discontinuity on updated servers)
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1" + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "transcode=1&height=1080&audioSafe=1&fmt=ts" + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + startQ, "hls")
     end if
 
-    ' 3. Remux MP4 with forced stereo AAC fallback
+    ' 3. Remux MP4 fallback
     if playRes.remuxUrl <> invalid and playRes.remuxUrl <> ""
         remuxBase = TriboonResolveUrl(baseOrigin, playRes.remuxUrl)
         rSep = "?"
@@ -469,4 +703,158 @@ function TriboonTmdbImage(pathVal as Dynamic, sizeStr as String) as String
     if p = "" then return ""
     if Left(LCase(p), 4) = "http" then return p
     return "https://image.tmdb.org/t/p/" + sizeStr + p
+end function
+
+function TriboonEpochMsToSec(msVal as Dynamic) as Integer
+    if msVal = invalid then return 0
+    t = type(msVal)
+    if t = "roLongInteger" or t = "LongInteger"
+        return Int(msVal / 1000&)
+    else if t = "roDouble" or t = "Double"
+        return Int(msVal / 1000.0#)
+    else if t = "roInt" or t = "roInteger" or t = "Integer"
+        return msVal
+    else if t = "roString" or t = "String"
+        s = msVal.Trim()
+        dotPos = Instr(1, s, ".")
+        if dotPos > 0 then s = Left(s, dotPos - 1)
+        if Len(s) >= 12 then return Val(Left(s, Len(s) - 3), 10)
+        return Val(s, 10)
+    end if
+    return Int(Cdbl(msVal) / 1000.0#)
+end function
+
+function TriboonFormatClockMs(msVal as Dynamic) as String
+    sec = TriboonEpochMsToSec(msVal)
+    if sec <= 0 then return ""
+    dt = CreateObject("roDateTime")
+    dt.FromSeconds(sec)
+    dt.ToLocalTime()
+    hr = dt.GetHours()
+    mn = dt.GetMinutes()
+    ampm = "AM"
+    if hr >= 12 then ampm = "PM"
+    hr12 = hr mod 12
+    if hr12 = 0 then hr12 = 12
+    mStr = mn.ToStr()
+    if mn < 10 then mStr = "0" + mStr
+    return hr12.ToStr() + ":" + mStr + " " + ampm
+end function
+
+function TriboonExtractGuideNowNext(progs as Dynamic) as Object
+    out = { nowTitle: "", nowTime: "", nowDesc: "", nowPct: 0.0, nextTitle: "", nextTime: "" }
+    if progs = invalid or type(progs) <> "roArray" or progs.Count() = 0 then return out
+    nowDt = CreateObject("roDateTime")
+    nowSec = nowDt.AsSeconds()
+    nowIdx = -1
+    for i = 0 to progs.Count() - 1
+        p = progs[i]
+        if p <> invalid and p.start <> invalid and p.stop <> invalid
+            stSec = TriboonEpochMsToSec(p.start)
+            enSec = TriboonEpochMsToSec(p.stop)
+            if stSec > 0 and stSec <= nowSec and enSec > nowSec
+                nowIdx = i
+                exit for
+            end if
+        end if
+    end for
+    if nowIdx >= 0
+        cur = progs[nowIdx]
+        if cur.title <> invalid then out.nowTitle = cur.title.ToStr().Trim()
+        if cur.desc <> invalid then out.nowDesc = cur.desc.ToStr().Trim()
+        stSec = TriboonEpochMsToSec(cur.start)
+        enSec = TriboonEpochMsToSec(cur.stop)
+        out.nowTime = TriboonFormatClockMs(cur.start) + " – " + TriboonFormatClockMs(cur.stop)
+        if enSec > stSec
+            pct = (nowSec - stSec) / (enSec - stSec)
+            if pct < 0.0 then pct = 0.0
+            if pct > 1.0 then pct = 1.0
+            out.nowPct = pct
+        end if
+        if nowIdx + 1 < progs.Count()
+            nx = progs[nowIdx + 1]
+            if nx <> invalid and nx.title <> invalid
+                out.nextTitle = nx.title.ToStr().Trim()
+                if nx.start <> invalid then out.nextTime = "Up next • " + TriboonFormatClockMs(nx.start)
+            end if
+        end if
+    else
+        for each p in progs
+            if p <> invalid and p.start <> invalid and TriboonEpochMsToSec(p.start) > nowSec
+                if p.title <> invalid then out.nextTitle = p.title.ToStr().Trim()
+                out.nextTime = "Up next • " + TriboonFormatClockMs(p.start)
+                exit for
+            end if
+        end for
+    end if
+    return out
+end function
+
+function TriboonMovieComingSoonInfo(detailObj as Dynamic) as Object
+    out = { comingSoon: false, dateStr: "", label: "" }
+    if detailObj = invalid or type(detailObj) <> "roAssociativeArray" then return out
+
+    nowDt = CreateObject("roDateTime")
+    nowSec = nowDt.AsSeconds()
+    todayStr = Left(nowDt.ToISOString(), 10)
+
+    st = ""
+    if detailObj.status <> invalid then st = LCase(detailObj.status.ToStr().Trim())
+    relStr = ""
+    if detailObj.release_date <> invalid then relStr = Left(detailObj.release_date.ToStr().Trim(), 10)
+
+    if st = "rumored" or st = "planned" or st = "in production" or st = "post production"
+        out.comingSoon = true
+        if Len(relStr) = 10 and relStr > todayStr then out.dateStr = relStr
+    else if Len(relStr) = 10 and relStr > todayStr
+        out.comingSoon = true
+        out.dateStr = relStr
+    else if detailObj.release_dates <> invalid and type(detailObj.release_dates) = "roAssociativeArray" and detailObj.release_dates.results <> invalid and type(detailObj.release_dates.results) = "roArray"
+        hasPastHome = false
+        earliestFutureHome = ""
+        hasTheatrical = false
+        for each country in detailObj.release_dates.results
+            if country <> invalid and country.release_dates <> invalid and type(country.release_dates) = "roArray"
+                for each rd in country.release_dates
+                    if rd <> invalid and rd.type <> invalid and rd.release_date <> invalid
+                        rType = Int(Val(rd.type.ToStr()))
+                        d10 = Left(rd.release_date.ToStr().Trim(), 10)
+                        if Len(d10) = 10
+                            if rType = 4 or rType = 5 or rType = 6
+                                if d10 <= todayStr
+                                    hasPastHome = true
+                                else if earliestFutureHome = "" or d10 < earliestFutureHome
+                                    earliestFutureHome = d10
+                                end if
+                            else if rType = 2 or rType = 3
+                                hasTheatrical = true
+                            end if
+                        end if
+                    end if
+                end for
+            end if
+        end for
+        if not hasPastHome
+            if earliestFutureHome <> ""
+                out.comingSoon = true
+                out.dateStr = earliestFutureHome
+            else if hasTheatrical and Len(relStr) = 10
+                relDt = CreateObject("roDateTime")
+                relDt.FromISO8601String(relStr + "T00:00:00Z")
+                ageDays = (nowSec - relDt.AsSeconds()) / 86400
+                if ageDays >= -365 and ageDays <= 55
+                    out.comingSoon = true
+                end if
+            end if
+        end if
+    end if
+
+    if out.comingSoon
+        if out.dateStr <> ""
+            out.label = "Coming Soon • " + out.dateStr
+        else
+            out.label = "Coming Soon"
+        end if
+    end if
+    return out
 end function

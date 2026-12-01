@@ -693,10 +693,11 @@ function spawnRemux(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudi
 // to a temp dir and the /api/hls route serves the playlist + segments over HTTP Range. hls_flags
 // delete_segments keeps the on-disk footprint bounded (a rolling window) even for a long movie; the
 // route re-spawns from a seek offset when the player seeks past the retained window.
-function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, allowVideoEncode = true, startNumber = 0, initName = 'init.mp4', tsOffset = 0 } = {}) {
+function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, allowVideoEncode = true, startNumber = 0, initName = 'init.mp4', tsOffset = 0, segmentType = 'fmp4' } = {}) {
   const ff = detectFfmpeg();
   if (!ff) throw new Error('ffmpeg not available');
   if (!outDir) throw new Error('spawnHls requires an output directory');
+  const isTs = segmentType === 'mpegts';
   const hlsCap = hlsMaxSegments();
   const effectiveHold = holdSegments && hlsCap === 0;
   let vaapiPre = [];
@@ -743,7 +744,9 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     // The phone asks for one piece at a time. A copied piece is about as big as
     // a slow link can move in those two seconds, so the next piece is late and
     // the spinner shows. A smaller picture arrives early. iOS keeps the copy.
-    ...(holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs),
+    // Roku MPEG-TS VOD (isTs) also copies video at native 1080p/4K HEVC/H.264
+    // unless transcodeVideo was explicitly requested.
+    ...(isTs && !transcodeVideo ? ['-c:v', 'copy'] : (holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs)),
     ...(transcodeAudio || transcodeVideo
       ? ['-c:a', 'aac', '-ar', '48000', '-b:a', safeStereo ? '192k' : '384k', '-ac', safeStereo ? '2' : '6']
       : ['-c:a', 'copy']),
@@ -751,15 +754,18 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     // Without it piece 30 says 0s instead of 60s and the player's clock jumps back.
     // frag_discont puts the time in each piece; the offset alone only lands in the
     // new init, which the player never loads (it keeps the first init.mp4).
-    ...(tsOffset > 0 ? ['-output_ts_offset', String(tsOffset), '-hls_segment_options', 'movflags=+frag_discont'] : []),
+    ...(tsOffset > 0
+      ? (isTs ? ['-output_ts_offset', String(tsOffset)] : ['-output_ts_offset', String(tsOffset), '-hls_segment_options', 'movflags=+frag_discont'])
+      : []),
+    ...(isTs ? ['-fflags', '+genpts'] : []),
     '-f', 'hls',
     '-hls_time', String(segmentTime),
     '-hls_list_size', listSize,
     ...(effectiveHold ? ['-hls_playlist_type', 'event'] : []),
     '-hls_flags', effectiveHold ? 'independent_segments+temp_file' : 'delete_segments+independent_segments+temp_file',
-    '-hls_segment_type', 'fmp4',                            // fMP4 segments (AirPlay + CAF friendly)
-    '-hls_fmp4_init_filename', initName,
-    '-hls_segment_filename', `${outDir.replace(/\\/g, '/')}/seg%05d.m4s`,
+    '-hls_segment_type', isTs ? 'mpegts' : 'fmp4',
+    ...(isTs ? [] : ['-hls_fmp4_init_filename', initName]),
+    '-hls_segment_filename', `${outDir.replace(/\\/g, '/')}/seg%05d.${isTs ? 'ts' : 'm4s'}`,
     '-start_number', String(Math.max(0, parseInt(startNumber, 10) || 0)),
     `${outDir.replace(/\\/g, '/')}/${playlistName}`,
   ];

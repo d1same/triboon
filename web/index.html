@@ -128,6 +128,14 @@ select option,select optgroup{background:var(--surface);color:var(--text)}
    transitions so rapid D-pad navigation stays locked at 60fps without stacked animations. */
 body.tv #backdrop .layer.show{animation:none}
 body.tv .pcard,body.tv .pcard .art,body.tv .seasonCard,body.tv .epCard,body.tv .castCard,body.tv .chCard,body.tv .playerEpCard{transition:none}
+/* All TV WebViews (Android TV / Shield / Fire TV / Chromecast / Tizen / webOS): skip fullscreen
+   mix-blend-mode readback, modal backdrop-filter blurs, and heavy Person double-blurs. */
+body.tv #colorBase,body.tv #colorGlow{contain:strict;mix-blend-mode:normal}
+body.tv #filterMenu,body.tv #libModal,body.tv #matchModal,body.tv #plotModal,body.tv #updateModal,
+body.tv #pwModal,body.tv #catModal,body.tv #prefModal,body.tv #gateOnboard,body.tv .gateCard,
+body.tv #toast,body.tv #cwMenu,body.tv #tvConnectMenu{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+body.tv .personWash::before{filter:blur(18px) saturate(1.2)}
+body.tv.personOpen #backdrop .layer{filter:brightness(.42);transform:none}
 /* Smart TV WebViews (Samsung Tizen / LG webOS ARMv7 SoCs): strip all remaining per-frame
    backdrop-filter blurs, heavy box-shadows, and backdrop/rail/OSD CSS transitions so rapid
    D-pad navigation and video playback stay responsive without GPU compositing stalls. */
@@ -135,10 +143,10 @@ body.tizenApp #backdrop,body.tizenApp #backdrop .layer,body.tizenApp #rail,body.
 body.webosApp #backdrop,body.webosApp #backdrop .layer,body.webosApp #rail,body.webosApp #osd{transition:none!important}
 body.tizenApp #trackMenu,body.tizenApp #playerStats,body.tizenApp .panel,body.tizenApp #detail .back,body.tizenApp #person .back,
 body.tizenApp #tvConnectMenu,body.tizenApp #libModal,body.tizenApp #matchModal,body.tizenApp #plotModal,body.tizenApp #updateModal,
-body.tizenApp #pwModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,
+body.tizenApp #pwModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,body.tizenApp .gateCard,
 body.webosApp #trackMenu,body.webosApp #playerStats,body.webosApp .panel,body.webosApp #detail .back,body.webosApp #person .back,
 body.webosApp #tvConnectMenu,body.webosApp #libModal,body.webosApp #matchModal,body.webosApp #plotModal,body.webosApp #updateModal,
-body.webosApp #pwModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard{
+body.webosApp #pwModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard,body.webosApp .gateCard{
   -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
 body.tizenApp .pcard:not(.focus),body.tizenApp .card:not(.focus),
 body.webosApp .pcard:not(.focus),body.webosApp .card:not(.focus){box-shadow:none!important}
@@ -273,13 +281,16 @@ body{transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease} /* slow, cin
    the cinematic drift. */
 body.tv{transition:none}
 #colorBase{position:fixed;inset:0;z-index:0;pointer-events:none;
+  transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease;
   background:radial-gradient(70% 70% at 12% 92%,rgba(var(--ambR),var(--ambG),var(--ambB),.20),transparent 60%),
              radial-gradient(55% 55% at 0% 100%,rgba(251,139,60,.16),transparent 70%),
              radial-gradient(50% 60% at 100% 0%,rgba(255,198,92,.10),transparent 60%)}
 #scrim{position:fixed;inset:0;z-index:2;pointer-events:none;background:var(--scrim)}
 #colorGlow{position:fixed;inset:0;z-index:3;pointer-events:none;mix-blend-mode:screen;opacity:.9;
+  transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease;
   background:radial-gradient(45% 55% at 6% 96%,rgba(var(--ambR),var(--ambG),var(--ambB),.28),transparent 62%),
              radial-gradient(40% 45% at 30% 100%,rgba(251,139,60,.18),transparent 66%)}
+body.tv #colorBase,body.tv #colorGlow{transition:none}
 
 /* ---------- rail (expands on hover) ---------- */
 /* Collapsed rail: NO background at all — it lives on the ink like the rest of the page.
@@ -2671,7 +2682,10 @@ body.iosPhone .qToggle button{height:38px;padding:0 12px}
   animation:splashTint 11s ease-in-out infinite alternate}
 @keyframes splashTint{from{transform:rotate(0deg) scale(1)}to{transform:rotate(4deg) scale(1.07)}}
 @media (prefers-reduced-motion:reduce){#appLoader::before{animation:none}}
-#appLoader.hide{opacity:0;pointer-events:none}
+#appLoader.hide{opacity:0;pointer-events:none;visibility:hidden}
+#appLoader.hide,#appLoader.hide::before,#appLoader.hide *{animation:none!important}
+#playerLoader:not(.show) .loadStep{animation:none!important}
+#trailer:not(.open) .trailerSpin{animation:none!important}
 /* Plain ink until the code has loaded and .go starts the build (see startBootLogo); reduced motion
    shows the finished mark at once. */
 @media (prefers-reduced-motion:no-preference){#appLoader:not(.go) .tbMark{visibility:hidden}}
@@ -5041,12 +5055,14 @@ body[data-theme="graphite"] #dCrew .crewLink{color:var(--text);font-weight:600}
 /* Home on TV: the title block is centred in the space above the row window. A wide-card row
    (Continue Watching, Live) is much shorter than a poster row, so the block sank to ~40% of the
    screen. With a wide-card row in focus it is anchored at the same height the poster rows give it
-   (12% of the screen height — scales with every TV size); poster rows are unchanged. */
-body[data-theme="graphite"].tv #home:has(.card.focus) #hero{margin-top:max(var(--bdInfoPadT),12vh);margin-bottom:auto}
+   (12% of the screen height — scales with every TV size); poster rows are unchanged.
+   Use a cheap body.tvWideFocus class (toggled only when crossing wide <-> poster rows) instead of
+   :has(.card.focus) on body/#home, which invalidated the entire 4,000-node DOM on every D-pad key. */
+body[data-theme="graphite"].tv #home.tvWideFocus #hero{margin-top:max(var(--bdInfoPadT),12vh);margin-bottom:auto}
 /* Discover (and the Movies/Shows pages) use the separate #bdInfo block, pinned to the bottom of the
    space above the row. Same fix there: with a wide row focused, the text starts at the same height
    as Home's (12% of the screen + the hero's 40px top padding). */
-body[data-theme="graphite"].tv:has(:is(#discover,#browse) .card.focus) #bdInfo{justify-content:flex-start;padding-top:calc(max(var(--bdInfoPadT),12vh) + 40px)}
+body[data-theme="graphite"].tv #bdInfo.tvWideFocus{justify-content:flex-start;padding-top:calc(max(var(--bdInfoPadT),12vh) + 40px)}
 /* Quality badge: thin outline mono, reads as info, not a button. */
 body[data-theme="graphite"] .playerMetaQuality{background:transparent;border:1px solid rgba(var(--fg),.28);border-radius:6px;
   font-weight:600;text-shadow:none}
@@ -7407,6 +7423,20 @@ const $ = (id) => document.getElementById(id);
 // remote owns volume; the app is permanently fullscreen) and prefers direct play.
 if (/TriboonTV/.test(navigator.userAgent)) document.body.classList.add('tv');
 if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('androidApp');
+// Native 1080p/4K Smart TVs (Samsung Tizen, LG webOS) report 1920x1080 dpr=1 CSS pixels,
+// whereas Android TV scales its WebView to 1440 CSS px (MainActivity.java: setInitialScale).
+// Match Android TV's exact 1440px 10-foot canvas via the viewport meta tag so buttons, left-rail
+// icons, guides, and cover cards share the same crisp proportions without CSS zoom bugs.
+function applySmartTvViewportScale() {
+  try {
+    const rawW = Math.max(window.innerWidth || 0, (window.screen && window.screen.width) || 0);
+    if (rawW >= 1600) {
+      const scale = +(rawW / 1440).toFixed(4);
+      const vp = document.querySelector('meta[name="viewport"]');
+      if (vp) vp.setAttribute('content', `width=1440, initial-scale=${scale}, maximum-scale=${scale}, user-scalable=no, viewport-fit=cover`);
+    }
+  } catch {}
+}
 // LG webOS Smart TV shell: detect packaged launcher param, webOS object, or Web0S UA.
 (function initWebOSShell() {
   try {
@@ -7421,6 +7451,7 @@ if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('and
   window.__triboonWebOS = true;
   document.body.classList.add('tv');
   document.body.classList.add('webosApp');
+  applySmartTvViewportScale();
   document.addEventListener('keydown', (e) => {
     const code = e.keyCode || e.which;
     if (code === 461 || e.key === 'XF86Back' || e.key === 'GoBack' || e.key === 'BrowserBack') {
@@ -7458,6 +7489,7 @@ if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('and
   window.__triboonTizen = true;
   document.body.classList.add('tv');
   document.body.classList.add('tizenApp');
+  applySmartTvViewportScale();
   try {
     if (window.tizen && window.tizen.tvinputdevice) {
       const keys = ['MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop', 'MediaFastForward', 'MediaRewind', 'ChannelUp', 'ChannelDown'];
@@ -8094,11 +8126,24 @@ function phoneCatalogColsForSize(size) {
   if (size === 'L') return Math.max(2, base - 1);
   return base;
 }
+function setRootVarIfChanged(name, val) {
+  const s = document.documentElement.style;
+  const hasGet = typeof s.getPropertyValue === 'function';
+  if (val === null || val === undefined || val === '') {
+    if (hasGet && !s.getPropertyValue(name)) return false;
+    s.removeProperty(name);
+    return true;
+  }
+  const str = String(val);
+  if (hasGet && s.getPropertyValue(name) === str) return false;
+  s.setProperty(name, str);
+  return true;
+}
 function applyCoverSize() {
   const raw = (() => { try { return localStorage.getItem('triboon.cover') || 'M'; } catch { return 'M'; } })();
   const s = (raw === 'S' || raw === 'L') ? raw : 'M';
-  document.body.classList.toggle('coverS', s === 'S');
-  document.body.classList.toggle('coverL', s === 'L');
+  if (document.body.classList.contains('coverS') !== (s === 'S')) document.body.classList.toggle('coverS', s === 'S');
+  if (document.body.classList.contains('coverL') !== (s === 'L')) document.body.classList.toggle('coverL', s === 'L');
   const table = document.body.classList.contains('tv') ? COVER_SIZES_TV : COVER_SIZES;
   // Phones always get compact covers — 220px posters mean ONE giant column on a 375px screen.
   // Android WebView can report a CSS width over 600px, so mobileShell counts as phone too.
@@ -8108,6 +8153,7 @@ function applyCoverSize() {
     ? (COVER_SIZES_PHONE[s] || COVER_SIZES_PHONE.M)
     : (table[s] || table.M);
   let posterPx = px;
+  let changed = false;
   if (phoneCovers && !document.body.classList.contains('tv')) {
     const cols = phoneCatalogColsForSize(s);
     const gap = window.innerWidth >= 720 ? 12 : 8;
@@ -8116,14 +8162,14 @@ function applyCoverSize() {
     const thumbScale = s === 'S' ? 1.48 : (s === 'L' ? 1.38 : 1.44);
     const thumbW = Math.min(Math.max(136, Math.floor(window.innerWidth * 0.72)), Math.max(136, Math.round(cell * thumbScale)));
     posterPx = cell + 'px';
-    document.documentElement.style.setProperty('--phoneCols', String(cols));
-    document.documentElement.style.setProperty('--thumb', thumbW + 'px');
-    document.documentElement.style.setProperty('--playerThumb', thumbW + 'px');
-    document.documentElement.style.removeProperty('--homePoster');
-    document.documentElement.style.setProperty('--poster', posterPx);
+    changed = setRootVarIfChanged('--phoneCols', String(cols)) || changed;
+    changed = setRootVarIfChanged('--thumb', thumbW + 'px') || changed;
+    changed = setRootVarIfChanged('--playerThumb', thumbW + 'px') || changed;
+    changed = setRootVarIfChanged('--homePoster', '') || changed;
+    changed = setRootVarIfChanged('--poster', posterPx) || changed;
     try { if (window.TriboonTV && window.TriboonTV.coverSize) window.TriboonTV.coverSize(s); } catch {}
     const grid = $('grid');
-    if (grid) void grid.offsetWidth;
+    if (changed && grid) void grid.offsetWidth;
     adaptRowWindows();
     refreshVirtualGridGeometry();
     scheduleVirtualGridGeometryRefresh();
@@ -8135,21 +8181,33 @@ function applyCoverSize() {
     const target = parseFloat(px) || 170;
     const gap = tvCoverGap();
     posterPx = fitTvCoverPx(avail, target, gap, s) + 'px';
-    document.documentElement.style.setProperty('--thumb', fitTvThumbPx(avail, gap, s) + 'px');
-    document.documentElement.style.setProperty('--playerThumb', fitTvThumbPx(tvPlayerThumbAvail(), 14, s) + 'px');
+    const nextThumb = fitTvThumbPx(avail, gap, s) + 'px';
+    if (typeof document.documentElement.style.getPropertyValue !== 'function' || document.documentElement.style.getPropertyValue('--thumb') !== nextThumb) {
+      document.documentElement.style.setProperty('--thumb', fitTvThumbPx(avail, gap, s) + 'px');
+      changed = true;
+    }
+    const nextPt = fitTvThumbPx(tvPlayerThumbAvail(), 14, s) + 'px';
+    if (typeof document.documentElement.style.getPropertyValue !== 'function' || document.documentElement.style.getPropertyValue('--playerThumb') !== nextPt) {
+      document.documentElement.style.setProperty('--playerThumb', fitTvThumbPx(tvPlayerThumbAvail(), 14, s) + 'px');
+      changed = true;
+    }
     const homePoster = Math.min(parseFloat(posterPx) || target, tvHomeCoverCapPx());
-    document.documentElement.style.setProperty('--homePoster', Math.round(homePoster) + 'px');
+    const nextHp = Math.round(homePoster) + 'px';
+    if (typeof document.documentElement.style.getPropertyValue !== 'function' || document.documentElement.style.getPropertyValue('--homePoster') !== nextHp) {
+      document.documentElement.style.setProperty('--homePoster', Math.round(homePoster) + 'px');
+      changed = true;
+    }
   } else {
     posterPx = desktopCoverPx(s);
-    document.documentElement.style.removeProperty('--phoneCols');
-    document.documentElement.style.removeProperty('--thumb');
-    document.documentElement.style.removeProperty('--playerThumb');
-    document.documentElement.style.removeProperty('--homePoster');
+    changed = setRootVarIfChanged('--phoneCols', '') || changed;
+    changed = setRootVarIfChanged('--thumb', '') || changed;
+    changed = setRootVarIfChanged('--playerThumb', '') || changed;
+    changed = setRootVarIfChanged('--homePoster', '') || changed;
   }
-  document.documentElement.style.setProperty('--poster', posterPx);
+  changed = setRootVarIfChanged('--poster', posterPx) || changed;
   try { if (window.TriboonTV && window.TriboonTV.coverSize) window.TriboonTV.coverSize(s); } catch {}
   const grid = $('grid');
-  if (grid) void grid.offsetWidth; // flush --poster so column math sees the new size
+  if (changed && grid) void grid.offsetWidth; // flush --poster only when it actually changed
   adaptRowWindows();
   refreshVirtualGridGeometry();
   scheduleVirtualGridGeometryRefresh();
@@ -8161,8 +8219,12 @@ function applyCoverSize() {
 // that didn't fit: the grid climbed over the focused title's text and clipped the bottom row.
 // Works for every resolution and cover-size setting: phone, tablet, 1080p, 2K, 4K.
 function syncTvBackdropInfoBand() {
+  const knownEl = arguments[0], knownH = arguments[1];
   if (!document.body.classList.contains('tv')) {
-    document.documentElement.style.removeProperty('--tvRowWin');
+    if (S._lastTvRowWin !== null) {
+      S._lastTvRowWin = null;
+      document.documentElement.style.removeProperty('--tvRowWin');
+    }
     return;
   }
   let el = null;
@@ -8171,8 +8233,13 @@ function syncTvBackdropInfoBand() {
   else if (S.view === 'person') el = $('personGrid');
   else if ($('browse') && $('browse').classList.contains('rowsWin')) el = $('grid');
   if (!el) return;
-  const h = Math.round(el.getBoundingClientRect().height);
-  if (h > 40 && h < innerHeight * 0.72) document.documentElement.style.setProperty('--tvRowWin', h + 'px');
+  const h = (knownEl && knownEl === el && Number.isFinite(knownH) && knownH > 0)
+    ? Math.round(knownH)
+    : Math.round(el.getBoundingClientRect().height);
+  if (h > 40 && h < innerHeight * 0.72 && h !== S._lastTvRowWin) {
+    S._lastTvRowWin = h;
+    document.documentElement.style.setProperty('--tvRowWin', h + 'px');
+  }
 }
 function adaptRowWindows() {
   const rowH = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--poster')) || 190) * 1.5 + 106;
@@ -8182,7 +8249,11 @@ function adaptRowWindows() {
   const tvLayout = document.body.classList.contains('tv');
   // Home + Discover rows: desktop keeps room for the hero/backdrop text; phones hide the
   // backdrop and use a compact hero, so they need a much smaller reserve.
-  document.documentElement.style.setProperty('--winRows', rowWindowCountFor('home', rowH, h, phoneLayout, tvLayout));
+  const winRows = String(rowWindowCountFor('home', rowH, h, phoneLayout, tvLayout));
+  if (S._lastWinRows !== winRows) {
+    S._lastWinRows = winRows;
+    document.documentElement.style.setProperty('--winRows', rowWindowCountFor('home', rowH, h, phoneLayout, tvLayout));
+  }
   scheduleRowsWindowFit();
   const personGrid = $('personGrid');
   if (tvLayout && personGrid && $('person').classList.contains('open')) {
@@ -11572,8 +11643,10 @@ function sizeRowsWindow(root) {
   const rowH = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--poster')) || 190) * 1.5 + 106;
   const n = rowWindowCountFor(isDiscover ? 'discover' : 'home', rowH, innerHeight);
   const gap = parseFloat(getComputedStyle(root).rowGap || getComputedStyle(root).gap) || 22;
-  root.style.maxHeight = rowsWindowHeight(root, rows, n, gap) + 'px';
-  syncTvBackdropInfoBand();
+  const nextH = rowsWindowHeight(root, rows, n, gap);
+  const nextPx = nextH + 'px';
+  if (root.style.maxHeight !== nextPx) root.style.maxHeight = nextPx;
+  syncTvBackdropInfoBand(root, nextH);
 }
 let _resizeRaf = 0;
 window.addEventListener('resize', () => {
@@ -12198,9 +12271,11 @@ function applyAmbientArt(url) {
   const token = ++_ambToken;
   ambientColorFor(url).then((c) => {
     if (token !== _ambToken) return;
-    const b = document.body.style;
-    if (c) { b.setProperty('--ambR', c[0]); b.setProperty('--ambG', c[1]); b.setProperty('--ambB', c[2]); }
-    else { b.removeProperty('--ambR'); b.removeProperty('--ambG'); b.removeProperty('--ambB'); }
+    const layers = [$('colorBase'), $('colorGlow')].filter(Boolean);
+    layers.forEach((el) => {
+      if (c) { el.style.setProperty('--ambR', c[0]); el.style.setProperty('--ambG', c[1]); el.style.setProperty('--ambB', c[2]); }
+      else { el.style.removeProperty('--ambR'); el.style.removeProperty('--ambG'); el.style.removeProperty('--ambB'); }
+    });
   });
 }
 function applyAmbient(it) {
@@ -17631,11 +17706,14 @@ async function openPlayer(it, mount, opts = {}) {
       clearTimeout(S._waitT);
       $('playerLoader').classList.remove('show');
       $('vlcPanel').classList.remove('show');
-      setPlayerGuideLiveTuningPending(null);
-      if ($('pGuide') && $('pGuide').classList.contains('open')) {
-        $('player').classList.add('guideMode');
-        markGuideCur();
-        schedulePlayerGuideFocusRestore(S._pgFocusChannel ?? S.liveCur);
+      if (!pReady._liveReadyCleared) {
+        pReady._liveReadyCleared = true;
+        setPlayerGuideLiveTuningPending(null);
+        if ($('pGuide') && $('pGuide').classList.contains('open')) {
+          $('player').classList.add('guideMode');
+          markGuideCur();
+          if (!S.pgCatDpadMode) schedulePlayerGuideFocusRestore(S._pgFocusChannel ?? S.liveCur);
+        }
       }
       if (v.paused) showLivePlayPrompt();
     } else if (pReady && pReady.item && pReady.item.type !== 'live' && !pReady.started && v.readyState >= 2 && v.paused) {
@@ -17695,7 +17773,7 @@ async function openPlayer(it, mount, opts = {}) {
     if (rebufferWatch && rebufferWatch.playing === playingRef
         && Math.abs(v.currentTime - rebufferWatch.position) >= 0.5) clearWebRebufferRecovery();
     if (v.currentTime > 0) markVodPlaybackStarted(playingRef);
-    if (playingRef.item && playingRef.item.type === 'live' && v.readyState >= 2) clearReadyFrame();
+    if (playingRef.item && playingRef.item.type === 'live' && !playingRef._liveReadyCleared && v.readyState >= 2) clearReadyFrame();
     if ($('playerLoader').classList.contains('show')) { clearTimeout(S._waitT); $('playerLoader').classList.remove('show'); }
     hideSeekHoldFrame();
     if (!(playingRef.item && playingRef.item.type === 'live')) {
@@ -29768,7 +29846,7 @@ function playerGuideRowByChannel(channel) {
     .find((row) => String(row.dataset.guideChannel) === String(channel)) || null;
 }
 function clearPlayerGuideVisualFocus() {
-  document.querySelectorAll('#pGuide .pgRow.focus, #pGuide .pgBackTop.focus').forEach((row) => row.classList.remove('focus'));
+  document.querySelectorAll('#pGuide .pgRow.focus, #pGuide .pgBackTop.focus, #pGuide .pgCat.focus, #pgMultiBtn.focus').forEach((row) => row.classList.remove('focus'));
 }
 function setPlayerGuideVisualFocus(channel) {
   const target = channel ?? S._pgFocusChannel ?? S.liveCur;
@@ -29792,7 +29870,9 @@ function schedulePlayerGuideFocusRestore(channel, opts = {}) {
   if (target === undefined || target === null) return false;
   S._pgFocusChannel = target;
   const restore = () => {
-    if (!$('pGuide').classList.contains('open')) return false;
+    if (!$('pGuide').classList.contains('open') || S.pgCatDpadMode) return false;
+    const ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('.pgCat[data-pg], .pgBackTop[data-pg], #pgMultiBtn')) return false;
     return focusPlayerGuideRow(target, { preventScroll: true, ...opts });
   };
   requestAnimationFrame(() => {
@@ -29813,14 +29893,14 @@ function focusPlayerGuideCategory(idx, select = false, opts = {}) {
   S.pgCatNavIdx = i;
   S.pgCatDpadMode = true;
   clearPlayerGuideVisualFocus();
-  cats.forEach((c) => c.classList.toggle('focus', c === cat));
+  cats.forEach((c) => c.classList && c.classList.toggle && c.classList.toggle('focus', c === cat));
   if (select && name && name !== S.pgLiveCat) {
     S.pgLiveCat = name;
     S._pgFocusCat = name;
     // 3.5.1 (owner, Shield: the guide felt heavy): Up/Down moves the highlight at once and the channel
     // list is rebuilt once the remote rests, not on every press (each rebuild remapped every channel,
     // refetched the guide and redrew the whole panel).
-    cats.forEach((c) => c.classList.toggle('sel', c === cat));
+    cats.forEach((c) => c.classList && c.classList.toggle && c.classList.toggle('sel', c === cat));
     clearTimeout(S._pgCatRenderT);
     S._pgCatRenderT = setTimeout(() => {
       S._pgCatRenderT = 0;
@@ -29845,9 +29925,11 @@ function focusPlayerGuideCategory(idx, select = false, opts = {}) {
   return true;
 }
 function playerGuideBackToCategory() {
+  if (S.pgCatDpadMode) return false;
   const rows = [...document.querySelectorAll('#pGuide .pgGuideMain .pgRow[data-pg]')];
   const cats = [...document.querySelectorAll('#pGuide .pgCat[data-pg]')];
   const active = document.activeElement;
+  if (active && active.closest && active.closest('.pgCat[data-pg]')) return false;
   const focusedRow = rows.includes(active) || rows.some((row) => row.classList.contains('focus'));
   if (!focusedRow || !cats.length) return false;
   const selected = cats.findIndex((cat) => cat.classList.contains('sel'));
@@ -30118,6 +30200,7 @@ async function renderPlayerGuideTimeline(pg, list) {
       S.pgCatNavIdx = catNames.indexOf(name);
       S.pgCatDpadMode = true;
       clearPlayerGuideVisualFocus();
+      btn.classList.add('focus');
     });
     catList.appendChild(btn);
   });
@@ -38099,6 +38182,7 @@ function horizontalRowScroller(el) {
 const ROW_SLIDE_MS = 200;
 function rowSlideOk() {
   if (!document.body.classList.contains('tv') || document.body.dataset.theme !== 'graphite') return false;
+  if (window.__triboonTizen || window.__triboonWebOS) return false;
   try { if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false; } catch {}
   return true;
 }
@@ -38139,7 +38223,11 @@ function scrollHorizontalRowIntoView(el) {
     return true;
   }
   if (row.scrollWidth <= row.clientWidth + 2) return true;
-  const gap = parseFloat(getComputedStyle(row).columnGap) || parseFloat(getComputedStyle(row).gap) || 16;
+  let gap = row._cachedGap;
+  if (!(gap > 0)) {
+    gap = parseFloat(getComputedStyle(row).columnGap) || parseFloat(getComputedStyle(row).gap) || 16;
+    row._cachedGap = gap;
+  }
   // Start sliding on the cover BEFORE the last visible one, so the next art is already
   // on screen (owner, Shield: waiting for the last thumbnail hid the highlight).
   const peek = Math.max(48, Math.round(el.offsetWidth + gap));
@@ -38187,6 +38275,19 @@ function applyFocus(el, scroll = true) {
   clearFocus(true);
   if (!el) return;
   el.classList.add('focus');
+  if (document.body.classList.contains('tv') && typeof $ === 'function' && el.classList && typeof el.classList.contains === 'function') {
+    const isCard = el.classList.contains('card');
+    const homeEl = $('home');
+    const bdInfoEl = $('bdInfo');
+    if (homeEl) {
+      const homeWide = !!(isCard && homeEl.contains(el));
+      if (homeEl.classList.contains('tvWideFocus') !== homeWide) homeEl.classList.toggle('tvWideFocus', homeWide);
+    }
+    if (bdInfoEl) {
+      const bdWide = !!(isCard && el.closest('#discover, #browse'));
+      if (bdInfoEl.classList.contains('tvWideFocus') !== bdWide) bdInfoEl.classList.toggle('tvWideFocus', bdWide);
+    }
+  }
   // TV Music/Audiobooks: pin native focus on the cover so the WebView cannot snap the caret
   // back into the search field (arrows then die on the input). Other pages stay class-only.
   if (document.body.classList.contains('tv') && el.tagName === 'BUTTON'
@@ -38242,10 +38343,11 @@ function focusCard(ri, ci, opts = {}) {
       // Left/Right inside the same row must not remeasure or scroll the window — that
       // made the other posters flicker on Shield.
       if (S._tvAlignRoot !== view.root || S._tvAlignRow !== rowEl) {
+        const targetTop = Math.max(0, rowEl.offsetTop - first.offsetTop);
         S._tvAlignRoot = view.root;
         S._tvAlignRow = rowEl;
         sizeRowsWindow(view.root);
-        view.root.scrollTo({ top: Math.max(0, rowEl.offsetTop - first.offsetTop), behavior: focusScrollBehavior() });
+        view.root.scrollTo({ top: targetTop, behavior: focusScrollBehavior() });
       }
     }
   }
@@ -38309,6 +38411,7 @@ function focusLiveCategory(idx, select = false) {
     // categories must not rebuild the grid on every keystroke (the old per-keystroke render was
     // the guide lag). The category highlight (applyFocus above) is already instant; the channel
     // list catches up when the user settles (~150ms) or immediately on entering it (flush below).
+    cats.forEach((c) => c.classList && c.classList.toggle && c.classList.toggle('sel', c === cats[i]));
     S.liveCat = name;                 // state correct now so RIGHT/Enter read the right category
     S.liveGuideCap = LIVE_GUIDE_BATCH;
     S._liveCatPendingIdx = i;
@@ -38322,9 +38425,8 @@ function applyLiveCatRender() {
   if (S.view !== 'livetv') return;
   renderLiveTvBody();
   const i = S._liveCatPendingIdx;
+  if (S.view === 'livetv' && S.liveCatDpadMode && Number.isFinite(i)) focusLiveCategory(i);
   requestAnimationFrame(() => {
-    // Only re-assert category focus if the user is still scanning categories — if they've pressed
-    // into the channels (liveCatDpadMode=false), do not yank focus back to the category column.
     if (S.view === 'livetv' && S.liveCatDpadMode && Number.isFinite(i)) focusLiveCategory(i);
   });
 }
@@ -38886,9 +38988,9 @@ function syncTvRailBox() {
   const open = document.body.classList.contains('railOpen') || rail.classList.contains('expanded');
   if (open) {
     const w = (document.documentElement.style.getPropertyValue('--railExpandedW') || '').trim() || '236px';
-    rail.style.setProperty('width', w, 'important');
+    if (rail.style.width !== w) rail.style.setProperty('width', w, 'important');
   } else {
-    rail.style.removeProperty('width');
+    if (rail.style.width) rail.style.removeProperty('width');
   }
 }
 function focusRail(i, opts = {}) {
@@ -39876,7 +39978,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (k === 'Escape' || k === 'Backspace') {
       if (document.fullscreenElement) return document.exitFullscreen().catch(() => {});
-      if (!osdWasHidden && hidePlayerOsdForBack()) return;
+      if (hidePlayerOsdForBack()) return;
       return closePlayer();
     }
     if (k === 'f' || k === 'F') return toggleFullscreen();

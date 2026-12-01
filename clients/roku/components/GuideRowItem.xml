@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="GuideRowItem" extends="Group">
+    <interface>
+        <field id="itemContent" type="node" onChange="onItemContentChanged" />
+        <field id="focusPercent" type="float" onChange="onFocusChanged" />
+        <field id="itemHasFocus" type="boolean" onChange="onFocusChanged" />
+        <field id="listHasFocus" type="boolean" onChange="onFocusChanged" />
+    </interface>
+    <children>
+        <!-- Row background wash on focus -->
+        <Rectangle id="rowWash" width="1352" height="78" translation="[0, 4]" color="0x00000000" />
+
+        <!-- Channel Cell (flips to solid crisp white #EDEFF3 on focus; logo tile stays dark #26272D) -->
+        <Rectangle id="chBg" width="336" height="78" translation="[0, 4]" color="0x16161CFF" />
+        <Rectangle id="logoTile" width="52" height="52" translation="[12, 17]" color="0x26272DFF" />
+        <Label id="logoInit" width="52" height="52" translation="[12, 17]" horizAlign="center" vertAlign="center"
+               color="0xEDEFF3FF">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+        </Label>
+        <Poster id="chLogo" width="44" height="44" translation="[16, 21]" loadWidth="88" loadHeight="88"
+                loadDisplayMode="scaleToFit" />
+        <Label id="chName" translation="[76, 12]" width="218" height="36" vertAlign="center"
+               color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="21" />
+        </Label>
+        <Poster id="favStar" uri="pkg:/images/ui/ic-star.png" width="22" height="22" translation="[302, 19]"
+                blendColor="0xC13BD6FF" visible="false" />
+        <Label id="chGroup" translation="[76, 46]" width="248" height="26" vertAlign="center"
+               color="0x8E8B9AFF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="16" />
+        </Label>
+
+        <!-- NOW PLAYING Tile (Quiet Graphite Guide C lifted tile + Brand Magenta now-bar) -->
+        <Rectangle id="nowBg" width="548" height="78" translation="[346, 4]" color="0x2C2D33FF" />
+        <Rectangle id="nowAccent" width="4" height="78" translation="[346, 4]" color="0xC13BD6FF" visible="false" />
+        <Label id="nowTitle" translation="[362, 12]" width="518" height="36" vertAlign="center"
+               color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="21" />
+        </Label>
+        <Label id="nowTime" translation="[362, 46]" width="518" height="26" vertAlign="center"
+               color="0xA2A6B3FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="16" />
+        </Label>
+        <Rectangle id="nowProgTrack" width="524" height="3" translation="[358, 77]" color="0xEDEFF322" visible="false" />
+        <Rectangle id="nowProgFill" width="0" height="3" translation="[358, 77]" color="0xC13BD6FF" visible="false" />
+
+        <!-- UP NEXT Tile (Quiet Graphite Guide C quiet tile) -->
+        <Rectangle id="nextBg" width="448" height="78" translation="[904, 4]" color="0x1C1C22FF" />
+        <Label id="nextTitle" translation="[918, 12]" width="422" height="36" vertAlign="center"
+               color="0xC6BDCEFF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+        </Label>
+        <Label id="nextTime" translation="[918, 46]" width="422" height="26" vertAlign="center"
+               color="0x7E8290FF" ellipsizeOnBoundary="true">
+            <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="16" />
+        </Label>
+    </children>
+    <script type="text/brightscript" uri="pkg:/components/GuideRowItem.brs" />
+</component>

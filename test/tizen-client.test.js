@@ -56,13 +56,36 @@ test('Samsung Tizen: connect shell and web/index.html wire Return (10009), remot
   // Regression: Back/Escape in player must NOT wake OSD before hidePlayerOsdForBack() runs,
   // otherwise Back is trapped forever instead of calling closePlayer().
   assert.match(webHtml, /if \(!\$\('pGuide'\)\.classList\.contains\('open'\) && k !== 'Escape' && k !== 'Backspace'\) showOsd\(\);/);
-  assert.match(webHtml, /if \(!osdWasHidden && hidePlayerOsdForBack\(\)\) return;/);
+  assert.match(webHtml, /if \(hidePlayerOsdForBack\(\)\) return;/);
   // Smart TV GPU perf: disable backdrop-filter blurs, transitions, and ambient canvas recalc on Tizen/webOS
   assert.match(webHtml, /body\.tizenApp #trackMenu[\s\S]*backdrop-filter:none!important/);
   assert.match(webHtml, /function applyAmbientArt\(url\) \{\s*if \(window\.__triboonTizen \|\| window\.__triboonWebOS\) return;/);
   // Regression: Player Guide D-pad resolves focus via closest()/visual .focus fallback and never traps on IME
   assert.match(webHtml, /rawActive\.closest\('\.pgBackTop\[data-pg\], #pgMultiBtn, \.pgCat\[data-pg\], \.pgRow\[data-pg\]'\)/);
   assert.match(webHtml, /if \(\(window\.__triboonTizen \|\| window\.__triboonWebOS\) && liveToolbarButtons\(\)\.length\) \{\s*return focusLiveToolbar\(\);/);
+  // Regression (85" Samsung Neo QLED hardware QA):
+  // 1) Never use document-wide :has(... .focus) CSS selectors — they invalidate all 4k DOM nodes on every D-pad key.
+  assert.doesNotMatch(webHtml, /body\[data-theme="graphite"\]\.tv[^\n]*:has\([^)]*\.focus\)/);
+  assert.match(webHtml, /body\[data-theme="graphite"\]\.tv #home\.tvWideFocus #hero/);
+  assert.match(webHtml, /body\[data-theme="graphite"\]\.tv #bdInfo\.tvWideFocus/);
+  // 2) Live TV ontimeupdate/clearReadyFrame must run guide focus restore at most once per tune and never while in pgCatDpadMode.
+  assert.match(webHtml, /if \(!pReady\._liveReadyCleared\) \{[\s\S]*pReady\._liveReadyCleared = true;[\s\S]*if \(!S\.pgCatDpadMode\) schedulePlayerGuideFocusRestore/);
+  assert.match(webHtml, /playingRef\.item\.type === 'live' && !playingRef\._liveReadyCleared && v\.readyState >= 2/);
+  // 3) Clear stale .pgCat.focus and guard restore/Back when in category mode.
+  assert.match(webHtml, /document\.querySelectorAll\('#pGuide \.pgRow\.focus, #pGuide \.pgBackTop\.focus, #pGuide \.pgCat\.focus, #pgMultiBtn\.focus'\)/);
+  assert.match(webHtml, /if \(!\$\('pGuide'\)\.classList\.contains\('open'\) \|\| S\.pgCatDpadMode\) return false;/);
+  assert.match(webHtml, /function playerGuideBackToCategory\(\) \{\s*if \(S\.pgCatDpadMode\) return false;/);
+  // 4) Snap horizontal row scroll on ARMv7 Smart TVs, pause hidden animations, and restore Live TV cat focus synchronously.
+  assert.match(webHtml, /function rowSlideOk\(\) \{[\s\S]{0,160}if \(window\.__triboonTizen \|\| window\.__triboonWebOS\) return false;/);
+  assert.match(webHtml, /#appLoader\.hide,#appLoader\.hide::before,#appLoader\.hide \*\{animation:none!important\}/);
+  assert.match(webHtml, /function applyLiveCatRender\(\) \{[\s\S]*renderLiveTvBody\(\);[\s\S]*if \(S\.view === 'livetv' && S\.liveCatDpadMode && Number\.isFinite\(i\)\) focusLiveCategory\(i\);/);
+  // 5) Smart TVs (1920x1080 dpr=1) scale viewport to Android TV's exact 1440px 10-foot canvas.
+  assert.match(webHtml, /function applySmartTvViewportScale\(\)[\s\S]*width=1440, initial-scale=\$\{scale\}/);
+  // 6) Cross-platform TV & page-navigation performance guards (Android TV, Shield, Fire TV, Tizen, webOS, Web)
+  assert.match(webHtml, /body\.tv #colorBase,body\.tv #colorGlow\{contain:strict;mix-blend-mode:normal\}/);
+  assert.match(webHtml, /function setRootVarIfChanged\(name, val\)/);
+  assert.match(webHtml, /const layers = \[\$\('colorBase'\), \$\('colorGlow'\)\]\.filter\(Boolean\);/);
+  assert.match(connectJs, /function probeReachableFallback\(origin\)/);
 });
 
 test('Samsung Tizen: store listing guide and pinned GitHub Actions workflow exist', () => {

@@ -6,216 +6,682 @@
     </interface>
 
     <children>
-        <!-- Quiet Graphite root backdrop -->
-        <Rectangle id="bg" width="1920" height="1080" color="0x0B0B0FFF" />
+        <!-- Deep Plum Ink root backdrop (Triboon ink #0B0812) -->
+        <Rectangle id="bg" width="1920" height="1080" color="0x0B0812FF" />
 
-        <!-- CONNECT VIEW -->
+        <!-- =============================================================== -->
+        <!-- CONNECT VIEW (Triboon Plum Glass Card + Rounded Pill CTAs)      -->
+        <!-- =============================================================== -->
         <Group id="connectView" visible="false">
-            <Rectangle width="920" height="540" translation="[500, 270]" color="0x14141CFF" />
-            <Rectangle width="920" height="4" translation="[500, 270]" color="0xE11D74FF" />
-            <Label text="Triboon" translation="[560, 320]" color="0xF5F5F7FF">
+            <Poster uri="pkg:/images/ui/card-panel.png" width="984" height="624" translation="[468, 228]" />
+            <Poster uri="pkg:/images/ui/triboon-mark.png" width="56" height="56" translation="[536, 286]" />
+            <Label text="Triboon" translation="[610, 286]" color="0xF3EFF7FF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="46" />
             </Label>
-            <Label text="Connect to your self-hosted Triboon server" translation="[560, 386]" color="0x9DA0AEFF">
+            <Label text="Connect to your self-hosted Triboon server" translation="[536, 360]" width="848" color="0x9B8FADFF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="24" />
             </Label>
-            <Label id="connectServerDisplay" text="No server configured yet" translation="[560, 456]"
-                   width="800" color="0xFFFFFFFF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="28" />
+            <Poster uri="pkg:/images/ui/qc-code-box.png" width="848" height="78" translation="[536, 418]" />
+            <Label id="connectServerDisplay" text="No server configured yet" translation="[564, 434]"
+                   width="792" height="46" vertAlign="center" color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="27" />
             </Label>
-            <ButtonGroup id="connectButtons" translation="[560, 536]" minWidth="380" maxWidth="800"
-                         focusFootprintBitmapUri="" />
-            <Label id="connectStatus" text="" translation="[560, 728]" width="800" height="60"
-                   wrap="true" color="0xFB7185FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
-            </Label>
-        </Group>
 
-        <!-- LOGIN / QUICK CONNECT VIEW -->
-        <Group id="loginView" visible="false">
-            <Rectangle width="980" height="600" translation="[470, 240]" color="0x14141CFF" />
-            <Rectangle width="980" height="4" translation="[470, 240]" color="0xE11D74FF" />
-            <Label text="Sign in to Triboon" translation="[530, 290]" color="0xF5F5F7FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="42" />
-            </Label>
-            <Label id="loginServerLabel" text="" translation="[530, 352]" width="860" color="0x9DA0AEFF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
-            </Label>
-            <Label text="Quick Connect Code — approve in Triboon on your phone or browser:" translation="[530, 412]"
-                   width="860" color="0xF5F5F7FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="23" />
-            </Label>
-            <Label id="qcCodeLabel" text="------" translation="[530, 464]" width="860" color="0xE11D74FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="50" />
-            </Label>
-            <ButtonGroup id="loginButtons" translation="[530, 558]" minWidth="380" maxWidth="860" />
-            <Label id="loginStatus" text="" translation="[530, 768]" width="860" height="54"
-                   wrap="true" color="0x9DA0AEFF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
-            </Label>
-        </Group>
-
-        <!-- PROFILE PICKER VIEW -->
-        <Group id="profileView" visible="false">
-            <Rectangle width="760" height="560" translation="[580, 260]" color="0x14141CFF" />
-            <Rectangle width="760" height="4" translation="[580, 260]" color="0xE11D74FF" />
-            <Label text="Who is watching?" translation="[640, 310]" color="0xF5F5F7FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="40" />
-            </Label>
-            <LabelList id="profileList" translation="[640, 396]" itemSize="[640, 68]" numRows="5"
-                       color="0xF5F5F7FF" focusedColor="0xFFFFFFFF" focusBitmapUri="" />
-        </Group>
-
-        <!-- BROWSE VIEW -->
-        <Group id="browseView" visible="false">
-            <Poster id="browseBackdrop" width="1920" height="1080" loadDisplayMode="scaleToZoom" />
-            <Rectangle width="1920" height="1080" color="0x0B0B0FC8" />
-            <Rectangle width="1920" height="360" translation="[0, 0]" color="0x0B0B0F88" />
-            <Rectangle width="1920" height="88" color="0x0D0D14F2" />
-            <Rectangle width="1920" height="2" translation="[0, 88]" color="0xE11D7455" />
-
-            <!-- Brand Logo -->
-            <Poster uri="pkg:/images/icon-focus-hd.png" width="136" height="64" translation="[48, 12]" loadDisplayMode="scaleToFit" />
-
-            <!-- Modern Horizontal Top Navigation Bar -->
-            <Group id="navBar" translation="[228, 16]" focusable="true">
-                <Group id="navTab0" translation="[0, 0]">
-                    <Rectangle id="navBg0" width="136" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl0" text="Home" width="136" height="48" horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
+            <!-- Custom Pill Buttons (UP/DOWN + OK) -->
+            <Group id="connectButtons" focusable="true" translation="[536, 526]">
+                <Group id="connBtn0" translation="[0, 0]">
+                    <Poster id="connBtnIdle0" uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" visible="true" />
+                    <Poster id="connBtnFocus0" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="true" />
+                    <Label id="connBtnLbl0" text="Enter Server Address" width="440" height="66" horizAlign="center" vertAlign="center" color="0x14161AFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
                     </Label>
-                    <Rectangle id="navBar0" width="96" height="4" translation="[20, 50]" color="0xE11D74FF" />
                 </Group>
-                <Group id="navTab1" translation="[148, 0]">
-                    <Rectangle id="navBg1" width="146" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl1" text="Movies" width="146" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
+                <Group id="connBtn1" translation="[0, 88]">
+                    <Poster id="connBtnIdle1" uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" visible="true" />
+                    <Poster id="connBtnFocus1" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="false" />
+                    <Label id="connBtnLbl1" text="Connect" width="440" height="66" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
                     </Label>
-                    <Rectangle id="navBar1" width="106" height="4" translation="[20, 50]" color="0xE11D7400" />
-                </Group>
-                <Group id="navTab2" translation="[306, 0]">
-                    <Rectangle id="navBg2" width="174" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl2" text="TV Shows" width="174" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-                    </Label>
-                    <Rectangle id="navBar2" width="134" height="4" translation="[20, 50]" color="0xE11D7400" />
-                </Group>
-                <Group id="navTab3" translation="[492, 0]">
-                    <Rectangle id="navBg3" width="166" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl3" text="Libraries" width="166" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-                    </Label>
-                    <Rectangle id="navBar3" width="126" height="4" translation="[20, 50]" color="0xE11D7400" />
-                </Group>
-                <Group id="navTab4" translation="[670, 0]">
-                    <Rectangle id="navBg4" width="150" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl4" text="Live TV" width="150" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-                    </Label>
-                    <Rectangle id="navBar4" width="110" height="4" translation="[20, 50]" color="0xE11D7400" />
-                </Group>
-                <Group id="navTab5" translation="[832, 0]">
-                    <Rectangle id="navBg5" width="144" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl5" text="Search" width="144" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-                    </Label>
-                    <Rectangle id="navBar5" width="104" height="4" translation="[20, 50]" color="0xE11D7400" />
-                </Group>
-                <Group id="navTab6" translation="[988, 0]">
-                    <Rectangle id="navBg6" width="154" height="54" color="0xFFFFFF00" />
-                    <Label id="navLbl6" text="Account" width="154" height="48" horizAlign="center" vertAlign="center" color="0x9DA0AEFF">
-                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-                    </Label>
-                    <Rectangle id="navBar6" width="114" height="4" translation="[20, 50]" color="0xE11D7400" />
                 </Group>
             </Group>
 
-            <Label id="navHint" text="* Search   •   UP Menu" translation="[1520, 30]"
-                   width="340" horizAlign="right" color="0x9DA0AEFF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+            <Label id="connectStatus" text="" translation="[536, 718]" width="848" height="68"
+                   wrap="true" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
             </Label>
+        </Group>
 
-            <!-- Focused title hero banner -->
-            <Label id="browseHeroTitle" text="Triboon" translation="[64, 102]" width="1380"
-                   color="0xF5F5F7FF" ellipsizeOnBoundary="true">
+        <!-- =============================================================== -->
+        <!-- LOGIN / QUICK CONNECT VIEW                                      -->
+        <!-- =============================================================== -->
+        <Group id="loginView" visible="false">
+            <Poster uri="pkg:/images/ui/card-panel.png" width="1080" height="640" translation="[420, 220]" />
+            <Poster uri="pkg:/images/ui/triboon-mark.png" width="54" height="54" translation="[488, 276]" />
+            <Label text="Sign in to Triboon" translation="[560, 276]" color="0xF3EFF7FF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="42" />
             </Label>
-            <Label id="browseHeroMeta" text="" translation="[64, 160]" width="1380" color="0xE11D74FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+            <Label id="loginServerLabel" text="" translation="[488, 344]" width="944" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
             </Label>
-            <Label id="browseHeroOverview" text="" translation="[64, 194]" width="1280" height="66"
-                   wrap="true" maxLines="2" color="0xD4D6E0FF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
+
+            <!-- Left Column: Quick Connect Code -->
+            <Label text="QUICK CONNECT CODE" translation="[488, 408]" width="440" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
             </Label>
-            <Label id="browseStatus" text="" translation="[64, 266]" width="1792" color="0xFB7185FF">
+            <Poster uri="pkg:/images/ui/qc-code-box.png" width="444" height="114" translation="[488, 444]" />
+            <Label id="qcCodeLabel" text="------" translation="[488, 456]" width="444" height="90"
+                   horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="56" />
+            </Label>
+            <Label text="Approve this code in Triboon on your phone or browser." translation="[488, 578]"
+                   width="440" height="84" wrap="true" color="0x9B8FADFF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
             </Label>
 
-            <RowList id="browseRows" translation="[64, 304]"
+            <!-- Right Column: Custom Pill Actions (UP/DOWN + OK) -->
+            <Group id="loginButtons" focusable="true" translation="[982, 424]">
+                <Group id="loginBtn0" translation="[0, 0]">
+                    <Poster id="loginBtnIdle0" uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" visible="true" />
+                    <Poster id="loginBtnFocus0" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="true" />
+                    <Label id="loginBtnLbl0" text="New Quick Connect Code" width="440" height="66" horizAlign="center" vertAlign="center" color="0x14161AFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
+                    </Label>
+                </Group>
+                <Group id="loginBtn1" translation="[0, 86]">
+                    <Poster id="loginBtnIdle1" uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" visible="true" />
+                    <Poster id="loginBtnFocus1" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="false" />
+                    <Label id="loginBtnLbl1" text="Sign In with Password" width="440" height="66" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
+                    </Label>
+                </Group>
+                <Group id="loginBtn2" translation="[0, 172]">
+                    <Poster id="loginBtnIdle2" uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" visible="true" />
+                    <Poster id="loginBtnFocus2" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="false" />
+                    <Label id="loginBtnLbl2" text="Change Server" width="440" height="66" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
+                    </Label>
+                </Group>
+            </Group>
+
+            <Label id="loginStatus" text="" translation="[488, 756]" width="944" height="56"
+                   wrap="true" color="0xC6BDCEFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+            </Label>
+        </Group>
+
+        <!-- =============================================================== -->
+        <!-- "WHO'S WATCHING?" PROFILE PICKER VIEW                           -->
+        <!-- =============================================================== -->
+        <Group id="profileView" visible="false">
+            <Poster uri="pkg:/images/ui/triboon-mark.png" width="60" height="60" translation="[930, 118]" />
+            <Label text="Who's watching?" translation="[0, 206]" width="1920" horizAlign="center" color="0xF3EFF7FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="52" />
+            </Label>
+            <Label text="Choose your profile to continue" translation="[0, 280]" width="1920" horizAlign="center" color="0x9B8FADFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="24" />
+            </Label>
+
+            <Group id="profileCards" focusable="true" translation="[260, 384]">
+                <Group id="profCard0" visible="false" scaleRotateCenter="[108, 108]">
+                    <Poster id="profGlow0" uri="pkg:/images/ui/avatar-focus.png" width="248" height="248" translation="[-16, -16]" opacity="0.0" />
+                    <Poster uri="pkg:/images/ui/avatar-tile-0.png" width="216" height="216" />
+                    <Label id="profInit0" text="M" width="216" height="216" horizAlign="center" vertAlign="center" color="0x7CE6A0FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="88" />
+                    </Label>
+                    <Label id="profName0" text="" translation="[-12, 236]" width="240" horizAlign="center" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+                <Group id="profCard1" visible="false" scaleRotateCenter="[108, 108]">
+                    <Poster id="profGlow1" uri="pkg:/images/ui/avatar-focus.png" width="248" height="248" translation="[-16, -16]" opacity="0.0" />
+                    <Poster uri="pkg:/images/ui/avatar-tile-1.png" width="216" height="216" />
+                    <Label id="profInit1" text="A" width="216" height="216" horizAlign="center" vertAlign="center" color="0x78C7FFFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="88" />
+                    </Label>
+                    <Label id="profName1" text="" translation="[-12, 236]" width="240" horizAlign="center" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+                <Group id="profCard2" visible="false" scaleRotateCenter="[108, 108]">
+                    <Poster id="profGlow2" uri="pkg:/images/ui/avatar-focus.png" width="248" height="248" translation="[-16, -16]" opacity="0.0" />
+                    <Poster uri="pkg:/images/ui/avatar-tile-2.png" width="216" height="216" />
+                    <Label id="profInit2" text="K" width="216" height="216" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="88" />
+                    </Label>
+                    <Label id="profName2" text="" translation="[-12, 236]" width="240" horizAlign="center" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+                <Group id="profCard3" visible="false" scaleRotateCenter="[108, 108]">
+                    <Poster id="profGlow3" uri="pkg:/images/ui/avatar-focus.png" width="248" height="248" translation="[-16, -16]" opacity="0.0" />
+                    <Poster uri="pkg:/images/ui/avatar-tile-3.png" width="216" height="216" />
+                    <Label id="profInit3" text="S" width="216" height="216" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="88" />
+                    </Label>
+                    <Label id="profName3" text="" translation="[-12, 236]" width="240" horizAlign="center" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+                <Group id="profCard4" visible="false" scaleRotateCenter="[108, 108]">
+                    <Poster id="profGlow4" uri="pkg:/images/ui/avatar-focus.png" width="248" height="248" translation="[-16, -16]" opacity="0.0" />
+                    <Poster uri="pkg:/images/ui/avatar-tile-4.png" width="216" height="216" />
+                    <Label id="profInit4" text="G" width="216" height="216" horizAlign="center" vertAlign="center" color="0xF2A196FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="88" />
+                    </Label>
+                    <Label id="profName4" text="" translation="[-12, 236]" width="240" horizAlign="center" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+            </Group>
+        </Group>
+
+        <!-- =============================================================== -->
+        <!-- BROWSE VIEW (Triboon Variant-B Corner Melt + Curved Left Rail)  -->
+        <!-- =============================================================== -->
+        <Group id="browseView" visible="false">
+            <!-- Top-right corner backdrop melting seamlessly into deep plum ink -->
+            <Poster id="browseBackdrop" translation="[640, 0]" width="1280" height="760"
+                    loadWidth="1280" loadHeight="720" loadDisplayMode="scaleToZoom" />
+            <Poster uri="pkg:/images/ui/hero-scrim.png" width="1920" height="1080" />
+
+            <!-- Smooth backdrop fade animation -->
+            <Animation id="backdropFadeAnim" duration="0.35" repeat="false" easeFunction="outCubic">
+                <FloatFieldInterpolator key="[0.0, 1.0]" keyValue="[0.35, 1.0]" fieldToInterp="browseBackdrop.opacity" />
+            </Animation>
+
+            <!-- Hero Spotlight (Upper-Left, sitting cleanly on deep plum ink) -->
+            <Label id="browseSectionLabel" text="HOME" translation="[144, 38]" width="480" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+            </Label>
+            <Label id="navHint" text="* Search   •   LEFT Menu" translation="[1400, 38]"
+                   width="440" horizAlign="right" color="0xF3EFF7FF" opacity="0.82">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="19" />
+            </Label>
+
+            <Label id="browseHeroTitle" text="Triboon" translation="[144, 68]" width="840"
+                   color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="48" />
+            </Label>
+
+            <!-- Triboon Rounded Metadata Chips -->
+            <Group id="heroBadges" translation="[144, 142]">
+                <Group id="heroBadge0" visible="false" translation="[0, 0]">
+                    <Poster uri="pkg:/images/ui/badge-accent.png" width="136" height="40" translation="[-2, -2]" />
+                    <Label id="heroBadgeLbl0" text="" width="132" height="36" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="heroBadge1" visible="false" translation="[146, 0]">
+                    <Poster uri="pkg:/images/ui/badge-glass.png" width="112" height="40" translation="[-2, -2]" />
+                    <Label id="heroBadgeLbl1" text="" width="108" height="36" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="heroBadge2" visible="false" translation="[268, 0]">
+                    <Poster uri="pkg:/images/ui/badge-glass.png" width="144" height="40" translation="[-2, -2]" />
+                    <Label id="heroBadgeLbl2" text="" width="140" height="36" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+            </Group>
+
+            <Label id="browseHeroOverview" text="" translation="[144, 196]" width="780" height="98"
+                   wrap="true" maxLines="3" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+            </Label>
+            <Label id="browseStatus" text="" translation="[144, 304]" width="920" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
+            </Label>
+
+            <!-- Movies & TV Shows Filter + Sort + Watched Status Bar (Quiet Graphite) -->
+            <Group id="browseFilterBar" focusable="true" visible="false" translation="[1176, 266]">
+                <Group id="filterBtn0" translation="[0, 0]">
+                    <Rectangle id="filterBg0" width="216" height="50" color="0x18191FE6" />
+                    <Rectangle id="filterAccent0" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl0" text="Genre: All" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="filterBtn1" translation="[228, 0]">
+                    <Rectangle id="filterBg1" width="216" height="50" color="0x18191FE6" />
+                    <Rectangle id="filterAccent1" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl1" text="Sort: Default" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="filterBtn2" translation="[456, 0]">
+                    <Rectangle id="filterBg2" width="216" height="50" color="0x18191FE6" />
+                    <Rectangle id="filterAccent2" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl2" text="Status: All" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+            </Group>
+
+            <!-- Netflix-Style Horizontal Content Rows -->
+            <RowList id="browseRows" translation="[122, 354]"
                      itemComponentName="PosterItem"
                      numRows="2"
-                     itemSize="[1792, 404]"
-                     rowItemSize="[[204, 344]]"
-                     rowItemSpacing="[[28, 0]]"
+                     itemSize="[1736, 444]"
+                     rowItemSize="[[254, 404]]"
+                     rowItemSpacing="[[-16, 0]]"
                      showRowLabel="[true]"
                      showRowCounter="[true]"
-                     rowLabelOffset="[[0, 10]]"
+                     rowLabelOffset="[[22, 2]]"
+                     drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
                      vertFocusAnimationStyle="floatingFocus" />
+
+            <!-- Quiet Graphite Guide C — Two-Pane Live TV Guide (TV-Safe Margins on 720p/1080p/4K) -->
+            <Group id="liveGuideView" visible="false" translation="[112, 0]">
+                <Rectangle width="1808" height="1080" color="0x0E0F13FF" />
+
+                <!-- Top Program Info Header -->
+                <Rectangle width="10" height="10" translation="[24, 34]" color="0xC13BD6FF" />
+                <Label id="liveGuideHeader" text="LIVE TV GUIDE" translation="[44, 26]" width="940" color="0xA2A6B3FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+                </Label>
+                <Label id="liveGuideClock" text="LEFT Categories   •   OK Watch" translation="[1220, 26]" width="520" horizAlign="right" color="0xA2A6B3FF">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="18" />
+                </Label>
+                <Label id="liveGuideFocusTitle" text="Live TV" translation="[24, 56]" width="1280" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="34" />
+                </Label>
+                <Label id="liveGuideFocusDesc" text="" translation="[24, 104]" width="1320" height="62" wrap="true" maxLines="2" color="0xB4B8C4FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+                </Label>
+                <Label id="liveGuideStatus" text="" translation="[1360, 106]" width="380" horizAlign="right" color="0x8E929EFF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="18" />
+                </Label>
+                <Rectangle width="1716" height="1" translation="[24, 176]" color="0xEDEFF31A" />
+
+                <!-- Left Categories Pane -->
+                <Group translation="[24, 190]">
+                    <Rectangle width="316" height="846" color="0x131419FF" />
+                    <Label text="CATEGORIES" translation="[16, 14]" width="284" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Rectangle width="292" height="1" translation="[12, 46]" color="0xEDEFF318" />
+                    <MarkupList id="liveCatList" translation="[4, 54]"
+                                itemComponentName="GuideCatItem"
+                                itemSize="[308, 60]"
+                                itemSpacing="[0, 2]"
+                                numRows="12"
+                                drawFocusFeedback="false"
+                                vertFocusAnimationStyle="floatingFocus" />
+                </Group>
+
+                <!-- Right EPG Grid Pane (Channel + On Now + Up Next) -->
+                <Group translation="[356, 190]">
+                    <Rectangle width="1384" height="846" color="0x111217FF" />
+                    <Label text="CHANNEL" translation="[22, 14]" width="320" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Label text="ON NOW" translation="[366, 14]" width="520" color="0xC13BD6FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Label text="UP NEXT" translation="[918, 14]" width="440" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Rectangle width="1352" height="1" translation="[16, 46]" color="0xEDEFF318" />
+                    <MarkupList id="liveGuideList" translation="[16, 54]"
+                                itemComponentName="GuideRowItem"
+                                itemSize="[1352, 86]"
+                                itemSpacing="[0, 4]"
+                                numRows="8"
+                                drawFocusFeedback="false"
+                                vertFocusAnimationStyle="floatingFocus" />
+                </Group>
+            </Group>
+
+            <!-- Collapsible Left Icon Rail / Glass Drawer (YouTube TV / Netflix style) -->
+            <Group id="navBar" focusable="true" translation="[0, 0]">
+                <Poster id="sidebarBgCollapsed" uri="pkg:/images/ui/sidebar-collapsed.png" width="112" height="1080" visible="true" />
+                <Poster id="sidebarBgExpanded" uri="pkg:/images/ui/sidebar-expanded.png" width="320" height="1080" visible="false" />
+
+                <!-- Brand Mark -->
+                <Poster uri="pkg:/images/ui/triboon-mark.png" width="48" height="48" translation="[24, 34]" />
+                <Label id="sidebarBrandText" text="Triboon" translation="[86, 40]" width="180" color="0xEDEFF3FF" visible="false">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="27" />
+                </Label>
+
+                <!-- 0: Search -->
+                <Group id="navTab0" translation="[0, 128]">
+                    <Poster id="navIconBg0" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus0" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive0" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon0" uri="pkg:/images/ui/ic-search.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl0" text="Search" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <!-- 1: Home -->
+                <Group id="navTab1" translation="[0, 202]">
+                    <Poster id="navIconBg1" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="true" />
+                    <Poster id="navPillFocus1" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive1" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon1" uri="pkg:/images/ui/ic-home.png" width="34" height="34" translation="[31, 3]" opacity="1.0" />
+                    <Label id="navLbl1" text="Home" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xFFFFFFFF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <!-- 2: Movies -->
+                <Group id="navTab2" translation="[0, 276]">
+                    <Poster id="navIconBg2" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus2" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive2" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon2" uri="pkg:/images/ui/ic-movies.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl2" text="Movies" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <!-- 3: TV Shows -->
+                <Group id="navTab3" translation="[0, 350]">
+                    <Poster id="navIconBg3" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus3" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive3" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon3" uri="pkg:/images/ui/ic-tv.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl3" text="TV Shows" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <!-- 4..11: Dynamic Custom/Local Library Categories + Live TV + Account -->
+                <Group id="navTab4" translation="[0, 424]">
+                    <Poster id="navIconBg4" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus4" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive4" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon4" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl4" text="Libraries" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab5" translation="[0, 498]">
+                    <Poster id="navIconBg5" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus5" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive5" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon5" uri="pkg:/images/ui/ic-live.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl5" text="Live TV" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab6" translation="[0, 572]">
+                    <Poster id="navIconBg6" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus6" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive6" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon6" uri="pkg:/images/ui/ic-account.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl6" text="Account" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab7" translation="[0, 646]" visible="false">
+                    <Poster id="navIconBg7" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus7" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive7" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon7" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl7" text="" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab8" translation="[0, 720]" visible="false">
+                    <Poster id="navIconBg8" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus8" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive8" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon8" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl8" text="" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab9" translation="[0, 794]" visible="false">
+                    <Poster id="navIconBg9" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus9" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive9" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon9" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl9" text="" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab10" translation="[0, 868]" visible="false">
+                    <Poster id="navIconBg10" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus10" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive10" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon10" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl10" text="" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+                <Group id="navTab11" translation="[0, 942]" visible="false">
+                    <Poster id="navIconBg11" uri="pkg:/images/ui/nav-icon-active.png" width="60" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navPillFocus11" uri="pkg:/images/ui/nav-pill-focus.png" width="252" height="80" translation="[8, -20]" visible="false" />
+                    <Poster id="navPillActive11" uri="pkg:/images/ui/nav-pill-active.png" width="232" height="60" translation="[18, -10]" visible="false" />
+                    <Poster id="navIcon11" uri="pkg:/images/ui/ic-libraries.png" width="34" height="34" translation="[31, 3]" opacity="0.65" />
+                    <Label id="navLbl11" text="" translation="[80, 2]" width="160" height="36" vertAlign="center" color="0xB8BCC9FF" ellipsizeOnBoundary="true" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
+                    </Label>
+                </Group>
+            </Group>
         </Group>
 
-        <!-- DETAIL VIEW -->
+        <!-- =============================================================== -->
+        <!-- DETAIL VIEW (Triboon Variant-B Corner Melt + Variant-D Pills)   -->
+        <!-- =============================================================== -->
         <Group id="detailView" visible="false">
-            <Poster id="detailBackdrop" width="1920" height="1080" loadDisplayMode="scaleToZoom" />
-            <Rectangle width="1920" height="1080" color="0x0B0B0FDB" />
-            <Rectangle width="286" height="426" translation="[77, 83]" color="0x1B1B28FF" />
-            <Poster id="detailPoster" width="280" height="420" translation="[80, 86]" loadDisplayMode="scaleToZoom"
-                    failedBitmapUri="pkg:/images/icon-focus-hd.png" />
-            <Label id="detailTitle" text="" translation="[404, 86]" width="1420"
-                   color="0xF5F5F7FF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="44" />
+            <Poster id="detailBackdrop" translation="[580, 0]" width="1340" height="920"
+                    loadWidth="1280" loadHeight="720" loadDisplayMode="scaleToZoom" />
+            <Poster uri="pkg:/images/ui/detail-scrim.png" width="1920" height="1080" />
+
+            <!-- Rounded Detail Poster (2:3 ratio, generous breathing room before Seasons & Episodes) -->
+            <Rectangle width="248" height="372" translation="[104, 56]" color="0x161020FF" />
+            <Poster id="detailPoster" width="248" height="372" translation="[104, 56]"
+                    loadWidth="300" loadHeight="450" loadDisplayMode="scaleToZoom"
+                    failedBitmapUri="pkg:/images/ui/triboon-mark.png" />
+            <Poster uri="pkg:/images/ui/card-overlay-detail.png" width="248" height="372" translation="[104, 56]" />
+
+            <Label id="detailTitle" text="" translation="[396, 54]" width="960"
+                   color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="46" />
             </Label>
-            <Label id="detailMeta" text="" translation="[404, 152]" width="1420" color="0xE11D74FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="23" />
-            </Label>
-            <Label id="detailOverview" text="" translation="[404, 194]" width="1400" height="148"
-                   wrap="true" maxLines="4" color="0xD4D6E0FF" ellipsizeOnBoundary="true">
+
+            <!-- Detail Rounded Metadata Chips -->
+            <Group id="detailBadges" translation="[396, 128]">
+                <Group id="detailBadge0" visible="false" translation="[0, 0]">
+                    <Poster uri="pkg:/images/ui/badge-accent.png" width="144" height="40" translation="[-2, -2]" />
+                    <Label id="detailBadgeLbl0" text="" width="140" height="36" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="detailBadge1" visible="false" translation="[154, 0]">
+                    <Poster uri="pkg:/images/ui/badge-glass.png" width="112" height="40" translation="[-2, -2]" />
+                    <Label id="detailBadgeLbl1" text="" width="108" height="36" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+                <Group id="detailBadge2" visible="false" translation="[276, 0]">
+                    <Poster uri="pkg:/images/ui/badge-glass.png" width="156" height="40" translation="[-2, -2]" />
+                    <Label id="detailBadgeLbl2" text="" width="152" height="36" horizAlign="center" vertAlign="center" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
+                    </Label>
+                </Group>
+            </Group>
+
+            <Label id="detailOverview" text="" translation="[396, 182]" width="640" height="136"
+                   wrap="true" maxLines="4" color="0xDFD8E8FF" ellipsizeOnBoundary="true">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
             </Label>
-            <ButtonGroup id="detailButtons" translation="[404, 358]" minWidth="320" maxWidth="640" />
-            <Label id="detailStatus" text="" translation="[404, 554]" width="1420" color="0x9DA0AEFF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+
+            <!-- Quiet Graphite Action Bar matching main app: Play + 1080p|4K Segmented Pill + Square Lucide Icons -->
+            <Group id="detailButtons" focusable="true" translation="[396, 338]">
+                <Group id="detailBtn0" translation="[0, 0]" visible="true">
+                    <Poster id="detailBtnIdle0" uri="pkg:/images/ui/pill-primary-idle.png" width="180" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailBtnFocus0" uri="pkg:/images/ui/pill-primary-focus.png" width="200" height="76" translation="[-12, -12]" visible="true" />
+                    <Label id="detailBtnLbl0" text="Play" translation="[12, 0]" width="152" height="52" horizAlign="center" vertAlign="center" color="0x14161AFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="21" />
+                    </Label>
+                </Group>
+                <Group id="detailQualitySeg" translation="[188, 0]" visible="false">
+                    <Poster id="detailQualIdle" uri="pkg:/images/ui/seg-pill-idle.png" width="158" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailQualFocus" uri="pkg:/images/ui/seg-pill-focus.png" width="178" height="76" translation="[-12, -12]" visible="false" />
+                    <Poster id="detailQualActiveIdle" uri="pkg:/images/ui/seg-half-idle.png" width="70" height="40" translation="[6, 6]" visible="true" />
+                    <Poster id="detailQualActiveFocus" uri="pkg:/images/ui/seg-half-focus.png" width="70" height="40" translation="[6, 6]" visible="false" />
+                    <Label id="detailQualLbl1080" text="1080p" translation="[6, 6]" width="70" height="40" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="17" />
+                    </Label>
+                    <Label id="detailQualLbl4k" text="4K" translation="[78, 6]" width="70" height="40" horizAlign="center" vertAlign="center" color="0x8A8E9BFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="17" />
+                    </Label>
+                </Group>
+                <Group id="detailBtn1" translation="[354, 0]" visible="false">
+                    <Poster id="detailBtnIdle1" uri="pkg:/images/ui/detail-icon-idle.png" width="56" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailBtnFocus1" uri="pkg:/images/ui/detail-icon-focus.png" width="76" height="76" translation="[-12, -12]" visible="false" />
+                    <Poster id="detailBtnIcon1" uri="pkg:/images/ui/ic-sources.png" width="24" height="24" translation="[14, 14]" blendColor="0xEDEFF3FF" />
+                </Group>
+                <Group id="detailBtn2" translation="[418, 0]" visible="false">
+                    <Poster id="detailBtnIdle2" uri="pkg:/images/ui/detail-icon-idle.png" width="56" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailBtnFocus2" uri="pkg:/images/ui/detail-icon-focus.png" width="76" height="76" translation="[-12, -12]" visible="false" />
+                    <Poster id="detailBtnIcon2" uri="pkg:/images/ui/ic-bookmark.png" width="24" height="24" translation="[14, 14]" blendColor="0xEDEFF3FF" />
+                </Group>
+                <Group id="detailBtn3" translation="[482, 0]" visible="false">
+                    <Poster id="detailBtnIdle3" uri="pkg:/images/ui/detail-icon-idle.png" width="56" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailBtnFocus3" uri="pkg:/images/ui/detail-icon-focus.png" width="76" height="76" translation="[-12, -12]" visible="false" />
+                    <Poster id="detailBtnIcon3" uri="pkg:/images/ui/ic-check.png" width="24" height="24" translation="[14, 14]" blendColor="0xEDEFF3FF" />
+                </Group>
+                <Group id="detailBtn4" translation="[546, 0]" visible="false">
+                    <Poster id="detailBtnIdle4" uri="pkg:/images/ui/detail-icon-idle.png" width="56" height="56" translation="[-2, -2]" visible="true" />
+                    <Poster id="detailBtnFocus4" uri="pkg:/images/ui/detail-icon-focus.png" width="76" height="76" translation="[-12, -12]" visible="false" />
+                    <Poster id="detailBtnIcon4" uri="pkg:/images/ui/ic-trailer.png" width="24" height="24" translation="[14, 14]" blendColor="0xEDEFF3FF" />
+                </Group>
+            </Group>
+
+            <Label id="detailStatus" text="" translation="[396, 404]" width="1280" color="0xB8BCC9FF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="19" />
             </Label>
-            <RowList id="episodeRows" translation="[80, 604]" visible="false"
+
+            <!-- Inline Horizontal Season Strip (generous 48px air after poster cover) -->
+            <RowList id="seasonTabs" translation="[104, 476]" visible="false"
+                     itemComponentName="SeasonTabItem"
+                     numRows="1"
+                     itemSize="[1732, 52]"
+                     rowItemSize="[[162, 48]]"
+                     rowItemSpacing="[[12, 0]]"
+                     showRowLabel="[false]"
+                     showRowCounter="[false]"
+                     drawFocusFeedback="false"
+                     rowFocusAnimationStyle="floatingFocus" />
+
+            <!-- Widescreen 16:9 Episode Cards (generous 38px air below Season Strip) -->
+            <RowList id="episodeRows" translation="[82, 562]" visible="false"
                      itemComponentName="EpisodeItem"
                      numRows="1"
-                     itemSize="[1760, 326]"
-                     rowItemSize="[[340, 252]]"
-                     rowItemSpacing="[[28, 0]]"
+                     itemSize="[1754, 344]"
+                     rowItemSize="[[396, 294]]"
+                     rowItemSpacing="[[-14, 0]]"
                      showRowLabel="[true]"
                      showRowCounter="[true]"
-                     rowLabelOffset="[[0, 12]]"
+                     rowLabelOffset="[[22, 2]]"
+                     drawFocusFeedback="false"
+                     rowFocusAnimationStyle="floatingFocus"
+                     vertFocusAnimationStyle="floatingFocus" />
+
+            <!-- Cast & More Like This Poster Rows (Movies & TV Shows) -->
+            <RowList id="detailExtraRows" translation="[82, 492]" visible="false"
+                     itemComponentName="PosterItem"
+                     numRows="1"
+                     itemSize="[1754, 424]"
+                     rowItemSize="[[254, 404]]"
+                     rowItemSpacing="[[-16, 0]]"
+                     showRowLabel="[true]"
+                     showRowCounter="[true]"
+                     rowLabelOffset="[[22, 2]]"
+                     drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
                      vertFocusAnimationStyle="floatingFocus" />
         </Group>
 
-        <!-- NATIVE VIDEO PLAYER VIEW -->
-        <Group id="playerView" visible="false">
-            <Video id="videoPlayer" width="1920" height="1080" />
-            <Rectangle id="playerOverlay" width="1920" height="128" translation="[0, 0]" color="0x0B0B0FCC" visible="false">
-                <Label id="playerTitle" text="" translation="[64, 24]" width="1792"
-                       color="0xFFFFFFFF" ellipsizeOnBoundary="true">
-                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="32" />
+        <!-- =============================================================== -->
+        <!-- NATIVE VIDEO PLAYER VIEW + TRIBOON LUCIDE ICON HUD              -->
+        <!-- =============================================================== -->
+        <Group id="playerView" focusable="true" visible="false">
+            <Video id="videoPlayer" width="1920" height="1080" enableUI="false" />
+            <Group id="playerOverlay" translation="[0, 706]" visible="false">
+                <Poster uri="pkg:/images/ui/player-hud-scrim.png" width="1920" height="374" />
+
+                <Group id="playerLiveBadge" translation="[84, 54]" visible="false">
+                    <Poster uri="pkg:/images/ui/badge-accent.png" width="96" height="36" translation="[-2, -2]" />
+                    <Label text="LIVE" width="92" height="32" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+                    </Label>
+                </Group>
+                <Label id="playerTitle" text="" translation="[84, 96]" width="1752"
+                       color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="34" />
                 </Label>
-                <Label id="playerStatus" text="" translation="[64, 74]" width="1792" color="0xD4D6E0FF">
-                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="24" />
+                <Label id="playerStatus" text="" translation="[84, 144]" width="1752" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
                 </Label>
-            </Rectangle>
+                <Label id="playerEpgLine" text="" translation="[84, 184]" width="1752" color="0xEDEFF3FF" visible="false" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+                </Label>
+
+                <!-- VOD Scrub Bar (Quiet Graphite Brand Magenta fill) -->
+                <Group id="playerScrubGroup" translation="[84, 192]" visible="true">
+                    <Label id="playerTimeElapsed" text="0:00" translation="[0, -6]" width="108" color="0xF3EFF7FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="20" />
+                    </Label>
+                    <Poster uri="pkg:/images/ui/hud-bar-track.png" translation="[120, 4]" width="1512" height="10" />
+                    <Poster id="playerBarFill" uri="pkg:/images/ui/hud-bar-fill.png" translation="[120, 4]" width="0" height="10" />
+                    <Label id="playerTimeTotal" text="0:00" translation="[1644, -6]" width="108" horizAlign="right" color="0x9B8FADFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+                    </Label>
+                </Group>
+
+                <!-- Crisp 8px Lucide Player Control Buttons (7 slots: adapts cleanly between VOD & Live TV) -->
+                <Group id="playerControls" translation="[84, 240]">
+                    <Group id="hudBtn0" translation="[0, 0]">
+                        <Poster id="hudBtnIdle0" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus0" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon0" uri="pkg:/images/ui/ic-rew.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+                    <Group id="hudBtn1" translation="[96, 0]">
+                        <Poster id="hudBtnIdle1" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus1" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="true" />
+                        <Poster id="hudIcon1" uri="pkg:/images/ui/ic-pause.png" width="34" height="34" translation="[21, 21]" blendColor="0x14161AFF" />
+                    </Group>
+                    <Group id="hudBtn2" translation="[192, 0]">
+                        <Poster id="hudBtnIdle2" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus2" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon2" uri="pkg:/images/ui/ic-fwd.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+                    <Group id="hudBtn3" translation="[288, 0]">
+                        <Poster id="hudBtnIdle3" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus3" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon3" uri="pkg:/images/ui/ic-next.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+                    <Group id="hudBtn4" translation="[384, 0]">
+                        <Poster id="hudBtnIdle4" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus4" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon4" uri="pkg:/images/ui/ic-cc.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+                    <Group id="hudBtn5" translation="[480, 0]">
+                        <Poster id="hudBtnIdle5" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus5" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon5" uri="pkg:/images/ui/ic-audio.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+                    <Group id="hudBtn6" translation="[576, 0]">
+                        <Poster id="hudBtnIdle6" uri="pkg:/images/ui/hud-btn-idle.png" width="76" height="76" visible="true" />
+                        <Poster id="hudBtnFocus6" uri="pkg:/images/ui/hud-btn-focus.png" width="96" height="96" translation="[-10, -10]" visible="false" />
+                        <Poster id="hudIcon6" uri="pkg:/images/ui/ic-back.png" width="34" height="34" translation="[21, 21]" blendColor="0xF3EFF7FF" />
+                    </Group>
+
+                    <Label id="playerBtnHint" text="Pause" translation="[688, 20]" width="960" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
+                    </Label>
+                </Group>
+            </Group>
         </Group>
 
         <!-- TIMERS & ROKU CHANNEL STORE (RFI) -->
         <Timer id="qcPollTimer" repeat="true" duration="2.5" />
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
+        <Timer id="hudTickTimer" repeat="true" duration="1.0" />
         <ChannelStore id="channelStore" />
     </children>
 

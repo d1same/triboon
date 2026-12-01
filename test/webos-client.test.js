@@ -24,6 +24,7 @@ test('LG webOS client: appinfo.json matches package.json version and enforces TV
   assert.strictEqual(info.main, 'index.html');
   assert.strictEqual(info.resolution, '1920x1080');
   assert.strictEqual(info.disableBackHistoryAPI, true, 'LG Back key (461) must route to JS instead of browser history');
+  assert.ok(Array.isArray(info.requiredACG), 'LG webOS TV 27+ mandatory requiredACG array must be declared');
   assert.strictEqual(info.bgColor, '#0b0b0f');
 
   assert.deepStrictEqual(pngSize('clients/webos/icon-80.png'), { width: 80, height: 80 });
@@ -55,6 +56,11 @@ test('LG webOS client: web/index.html wires TV mode, LG Back/media keys, DTS cap
   assert.match(html, /dts:\s*\(iosSafari \|\| webosTv(?:\s*\|\|\s*tizenTv)?\) \? false/);
   assert.match(html, /function isWebOSTVShell\(\)/);
   assert.match(html, /Triboon for LG TV updates through the LG Content Store\./);
+  const connectJs = read('clients/webos/connect.js');
+  assert.match(connectJs, /function probeReachableFallback\(/);
+  assert.match(connectJs, /mode:\s*'no-cors'/);
+  const serverJs = read('server/index.js');
+  assert.match(serverJs, /boot:\s*BOOT_ID,\s*\},\s*String\(ctx\.req\.headers\.origin \|\| ''\) === 'null' \? \{ 'access-control-allow-origin': 'null' \} : undefined\)/);
 
   const wf = read('.github/workflows/webos.yml');
   assert.match(wf, /ares-package/);

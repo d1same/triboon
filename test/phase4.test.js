@@ -8469,8 +8469,8 @@ test('hls variant: spawnHls copies video, emits fMP4 HLS, and refuses without an
   // Static contract (no ffmpeg needed): the HLS variant reuses the source-fit copy-remux — video is
   // stream-copied (0 CPU) — and produces a VOD fMP4 HLS playlist. It must never guess an output dir.
   const transcode = fs.readFileSync(path.join(__dirname, '..', 'server', 'transcode.js'), 'utf8');
-  assert.match(transcode, /function spawnHls\(streamUrl, \{[^}]*outDir[^}]*\} = \{\}\) \{[\s\S]+'-c:v', 'copy'[\s\S]+'-f', 'hls'[\s\S]+'-hls_segment_type', 'fmp4'/,
-    'spawnHls must copy video and emit fMP4 HLS segments (AirPlay/CAF friendly)');
+  assert.match(transcode, /function spawnHls\(streamUrl, \{[^}]*outDir[^}]*\} = \{\}\) \{[\s\S]+'-c:v', 'copy'[\s\S]+'-f', 'hls'[\s\S]+'-hls_segment_type', (?:isTs \? 'mpegts' : )?'fmp4'/,
+    'spawnHls must copy video and emit fMP4 HLS segments by default (AirPlay/CAF friendly)');
   assert.match(transcode, /spawnHls[\s\S]+if \(!outDir\) throw new Error\('spawnHls requires an output directory'\)/,
     'spawnHls must refuse to run without an explicit output directory (no path guessing)');
   assert.match(transcode, /holdSegments \? '0' : '10'/,
@@ -8493,7 +8493,7 @@ test('hls variant: spawnHls copies video, emits fMP4 HLS, and refuses without an
     'the HLS route keeps the mount id and allows the movie id the phone reads');
   assert.match(server, /auth: 'stream', h: H\.hls/,
     'the HLS route must be declared in ROUTES at stream-tier auth');
-  assert.match(server, /const minPieces = jellyfinPlaylist \? 5 : 1/,
+  assert.match(server, /const minPieces = jellyfinPlaylist \? (?:\(tsSegments \? 3 : 5\)|5) : 1/,
     'Jellyfin waits for several pieces so the phone can load ahead instead of spinning on each one');
   assert.match(server, /#EXT-X-START:TIME-OFFSET=0,PRECISE=YES/,
     'Jellyfin starts at the beginning so the phone buffers ahead instead of spinning on the live edge');
@@ -9688,9 +9688,9 @@ test('Jellyfin apps: the re-encoded HLS list really starts at the asked second, 
     fs.rmSync(dir, { recursive: true, force: true });
   }
   const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
-  assert.match(server, /if \(jellyfinPlaylist && sessionStart >= 1 && await ensureResumePad\(\)\) raw = resumeClockPlaylist\(raw, sessionStart\);/,
+  assert.match(server, /if \((?:!tsSegments && )?jellyfinPlaylist && sessionStart >= 1 && await ensureResumePad\(\)\) raw = resumeClockPlaylist\(raw, sessionStart\);/,
     'the Jellyfin pad clock ends at the asked second');
-  assert.match(server, /const startAt = sessionStart >= 1 \? String\(Math\.round\(sessionStart \* 1000\) \/ 1000\) : '0';/,
+  assert.match(server, /const startAt = (?:\(!tsSegments && sessionStart >= 1\)|sessionStart >= 1) \? String\(Math\.round\(sessionStart \* 1000\) \/ 1000\) : '0';/,
     'EXT-X-START opens at the asked second');
   assert.doesNotMatch(server, /jellyfinPlaylist[^\n]*ffprobeKeyframeAtOrBefore|keyframeBefore[^\n]*jellyfinPlaylist/,
     'the Jellyfin list is never moved to the keyframe before the ask — that shift is a copy-path fact');
@@ -12095,7 +12095,7 @@ test('Quiet Graphite polish (3.5.0): no amber capitals, quiet credits, calmer pa
   // Audiobooks/Music covers match posters; Live TV drops its blue/teal; Discover title sits high too.
   assert.match(block, /\.abCover,body\[data-theme="graphite"\] \.mCover\{border-radius:6px!important;transition:none\}/);
   assert.match(block, /:is\(#chBody,#pGuide,\.pgGuideShell,#chCats,\.liveCatPane,\.guideCats,\.pgCatPane\)\{\s*--focus:#EDEFF3;/);
-  assert.match(block, /\.tv:has\(:is\(#discover,#browse\) \.card\.focus\) #bdInfo\{justify-content:flex-start;/);
+  assert.match(block, /\.tv #bdInfo\.tvWideFocus\{justify-content:flex-start;/);
   // Live TV / TV guide / PiP guide: site focus (white, dark text), no edge lines, no mono caps.
   assert.match(block, /\.gRow\.focus \.gCh,\.pgRow\.focus \.gCh,\.pgRow:focus \.gCh\) \*\{color:#14161A!important\}/);
   assert.match(block, /:is\(#chGuideBtn,#chMultiBtn\)\{border:0!important;border-radius:6px!important\}/);
@@ -12106,7 +12106,7 @@ test('Quiet Graphite polish (3.5.0): no amber capitals, quiet credits, calmer pa
   assert.match(block, /\.castCard\{display:flex;flex-direction:column;justify-content:flex-start;align-self:flex-start;min-width:0\}/);
   assert.match(block, /\.epCard\{\s*display:flex;[^}]*min-width:0\}/);
   // Home on TV: with a wide (Continue Watching / Live) row focused, the title sits high, not sunk.
-  assert.match(block, /\.tv #home:has\(\.card\.focus\) #hero\{margin-top:max\(var\(--bdInfoPadT\),12vh\);margin-bottom:auto\}/);
+  assert.match(block, /\.tv #home\.tvWideFocus #hero\{margin-top:max\(var\(--bdInfoPadT\),12vh\);margin-bottom:auto\}/);
   assert.ok(!ui.includes('id="railBrand"'), 'owner dropped the T mark from the side menu (2026-11-17)');
   assert.match(block, /#colorBase\{opacity:\.45\}/);
   assert.match(block, /#colorGlow\{opacity:\.3\}/);
@@ -12389,8 +12389,8 @@ test('3.5.1 player guide stays light on TV: category Up/Down debounces the rebui
     'an unchanged video-window rect is not sent to the native player again');
   assert.match(ui, /function closePlayerGuide\(opts = \{\}\) \{[\s\S]{0,200}clearTimeout\(S\._pgCatRenderT\)[\s\S]{0,60}S\._pipRectSent = '';/,
     'closing the guide cancels a pending rebuild and forgets the last rect');
-  assert.match(ui, /if \(!\$\('pGuide'\)\.classList\.contains\('open'\)\) showOsd\(\);/,
-    'guide keys do not wake the player controls hidden behind the guide');
+  assert.match(ui, /if \(!\$\('pGuide'\)\.classList\.contains\('open'\) && k !== 'Escape' && k !== 'Backspace'\) showOsd\(\);/,
+    'guide keys (and Back/Escape) do not wake the player controls hidden behind the guide');
   assert.match(ui, /body\[data-theme="graphite"\]\.tv \.pgTimeline \.pgRow \.gCh,body\[data-theme="graphite"\]\.tv \.pgTimeline \.pgRow \.gTl\{transition:none\}/,
     'row focus does not animate backgrounds on TV');
 });

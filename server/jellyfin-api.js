@@ -707,16 +707,17 @@ function playlistClockShift(raw, movieStartSeconds = 0) {
 // of that short piece. Name every remaining piece through the real runtime
 // and close the list, so the bar is the whole movie. Pieces that are not
 // encoded yet are filled when the phone asks for them.
-function fullTimelinePlaylist(raw, durationSeconds, segmentSeconds = 2) {
+function fullTimelinePlaylist(raw, durationSeconds, segmentSeconds = 2, segExt = 'm4s') {
   const duration = Number(durationSeconds) || 0;
   const step = Number(segmentSeconds) > 0 ? Number(segmentSeconds) : 2;
+  const ext = segExt === 'ts' ? 'ts' : 'm4s';
   const text = String(raw || '');
   if (!(duration >= 1) || duration > 10 * 3600 || !/#EXTINF:/.test(text)) return text;
   const body = text.replace(/^#EXT-X-ENDLIST\s*$/m, '').replace(/\s*$/, '\n');
   const durs = [...body.matchAll(/^#EXTINF:([0-9.]+),/gm)].map((row) => Number(row[1]) || 0);
   let sum = durs.reduce((total, n) => total + n, 0);
   let maxIdx = -1;
-  for (const row of body.matchAll(/^seg(\d+)\.m4s$/gm)) {
+  for (const row of body.matchAll(/^seg(\d+)\.(?:m4s|ts)$/gm)) {
     const n = parseInt(row[1], 10);
     if (n > maxIdx) maxIdx = n;
   }
@@ -725,7 +726,7 @@ function fullTimelinePlaylist(raw, durationSeconds, segmentSeconds = 2) {
   while (sum < duration - 0.05 && idx < 20000) {
     const dur = Math.min(step, Math.round((duration - sum) * 1000) / 1000);
     if (!(dur > 0.01)) break;
-    lines.push(`#EXTINF:${dur.toFixed(3)},`, `seg${String(idx).padStart(5, '0')}.m4s`);
+    lines.push(`#EXTINF:${dur.toFixed(3)},`, `seg${String(idx).padStart(5, '0')}.${ext}`);
     sum += dur;
     idx += 1;
   }

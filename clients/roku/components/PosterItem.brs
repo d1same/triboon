@@ -1,29 +1,60 @@
 sub init()
-    m.focusRing = m.top.findNode("focusRing")
+    m.cardRoot = m.top.findNode("cardRoot")
+    m.focusGlow = m.top.findNode("focusGlow")
+    m.cardBg = m.top.findNode("cardBg")
     m.poster = m.top.findNode("poster")
     m.titleLabel = m.top.findNode("titleLabel")
+    m.watchedBadge = m.top.findNode("watchedBadge")
     m.progressTrack = m.top.findNode("progressTrack")
     m.progressFill = m.top.findNode("progressFill")
+    m.boundItem = invalid
+    m.usedFallback = false
+    m.poster.observeField("loadStatus", "onPosterLoadStatus")
+end sub
+
+sub onPosterLoadStatus()
+    if m.poster.loadStatus = "failed" and not m.usedFallback
+        item = m.top.itemContent
+        if item <> invalid and item.HasField("fallbackThumbUrl") and item.fallbackThumbUrl <> invalid and item.fallbackThumbUrl.ToStr() <> ""
+            if m.poster.uri <> item.fallbackThumbUrl.ToStr()
+                m.usedFallback = true
+                m.poster.uri = item.fallbackThumbUrl.ToStr()
+                return
+            end if
+        end if
+    end if
 end sub
 
 sub onItemContentChanged()
+    if m.boundItem <> invalid
+        m.boundItem.unobserveField("isWatched")
+        m.boundItem = invalid
+    end if
     item = m.top.itemContent
     if item = invalid then return
+    m.boundItem = item
+    if item.HasField("isWatched")
+        item.observeField("isWatched", "onWatchedChanged")
+    end if
+    m.usedFallback = false
+    onWatchedChanged()
 
     m.titleLabel.text = item.title
 
-    ' Live TV channel logos and account cards should fit cleanly without cropping
+    ' Live TV channel logos and account action cards fit cleanly centered without cropping
     kind = ""
     if item.HasField("itemKind") and item.itemKind <> invalid then kind = item.itemKind.ToStr()
     if kind = "livetv" or kind = "account_action"
+        m.cardBg.color = "0x161020FF"
         m.poster.loadDisplayMode = "scaleToFit"
-        m.poster.width = 164
-        m.poster.height = 258
-        m.poster.translation = [20, 20]
+        m.poster.width = 154
+        m.poster.height = 154
+        m.poster.translation = [28, 80]
     else
+        m.cardBg.color = "0x161020FF"
         m.poster.loadDisplayMode = "scaleToZoom"
-        m.poster.width = 204
-        m.poster.height = 298
+        m.poster.width = 210
+        m.poster.height = 315
         m.poster.translation = [0, 0]
     end if
 
@@ -31,10 +62,10 @@ sub onItemContentChanged()
         m.poster.uri = item.HDPosterUrl
     else
         m.poster.loadDisplayMode = "scaleToFit"
-        m.poster.width = 156
-        m.poster.height = 240
-        m.poster.translation = [24, 28]
-        m.poster.uri = "pkg:/images/icon-focus-hd.png"
+        m.poster.width = 96
+        m.poster.height = 96
+        m.poster.translation = [57, 108]
+        m.poster.uri = "pkg:/images/ui/triboon-mark.png"
     end if
 
     prog = 0.0
@@ -42,18 +73,31 @@ sub onItemContentChanged()
     if prog > 0.01 and prog < 0.99
         m.progressTrack.visible = true
         m.progressFill.visible = true
-        m.progressFill.width = Int(204 * prog)
+        fillW = Int(186 * prog)
+        if fillW < 8 then fillW = 8
+        m.progressFill.width = fillW
     else
         m.progressTrack.visible = false
         m.progressFill.visible = false
     end if
 end sub
 
+sub onWatchedChanged()
+    item = m.top.itemContent
+    if m.watchedBadge <> invalid
+        m.watchedBadge.visible = (item <> invalid and item.HasField("isWatched") and item.isWatched = true)
+    end if
+end sub
+
 sub onFocusChanged()
-    fp = m.top.focusPercent
-    if fp > 0.2
-        m.focusRing.color = "0xE11D74FF"
+    fp = m.top.focusPercent * m.top.rowFocusPercent
+    if fp < 0 then fp = 0
+    if fp > 1 then fp = 1
+    m.focusGlow.opacity = fp
+    m.cardRoot.scale = [1.0, 1.0]
+    if fp > 0.35
+        m.titleLabel.color = "0xEDEFF3FF"
     else
-        m.focusRing.color = "0xE11D7400"
+        m.titleLabel.color = "0x9B8FADFF"
     end if
 end sub
