@@ -81,7 +81,7 @@ test('library keys: Unicode NFC, ZWNJ and the path separator give one key; case 
 });
 
 test('library keys: a library path change (or Windows vs Docker paths) keeps every key', () => {
-  const win = assignStableKeys('lib1', 'M:\\Movies', [{ idx: 0, kind: 'movie', file: 'M:\\Movies\\Shab Abi (2019)\\shab.mkv' }])[0].key;
+  const win = assignStableKeys('lib1', 'D:\\Movies', [{ idx: 0, kind: 'movie', file: 'D:\\Movies\\Shab Abi (2019)\\shab.mkv' }])[0].key;
   const unc = assignStableKeys('lib1', '\\\\tower\\media\\Movies', [{ idx: 0, kind: 'movie', file: '\\\\tower\\media\\Movies\\Shab Abi (2019)\\shab.mkv' }])[0].key;
   const docker = assignStableKeys('lib1', '/media/Movies', [{ idx: 0, kind: 'movie', file: '/media/Movies/Shab Abi (2019)/shab.mkv' }])[0].key;
   assert.strictEqual(win, unc);

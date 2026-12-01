@@ -149,12 +149,12 @@ if load >= 85% or a fresh 502: push that account back
 tie at idle: prefer the larger unused plan
 startup/seek also asks: does this account have leftover room for this Play?
   4K wants ~18 slots, 1080 wants ~10
-  if Easynews is 40/50, a 4K starts on Newshosting
-  a 1080 that fits in leftover 10 can stay on Easynews
+  if Provider A is 40/50, a 4K starts on Provider B
+  a 1080 that fits in leftover 10 can stay on Provider A
 ```
 
-A new Play therefore spills to Newshosting when Easynews is at its plan cap,
-or when leftover Easynews slots cannot host that Play, instead of opening a
+A new Play therefore spills to Provider B when Provider A is at its plan cap,
+or when leftover Provider A slots cannot host that Play, instead of opening a
 502 on the full account. If the winner does not have the article, the existing
 failover/hedge still tries the next provider.
 
@@ -187,14 +187,14 @@ line was then idle-culled — and Now Watching showed one account stuck at
 peers. `ProviderPool._watchParked()` now re-pumps on the probe cadence
 (`reconnectProbeMs`) until a line is open or the queue is empty, and a
 `stayOnLive` piece counts as ordinary pending work once no live socket remains.
-Example: Easynews 480s, its last line closes, 24 health STATs sit behind it —
+Example: Provider A 480s, its last line closes, 24 health STATs sit behind it —
 8s later the pool dials one probe line and drains them instead of waiting for a
 restart.
 
 The other half of that stall was the household cap itself. With nothing
 playing the cap is 1 login for the whole house, and it sits on whichever
 account warmed at boot. The idle tie-break then sent the first health checks
-to the bigger *plan* (Newshosting 60 over Easynews 40) — an account with no
+to the bigger *plan* (Provider B 60 over Provider A 40) — an account with no
 line and, under the cap, no room to open one, so they parked. Two rules now:
 `_ordered()` treats "no line up and no room under the cap" like a dark account
 (behind any account whose login is already up), and `_openLimit()` lets an
@@ -275,7 +275,7 @@ line. The hedge never speculates onto a backup (a slow primary is not a
 failed primary), `warm()` puts the one boot login on the first primary, and
 `stats()`/Activity show a `backup` badge. Motivation: the idle-tie headroom
 rule used to dial the biggest untouched plan first, which is how a block or
-over-limit account (Eweka, Easynews `secure-us`) got a fresh login and a
+over-limit account (e.g. a backup provider) got a fresh login and a
 `480 Authentication Required` on every episode. Note that an account with no
 saved login always answers 480 — Backup only hides the symptom, it does not
 add credentials.
@@ -313,7 +313,7 @@ Sources fan-out in half. A live provider `502 too many connections` follows the
 InfiniDysk model: Play does not wait. The pool learns the real cap, shrinks
 with ~10% teardown headroom, keeps every live socket working, and the next
 article spills to another provider immediately. It does not snap back to the
-typed plan or AUTH-spam. Easynews and Eweka answer 480 when the account is full.
+typed plan or AUTH-spam. Some providers answer 480 when the account is full.
 After two of those, that account keeps the lines already open and does not get
 a new login for two minutes. The plan stays, so six people are not stuck
 sharing 4 lines for the rest of the night. After two minutes each movie can
@@ -330,8 +330,8 @@ stopped growing past them and the player paid a fresh fetch for each one. A
 480 burst after the window is written to the log again and starts a new quiet
 window (the old one-shot "announced" flag hid every later burst and let a
 login-480 be dialed again without any pause). Buffer/seek/drop/source lines in
-the playback log carry a per-account snapshot (`eweka 0/0 busy (12 waiting,
-quiet after 480); newshosting 6/8 busy`). In-flight extras that complete after the 502 are
+the playback log carry a per-account snapshot (`provider-b 0/0 busy (12 waiting,
+quiet after 480); provider-a 6/8 busy`). In-flight extras that complete after the 502 are
 closed. Parallel connects stay at 4. Indexers that return HTTP 429/503 or
 Newznab limit codes 500/501 are skipped for 60s — the other indexers still
 answer so search does not stall.
@@ -526,8 +526,8 @@ instead of keeping the larger window they received at mount time.
 
 A local-library Play (added Movies/TV on disk) is not a usenet viewer. It does
 not take NNTP sockets or shrink another stream's cache. ffmpeg reads the file
-path; `/api/stream` serves it in 4 MB disk chunks. Example: you play a ripped
-4K from `M:\Movies` while someone else watches FROM — they keep their sockets.
+path; `/api/stream` serves it in 4 MB disk chunks. Example: you play a local
+4K movie from disk while someone else watches a stream — they keep their sockets.
 
 After a source mounts successfully, Triboon starts a bounded low-priority
 playback warmup over the first chunk of the file. This is not allowed to block
@@ -946,8 +946,8 @@ Home/Unraid/Windows installs leave these unset (`0`) so default behavior is unch
 
 ## What Not To Reintroduce
 
-- Do not hardcode "16 warm connections" as the runtime rule. That was a useful
-  2026-06-10 Easynews benchmark, not the current capacity model.
+- Do not hardcode "16 warm connections" as the runtime rule. That was an early
+  single-provider benchmark, not the current capacity model.
 - Do not let read-ahead use every provider connection.
 - Do not cap playback cache by segment count alone; large 4K articles must have
   a decoded-byte budget too.

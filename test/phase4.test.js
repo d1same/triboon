@@ -12308,9 +12308,9 @@ test('QR sign-in: the page QR encoder makes a valid, scannable code (3.5.1, owne
   const bits = (m) => m.map((r) => r.map((x) => (x ? 1 : 0)).join('')).join('|');
   // Golden: this exact matrix was decoded by ZXing and OpenCV to the same URL (2026-11-18), along with
   // 145 other codes and 41 deliberately damaged ones (error correction proven).
-  const m = qrMatrix('https://media.mobasheri.us/?approve=123456');
+  const m = qrMatrix('https://media.example/?approve=123456');
   assert.equal(m.length, 29, 'version 3 for a typical approve link');
-  assert.equal(require('crypto').createHash('sha256').update(bits(m)).digest('hex').slice(0, 16), '16d45df85f2e50bd');
+  assert.equal(require('crypto').createHash('sha256').update(bits(m)).digest('hex').slice(0, 16), '22f43b09be84cb5c');
   // Structure checks on every size: three finder patterns, timing lines, and a valid format word.
   for (const len of [1, 30, 60, 90, 120, 170, 210]) {
     const q = qrMatrix('x'.repeat(len)), n = q.length, v = (n - 17) / 4;

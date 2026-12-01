@@ -4597,7 +4597,7 @@ test('pipeline: a local library Play does not steal usenet sockets', () => {
     _activeStreamReads: 1, trimCache() {},
   };
   const local = {
-    id: 'local', size: 20e9, streamable: true, _local: { file: 'M:\\Movies\\foo.mkv' },
+    id: 'local', size: 20e9, streamable: true, _local: { file: 'D:\\Movies\\foo.mkv' },
     _touched: now, _playbackTouched: now, _activeStreamReads: 1, trimCache() {},
   };
   mounts.set(usenet.id, usenet);

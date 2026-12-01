@@ -136,16 +136,21 @@ test('mapped drive letters resolve to the UNC share when the letter is missing',
   assert.strictEqual(resolveLibraryPath(dir), dir, 'existing folders stay as-is');
   assert.strictEqual(resolveLibraryPath(''), '', 'empty path stays empty');
   if (process.platform !== 'win32') return;
-  const unc = windowsMappedUnc('M');
-  if (!unc) return;
-  const missing = 'M:\\__triboon_no_such_library_folder__';
+  let driveLetter = null;
+  let unc = '';
+  for (const ch of 'DEFGHIJKLMNOPQRSTUVWXYZ') {
+    const found = windowsMappedUnc(ch);
+    if (found) { driveLetter = ch; unc = found; break; }
+  }
+  if (!unc || !driveLetter) return;
+  const missing = `${driveLetter}:\\__triboon_no_such_library_folder__`;
   assert.ok(!fs.existsSync(missing), 'probe folder must be absent so the UNC rewrite runs');
   const resolved = resolveLibraryPath(missing);
   assert.ok(resolved.toLowerCase().startsWith(unc.toLowerCase()),
-    'missing M: becomes the UNC share so an elevated scan can still walk files');
+    'missing mapped drive becomes the UNC share so an elevated scan can still walk files');
   assert.ok(/__triboon_no_such_library_folder__$/i.test(resolved), 'folder under the share is kept');
-  if (fs.existsSync('M:\\') && fs.existsSync(unc)) {
-    const both = resolveLibraryPath('M:\\');
+  if (fs.existsSync(`${driveLetter}:\\`) && fs.existsSync(unc)) {
+    const both = resolveLibraryPath(`${driveLetter}:\\`);
     assert.ok(both.toLowerCase().startsWith(unc.toLowerCase()),
       'when the share is there, the scan uses it even if the drive letter also exists');
   }

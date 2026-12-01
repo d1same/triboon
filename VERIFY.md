@@ -144,9 +144,9 @@ fails to produce a playable stream. Budgets default to feels-local targets
 - Automated & live verification:
   - `bench/verify-before-update.ps1 -SkipAndroidStress -SkipHouseholdLive`: **ALL repo gates PASS** — `git diff --check HEAD`, Windows `libmpv` pin source check, tracked JS syntax (`node --check`), `web/index.html` inline script parse (`3` blocks), focused P9 IPTV, P14 fast VOD startup, P11 subtitles/CC, `local-next-episode`, **full `npm.cmd test`: `1523/1523` passed (`0` failed, `0` skipped)**, and isolated server `/api/server` smoke (`v3.6.12, phase 4`).
   - Tag-mode release-contract & all 8 platform client suites (`GITHUB_REF_NAME=v3.6.12 GITHUB_REF_TYPE=tag`): **`65/65` passed** across `release-contract`, `amazon-firetv`, `apple-client`, `play-store`, `ms-store`, `roku-client`, `tizen-client`, `webos-client`, and `windows-px8-player`.
-  - Real-hardware **Fire TV Stick 4K Max 2nd Gen (`10.1.20.111`, `AFTMA08C15`, `armeabi-v7a`, `1.67 GB` RAM)** live verification against `http://10.1.20.120:7779`: walked every menu page (`Home`, `Search`, `Watchlist`, `Discover`, `Calendar`, `Movies`, `TV Shows`, `Live TV`, `Kids`, `IR - TV Shows`, `IR - Movies`, `Audiobooks`, `Settings`), verified full untruncated `IR - TV Shows` rail label, clean Calendar focus/backdrop/subtitles, zero stale poster bleed on library rollover/switching, single-pill Settings tabs, dark filter chevron, `0` JS errors in `logcat`, and `dumpsys gfxinfo` on 14 rapid Home D-pad moves improved `580 → 301` frames (`-48%`) and `p99 150 ms → 93 ms` (`-38%`).
-  - **Desktop (`1440×900`) & Mobile (`390×844`) Web** live browser verification on `http://localhost:7779`: verified vertically centered filter selects, rail-hover filter toolbar pinned cleanly above row 1, instant `IR - Movies` ↔ `IR - TV Shows` switching with zero loading flash, Calendar, Settings, and Mobile burger/grid views with `0` new console/network errors.
-  - Not run locally: local Gradle daemon on mapped `Z:` drive (CI builds & signs universal APK, Play AAB, and Amazon Fire TV APK cleanly on Linux), Samsung TV live re-check (TV asleep on `10.1.20.112`), Windows GPU, iOS/tvOS, and LG webOS hardware smokes.
+  - Real-hardware **Fire TV Stick 4K Max 2nd Gen (`armeabi-v7a`, `1.67 GB` RAM)** live verification against local LAN server: walked every menu page (`Home`, `Search`, `Watchlist`, `Discover`, `Calendar`, `Movies`, `TV Shows`, `Live TV`, `Kids`, custom TV & Movie libraries, `Audiobooks`, `Settings`), verified full untruncated library rail label, clean Calendar focus/backdrop/subtitles, zero stale poster bleed on library rollover/switching, single-pill Settings tabs, dark filter chevron, `0` JS errors in `logcat`, and `dumpsys gfxinfo` on 14 rapid Home D-pad moves improved `580 → 301` frames (`-48%`) and `p99 150 ms → 93 ms` (`-38%`).
+  - **Desktop (`1440×900`) & Mobile (`390×844`) Web** live browser verification on `http://localhost:7779`: verified vertically centered filter selects, rail-hover filter toolbar pinned cleanly above row 1, instant custom Movies ↔ TV library switching with zero loading flash, Calendar, Settings, and Mobile burger/grid views with `0` new console/network errors.
+  - Not run locally: local Gradle daemon on mapped network drive (CI builds & signs universal APK, Play AAB, and Amazon Fire TV APK cleanly on Linux), Samsung TV live re-check (TV asleep on LAN), Windows GPU, iOS/tvOS, and LG webOS hardware smokes.
 - Version contract: `package.json` 3.6.12; Android `versionName` 3.6.12 / `versionCode` 472; Apple `project.yml` `MARKETING_VERSION` 3.6.12 / `CURRENT_PROJECT_VERSION` 472; Roku `manifest` 3.6.12 (`build_version=12`); LG webOS `appinfo.json` 3.6.12; Samsung Tizen `config.xml` 3.6.12; Windows client `package.json` / `package-lock.json` / `tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 3.6.12.
 
 2026-12-01, v3.6.11 — Cross-Platform TV Performance Overhaul (Android TV / Shield / Fire TV / Samsung Tizen / LG webOS / Web), Real-Hardware Samsung Tizen 9.0 Scaling & Player Guide/Back Fixes, LG webOS Packaging Polish, and Roku Channel Parity + MPEG-TS HLS Audio:
@@ -298,7 +298,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
     - **Chapter-Based Intro / Recap / Credits Skip:** Added `-show_chapters` to `probeTracks()` + `extractSkipSegments()` in `server/transcode.js` and `#skipChapBtn` floating pill in `#player` (skipping to segment end or triggering Next Episode on Credits).
     - **Per-Series Audio & Subtitle Language Memory:** Added `seriesTrackKey`, `loadSeriesTrackPref`, and `saveSeriesTrackPref` (per-profile) wired into web & native audio/subtitle selection and startup preference resolution.
     - **Sleep Timers for Music & Video/Live TV:** Added `#mnSleep` (`Off / 15m / 30m / 45m / 60m / End of track`) inside `#musicNow .mnExtra` and `#sleepBtn` (`Off / 15m / 30m / 45m / 60m`) + `openTrackMenu('sleep')` inside `#player` for both VOD and Live TV.
-  - **Marketing Site (`z:\Projects\triboon-site`):** Updated release fallback & feature cards to `v3.6.5` (`3371bc7`) and verified Vercel production deployment `READY`.
+  - **Marketing Site (`triboon-site`):** Updated release fallback & feature cards to `v3.6.5` (`3371bc7`) and verified Vercel production deployment `READY`.
 - Automated verification:
   - `GITHUB_REF_NAME=v3.6.5 GITHUB_REF_TYPE=tag npm.cmd test`: **1471/1471 passed, 0 failed, 0 skipped** (including new `extractSkipSegments()` and `v3.6.5` platform audit/feature tests in `test/wave4-music-audiobooks.test.js`).
   - Inline JS & syntax checks (`node --check` + `vm.Script` on all 4 inline `<script>` blocks): passed (`WEB_INLINE_JS_OK 4`).
@@ -854,7 +854,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 - Track wait: a direct start awaited a track probe of up to 1.4s before requesting video. `nativeNameProvesDirectAudio` skips the wait when the name proves playable audio; DTS, TrueHD, unclear names and subtitle needs still wait. S08E15 first frame 7218ms before, 5739ms after, one run each, optimized build.
 - Read-ahead stops at the extent end and a dead piece with no extent overlap no longer blocks a release (fixture only). `onRenderedFirstFrame` adds a real first-frame trace.
 - Measured: a logging relay showed video bytes arriving in milliseconds and READY about 0.15s after first frame, so the earlier 3.6-5.1s gap was the once-a-second `nativePos` tick, not a real wait.
-- Dead pieces: three providers answered 430 to both STAT and BODY for the four logged message ids, so those switches were correct. Eweka was not checked: this PC has no login for it.
+- Dead pieces: three providers answered 430 to both STAT and BODY for the four logged message ids, so those switches were correct. Provider C was not checked: this PC has no login for it.
 - NOT verified: real household load with the backup's extra lines, Shield, Google TV Streamer, a receiver, the Good Doctor files, and why dead pieces land on the last piece. Search still costs about 2.5s on a first play.
 - Gate: `npm.cmd test` 938/938. `verify:full` on the QA rig (fixture NNTP 61119; LOTR 2001 + Stuart Fails to Save the Universe S01E01): every step PASS on the final code, with the Android stress on the real Onn 4K Pro (`isEmulator: false`, 0 failures, 0 warnings).
 - Release: the owner pushed the tag by hand after the auto-mode check blocked it; v3.4.8 was never tagged and ships inside this release. CI published every asset from 2db37e0 on the first tag run. `triboon.apk` and `triboon-v3.4.9.apk` are byte-identical, versionCode 437, same signing certificate as v3.4.7; both Windows client names are byte-identical; `/releases/latest/download/triboon.apk` resolves to the new build. Anonymous `latest` and `3.4.9` carry linux/amd64 and linux/arm64, and the public 3.4.9 image booted in isolation reporting 3.4.9. The main `test` job failed once on 8978306 in `maturity migration` (ENOENT users.json after shutdown) and passed on 2db37e0: suspected flake, not diagnosed.
@@ -866,11 +866,11 @@ fails to produce a playable stream. Budgets default to feels-local targets
 - Every switch logs `release switch stopped the picture` as buffering (`noteSwitchInterruption`).
 - The shell waits 2.5s, not 750ms, for web's answer before reopening a file, and logs when it gives up. The 750ms wait is the likely cause of the reopen at 14:15:30 in that log; not proven on a device.
 - Server proof with no device: the damaged MKV played over HTTP through the real server and reported unreadable. The check logged `FILE damaged` at offset 36874885, the exact byte zeroed, in 1s. Served-bytes-differ is covered by a test with a mangled reader.
-- Real run on the Onn TV box (10.1.20.43), held build and server, house logins capped at 6 connections per provider: S08E16 played start to finish with 0 stalls, 0 drops and 0 switches. S08E17 Dead.Ringer failed at the same 2:07 as Unraid, on another server with fresh articles; the byte check logged `FILE damaged`, MKV break at 161830695, zero run 4.5 MB. The switch logged `release switch stopped the picture`: 7s (5.5s finding, 1.5s starting), one run on an idle server. The 2.5s wait was not separately forced.
+- Real run on the Onn TV box (LAN), held build and server, test logins capped at 6 connections per provider: S08E16 played start to finish with 0 stalls, 0 drops and 0 switches. S08E17 Dead.Ringer failed at the same 2:07 as Unraid, on another server with fresh articles; the byte check logged `FILE damaged`, MKV break at 161830695, zero run 4.5 MB. The switch logged `release switch stopped the picture`: 7s (5.5s finding, 1.5s starting), one run on an idle server. The 2.5s wait was not separately forced.
 - Next-episode warm-up: every prepare since v3.4.3 rode the background lane behind the viewer's own read-ahead and hit the 30s mount deadline. The near-end prepare now sends `nextUp` and rides the readAhead lane (`warmUpLane`). Same TV: `ready` in 6.0s first try (was `miss` twice), device precache 12 MB complete, `warm mount` 20ms (was 1125ms), request to moving picture about 4s (was about 6s). One run each.
 - Dolby Vision: `dovi` now needs a decoder and the screen. The Onn lists a decoder, its TV reports HDR10 and HLG only, and the build answers `dovi: false`. Lioness S03E01 picked the Kitsune 2160p copy, not the DV ETHEL copy. A switch also skips a warmed DV standby. The green picture was not observed by eye and no DV copy was played.
 - NOT verified: Shield, Google TV Streamer, a receiver, Dolby Vision screens, the Good Doctor files, why dead pieces land on the last piece (the S08E16 name that died on Unraid played clean here), first-play slow starts, and the remaining 3 to 4s on the box before picture. The QA emulator segfaulted within about 23s of direct video play on some runs.
-- Mistake on record: during this work a debug build was installed on the owner's personal Onn tablet (`ONN12PRO`), wrongly taken for the TV test box. Its runs are not evidence here. The uninstall was blocked, so the owner removes it.
+- Mistake on record: during this work a debug build was installed on the owner's personal Onn tablet (test tablet), wrongly taken for the TV test box. Its runs are not evidence here. The uninstall was blocked, so the owner removes it.
 - A timezone bug in the Xtream guide test failed outside UTC once daylight time ended; the test now writes local time, with the same assertions.
 - Gate: `npm.cmd test` 933/933. `verify:full` on the QA rig (fixture NNTP 61119; LOTR 2001 + Stuart Fails to Save the Universe S01E01): every step PASS on the final code, with the Android stress on the real Onn 4K Pro (`isEmulator: false`, 0 failures, 0 warnings).
 - Version contract: `package.json` 3.4.8; Android `versionName` 3.4.8 / `versionCode` 436; Windows client package/Tauri/Cargo(.lock) 3.4.8.
@@ -908,8 +908,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-10-25, v3.4.4 — Every "blocked" switch now says why in the always-on log, and a health check where one account could not answer is no longer a missing piece:
 
 - Owner on 3.4.3: The Good Doctor S05E15 NTb "file died … playback failed" then "switched release
-  mid-stream: source health blocked" at 10:11 (news-us 4/4, secure-us 3/3, newshosting 2/2 + 1
-  waiting, eweka 1/1 busy). The unfiltered container log had nothing else: debug logging was on,
+  mid-stream: source health blocked" at 10:11 (provider-us1 4/4, provider-us2 3/3, provider-b 2/2 + 1
+  waiting, provider-c 1/1 busy). The unfiltered container log had nothing else: debug logging was on,
   yet no `[fail:buffer] piece … failed` line, so no player read failed. The block came from one of
   two silent paths: a read-ahead/health fetch marking a piece dead (`_noteDeadPiece` never logged),
   or the triage missing-ratio rule (never logged). Cause still UNVERIFIED until the new lines appear.
@@ -949,8 +949,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 2026-10-23, v3.4.3 — Buffering on Unraid (owner log 2026-10-22/23, server v3.4.1): one bad copy no longer switches a healthy release, warm-ups stand aside for a viewer, and a settings save no longer writes the big guide tables on the video thread:
 
-- The Good Doctor S05E03: NTb "source health blocked" at 3:40 (lines: news-us 3/3 busy, 5 waiting;
-  secure-us/newshosting/eweka 1/1 busy), then FLUX at 4:40. The owner's paste only had issue/play
+- The Good Doctor S05E03: NTb "source health blocked" at 3:40 (lines: provider-us1 3/3 busy, 5 waiting;
+  provider-us2/provider-b/provider-c 1/1 busy), then FLUX at 4:40. The owner's paste only had issue/play
   lines (no "holds file bytes", "unreadable on every provider", 430 or DESYNC lines), so the exact
   dead-piece reason is UNVERIFIED. From the code: `_finalBodyError` marked a piece dead when every
   provider *asked* failed definitively, so ONE account's corrupt/misplaced copy with the others only
@@ -1107,9 +1107,9 @@ fails to produce a playable stream. Budgets default to feels-local targets
   re-arming after skips). Test: a tail fetch that lands after the whole piece was cached returns
   the bytes at the requested offset (fails on 3.3.23).
 
-- Unraid 3.3.23, one viewer, 1080p The Good Doctor: 09:55:20 "still waiting for bytes — news-us 1/3
-  busy (1 dialing); secure-us 0/0; newshosting 0/0; eweka 0/0 [house 3 open of 4]", then "native
-  rebuffer stalled", then "buffered 67s — news-us 2/4 busy (4 waiting, 2 idle beside waiting work)
+- Unraid 3.3.23, one viewer, 1080p The Good Doctor: 09:55:20 "still waiting for bytes — provider-us1 1/3
+  busy (1 dialing); provider-us2 0/0; provider-b 0/0; provider-c 0/0 [house 3 open of 4]", then "native
+  rebuffer stalled", then "buffered 67s — provider-us1 2/4 busy (4 waiting, 2 idle beside waiting work)
   [house 4 open of 4]". Auto sized the stream as `ceil(need ÷ up-to-40 Mbps/line)` → 1 → floor 4;
   READ_AHEAD_PICTURE_SPARE keeps 2 of those idle for the picture, so read-ahead ran on 2 lines, all on
   one account, and one slow article froze the show.
@@ -1129,8 +1129,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-10-11, v3.3.23 — Pause/play no longer freezes the Shield for 20 s, work waiting on an account that is still logging in moves to idle lines elsewhere, and the 4K toggle no longer blocks warm-ups for titles with no 4K:
 
 - Unraid 3.3.22, one 4K viewer after an overnight `[SIGTERM] shutting down` (Unraid stopping the
-  container, not a crash; the Shield app's crash log was empty): 08:29:33 "buffered 8s ... news-us
-  0/4 busy; newshosting 0/0 busy (2 waiting, 1 dialing)". Stealing only ran when work was queued or
+  container, not a crash; the Shield app's crash log was empty): 08:29:33 "buffered 8s ... provider-us1
+  0/4 busy; provider-b 0/0 busy (2 waiting, 1 dialing)". Stealing only ran when work was queued or
   when the thief pumped, so work on a dialing account waited for the slow login beside idle lines.
   Now `_watchDialing` nudges idle lines on other accounts every 500 ms while an account has queued
   work, no open line and a login dialing (kill switch: `TRIBOON_NNTP_STEAL=0`, as for stealing).
@@ -1174,8 +1174,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-10-08, v3.3.21 — Startup pieces go to open idle lines, an idle line is lent to another viewer's waiting read-ahead, and subtitle sync stops after two disagreements:
 
 - Unraid 3.3.20 log, 2-3 viewers: 20:01:35 The Good Doctor 4K buffered 8s then 24s with
-  "news-us 0/6 busy; secure-us 0/4 busy; newshosting 0/0 busy (3 waiting, 2 dialing); eweka 0/0
-  busy (1 waiting, 4 dialing)"; 20:01:49 another viewer's remux stream timed out with "news-us 0/4
+  "provider-us1 0/6 busy; provider-us2 0/4 busy; provider-b 0/0 busy (3 waiting, 2 dialing); provider-c 0/0
+  busy (1 waiting, 4 dialing)"; 20:01:49 another viewer's remux stream timed out with "provider-us1 0/4
   busy (10 waiting, 4 idle beside waiting work)".
 - Routing (nntp _ordered): the "open idle line first" rule skipped startup/seek pieces (needSlots
   10/18), so the fit rule sent them to accounts with NO open line whose plan counted as headroom.
@@ -1250,7 +1250,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
   (cold 4K: 0). Passthrough AudioTrack buffer 250 -> 500 ms. Audible result needs the owner.
 - CC pressed while the subtitle list is still loading toasts "Finding subtitles..." and opens the
   menu when it arrives (it did nothing). Subtitle-sync log no longer says "will slide later".
-- Measured on the Shield against media.mobasheri.us (3.3.17): cold 4K Resident Evil (the TrueHD
+- Measured on the Shield against remote HTTPS server (3.3.17): cold 4K Resident Evil (the TrueHD
   title) press -> player 8.5 s, playing ~10 s; warm 4K resume 1.1 s; 1080p 1.1 s.
 - New tests (each fails on 3.3.17): late cancel keeps read-ahead, boost-path stray cancel is not
   cut short, requeued cancelled piece leaves the queue; contract tests for the short-body destroy
@@ -1343,7 +1343,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-10-07, v3.3.15 — The log says what is waiting beside an idle line, and a picture piece stranded there is handed to it:
 
 - Unraid 3.3.14: The Good Doctor S02E16 froze ~30s at 9:52 (player timeout), with
-  `eweka 0/1 busy (2 waiting)` — a line open and idle, work queued. Nothing re-ran
+  `provider-c 0/1 busy (2 waiting)` — a line open and idle, work queued. Nothing re-ran
   the dispatcher in that state (the parked watcher only covers zero lines). A
   watchdog now re-checks twice a second and hands picture work waiting over 1s
   to an idle line, logging `dispatch stuck`. It is a safety net; the exact stall
@@ -1371,7 +1371,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
   pulled focus back onto the poster under it. `renderRows` now leaves focus
   alone while `#cwMenu` is open. Closing the menu still returns to the card.
 - Unraid 3.3.13, right after the 19:36 restart: The Good Doctor S02E03 buffered
-  18s at 38:11 with newshosting and eweka at 0 open and pieces waiting. Failover
+  18s at 38:11 with provider-b and provider-c at 0 open and pieces waiting. Failover
   had parked those pieces on accounts with no line, and a full house share
   refused to dial them. That account now opens one line while a piece is queued.
 - Gate: `npm.cmd test` 855/855 before the hold-OK test; both new tests pass.
@@ -1413,8 +1413,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-10-04, v3.3.12 — The picture never waits on an idle line, one Continue Watching card per local show, and local covers in admin Now Watching:
 
 - Example: four people stream on Unraid 3.3.11. At 17:38 every account showed
-  open lines and none busy ("news-us 0/6 busy (11 waiting); secure-us 0/2;
-  newshosting 0/3; eweka 0/2") and a Good Doctor 4K piece "took 23.9s on the
+  open lines and none busy ("provider-us1 0/6 busy (11 waiting); provider-us2 0/2;
+  provider-b 0/3; provider-c 0/2") and a Good Doctor 4K piece "took 23.9s on the
   playback lane". Each viewer-share rule refused the waiting picture piece
   somewhere. After the share pass, a still-queued startup/seek/playback piece
   now runs on any idle line of its own account; read-ahead keeps the share
@@ -1446,11 +1446,11 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 2026-10-04, v3.3.11 — Local files survive a server restart, Back lands on the episode, and an idle line on one account no longer blocks the picture on another:
 
-- Example: you rewind a 4K episode. Easynews' only open line was reserved for an
-  ended session, and your own idle line was on Eweka, which cannot fetch work
-  queued on Easynews. The piece waited ~56s and the TV dropped (Onn log
-  "piece took 56s — easynews 0/1 busy (4 waiting)"; Unraid Good Doctor
-  "secure-us 0/5 busy (6 waiting)"). The borrow rule now only counts my free
+- Example: you rewind a 4K episode. Provider A' only open line was reserved for an
+  ended session, and your own idle line was on Provider C, which cannot fetch work
+  queued on Provider A. The piece waited ~56s and the TV dropped (Onn log
+  "piece took 56s — provider-a 0/1 busy (4 waiting)"; Unraid Good Doctor
+  "provider-us2 0/5 busy (6 waiting)"). The borrow rule now only counts my free
   lines on the same account.
 - Local library: a server restart remounts a library file through its local
   play route instead of `/api/play` ("picked source not found" on Asbab
@@ -1467,7 +1467,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
   still repeated about every 15 min with every account at 0 open lines and
   logins "dialing". Unraid was streaming on the same logins during most of the
   runs, so this is not yet separated from login contention. A bare TLS greeting
-  probe to Eweka/Newshosting/Easynews every 20s for 35 min was clean
+  probe to Provider C/Provider B/Provider A every 20s for 35 min was clean
   (50-290ms, no failures). Open follow-up: re-run `soak:4k` with Unraid idle.
 - Gate: `npm.cmd test` 851/851, fail 0. `verify:full -SkipHouseholdLive`: all
   focused suites, full Node suite, isolated server smoke, Android lint/unit/
@@ -1652,7 +1652,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 2026-09-28, main — a chunk corrupt on two providers switches releases:
 
 - Example: Dickensian S01E03 stayed on a file whose article was corrupt on
-  Newshosting and Eweka. A third account that only refused the connection
+  Provider B and Provider C. A third account that only refused the connection
   kept the rotten file on screen. The picture waited, then the same copy
   continued.
 - Fix: two different accounts returning a corrupt copy mark the piece dead
@@ -1694,7 +1694,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
   825s — but the server never restarted (the same warm mount `2e8f9cf0e72a`
   was re-joined both times). The VOD watch polled `/api/server` every 4s with
   a 2.5s timeout and treated two slow answers as a restart while the box was
-  busy (a newshosting BODY stall at the same moment). That teardown is the
+  busy (a provider-b BODY stall at the same moment). That teardown is the
   "buffers in the middle / jumps" the owner saw.
 - Fix: `/api/server` carries a per-process `boot` id (`server/index.js`
   `BOOT_ID`); `web/index.html` `startVodServerWatch` remounts only when the id
@@ -1913,18 +1913,18 @@ subtitle sync, and search double-check:
   (0.5s / 1.0s to first frame, in-player guide Back→category→close,
   favorite), all 17 Preferences/Server tabs, profile switch gate. Zero page
   JS errors, zero unhandled rejections.
-- Found + fixed: Now Watching showed `NEWS.EASYNEWS.COM 0 / 40 in use · 0
+- Found + fixed: Now Watching showed `PROVIDER-A 0 / 40 in use · 0
   open · 24 queued` for hours while nobody watched — the pool only re-pumps
   on events, so work parked with no line open never dialed again and that
   account sat unused. `server/nntp.js` `_watchParked()` re-pumps on the probe
   cadence; a `stayOnLive` piece counts as pending once no live socket
   remains. Restarting showed the second half: at boot the household cap is 1
-  login (on Easynews) and the idle tie-break sent the first health checks to
+  login (on Provider A) and the idle tie-break sent the first health checks to
   the 60-plan account, which had no room to open a line — `0 open / 4 q` on
   three accounts 30s after start. `_ordered()` now puts "no line + no room"
   behind an account whose login is up, and `_openLimit()` gives an account
   with queued work one floor line (culled again once its queue is empty).
-  After the second restart: `EASYNEWS 1 open/0 q`, every other account
+  After the second restart: `PROVIDER-A 1 open/0 q`, every other account
   `0 open/0 q`; Resume on the 4K episode started in 1.5s with 4 lines, +30s
   skip fine. New test `nntp: parked work with no line open re-pumps itself`
   covers all three shapes (the first two failed before the fix). Also the
@@ -2094,7 +2094,7 @@ logins for two minutes and keeps the plan:
 
 - Version contract: `package.json` 3.2.19; Android `versionName` 3.2.19 /
   `versionCode` 396; Windows client package/Tauri/Cargo(.lock) 3.2.19.
-- Example: six people are watching. Easynews refuses one extra login.
+- Example: six people are watching. Provider A refuses one extra login.
   The lines already open keep downloading. The house is not cut to 4
   lines for the rest of the night. Two minutes later each movie can
   take its normal share again, a few logins at a time. A real "too many
@@ -2189,7 +2189,7 @@ share instead of opening the whole usenet plan:
 - One movie or show now opens only the handful from Streaming settings,
   shared across every usenet account. A local library file still plays
   from disk and does not take those lines. Example: FROM downloaded
-  while Newshosting’s plan allowed 60 lines and this PC kept 4 open.
+  while Provider B’s plan allowed 60 lines and this PC kept 4 open.
 - Gate: `npm.cmd test` 729/729. `npm.cmd run verify:full` PASS —
   whitespace, JS syntax, web parse, IPTV/P9, VOD/P14, CC/P11, full suite,
   isolated `/api/server` 3.2.15, household VOD play/seek/resume/CC (house
@@ -2235,9 +2235,9 @@ download account stops opening more lines:
 - Version contract: `package.json` 3.2.13; Android `versionName` 3.2.13 /
   `versionCode` 390; Windows client package/Tauri/Cargo(.lock) 3.2.13.
 - Office TV asks for Live TV settings and a session check. Those two
-  calls now answer instead of “not found.” When Easynews or Eweka says
+  calls now answer instead of “not found.” When Provider A or Provider C says
   “log in again” on a big pool, the server closes the spare lines and
-  tries the next account. Newshosting saying it is full no longer keeps
+  tries the next account. Provider B saying it is full no longer keeps
   dialing extra logins for two minutes.
 - Gate: `npm.cmd test` 728/728. `npm.cmd run verify:full` PASS —
   whitespace, JS syntax, web parse, IPTV/P9, VOD/P14, CC/P11, full suite,
@@ -2937,7 +2937,7 @@ as v3.1.30 on 2026-09-20):
   duration-so-far.
 - Captions keep 5 visual lines. A seek/remount kills the old subtitle
   HTTP. Web CC no longer aborts the variant list. Off clears the native
-  overlay. Hivecast guide 503 backs off the source for 90s. Prepare
+  overlay. Xtream provider guide 503 backs off the source for 90s. Prepare
   "no playable" caches 15 minutes. Trakt same-percent scrobbles skip
   45s.
 - Search close-misspellings ("frekestein" → Frankenstein). Settings
@@ -2999,8 +2999,8 @@ as v3.1.30 on 2026-09-20):
 
 2026-08-27, local library scan misses mapped drives (no version bump):
 
-- `M:\IR\PERSIAN MOVIES` has ~1040 folders with `.mkv`/`.mp4` files. An
-  elevated house Node process cannot see `M:`, so the old walk returned `[]`
+- A mapped network media library (~1040 folders with `.mkv`/`.mp4` files): an
+  elevated Windows Node process cannot see mapped drive letters, so the old walk returned `[]`
   and saved 0 items.
 - Scan now rewrites a missing drive letter to the UNC share from
   `HKCU\Network\<letter>`, refuses to save an empty catalog when the folder
@@ -3442,8 +3442,8 @@ as v3.1.30 on 2026-09-20):
 
 - Version contract: `package.json` 3.1.2; Android `versionName` 3.1.2 /
   `versionCode` 347; Windows client package/Tauri/Cargo 3.1.2.
-- Watch Activity names (moe / Toomaj / Naderi) are real buttons: click
-  jumps to Users and opens that account's watch peek. Toomaj gold/green
+- Watch Activity names (owner / user2 / user3) are real buttons: click
+  jumps to Users and opens that account's watch peek. Spotlight gold/green
   hover fill is gone on those names. Recently-watched tiles with no
   poster stay a quiet ink square, not a yellow-green blob.
 - Settings / Preferences sit on clean ink — the last Home/Movies still
@@ -4605,7 +4605,7 @@ current release; `docs-app-updates.md` governs current publishing.
   but multiview VOD often played 'direct' (server pick), so AC3/EAC3/DTS sources were silent.
 - Fix: multiViewVodUrl + multiViewVodUrlFromSlot now PREFER remux+audioSafe (AAC) over direct
   whenever a remux endpoint exists (transcode still used when the server requires it).
-- Verified on emulator-5554 against a working provider (HiveCast Xtream) + a local library:
+- Verified on emulator-5554 against a working Xtream provider + a local library:
   - multiViewVodUrl now returns kind:'remux' with audioSafe=1 even when the server picks 'direct'.
   - Played a local movie companion in a pane: kind='remux', status 'Playing', currentTime
     advancing, muted=false when active, src = remux URL with audioSafe=1. End-to-end audio path

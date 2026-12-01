@@ -86,7 +86,7 @@ test('playback scenarios: Trakt scrobble heartbeats do not spam the same percent
   assert.match(trakt, /e && \(e\.message \|\| e\.code\) \? e : Object\.assign\(new Error\(\(e && e\.code\) \|\| 'trakt socket error'\)/);
 });
 
-test('playback scenarios: dead prepares and hivecast 503 do not keep hammering', () => {
+test('playback scenarios: dead prepares and Xtream guide 503 do not keep hammering', () => {
   const pipeline = fs.readFileSync(path.join(__dirname, '..', 'server', 'pipeline.js'), 'utf8');
   assert.match(pipeline, /e\.cachedFail = true;/);
   assert.match(pipeline, /PREPARE_FAIL_RETRY_MS = 45 \* 1000/);

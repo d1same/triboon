@@ -1103,7 +1103,7 @@ function mountHasActivePlayback(mount, now = Date.now()) {
 
 // Disk add-ins share the HTTP mounts map, but they do not pull NNTP articles.
 // Counting them as viewers used to shrink a live Usenet Play — example: a
-// ripped 4K from M:\Movies stole 4K sockets from FROM next door.
+// ripped 4K from a local Movies library stole 4K sockets from an active stream next door.
 function mountNeedsUsenetShare(mount, now = Date.now()) {
   return !!(mount && !mount._local && mount.sourceKind !== 'debrid' && mountHasActivePlayback(mount, now));
 }

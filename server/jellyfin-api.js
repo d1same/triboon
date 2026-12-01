@@ -177,7 +177,7 @@ function hostPort(host) {
   const port = s.slice(i + 1);
   return /^\d+$/.test(port) ? port : '';
 }
-// 10.1.20.120 is the house. 172.17 and 172.18 are the usual Docker bridge,
+// 192.168.1.50 is the local LAN server. 172.17 and 172.18 are the usual Docker bridge,
 // which a phone cannot open. 127.0.0.1 is the public site's proxy, which
 // still has to follow the https name in front of it.
 function isDockerBridge(host) {

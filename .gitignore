@@ -47,11 +47,17 @@ android/.gradle/
 android/build/
 android/app/build/
 *.apk
+*.aab
+*.msix
+*.wgt
+*.ipk
 *.keystore
 *.jks
 *.pem
 *.key
 *.p12
+*.p8
+*.mobileprovision
 
 # Test/debug scratch output (server logs can echo release names and channel lists).
 dist/

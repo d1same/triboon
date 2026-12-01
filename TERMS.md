@@ -23,4 +23,5 @@ Triboon is provided "AS IS" and "AS AVAILABLE" without warranties of any kind, w
 To the maximum extent permitted by law, the Triboon developers shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising out of your use of the App or any user-configured server.
 
 ## 6. Contact
-For support or questions about these Terms of Use, contact: `checkbyapp@gmail.com`.
+For support or questions about these Terms of Use, please open an issue on the project repository:
+https://github.com/d1same/triboon/issues

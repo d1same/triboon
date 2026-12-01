@@ -4085,8 +4085,8 @@ function xtreamGuideFailureTtlMs(err) {
 }
 function isXtreamGuideProviderProtection(err) {
   const text = String(err && err.message ? err.message : err || '').toLowerCase();
-  // 503 on get_short_epg is the whole hivecast panel dying, not one channel. Treat it
-  // like 429 so we pause the source instead of logging 8k "CHARGE! refresh failed" lines.
+  // 503 on get_short_epg is the whole Xtream panel failing, not one channel. Treat it
+  // like 429 so we pause the source instead of logging thousands of refresh failures.
   return text.includes('bot-protection') || text.includes('rate limit')
     || /\b(401|403|429|503)\b/.test(text);
 }
@@ -7415,7 +7415,7 @@ function localItemSorter(sort) {
 }
 // Local add-ins sit on disk. ffmpeg must read the file path, not loop the bytes
 // through localhost /api/stream (64 KB HTTP ranges). That hop is why a 4K
-// library movie buffered like Usenet — example: a 60 Mbps MKV on M:\Movies
+// library movie buffered like Usenet — example: a 60 Mbps MKV on a local share
 // got copied through Node 150 times a second instead of a disk seek.
 const LOCAL_READ_CHUNK = 4 * 1024 * 1024;
 function localMediaInput(vf) {

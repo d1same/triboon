@@ -234,9 +234,9 @@ test('jellyfin play link does not send a phone to itself or the docker bridge', 
     assert.strictEqual(loop, 'http://127.0.0.1:7777');
   }
   assert.strictEqual(
-    clientAddress({ req: { headers: { host: '172.17.0.2:7777', 'x-forwarded-host': '10.2.4.171:7777' } } }),
-    'http://10.2.4.171:7777',
-    'a Zima bridge must keep the office IP the phone already opened'
+    clientAddress({ req: { headers: { host: '172.17.0.2:7777', 'x-forwarded-host': '192.168.1.51:7777' } } }),
+    'http://192.168.1.51:7777',
+    'a Docker bridge must keep the LAN IP the phone already opened'
   );
   assert.strictEqual(
     clientAddress({ req: { headers: { host: '127.0.0.1:7777', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'media.example' } } }),
@@ -262,9 +262,9 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   assert.strictEqual(behind.status, 200);
   assert.strictEqual(behind.json.LocalAddress, 'https://media.example');
   const house = await httpSend(srv.port, 'GET', '/System/Info/Public', {
-    headers: { host: '10.1.20.120:7777', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'media.example' },
+    headers: { host: '192.168.1.50:7777', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'media.example' },
   });
-  assert.strictEqual(house.json.LocalAddress, 'http://10.1.20.120:7777', 'a phone on the house IP keeps pictures and movies on that IP');
+  assert.strictEqual(house.json.LocalAddress, 'http://192.168.1.50:7777', 'a phone on the house IP keeps pictures and movies on that IP');
   assert.strictEqual(behind.json.Version, '10.11.11');
   assert.strictEqual(info.json.StartupWizardCompleted, true);
   assert.strictEqual(info.json.providers, undefined);
@@ -686,7 +686,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   assert.ok(first && second, 'the show has two episodes');
   assert.ok(second.BackdropImageTags && second.BackdropImageTags.length, 'Next Up asks for a wide picture');
   const episodeStill = await httpSend(srv.port, 'GET', `/Items/${second.Id}/Images/Backdrop`, {
-    headers: { host: '10.1.20.120:7777' },
+    headers: { host: '192.168.1.50:7777' },
   });
   assert.strictEqual(episodeStill.status, 200, 'an episode with no still uses the show picture from this server');
   assert.match(String(episodeStill.headers['content-type'] || ''), /^image\/jpeg/);
@@ -800,7 +800,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   fs.writeFileSync(path.join(artDir, 'Aardvark.mkv'), 'not-a-video');
   fs.writeFileSync(path.join(artDir, 'Aardvark.en.srt'), '1\n00:00:01,000 --> 00:00:02,000\nHello there\n');
   const playback = await httpSend(srv.port, 'POST', `/Items/${aardvark.Id}/PlaybackInfo`, {
-    headers: { authorization: authz, 'content-type': 'application/json', host: '10.1.20.120:7777' },
+    headers: { authorization: authz, 'content-type': 'application/json', host: '192.168.1.50:7777' },
     body: '{}',
   });
   assert.strictEqual(playback.status, 200);
@@ -817,9 +817,9 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   const desktopPlay = await httpSend(srv.port, 'POST', `/Items/${aardvark.Id}/PlaybackInfo`, {
     headers: {
       authorization: authz,
-      'x-emby-authorization': 'MediaBrowser Client="Emby", Device="Windows MOE-HOME", DeviceId="desk", Version="2.317.2.0"',
+      'x-emby-authorization': 'MediaBrowser Client="Emby", Device="Windows DESKTOP-QA", DeviceId="desk", Version="2.317.2.0"',
       'content-type': 'application/json',
-      host: '10.1.20.120:7777',
+      host: '192.168.1.50:7777',
     },
     body: '{}',
   });
@@ -833,7 +833,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
     headers: {
       authorization: authz,
       'content-type': 'application/json',
-      host: '10.1.20.120:7777',
+      host: '192.168.1.50:7777',
       'user-agent': 'Mozilla/5.0 (Linux; Android 11; onn) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
       'x-emby-authorization': 'MediaBrowser Client="Jellyfin Android TV", Device="onn", DeviceId="tv", Version="0.19.10"',
     },
@@ -855,7 +855,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
     headers: {
       authorization: authz,
       'content-type': 'application/json',
-      host: '10.1.20.120:7777',
+      host: '192.168.1.50:7777',
       'x-emby-authorization': 'MediaBrowser Client="Jellyfin Roku", Device="Roku", DeviceId="roku1", Version="2.0"',
     },
     body: JSON.stringify({ MediaSourceId: aardvark.Id }),

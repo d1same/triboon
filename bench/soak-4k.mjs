@@ -9,7 +9,7 @@
 // It streams real usenet. Run it only when nobody is watching on a server that shares
 // the same usenet logins, or both servers drop each other's lines.
 //
-//   node bench/soak-4k.mjs --device 10.1.20.43:5555 --minutes 20
+//   node bench/soak-4k.mjs --device 192.168.1.51:5555 --minutes 20
 //   node bench/soak-4k.mjs --device emulator-5554 --title movie:1226863 --title tv:71712:1:17
 //
 // Titles: movie:<tmdbId> or tv:<tmdbId>:<season>:<episode>. Defaults cover a 4K DD+ movie

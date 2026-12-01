@@ -33,9 +33,9 @@ Triboon for Samsung Smart TVs (`appTriboon.Triboon`, Tizen 5.0+ / 2019–2026 Sa
   ```
 - **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
 - **Terms of Use URL**: `https://github.com/d1same/triboon/blob/main/TERMS.md`
-- **Demo Reviewer Server** (open-source Blender Open Movies):
-  - URL: `https://triboon-demo-production.up.railway.app`
-  - Account: `reviewer@triboon.tv` / `TriboonDemo2026!`
+- **Demo Reviewer Server** (open-source Blender Open Movies — configure in Seller Office review notes only, do not commit live credentials):
+  - URL: `<your-demo-server-url>`
+  - Account: `<demo-reviewer-email>` / `<demo-reviewer-password>`
 - **Included Assets** (`clients/tizen/`):
   - App Icon (`512×512` PNG): `clients/tizen/icon-512.png`
   - Splash (`1920×1080` PNG): `clients/tizen/splash-1920x1080.png`
