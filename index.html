@@ -1,0 +1,22 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Triboon — Foreground Media Playback Demo (FOREGROUND_SERVICE_MEDIA_PLAYBACK)</title>
+  <style>
+    body { margin: 0; background: #0f1116; color: #edeff3; font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; align-items: center; padding: 24px; }
+    main { max-width: 560px; width: 100%; }
+    h1 { font-size: 1.25rem; margin: 0 0 8px; }
+    p { color: #b7becb; font-size: 0.95rem; line-height: 1.5; margin: 0 0 16px; }
+    video { width: 100%; max-height: 78vh; border-radius: 12px; background: #000; box-shadow: 0 12px 32px rgba(0,0,0,.5); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Triboon — Foreground Media Playback Demo</h1>
+    <p>Demonstrates <code>MusicService</code> (<code>FOREGROUND_SERVICE_MEDIA_PLAYBACK</code>) keeping user-initiated audio playback running when Triboon is backgrounded, with persistent Android media notification controls (Play/Pause, Previous, Next) and tap-to-return.</p>
+    <video controls playsinline preload="metadata" src="foreground-media-demo.mp4"></video>
+  </main>
+</body>
+</html>
