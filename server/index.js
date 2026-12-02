@@ -6012,8 +6012,41 @@ const catalogFactsCache = new Map();
 const catalogFactsInflight = new Map();
 const normFactTitle = (s) => pipelineFoldDiacritics(String(s || '')).toLowerCase().replace(/['’`]/g, '').replace(/&/g, ' and ')
   .replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((w) => w && !['the', 'a', 'an'].includes(w)).join(' ');
+function earliestMovieReleaseDate(d) {
+  if (!d || typeof d !== 'object') return '';
+  let earliest = '';
+  const consider = (raw) => {
+    const iso = String(raw || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
+    if (!earliest || iso < earliest) earliest = iso;
+  };
+  consider(d.release_date);
+  const countries = (d.release_dates && Array.isArray(d.release_dates.results)) ? d.release_dates.results : [];
+  for (const country of countries) {
+    for (const entry of (country && Array.isArray(country.release_dates)) ? country.release_dates : []) {
+      const t = Number(entry && entry.type);
+      if (t >= 1 && t <= 6) consider(entry.release_date);
+    }
+  }
+  return earliest;
+}
+function isMovieUnreleased(facts, mediaType = 'movie', nowMs = Date.now()) {
+  if (!facts || typeof facts !== 'object') return false;
+  if (mediaType === 'tv' || mediaType === 'episode' || mediaType === 'series') return false;
+  const earliest = String(facts.earliestReleaseDate || '').slice(0, 10);
+  const status = String(facts.tmdbStatus || '').trim();
+  const cutoff = new Date(nowMs + 86400000).toISOString().slice(0, 10); // +1d early timezone margin
+  if (/^\d{4}-\d{2}-\d{2}$/.test(earliest) && earliest > cutoff) return true;
+  if (/^(Planned|In Production|Post Production|Rumored)$/i.test(status) && (!earliest || earliest > cutoff)) return true;
+  return false;
+}
+function guardUnreleasedPrepare(ctx, body) {
+  if (!isMovieUnreleased(body, body.mediaType) || body.pick || body.pickKey) return false;
+  send(ctx.res, 200, { ok: true, prepared: false, unreleased: true, releaseDate: body.earliestReleaseDate || '' });
+  return true;
+}
 async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
-  const out = { year: parseCatalogYear(year) ? year : undefined, akaTitles: [], otherYears: [], articleSiblings: [], episodeTitle: '', otherEpisodeTitles: [], runtimeMin: 0, originCountry: '' };
+  const out = { year: parseCatalogYear(year) ? year : undefined, akaTitles: [], otherYears: [], articleSiblings: [], episodeTitle: '', otherEpisodeTitles: [], runtimeMin: 0, originCountry: '', earliestReleaseDate: '', tmdbStatus: '' };
   const id = parseInt(tmdbId, 10);
   if (!id || !settings.get().tmdbKey) return out;
   const type = mediaType === 'tv' ? 'tv' : 'movie';
@@ -6030,15 +6063,19 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
     let p = catalogFactsInflight.get(key);
     if (!p) {
       p = (async () => {
-        const next = { year: null, akaTitles: [], otherYears: [], articleSiblings: [], runtimeMin: 0, originCountry: '' };
+        const next = { year: null, akaTitles: [], otherYears: [], articleSiblings: [], runtimeMin: 0, originCountry: '', earliestReleaseDate: '', tmdbStatus: '' };
         let ok = false;
         try {
-          const d = await tmdb.get(`/${type}/${id}?append_to_response=${type === 'movie' ? 'alternative_titles' : 'external_ids'}`);
+          const d = await tmdb.get(`/${type}/${id}?append_to_response=${type === 'movie' ? 'alternative_titles,release_dates' : 'external_ids'}`);
           if (d) ok = true;
           next.year = parseCatalogYear(String((d && (d.release_date || d.first_air_date)) || '').slice(0, 4));
           if (d) {
             next.originCountry = sceneCountryFromTmdb(type === 'tv' ? d.origin_country : d.production_countries);
             next.isAnime = !!(Array.isArray(d.genres) && d.genres.some((g) => g && Number(g.id) === 16));
+            if (type === 'movie') {
+              next.tmdbStatus = String(d.status || '').trim();
+              next.earliestReleaseDate = earliestMovieReleaseDate(d);
+            }
             const imdbRaw = type === 'movie' ? d.imdb_id : (d.external_ids && d.external_ids.imdb_id);
             if (imdbRaw && /^tt\d+$/i.test(String(imdbRaw).trim())) next.imdbid = String(imdbRaw).trim();
             const tvdbRaw = d.external_ids && d.external_ids.tvdb_id;
@@ -8370,6 +8407,7 @@ const H = {
     ))) return maturityBlockedResponse(ctx);
     // Facts first: the search must use the same release numbers Play would (brief 127).
     const facts = await catalogFactsFor(ctx.url.searchParams.get('year'), ctx.url.searchParams.get('tmdbId'), ctx.url.searchParams.get('mediaType'), ctx.url.searchParams.get('season'), ctx.url.searchParams.get('ep'));
+    if (isMovieUnreleased(facts, ctx.url.searchParams.get('mediaType'))) return send(ctx.res, 200, { errors: [], camOnly: false, unreleased: true, releaseDate: facts.earliestReleaseDate || '', candidates: [] });
     const { candidates, errors } = await pipeline.search(
       playSearchParams({
         q,
@@ -8379,6 +8417,8 @@ const H = {
         tvdbid: ctx.url.searchParams.get('tvdbid') || facts.tvdbid || undefined,
         season: ctx.url.searchParams.get('season') || undefined,
         ep: ctx.url.searchParams.get('ep') || undefined,
+        mediaType: ctx.url.searchParams.get('mediaType') || undefined,
+        isAnime: facts.isAnime || undefined,
         originalTitle: ctx.url.searchParams.get('originalTitle') || undefined,
         aliases: ctx.url.searchParams.get('aliases') || undefined,
       }),
@@ -8436,6 +8476,13 @@ const H = {
     // HD/UHD toggle: a per-play resolution preference may tighten the cap DOWNWARD, never
     // above the admin-set cap (Plex semantics — user picks within their ceiling).
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
+    if (isMovieUnreleased(body, body.mediaType) && !body.pick && !body.pickKey) {
+      return send(ctx.res, 404, {
+        error: body.earliestReleaseDate ? `Coming soon — expected ${body.earliestReleaseDate}` : 'Coming soon — this movie has not been released yet',
+        unreleased: true,
+        releaseDate: body.earliestReleaseDate || '',
+      });
+    }
     const policy = playbackPolicyFor(ctx.user, body);
     // Explicit resolution pick (4K toggle): boost matching releases — but only within the cap,
     // so a capped user can't smuggle UHD past their ceiling via the preference.
@@ -8598,7 +8645,7 @@ const H = {
     const prepAc = new AbortController();
     ctx.res.once('close', () => { if (!ctx.res.writableEnded) prepAc.abort(); });
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
-    if (prepAc.signal.aborted) return;
+    if (prepAc.signal.aborted || guardUnreleasedPrepare(ctx, body)) return;
     const policy = playbackPolicyFor(ctx.user, body);
     try {
       const { vf, candidate, attempts, prepared } = await pipeline.prepare(

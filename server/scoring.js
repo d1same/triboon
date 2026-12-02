@@ -31,13 +31,21 @@ const SOURCE = [
   { key: 'webrip', score: 70, re: /\bweb-?rip\b/i },
   { key: 'hdtv', score: 40, re: /\bhdtv\b/i },
   { key: 'dvd', score: 20, re: /\b(dvdrip|dvd)\b/i },
-  // HC.V2 / 1080p.HC.x264 is a theater cam with burned-in subs. Do not treat a trailing
-  // -HC group (Movie.2024.1080p.WEB-DL.HEVC-HC) as a cam — that is a release-group name.
-  { key: 'cam', score: -8000, re: /\b(cam|ts|telesync|telecine|hdcam|hdts|hc[ ._-]v\d+)\b|\b(?:2160p|1080p|720p)[ ._-]hc(?:[ ._-]v\d+)?[ ._-](?:x26[45]|h\.?26[45]|avc|hevc)\b/i },
+  // Theater cams, telesyncs, telecines, screeners, DCPRips, PreDVDs, and HC-bootleg rips.
+  // Strip trailing file extension + `-GROUP` before checking `cam` (via stripTrailingGroupForSource)
+  // so a trailing `-HC` / `-TC` / `-TS` release group or `.ts` extension never false-matches.
+  { key: 'cam', score: -8000, re: /\b(?:cam|cam-?rip|hd-?cam(?:rip)?|hqcam|ts|ts-?rip|hd-?ts|telesync|telecine|hd-?tc|tc-?rip|dcp-?rip|dcp|pre-?dvd|pdvd|dvd-?scr(?:eener)?|bd-?scr|web-?scr|screener|workprint|r5|r6|hc[ ._-](?:v\d+|dcp-?rip|dcp|hdrip|hd-?tc|hd-?cam|hd-?ts|cam|ts|web(?:rip)?|bdrip|dvdrip|2160p|1080p|720p|aac\d*|ac3|ddp|x26[45]|h\.?26[45]|hevc|avc))\b|\b(?:2160p|1080p|720p)[ ._-]hc(?=[ ._-]|$)/i },
   // Scene TV is overwhelmingly `.WEB.h264-GROUP` with no -DL/-Rip suffix. LAST, after cam, so a title
   // word ("Charlotte's.Web.2006.DVDRip", "The.Web.2024.HDCAM") never beats a real source tag.
   { key: 'web', score: 85, re: /\bweb\b/i },
 ];
+
+function stripTrailingGroupForSource(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\.(?:mkv|mp4|m4v|avi|mov|webm|ts|m2ts|nzb)$/i, '')
+    .replace(/-[A-Za-z0-9]+$/, '');
+}
 
 // Theater cams. Play never auto-picks them (score −8000). Sources hides them unless
 // the owner deletes the CAM keyword in Settings → Scoring.
@@ -110,7 +118,7 @@ const DEFAULT_AVOID_SET = new Set(DEFAULT_AVOID_GROUPS.map((g) => g.toLowerCase(
 // Shown in Settings → Scoring so the owner can delete CAM (or add more). Factory scoring
 // still uses the SOURCE table; this line is the on/off switch for that built-in penalty.
 const DEFAULT_SCORING_KEYWORDS = [{ term: 'CAM', score: -8000 }];
-const CAM_KEYWORD_RE = /^(cam|hdcam|hdts|telesync|telecine|ts|hc\.?v\d+)$/i;
+const CAM_KEYWORD_RE = /^(cam|camrip|hd-?cam|hqcam|hd-?ts|tsrip|telesync|telecine|hd-?tc|tcrip|ts|dcp-?rip|dcp|pre-?dvd|pdvd|dvdscr|screener|workprint|hc\.?v\d+)$/i;
 // 3D split-screen formats (TRaSH penalizes 3D heavily so normal TVs never auto-play Half-SBS/Half-OU).
 const THREE_D_RE = /\b(?:3d[ ._-]?(?:sbs|hsbs|ou|hou|blu-?ray|bdremux|remux|1080p|2160p)|(?:1080p|2160p|blu-?ray|bdremux|remux)[ ._-]?3d|h?sbs|half[ ._-]?sbs|half[ ._-]?ou|side[ ._-]?by[ ._-]?side)\b/i;
 // Built-in TRaSH press-play rules surfaced in Settings → Catalog → Scoring so the owner can
@@ -161,14 +169,19 @@ const BAD_FLAGS = [
 // bonus disc) outranked the actual film.
 const NOT_THE_MOVIE = [
   { key: 'soundtrack', re: /\b(ost|soundtracks?|original[ ._-]+(motion[ ._-]+picture|tv|series)?[ ._-]*soundtrack|score[ ._-]+album)\b/i },
-  { key: 'extras-disc', re: /\b(special[ ._-]+features?|bonus[ ._-]+(disc|features?|content)|extras[ ._-]+only|behind[ ._-]+the[ ._-]+scenes|featurettes?|deleted[ ._-]+scenes)\b/i },
+  { key: 'extras-disc', re: /\b(special[ ._-]+features?|bonus[ ._-]+(disc|features?|content)|extras[ ._-]+only|behind[ ._-]+the[ ._-]+scenes|featurettes?|deleted[ ._-]+scenes|bloopers|gag[ ._-]+reel)\b/i },
 ];
+// Trailers/teasers/promos/making-of: only check the post-title tail (after year/SxxEyy/title words)
+// so real titles like "Trailer Park Boys" never false-match, while "Movie 2026 Official Trailer 4K" is caught.
+const TRAILER_OR_PROMO_RE = /\b(official[ ._-]+(?:trailer|teaser)|trailers?|teasers?|sneak[ ._-]+peek|making[ ._-]+of|fan[ ._-]+edit|promo[ ._-]+clip)\b/i;
 // Audio-only heuristic: music-format markers WITHOUT any video marker. (FLAC alone must NOT
 // trigger — real movie remuxes carry FLAC *audio tracks* next to 2160p/x265 markers.)
 const VIDEO_MARKER = /\b(2160p|1080p|720p|576p|480p|x26[45]|h[. ]?26[45]|hevc|avc|xvid|divx|av1|blu-?ray|web[ ._-]?(dl|rip)|hdtv|remux|bd(rip|remux)?|dvd(rip)?|hdr|dovi|dv)\b/i;
 const AUDIO_MARKER = /\b(flac|mp3|m4a|alac|24bit|16bit|44[.1]*khz|48khz|96khz|vinyl|cd[ ._-]?rip|discography|web[ ._-]?flac)\b/i;
-function notTheMovie(name) {
+function notTheMovie(name, wantedTitle = '') {
   for (const t of NOT_THE_MOVIE) if (t.re.test(name)) return t.key;
+  const { tail } = splitTitleForLangScan(name, wantedTitle);
+  if (tail && TRAILER_OR_PROMO_RE.test(tail)) return 'trailer';
   if (AUDIO_MARKER.test(name) && !VIDEO_MARKER.test(name)) return 'audio-only';
   return null;
 }
@@ -198,7 +211,19 @@ function unstreamableContainer(name) {
   return null;
 }
 
+function matchSource(name) {
+  const cleaned = stripTrailingGroupForSource(name);
+  for (const t of SOURCE) {
+    if (t.key === 'cam') {
+      if (t.re.test(cleaned)) return t;
+    } else if (t.re.test(name)) {
+      return t;
+    }
+  }
+  return null;
+}
 function matchOne(name, table) {
+  if (table === SOURCE) return matchSource(name);
   for (const t of table) if (t.re.test(name)) return t;
   return null;
 }
@@ -257,13 +282,13 @@ const LANGUAGE_ALIASES = new Map([
   ['fre', 'fr'], ['fra', 'fr'], ['french', 'fr'], ['truefrench', 'fr'], ['vff', 'fr'], ['vfq', 'fr'], ['vf2', 'fr'],
   ['italian', 'it'], ['ita', 'it'],
   ['spanish', 'es'], ['castellano', 'es'], ['latino', 'es'], ['spa', 'es'], ['esp', 'es'],
-  ['hindi', 'hi'], ['tamil', 'ta'], ['telugu', 'te'],
-  ['polish', 'pl'], ['turkish', 'tr'],
-  ['swedish', 'sv'], ['norwegian', 'no'], ['danish', 'da'], ['finnish', 'fi'], ['nordic', 'nordic'],
-  ['dutch', 'nl'], ['flemish', 'nl'],
+  ['hindi', 'hi'], ['hin', 'hi'], ['tamil', 'ta'], ['tam', 'ta'], ['telugu', 'te'], ['tel', 'te'],
+  ['polish', 'pl'], ['pol', 'pl'], ['turkish', 'tr'], ['tur', 'tr'],
+  ['swedish', 'sv'], ['swe', 'sv'], ['norwegian', 'no'], ['nor', 'no'], ['danish', 'da'], ['dan', 'da'], ['finnish', 'fi'], ['fin', 'fi'], ['nordic', 'nordic'],
+  ['dutch', 'nl'], ['flemish', 'nl'], ['nld', 'nl'], ['dut', 'nl'],
   ['russian', 'ru'], ['rus', 'ru'],
-  ['czech', 'cs'], ['hungarian', 'hu'],
-  ['korean', 'ko'], ['japanese', 'ja'],
+  ['czech', 'cs'], ['cze', 'cs'], ['hungarian', 'hu'], ['hun', 'hu'],
+  ['korean', 'ko'], ['kor', 'ko'], ['japanese', 'ja'], ['jpn', 'ja'],
   ['arabic', 'ar'], ['ara', 'ar'],
   ['persian', 'fa'], ['farsi', 'fa'], ['fas', 'fa'], ['per', 'fa'], ['fa', 'fa'],
   ['portuguese', 'pt'], ['por', 'pt'], ['dublado', 'pt'], ['ptbr', 'pt'], ['pt', 'pt'],
@@ -276,7 +301,7 @@ const LANGUAGE_ALIASES = new Map([
   ['vietnamese', 'vi'], ['vie', 'vi'], ['vi', 'vi'],
   ['indonesian', 'id'], ['ind', 'id'], ['id', 'id'],
 ]);
-const LANG_TAG = /\b(english|eng|german|ger|deu|french|fre|fra|vff|vfq|vf2|truefrench|italian|ita|spanish|castellano|latino|hindi|tamil|telugu|polish|turkish|nordic|swedish|norwegian|danish|finnish|dutch|flemish|russian|rus|czech|hungarian|korean|japanese|arabic|ara|persian|farsi|portuguese|dublado|ptbr|chinese|mandarin|cantonese|greek|hebrew|thai|romanian|ukrainian|vietnamese|indonesian)\b/i;
+const LANG_TAG = /\b(english|eng|german|ger|deu|french|fre|fra|vff|vfq|vf2|truefrench|italian|ita|spanish|castellano|latino|spa|esp|hindi|hin|tamil|tam|telugu|tel|polish|pol|turkish|tur|nordic|swedish|swe|norwegian|nor|danish|dan|finnish|fin|dutch|flemish|nld|dut|russian|rus|czech|cze|hungarian|hun|korean|kor|japanese|jpn|arabic|ara|persian|farsi|fas|per|portuguese|por|dublado|ptbr|chinese|chi|zho|mandarin|cantonese|greek|gre|ell|hebrew|heb|thai|tha|romanian|rum|ron|ukrainian|ukr|vietnamese|vie|indonesian|ind)\b/i;
 // Dub/scene codes that never appear as ordinary English movie title words (safe to scan anywhere).
 const UNAMBIGUOUS_LANG_TAG = /\b(truefrench|vff|vfq|vf2|castellano|latino|dublado|ptbr|nordic|ger|deu|fre|fra|ita|rus|ara|eng)\b/i;
 const VOST_TAG = /\b(vostfr|vost)\b/i;
@@ -531,11 +556,21 @@ function scoreRelease(candidate, policy = {}) {
   // A browser that told the server it cannot decode HEVC (DEV-1): a video-copy remux would give it
   // sound over a black picture. Prefer H.264; HEVC stays playable (it then goes to transcode).
   if (policy.browserHevc === false && a.codec === 'hevc') add('browser-no-hevc', -150);
-  // Soundtracks / bonus discs / bare music rips are never what "press play on a movie" means.
-  const ntm = notTheMovie(candidate.name);
+  // Soundtracks / bonus discs / trailers / bare music rips are never what "press play on a movie" means.
+  const ntm = notTheMovie(candidate.name, policy.wantedTitle);
   if (ntm) add(`not-the-movie:${ntm}`, -100000);
   const badContainer = unstreamableContainer(candidate.name);
   if (badContainer) add(`unstreamable-container:${badContainer}`, -100000);
+  // Dead unseeded public torrents (explicitly 0 seeders and not cached on any Debrid provider)
+  // cannot be downloaded and are the #1 spam vector for fake unreleased movies on Knaben/APIBay.
+  if (candidate.sourceKind === 'debrid'
+      && candidate.builtInSource
+      && !candidate.cached
+      && !candidate.fromCloud
+      && !candidate.fromMemory
+      && candidate.seeders === 0) {
+    add('dead-unseeded-torrent', -100000);
+  }
   // Language shaping: English (or the owner's saved audio language) beats a higher-res
   // French/German dub. +400 preferred-4K used to outrun the old −150/−350 penalties.
   // VOSTFR is original audio + foreign subs, not a dub. Unlabeled MULTi is a mild hit so
@@ -553,6 +588,8 @@ function scoreRelease(candidate, policy = {}) {
   const taggedLang = tags[0] || '';
   const foreignDubTags = tags.filter((t) => t !== preferredAudio && (!originalLang || t !== originalLang));
   const englishHint = hasEnglishAudioHint(candidate.name, policy.wantedTitle);
+  const soloFrenchDub = /\b(truefrench|vff|vfq|vf2)\b/i.test(candidate.name) && !dual;
+  const multiAudioWithPreferred = !soloFrenchDub && tags[0] === preferredAudio && foreignDubTags.length >= 2 && (preferredAudio !== 'en' || englishHint);
   const matchesPreferred = tags.includes(preferredAudio) || (preferredAudio === 'en' && englishHint && !foreignDubTags.length);
   const matchesOriginal = originalLang && tags.includes(originalLang) && originalLang !== preferredAudio;
   if (vost && (!originalLang || originalLang === 'en' || originalLang === preferredAudio)) {
@@ -560,10 +597,10 @@ function scoreRelease(candidate, policy = {}) {
   } else if (vost && originalLang && originalLang !== preferredAudio) {
     add('original-language', -20);
     if (preferredAudio === 'en') add('no-preferred-audio-hint', -40);
-  } else if (foreignDubTags.length && !dual) {
+  } else if (foreignDubTags.length && !dual && !multiAudioWithPreferred) {
     add('foreign-dub', -800);
   } else if (matchesPreferred) {
-    add(dual ? 'preferred-dual-audio' : 'preferred-language', dual ? 40 : 60);
+    add((dual || multiAudioWithPreferred) ? 'preferred-dual-audio' : 'preferred-language', (dual || multiAudioWithPreferred) ? 40 : 60);
   } else if (matchesOriginal) {
     add(dual ? 'original-dual-audio' : 'original-language', dual ? 20 : -20);
     if (!dual && preferredAudio === 'en') add('no-preferred-audio-hint', -40);
@@ -843,10 +880,24 @@ function rankAudiobooks(candidates, policy = {}) {
     .map(({ _i, ...c }) => c);
 }
 
+function isHiddenJunkCandidate(c) {
+  if (!c) return true;
+  const reasons = Array.isArray(c.reasons) ? c.reasons : [];
+  for (const r of reasons) {
+    const s = String(r || '');
+    if (/^(?:not-the-movie:|sample-or-stub\b|unstreamable-container:|dead-unseeded-torrent\b)/i.test(s)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Sources is the override surface. Auto Play still refuses over-size-cap (score −100000).
 // Hide those remuxes here and Largest never sees the proper 60GB file.
+// Always hide outright non-movie junk (soundtracks, trailers, stubs, ISOs, dead 0-seeder spam)
+// so unreleased / theater-only movies honestly show Coming Soon instead of fake Play.
 function sourceDrawerCandidates(candidates, { hideCam = true } = {}) {
-  const allowed = (candidates || []).filter((c) => !(hideCam && isCamCandidate(c)));
+  const allowed = (candidates || []).filter((c) => !(hideCam && isCamCandidate(c)) && !isHiddenJunkCandidate(c));
   const out = new Map();
   const keyOf = (c) => c.pickKey || c.nzbUrl || `${c.indexer || ''}:${c.name}:${c.sizeBytes || ''}`;
   const add = (c) => {

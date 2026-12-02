@@ -396,12 +396,13 @@ function numericImdbId(raw) {
   return m ? m[1] : '';
 }
 
-function makeCandidate({ name, hash, sizeBytes = 0, seeders = 0, peers = 0, sourceId, sourceName, imdb = '', pubDate = '' }) {
+function makeCandidate({ name, hash, sizeBytes = 0, seeders = 0, peers = 0, sourceId, sourceName, imdb = '', pubDate = '', fileHint = '', fileIdx = null }) {
   const h = extractInfoHash(hash);
   if (!h) return null;
   const cleanName = stripSubjectWrapper(String(name || '').trim());
   if (!cleanName) return null;
   const magnet = buildMagnet(h, cleanName);
+  const seedVal = seeders === null ? null : Math.max(0, Number(seeders) || 0);
   return {
     name: cleanName,
     guid: `builtin:${sourceId}:${h}`,
@@ -409,10 +410,12 @@ function makeCandidate({ name, hash, sizeBytes = 0, seeders = 0, peers = 0, sour
     magnet,
     infoHash: h,
     sizeBytes: Math.max(0, Number(sizeBytes) || 0),
-    seeders: Math.max(0, Number(seeders) || 0),
+    seeders: seedVal,
     peers: Math.max(0, Number(peers) || 0),
     pubDate: pubDate || '',
     imdb: normImdbId(imdb) || undefined,
+    ...(fileHint ? { fileHint } : {}),
+    ...(Number.isInteger(fileIdx) && fileIdx >= 0 ? { fileIdx } : {}),
     indexer: sourceName,
     sourceKind: 'debrid',
     builtInSource: sourceId,
@@ -460,10 +463,12 @@ function parseTorrentioResponse(json, { imdb = '' } = {}) {
       name: pickedName,
       hash,
       sizeBytes: sizeMatch ? parseSizeText(sizeMatch[1]) : 0,
-      seeders: seedMatch ? Number(seedMatch[1]) || 0 : 0,
+      seeders: seedMatch ? (Number(seedMatch[1]) || 0) : null,
       sourceId: 'torrentio',
       sourceName: 'Torrentio',
       imdb,
+      fileHint: fileHintRaw || '',
+      fileIdx: Number.isInteger(row.fileIdx) ? row.fileIdx : null,
     });
     if (item) out.push(item);
   }
@@ -719,6 +724,7 @@ async function queryOneSource(def, urlOverride, params, { timeoutMs = DEFAULT_SO
         hide_xxx: true,
       };
       if (mediaType === 'audiobook') kBody.categories = [1003000];
+      else kBody.categories = [2000000, 3000000, 6000000];
       resp = await doHttp(baseUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -829,7 +835,9 @@ function dedupeTorrentResults(lists = []) {
       }
       const betterName = titleRichness(row.name) > titleRichness(prev.name) ? row.name : prev.name;
       const bestSize = Math.max(Number(prev.sizeBytes) || 0, Number(row.sizeBytes) || 0);
-      const bestSeeders = Math.max(Number(prev.seeders) || 0, Number(row.seeders) || 0);
+      const bestSeeders = (prev.seeders == null && row.seeders == null)
+        ? null
+        : Math.max(Number(prev.seeders) || 0, Number(row.seeders) || 0);
       const bestPeers = Math.max(Number(prev.peers) || 0, Number(row.peers) || 0);
       const cached = !!(prev.cached || row.cached);
       const fromMemory = !!(prev.fromMemory || row.fromMemory);
@@ -842,6 +850,8 @@ function dedupeTorrentResults(lists = []) {
         seeders: bestSeeders,
         peers: bestPeers,
         imdb: prev.imdb || row.imdb,
+        ...(prev.fileHint || row.fileHint ? { fileHint: prev.fileHint || row.fileHint } : {}),
+        ...(Number.isInteger(prev.fileIdx) ? { fileIdx: prev.fileIdx } : (Number.isInteger(row.fileIdx) ? { fileIdx: row.fileIdx } : {})),
         cached,
         fromMemory,
         fromCloud,

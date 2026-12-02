@@ -15127,8 +15127,9 @@ function rewarmDetailForQualityDefault(rankBefore, searchItem) {
 function movieComingSoonInfo(detail, searchRes, today = todayStr()) {
   const d = detail && typeof detail === 'object' ? detail : null;
   const camOnly = !!(searchRes && searchRes.camOnly);
+  const serverUnreleased = !!(searchRes && searchRes.unreleased);
   const status = String((d && d.status) || '').trim();
-  const relDate = String((d && d.release_date) || '').slice(0, 10);
+  const relDate = String((d && d.release_date) || (searchRes && searchRes.releaseDate) || '').slice(0, 10);
   const validDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 
   let earliestPastHome = '';
@@ -15159,8 +15160,8 @@ function movieComingSoonInfo(detail, searchRes, today = todayStr()) {
     if (Number.isFinite(ageDays) && ageDays >= 0 && ageDays <= 120) isRecentTheatrical = true;
   }
 
-  if (camOnly || isUpcomingStatus || isFutureRelease || hasUpcomingHome || isRecentTheatrical) {
-    const date = hasUpcomingHome ? earliestFutureHome : (isFutureRelease ? relDate : '');
+  if (camOnly || serverUnreleased || isUpcomingStatus || isFutureRelease || hasUpcomingHome || isRecentTheatrical) {
+    const date = hasUpcomingHome ? earliestFutureHome : (isFutureRelease ? relDate : (serverUnreleased && validDate(relDate) ? relDate : ''));
     const fmt = date && typeof fmtDate === 'function' ? fmtDate(date) : date;
     return {
       comingSoon: true,
@@ -15274,6 +15275,15 @@ async function checkAvailability(it) {
       } else {
         $('dPlayLabel').textContent = playBtn.dataset.availPrevLabel + ' · no sources yet';
       }
+    } else if (!playable && r.unreleased && it.type === 'movie') {
+      if (!playBtn.dataset.availPrevLabel) playBtn.dataset.availPrevLabel = $('dPlayLabel').textContent || 'Play';
+      playBtn.dataset.availMark = String(reqId);
+      const detail = S.detailData && (!it.tmdbId || Number(S.detailData.id) === Number(it.tmdbId)) ? S.detailData : null;
+      const info = movieComingSoonInfo(detail, r);
+      $('dPlayLabel').textContent = info.label;
+      playBtn.disabled = true; playBtn.classList.add('unavail');
+      playBtn.classList.toggle('comingSoon', info.comingSoon);
+      $('dSources').style.display = 'none';
     }
   } catch { /* search down ≠ unavailable */ }
 }

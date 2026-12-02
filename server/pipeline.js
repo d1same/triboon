@@ -429,6 +429,8 @@ function mergeQualifiedResults(results, extraResults, qualifies) {
         if (r.rememberedPack) prev.rememberedPack = true;
         if (r.rememberedProvider && !prev.rememberedProvider) prev.rememberedProvider = r.rememberedProvider;
         if (r.debridHint && !prev.debridHint) prev.debridHint = r.debridHint;
+        if (r.fileHint && !prev.fileHint) prev.fileHint = r.fileHint;
+        if (Number.isInteger(r.fileIdx) && !Number.isInteger(prev.fileIdx)) prev.fileIdx = r.fileIdx;
         if (r._cachedOn instanceof Set) {
           if (!(prev._cachedOn instanceof Set)) prev._cachedOn = new Set();
           for (const pt of r._cachedOn) prev._cachedOn.add(pt);
@@ -616,7 +618,7 @@ function releaseMatches(name, wanted, opts = {}) {
     ? (' ' + unwrapped.toLowerCase().replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ')
     : (' ' + foldDiacritics(unwrapped).toLowerCase()
       .replace(/\bu\.s\b/g, 'us').replace(/\bu\.k\b/g, 'uk')
-      .replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ') + ' ');
+      .replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ');
   const toks = norm.trim().split(' ');
   if (wanted.words.length) {
     const variants = [wanted.words];
@@ -819,7 +821,7 @@ function releaseQualifies(result, wanted, params) {
   const idVerified = !!((wantImdb && gotImdb && wantImdb === gotImdb) || (wantTvdb && gotTvdb && wantTvdb === gotTvdb));
   return releaseMatches(result && result.name, wanted, { idVerified });
 }
-const { rankReleases, parseRelease, rankAudiobooks, scoreAudiobook, parseAudiobook, unstreamableContainer, isCamCandidate } = require('./scoring');
+const { rankReleases, parseRelease, rankAudiobooks, scoreAudiobook, parseAudiobook, unstreamableContainer, isCamCandidate, notTheMovie, camScoringEnabled } = require('./scoring');
 const { mountNzb, orderVolumes } = require('./archive');
 
 // ---- audiobook title verification ----
@@ -4445,9 +4447,28 @@ class Pipeline {
       const resolved = await resolveDebridCandidate(
         enabled,
         candidate,
-        { wantedEpisode: mountOpts.wantedEpisode, waitMs: mountOpts.explicitPick ? 4500 : 2000, audiobook: !!mountOpts.audiobook },
+        {
+          wantedEpisode: mountOpts.wantedEpisode,
+          waitMs: mountOpts.explicitPick ? 4500 : 2000,
+          audiobook: !!mountOpts.audiobook,
+          wantedFileName: candidate.fileHint || '',
+          wantedFileIdx: Number.isInteger(candidate.fileIdx) ? candidate.fileIdx : null,
+          wantedTitle: mountOpts.wantedTitle || '',
+          wantedYear: mountOpts.wantedYear || null,
+        },
         { signal: mountOpts.signal, httpFn: this.debridHttpFn, validateUrl: this.validateDebridUrl },
       );
+      if (!mountOpts.explicitPick && !mountOpts.audiobook && resolved.name) {
+        if (mountOpts.hideCam !== false && isCamCandidate({ name: resolved.name })) {
+          this._recordVerdict(candidate, 'unstreamable', { streamClass: 'cam' });
+          return { fail: 'cam: resolved file is theater cam' };
+        }
+        const innerNtm = notTheMovie(resolved.name, mountOpts.wantedTitle || '');
+        if (innerNtm) {
+          this._recordVerdict(candidate, 'unstreamable', { streamClass: innerNtm });
+          return { fail: `not-the-movie: ${innerNtm}` };
+        }
+      }
       const vf = new HttpRangeVfs({
         url: resolved.url,
         name: resolved.name || candidate.name || 'video.mkv',
@@ -4872,7 +4893,13 @@ class Pipeline {
 
   async play(params, policy = {}, mountOpts = {}, playOpts = {}) {
     const _we = wantedEpisodeOf(params);
-    if (_we) mountOpts = { ...mountOpts, wantedEpisode: _we }; // so a season pack mounts the wanted episode
+    mountOpts = {
+      ...mountOpts,
+      ...(_we ? { wantedEpisode: _we } : {}),
+      wantedTitle: mountOpts.wantedTitle || policy.wantedTitle || (params && params.q) || '',
+      wantedYear: mountOpts.wantedYear || policy.wantedYear || (params && params.year) || null,
+      hideCam: camScoringEnabled(policy.customScoring),
+    };
     this.forgetMismatchedPrepared(params, policy);
     // A smash-Play after a false-empty prepare must re-search now, not wait out the fail TTL.
     this.prepareFailUntil.delete(this._prepareJobKey(params, policy));
@@ -5312,7 +5339,13 @@ class Pipeline {
 
   async prepare(params, policy = {}, mountOpts = {}) {
     const _we = wantedEpisodeOf(params);
-    if (_we) mountOpts = { ...mountOpts, wantedEpisode: _we }; // prewarm the SAME episode file play() will mount
+    mountOpts = {
+      ...mountOpts,
+      ...(_we ? { wantedEpisode: _we } : {}),
+      wantedTitle: mountOpts.wantedTitle || policy.wantedTitle || (params && params.q) || '',
+      wantedYear: mountOpts.wantedYear || policy.wantedYear || (params && params.year) || null,
+      hideCam: camScoringEnabled(policy.customScoring),
+    };
     this.forgetMismatchedPrepared(params, policy);
     const key = this._prepareJobKey(params, policy);
     let existing = this.titlePrepareInflight.get(key);

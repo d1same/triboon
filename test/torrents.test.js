@@ -1081,3 +1081,44 @@ test('torrents.js: fast-quorum early return aborts hanging stragglers and timeou
   assert.equal(eztvAttempts, 1, 'cooled timed-out host must be skipped in 0ms');
   assert.deepEqual(next.sourcesQueried, []);
 });
+
+test('debrid.js pickDebridFile: multi-movie pack picks requested movie instead of largest sequel and rejects wrong packs', () => {
+  const trilogyFiles = [
+    { id: 1, path: 'The Matrix Collection/The Matrix (1999) 2160p HDR.mkv', bytes: 4.98e9 },
+    { id: 2, path: 'The Matrix Collection/The Matrix Reloaded (2003) 2160p HDR.mkv', bytes: 6.42e9 },
+    { id: 3, path: 'The Matrix Collection/The Matrix Revolutions (2003) 2160p HDR.mkv', bytes: 5.95e9 },
+    { id: 4, path: 'The Matrix Collection/The Matrix Official Trailer.mkv', bytes: 0.12e9 },
+  ];
+  // Without fileHint, wantedTitle + wantedYear picks The Matrix (1999), NOT the larger Reloaded (2003)
+  const byTitle = pickDebridFile(trilogyFiles, null, { wantedTitle: 'The Matrix', wantedYear: 1999 });
+  assert.ok(byTitle);
+  assert.equal(byTitle.id, 1);
+
+  // Explicit Torrentio fileHint / fileIdx picks exact member
+  const byHint = pickDebridFile(trilogyFiles, null, { wantedFileName: 'The Matrix (1999) 2160p HDR.mkv' });
+  assert.ok(byHint);
+  assert.equal(byHint.id, 1);
+  const byIdx = pickDebridFile(trilogyFiles, null, { wantedFileIdx: 0 });
+  assert.ok(byIdx);
+  assert.equal(byIdx.id, 1);
+
+  // Unrelated multi-movie pack returns null instead of playing a random movie
+  const wrongPack = pickDebridFile(trilogyFiles, null, { wantedTitle: 'Inception', wantedYear: 2010 });
+  assert.equal(wrongPack, null);
+
+  // Torrentio parser preserves fileHint and fileIdx, and keeps unknown seeders as null (not 0)
+  const parsed = parseTorrentioResponse({
+    streams: [
+      {
+        title: '[PACK] The Matrix 4K UHD Collection (1999-2003)\n💾 4.98 GB',
+        infoHash: H1,
+        fileIdx: 0,
+        behaviorHints: { filename: 'The Matrix (1999) 2160p HDR.mkv' },
+      },
+    ],
+  }, { imdb: 'tt0133093' });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].fileHint, 'The Matrix (1999) 2160p HDR.mkv');
+  assert.equal(parsed[0].fileIdx, 0);
+  assert.equal(parsed[0].seeders, null);
+});

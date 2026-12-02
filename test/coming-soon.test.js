@@ -86,3 +86,80 @@ test('Coming Soon: web/index.html wires detail button, toast, Sources drawer, an
   assert.match(html, /Coming soon — only cinema copies so far\./);
   assert.match(html, /playBtn\.classList\.remove\('comingSoon'\);/);
 });
+
+test('Coming Soon: server-flagged unreleased movies, theater HC/DCPRip bootlegs, trailers, dead 0-seed spam, and Cyrillic prefix hijacks never appear playable', () => {
+  const movieComingSoonInfo = loadComingSoonHelper();
+  const { isCamCandidate, scoreRelease, sourceDrawerCandidates, notTheMovie } = require('../server/scoring');
+  const { parseWantedTitle, releaseQualifies } = require('../server/pipeline');
+
+  // Server unreleased flag works even before detail.release_date loads
+  const srvUnrel = movieComingSoonInfo(null, { unreleased: true, releaseDate: '2026-12-18' }, '2026-12-02');
+  assert.strictEqual(srvUnrel.comingSoon, true);
+  assert.strictEqual(srvUnrel.label, 'Coming Soon · 2026-12-18');
+
+  // Theater bootlegs & HC rips (e.g. Focker In-Law HC DCPRip) are flagged as CAM and hidden
+  for (const bad of [
+    'FOCKER-IN-LAW (2026) 1080p HC DCPRip AAC5 1 [Ukr Dub]',
+    'FOCKER-IN-LAW (2026) HC DCPRip AAC5 1 [Ukr Dub]',
+    'Movie.2026.1080p.HDTC.x264-GRP',
+    'Movie.2026.720p.PreDVD.AAC-GRP',
+    'Movie.2026.DVDSCR.x264-GRP',
+    'Movie.2026.CAMRip.1080p-GRP',
+    'Movie.2026.Workprint.1080p.x264',
+    'Movie.2026.1080p.HC.AAC.x264-GRP',
+  ]) {
+    assert.strictEqual(isCamCandidate({ name: bad }), true, `expected CAM/bootleg: ${bad}`);
+  }
+  // Trailing -HC release group and .ts file extension must NOT false-match as CAM
+  assert.strictEqual(isCamCandidate({ name: 'Movie.2026.1080p.WEB-DL.HEVC-HC' }), false);
+  assert.strictEqual(isCamCandidate({ name: 'Movie.2026.1080p.WEB-DL.H264-FLUX.ts' }), false);
+
+  // [Ukr Dub] and [Esp] are penalized as foreign-dub, while English+French+Spanish keeps English multi-audio
+  const ukrBootleg = scoreRelease({ name: 'FOCKER-IN-LAW (2026) 1080p HC DCPRip AAC5 1 [Ukr Dub]' }, { wantedYear: 2026 });
+  assert.ok(ukrBootleg.reasons.some((r) => /source cam/.test(r)));
+  assert.ok(ukrBootleg.reasons.some((r) => /foreign-dub/.test(r)));
+  const espOnly = scoreRelease({ name: 'Movie 2026 [Bluray 1080p][Esp]' }, { wantedYear: 2026 });
+  assert.ok(espOnly.reasons.some((r) => /foreign-dub/.test(r)));
+  const multiEng = scoreRelease({ name: 'The Odyssey (2026) (2160p UHD BluRay x265 10bit English French Spanish)' }, { wantedYear: 2026 });
+  assert.ok(!multiEng.reasons.some((r) => /foreign-dub/.test(r)));
+  assert.ok(multiEng.reasons.some((r) => /preferred-dual-audio/.test(r)));
+
+  // Post-title trailers/teasers are rejected without false-flagging "Trailer Park Boys"
+  assert.strictEqual(notTheMovie('Avengers Doomsday 2026 Official Trailer 4K', 'Avengers Doomsday 2026'), 'trailer');
+  assert.strictEqual(notTheMovie('Focker In Law 2026 Teaser 1080p', 'Focker In Law 2026'), 'trailer');
+  assert.strictEqual(notTheMovie('Trailer Park Boys S01E01 1080p WEB-DL', 'Trailer Park Boys S01E01'), null);
+
+  // Dead 0-seeder uncached public torrent spam is disqualified & hidden from Sources drawer
+  const deadSpam = {
+    name: 'Avengers Doomsday (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX',
+    sourceKind: 'debrid',
+    builtInSource: 'knaben',
+    cached: false,
+    seeders: 0,
+    sizeBytes: 1.2e9,
+  };
+  const scoredSpam = { ...deadSpam, ...scoreRelease(deadSpam, { wantedYear: 2026 }) };
+  assert.ok(scoredSpam.score <= -50000);
+  assert.strictEqual(sourceDrawerCandidates([scoredSpam], { hideCam: true }).length, 0);
+
+  // Cached 0-seeder or live-seeded torrent stays visible
+  const cachedCopy = { ...deadSpam, cached: true };
+  const scoredCached = { ...cachedCopy, ...scoreRelease(cachedCopy, { wantedYear: 2026 }) };
+  assert.ok(scoredCached.score > 0);
+  assert.strictEqual(sourceDrawerCandidates([scoredCached], { hideCam: true }).length, 1);
+
+  // Cyrillic/non-Latin leading title prefixes must NOT get stripped and hijack English titles
+  const wantedAvengers = parseWantedTitle('Avengers Doomsday 2026');
+  wantedAvengers.movie = true;
+  assert.strictEqual(
+    releaseQualifies({ name: 'Мстители Судный День [Avengers Doomsday] (2026)' }, wantedAvengers, { q: 'Avengers Doomsday 2026' }),
+    false,
+    'Cyrillic-prefixed torrent must not hijack anchored Latin movie matching',
+  );
+  // Accented Latin titles still fold and match cleanly
+  const wantedShogun = parseWantedTitle('Shōgun S01E01');
+  assert.strictEqual(
+    releaseQualifies({ name: 'Shogun.2024.S01E01.1080p.WEB-DL.H264-FLUX' }, wantedShogun, { q: 'Shogun S01E01' }),
+    true,
+  );
+});
