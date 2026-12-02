@@ -447,8 +447,8 @@ test('rescan: a manual pick follows its own renamed file, never a new file that 
       }
     }
     // Delete the picked movie and show; add other titles whose files carry the same generic names.
-    fs.rmSync(path.join(root, 'Old Gol (2020) اولد گل'), { recursive: true });
-    fs.rmSync(path.join(root, 'Old Sar'), { recursive: true });
+    fs.rmSync(path.join(root, 'Old Gol (2020) اولد گل'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    fs.rmSync(path.join(root, 'Old Sar'), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     make('New Gol (2022) نیو گل/video.mp4', fresh);
     make('New Sar/Season 01/S01E01.mp4', fresh);
     make('New Sar/Season 01/S01E02.mp4', fresh);

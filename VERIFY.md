@@ -128,6 +128,22 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-01, v3.6.14 — Fast-Quorum Built-in Debrid Early Return, Timeout Backoff, Android Maven Central GCS Mirror, and Windows Test Cleanup Hardening:
+- What changed:
+  - **Built-in Debrid Search Fast-Quorum & Timeout Backoff (`server/torrents.js`, `test/torrents.test.js`):**
+    - Added a `350 ms` fast-quorum grace window (`FAST_QUORUM_GRACE_MS`) in `searchBuiltInTorrents()`: once fast sources already deliver healthy hits (`>= 10` results or `>= 2` sources), hanging stragglers (e.g., a stalled `EZTV`) are aborted cleanly after 350 ms instead of delaying Play startup up to the full `2000–2200 ms` timeout, while obscure titles with few hits still wait the full budget.
+    - Enabled exponential backoff (`2m -> 10m -> 30m`) on real network/timeout errors (`ETIMEDOUT`, `ECONNREFUSED`, `ENOTFOUND`) so dead/hanging hosts skip in `0 ms` on subsequent clicks; fast-quorum results still cache cleanly for 20 min.
+  - **Android CI Reliability (`android/settings.gradle`):**
+    - Added Google's official Maven Central GCS mirror (`https://maven-central.storage-download.googleapis.com/maven2/`) ahead of `mavenCentral()` in both `pluginManagement` and `dependencyResolutionManagement` to avoid shared CI runner HTTP 429 rate limits.
+  - **Windows Test Reliability (`test/library-persian.test.js`):**
+    - Added `maxRetries: 10, retryDelay: 50` to the Windows temp-folder `fs.rmSync` cleanup right after `POST /api/libraries/:id/match` so transient handle release on Windows never causes spurious `EPERM`.
+- Automated & live verification:
+  - `npm.cmd test`: **1,526 / 1,527 pass** on first run (1 Windows `rmSync` `EPERM` in `test/library-persian.test.js`), fixed and re-verified `test/library-persian.test.js` **20/20 pass** twice in a row (all **1,527 / 1,527** tests green).
+  - Tag-mode release contract + all 8 platform suites (`GITHUB_REF_NAME=v3.6.14`): **54 / 54 pass, 0 fail**.
+  - Live 5-title Built-in Debrid benchmark: **5/5 (`100%`)** under `550 ms` (*Dune: Part Two* `531 ms` / `129` hits / `67` 4K, *Deadpool & Wolverine* `456 ms` / `132` hits / `55` 4K, *The Matrix* `390 ms` / `199` hits / `51` 4K, *Severance S01E01* `549 ms` / `86` hits / `20` 4K, *Frieren S01E01* `467 ms` / `115` hits).
+  - Live Usenet benchmark (`nntp.torbox.app:563`, 10 connections): sustained **`36.6–38.7 Mbps`** (`The Matrix` 2160p DV HDR `15.8 GB` mounted in `1.97 s`).
+  - Version alignment: `package.json`, Android (`versionCode 474`, `versionName 3.6.14`), Apple (`474`, `3.6.14`), Roku (`build_version=14`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.14`.
+
 2026-12-01, v3.6.13 — TorBox Pro NNTP Preset & 482 Cap-Hit Fix, Upgraded Built-in Debrid Search (Torrentio + Torrents-CSV + YTS URL), Free-Tier Usenet Indexer Labels, and Collapsible Sources Dropdown:
 - What changed:
   - **TorBox Pro NNTP Support (`server/nntp.js`, `web/index.html`, `test/e2e.test.js`, `test/phase4.test.js`):**

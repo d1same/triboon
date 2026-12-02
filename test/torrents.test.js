@@ -1005,3 +1005,79 @@ test('Debrid CW resume key stability, max 4K/1080p caps, confirmed-uncached demo
     await closeServer(usenetAbSrv);
   }
 });
+
+test('torrents.js: fast-quorum early return aborts hanging stragglers and timeout enters backoff', async () => {
+  clearBuiltInSearchCache();
+  resetBuiltInHealth();
+  let stragglerAborted = false;
+  let slowCalls = 0;
+  const fakeHttp = (url, opts = {}) => new Promise((resolve, reject) => {
+    if (url.includes('torrentio')) {
+      const streams = Array.from({ length: 12 }, (_, i) => ({
+        title: `The.Matrix.1999.2160p.BluRay.x265-G${i}\n👤 50 💾 25 GB`,
+        infoHash: `${String(i + 10).padStart(40, 'a')}`,
+      }));
+      return resolve({ status: 200, json: { streams }, text: JSON.stringify({ streams }), contentType: 'application/json' });
+    }
+    if (url.includes('eztv') || url.includes('apibay')) {
+      slowCalls++;
+      const t = setTimeout(() => resolve({ status: 200, json: [], text: '[]', contentType: 'application/json' }), 2000);
+      if (opts.signal) {
+        opts.signal.addEventListener('abort', () => {
+          clearTimeout(t);
+          stragglerAborted = true;
+          const e = new Error('request aborted');
+          e.code = 'ABORT_ERR';
+          reject(e);
+        }, { once: true });
+      }
+      return;
+    }
+    return resolve({ status: 200, json: { hits: [], torrents: [], data: { movies: [] } }, text: '{}', contentType: 'application/json' });
+  });
+
+  const t0 = Date.now();
+  const res = await searchBuiltInTorrents(
+    { enabled: true },
+    { q: 'The Matrix 1999', imdbid: 'tt0133093', mediaType: 'movie' },
+    { httpFn: fakeHttp, quorumGraceMs: 80, timeoutMs: 2000 },
+  );
+  const elapsed = Date.now() - t0;
+  assert.equal(res.results.length, 12);
+  assert.equal(stragglerAborted, true, 'hanging straggler must be aborted after fast-quorum grace');
+  assert.ok(elapsed < 700, `fast-quorum cut must return well before 2000ms timeout (took ${elapsed}ms)`);
+
+  // Fast-quorum result is cached cleanly (0 outbound calls on repeat)
+  const beforeCached = slowCalls;
+  const cached = await searchBuiltInTorrents(
+    { enabled: true },
+    { q: 'The Matrix 1999', imdbid: 'tt0133093', mediaType: 'movie' },
+    { httpFn: fakeHttp, quorumGraceMs: 80 },
+  );
+  assert.equal(cached.cached, true);
+  assert.equal(slowCalls, beforeCached);
+
+  // Network timeout enters backoff so subsequent search skips the hanging host in 0ms
+  resetBuiltInHealth();
+  clearBuiltInSearchCache();
+  let eztvAttempts = 0;
+  const timeoutHttp = async (url) => {
+    if (url.includes('eztv')) {
+      eztvAttempts++;
+      const e = new Error('timeout after 2000ms');
+      e.code = 'ETIMEDOUT';
+      throw e;
+    }
+    return { status: 200, json: [], text: '[]', contentType: 'application/json' };
+  };
+  const onlyEztv = {
+    enabled: true,
+    sources: Object.fromEntries(BUILTIN_TORRENT_SOURCES.map((s) => [s.id, { enabled: s.id === 'eztv' }])),
+  };
+  await searchBuiltInTorrents(onlyEztv, { q: 'Show S01E01', imdbid: 'tt0944947', mediaType: 'tv', season: 1, ep: 1 }, { httpFn: timeoutHttp, bypassCache: true });
+  assert.equal(eztvAttempts, 1);
+  assert.equal(builtInSourceStatusSnapshot('eztv').state, 'cooling', 'timeout must cool down the hanging host');
+  const next = await searchBuiltInTorrents(onlyEztv, { q: 'Show S01E02', imdbid: 'tt0944947', mediaType: 'tv', season: 1, ep: 2 }, { httpFn: timeoutHttp, bypassCache: true });
+  assert.equal(eztvAttempts, 1, 'cooled timed-out host must be skipped in 0ms');
+  assert.deepEqual(next.sourcesQueried, []);
+});

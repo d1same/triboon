@@ -12,6 +12,7 @@ const { stripSubjectWrapper } = require('./newznab');
 const USER_AGENT = 'Triboon/1.0';
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MB cap per API response
 const DEFAULT_SOURCE_TIMEOUT_MS = 2000;
+const FAST_QUORUM_GRACE_MS = 350; // Once fast sources deliver healthy hits, give stragglers 350ms then return
 const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000; // 20 min in-memory search cache
 const SEARCH_CACHE_MAX = 300;
 const BACKOFF_STEPS_MS = [2 * 60 * 1000, 10 * 60 * 1000, 30 * 60 * 1000]; // 2m -> 10m -> 30m
@@ -788,13 +789,15 @@ async function queryOneSource(def, urlOverride, params, { timeoutMs = DEFAULT_SO
       return { source: def.id, results: [], ms, aborted: true, error: '' };
     }
     const rawMsg = String((e && e.message) || 'request failed');
+    const isNetFailure = /ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|timeout after/i.test(rawMsg);
     const msg = /ENOTFOUND/i.test(rawMsg)
       ? 'host unreachable (DNS — try setting a custom mirror URL)'
-      : /ECONNREFUSED|ECONNRESET|ETIMEDOUT/i.test(rawMsg)
+      : /ECONNREFUSED|ECONNRESET|ETIMEDOUT|timeout after/i.test(rawMsg)
         ? 'source timed out or refused connection'
         : rawMsg;
-    // Only apply exponential backoff for HTTP blocks/challenges, not transient aborts; timeout gets soft recording
-    recordSourceFailure(def.id, msg, { backoff: false, now: Date.now() });
+    // Apply backoff on real network/timeout failures too so a hanging/dead host cools down
+    // instead of stalling every subsequent Play click.
+    recordSourceFailure(def.id, msg, { backoff: isNetFailure, now: Date.now() });
     return { source: def.id, results: [], ms, error: msg };
   }
 }
@@ -861,7 +864,7 @@ function makeSearchCacheKey(params = {}) {
   return `${mediaType}|${imdb || qNorm}|${s}|${e}|${animeFlag}|${mode}`;
 }
 
-async function searchBuiltInTorrents(rawConfig, params = {}, { timeoutMs = DEFAULT_SOURCE_TIMEOUT_MS, signal = null, httpFn = null, bypassCache = false, now = Date.now() } = {}) {
+async function searchBuiltInTorrents(rawConfig, params = {}, { timeoutMs = DEFAULT_SOURCE_TIMEOUT_MS, quorumGraceMs = FAST_QUORUM_GRACE_MS, signal = null, httpFn = null, bypassCache = false, now = Date.now() } = {}) {
   const cfg = normalizeBuiltInTorrentConfig(rawConfig);
   if (!cfg.enabled) return { results: [], errors: [], cached: false, sourcesQueried: [] };
 
@@ -896,27 +899,72 @@ async function searchBuiltInTorrents(rawConfig, params = {}, { timeoutMs = DEFAU
   if (!selected.length) return { results: [], errors: [], cached: false, sourcesQueried: [] };
 
   const perSourceBudget = Math.max(400, Math.min(2200, Number(timeoutMs) || DEFAULT_SOURCE_TIMEOUT_MS));
+  const graceMs = Math.max(0, Number(quorumGraceMs) || 0);
   const run = (async () => {
-    const settled = await Promise.all(selected.map((def) => {
-      const sc = cfg.sources[def.id];
-      return queryOneSource(def, sc && sc.url, params, { timeoutMs: perSourceBudget, signal, httpFn, now });
-    }));
+    const fanoutCtrl = new AbortController();
+    let callerAborted = !!(signal && signal.aborted);
+    const onCallerAbort = () => { callerAborted = true; fanoutCtrl.abort(); };
+    if (signal) {
+      if (signal.aborted) fanoutCtrl.abort();
+      else signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    let graceTimer = null;
+    let quorumCut = false;
+    let goodSources = 0;
+    let totalRawHits = 0;
+    let remaining = selected.length;
+    const armGraceIfReady = () => {
+      if (!graceMs || graceTimer || remaining <= 0 || fanoutCtrl.signal.aborted) return;
+      if (totalRawHits >= 10 || goodSources >= 2) {
+        graceTimer = setTimeout(() => {
+          graceTimer = null;
+          if (remaining > 0 && !fanoutCtrl.signal.aborted) {
+            quorumCut = true;
+            fanoutCtrl.abort();
+          }
+        }, graceMs);
+        if (graceTimer.unref) graceTimer.unref();
+      }
+    };
+
+    let settled;
+    try {
+      settled = await Promise.all(selected.map((def) => {
+        const sc = cfg.sources[def.id];
+        return queryOneSource(def, sc && sc.url, params, { timeoutMs: perSourceBudget, signal: fanoutCtrl.signal, httpFn, now })
+          .then((res) => {
+            remaining--;
+            const count = (res && res.results && res.results.length) || 0;
+            if (count > 0) {
+              goodSources++;
+              totalRawHits += count;
+              armGraceIfReady();
+            }
+            if (remaining <= 0 && graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+            return res;
+          });
+      }));
+    } finally {
+      if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+      if (signal) signal.removeEventListener('abort', onCallerAbort);
+    }
 
     const lists = [];
     const errors = [];
     const sourcesQueried = [];
-    let anyAborted = false;
+    let anyCallerAbort = callerAborted;
     for (const r of settled) {
       if (!r.skipped) sourcesQueried.push(r.source);
-      if (r.aborted) anyAborted = true;
+      if (r.aborted && !quorumCut) anyCallerAbort = true;
       if (r.results && r.results.length) lists.push(r.results);
       if (r.error) errors.push({ indexer: SOURCE_BY_ID.get(r.source)?.name || r.source, error: r.error });
     }
     const merged = dedupeTorrentResults(lists);
 
-    // Never cache an aborted search or an all-error empty search
+    // Never cache a caller-aborted search or an all-error empty search; fast-quorum cuts ARE cached cleanly.
     const allFailed = settled.length > 0 && settled.every((r) => !!r.error || !!r.aborted || !!r.skipped);
-    if (!anyAborted && !allFailed && !bypassCache) {
+    if (!anyCallerAbort && !allFailed && !bypassCache) {
       searchCache.delete(cacheKey);
       while (searchCache.size >= SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value);
       searchCache.set(cacheKey, { at: Date.now(), results: merged });
