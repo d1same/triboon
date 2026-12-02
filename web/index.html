@@ -784,7 +784,7 @@ body.authQr #gatePosterStrip,body.authQr #gateArtCaption{display:none}
 .metaLine .rating{color:var(--amber)}
 .metaLine .dot{opacity:.5}
 #hero .meta .metaLine,#bdInfo .bdiM .metaLine{margin-bottom:0}
-.chip{font:700 11px/1 "JetBrains Mono";letter-spacing:.06em;color:var(--text);padding:7px 10px;border-radius:8px;background:var(--soft);border:1px solid var(--line)}
+.chip{display:inline-flex;align-items:center;vertical-align:middle;font:700 11px/1.15 "JetBrains Mono";letter-spacing:.06em;color:var(--text);padding:5px 9px;border-radius:8px;background:var(--soft);border:1px solid var(--line)}
 .chip.hot{background:var(--soft);border-color:var(--focus);color:var(--text)}
 .chip.ok{color:var(--success);border-color:rgba(124,230,160,.35)}
 .chip.warn{color:var(--amber);border-color:rgba(255,198,92,.35)}
@@ -1736,11 +1736,14 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .provOvVal{font:700 15px "Sora";color:var(--text);margin-top:2px}
 .provOvMeta{font:500 12.5px "Albert Sans";color:var(--muted);line-height:1.45}
 .provOvFoot{display:flex;align-items:center;justify-content:flex-start}
-.bkScopeList{display:grid;gap:8px;margin:10px 0 14px;min-width:0}
-.bkScopeList .catRow{margin:0;align-items:flex-start;min-width:0;max-width:100%}
+.bkScopeList{display:grid;gap:4px;margin:10px 0 16px;min-width:0}
+.bkScopeList .catRow{margin:0;padding:11px 4px;align-items:flex-start;min-width:0;max-width:100%}
 .bkScopeList .catRow input[type=checkbox]{flex:0 0 auto;margin-top:3px}
-.bkScopeList .cgN{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;min-width:0;flex:1 1 auto;word-break:break-word}
-.bkScopeSub{display:block;font:500 12px "Albert Sans";color:var(--muted);margin-top:2px;white-space:normal}
+.bkScopeList .cgN{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;min-width:0;flex:1 1 auto;word-break:break-word;line-height:1.35}
+.bkScopeTitle{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;color:var(--text)}
+.bkScopeSub{display:block;font:500 12.5px/1.45 "Albert Sans";color:var(--muted);margin-top:4px;white-space:normal}
+#settings .panel .chip,#prefs .panel .chip{padding:3px 8px;font-size:10.5px;line-height:1.15;border-radius:6px}
+#settings .panel h2,#prefs .panel h2{line-height:1.35}
 .bkPreviewBox{margin:12px 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--field)}
 .bkPreviewBox[hidden]{display:none!important}
 .bkPreviewHead{font:700 13.5px "Sora";color:var(--text);margin-bottom:6px}
@@ -5196,14 +5199,19 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefTabs button{white-space:no
 body[data-theme="graphite"].mobileShell:not(.tv) #prefs .setGrid{border:0;padding:6px 0 0}
 body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctSetMeta)/1.45 "Albert Sans",system-ui,sans-serif;letter-spacing:0;word-break:normal;overflow-wrap:break-word;color:rgba(237,239,243,.6)}
 
+@media (min-width:901px){
+  body:not(.tv) #prefs{padding-right:calc(var(--appClockReserve,144px) + 12px)!important}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-/* Phones: keep genre + sort compact on ONE row beside the menu button so Sort never wraps over the poster grid. */
+/* Phones: keep genre + sort compact beside the menu button and wrap admin library buttons cleanly inside the viewport. */
 @media (max-width:600px){
   body:not(.tv) #browse .browseHead{flex:0 0 auto;min-height:38px;margin-left:52px!important;margin-bottom:10px;align-items:center}
   body:not(.tv) #browse .filterBar{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;width:100%;max-width:100%;overflow-x:auto;scrollbar-width:none}
   body:not(.tv) #browse .filterBar::-webkit-scrollbar{display:none}
-  body:not(.tv) #browse .filterBar select{flex:1 1 110px;min-width:108px;max-width:none;min-height:36px;height:36px;padding:0 26px 0 10px;background-position:right 9px center;font-size:13px!important;line-height:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  body:not(.tv) #browse .filterBar .libAdminCtl{flex:0 0 auto;height:36px;padding:0 10px;font-size:12px;white-space:nowrap}
+  body.libGrid:not(.tv) #browse .filterBar{flex-wrap:wrap;overflow:visible}
+  body:not(.tv) #browse .filterBar select{flex:1 1 calc(50% - 6px);min-width:118px;max-width:100%;min-height:36px;height:36px;padding:6px 32px 6px 10px!important;background-position:right 10px center!important;font-size:13px!important;line-height:22px!important;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  body:not(.tv) #browse .filterBar .libAdminCtl{flex:0 1 auto;min-height:34px;height:34px;padding:0 10px;font-size:12px;white-space:nowrap}
+  body:not(.tv) #browse .filterBar .libAdminMeta{flex:1 0 100%;font-size:11px;color:var(--muted)}
   body:not(.tv) #grid,body:not(.tv) #personGrid{-webkit-mask:none;mask:none}
 }
 /* Unified phone #burger & safe-area clearance (Android phone, iPhone, and mobile web <= 600px).
@@ -6600,10 +6608,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
     <div id="bkPaneExport">
       <div class="bkScopeList">
-        <label class="catRow"><input type="checkbox" id="bkExpSettings" checked><span class="cgN">Server settings &amp; providers<span class="bkScopeSub">Usenet, Debrid, indexers, TMDB, subtitles, scoring, performance, IPTV playlists &amp; Trakt tokens</span></span></label>
-        <label class="catRow"><input type="checkbox" id="bkExpUsers" checked><span class="cgN">Users, profiles &amp; preferences<span class="bkScopeSub">Accounts, PINs, quality caps, 2FA, pending invites &amp; menu/playback preferences</span></span></label>
-        <label class="catRow"><input type="checkbox" id="bkExpWatch" checked><span class="cgN">Watch history, watchlists &amp; stats<span class="bkScopeSub">Continue Watching, watched marks, watchlists, stats, Live TV favorites &amp; Debrid season memory</span></span></label>
-        <label class="catRow"><input type="checkbox" id="bkExpLibs"><span class="cgN">Local library folder paths <span class="chip" style="margin-left:4px">Optional</span><span class="bkScopeSub">Folder definitions only — disk paths may differ on another machine or OS</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpSettings" checked><span class="cgN"><span class="bkScopeTitle">Server settings &amp; providers</span><span class="bkScopeSub">Usenet, Debrid, indexers, TMDB, subtitles, scoring, performance, IPTV playlists &amp; Trakt tokens</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpUsers" checked><span class="cgN"><span class="bkScopeTitle">Users, profiles &amp; preferences</span><span class="bkScopeSub">Accounts, PINs, quality caps, 2FA, pending invites &amp; menu/playback preferences</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpWatch" checked><span class="cgN"><span class="bkScopeTitle">Watch history, watchlists &amp; stats</span><span class="bkScopeSub">Continue Watching, watched marks, watchlists, stats, Live TV favorites &amp; Debrid season memory</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpLibs"><span class="cgN"><span class="bkScopeTitle">Local library folder paths <span class="chip">Optional</span></span><span class="bkScopeSub">Folder definitions only — disk paths may differ on another machine or OS</span></span></label>
       </div>
       <div class="field">
         <input id="bkExpPw" type="password" autocomplete="current-password" placeholder="Current admin password">

@@ -128,6 +128,22 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-02, v3.6.16 — UI Chip/Text Overlap Fix, Desktop Settings Clock Clearance, and Mobile Custom-Library Filter Wrapping:
+- What changed:
+  - **Inline `.chip` & Backup Scope Spacing (`web/index.html`, `test/phase4.test.js`):**
+    - Changed `.chip` from bare `display: inline` to `display: inline-flex; align-items: center; vertical-align: middle` with compact `#settings/#prefs .panel .chip` sizing (`padding: 3px 8px`) and wrapped Backup scope titles + badges in `.bkScopeTitle` so badges like `Optional` never bleed vertically over subtitle text.
+  - **Desktop Settings Top-Right Clock Clearance (`web/index.html`, `test/phase4.test.js`):**
+    - Reserved `padding-right: calc(var(--appClockReserve, 144px) + 12px)` on desktop `#prefs` (`@media (min-width: 901px)`) so scrolled Status rows stay `22px` clear of `#appClock`.
+  - **Mobile Custom-Library Filter Bar (`web/index.html`, `test/phase4.test.js`):**
+    - Added `body.libGrid:not(.tv) #browse .filterBar { flex-wrap: wrap; overflow: visible }` and centered mobile `<select>` line-height/chevron padding on `<= 600px` so `Scan for new items` and `Refresh all metadata` wrap cleanly inside `390px` with zero clipping or poster overlap while keeping standard Movies/TV single-row filters intact.
+- Automated & live verification:
+  - Tag-mode release contract + all 8 platform suites + `test/backup.test.js` (`TRIBOON_RELEASE_TAG=v3.6.16`): **57 / 57 pass, 0 fail**; focused UI contracts (`test/phase4.test.js`): **5 / 5 pass**.
+  - Full-app live audit on `http://localhost:7779`:
+    - Desktop (`1440x900`): **0 collisions** across Backup & Restore (`Export` + `Restore`), all 3 Providers sub-tabs (`General`, `Usenet`, `Debrid` + `Sources ▾`), all 12 main routes, and all 18 Settings tabs; `22px` clear gap between `#prefs` and `#appClock`; **0px left-rail overlap** across every transition and hover glide; Movies loaded in `457 ms` (`22 ms` avg scroll step); Live TV loaded `9,793` channels / `94` categories in `1.2 s` with clean category switching and EPG guide (`0` API errors, `0` new console errors).
+    - Mobile (`390x844`): **0 horizontal overflow** across Home, Movies, TV Shows, Live TV, Settings, Backup & Restore, Providers, and custom local libraries (`IR - TV Shows` `.filterBar` `maxRight: 374px <= 390px`, `10px` clear gap above Row 1 posters).
+  - Full CI suite (`npm test` **1,533 / 1,533** + Android lint/APK + Windows server/client + Docker + store packages) verified on tag `v3.6.16`.
+  - Version alignment: `package.json`, Android (`versionCode 476`, `versionName 3.6.16`), Apple (`476`, `3.6.16`), Roku (`build_version=16`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.16`.
+
 2026-12-02, v3.6.15 — Providers Top Sub-Tabs, Onboarding Step 2 Auto-Save, Zero-Overlap Left Rail, and Encrypted Server Backup & Restore:
 - What changed:
   - **Settings → Providers Top Sub-Tabs (`web/index.html`, `test/phase4.test.js`):**

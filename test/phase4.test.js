@@ -13478,4 +13478,10 @@ test('Left rail collapses without sweeping #rail::after over incoming views and 
     'clicking a rail destination snaps the rail closed before the incoming view paints at x=64px');
   assert.match(ui, /window\.addEventListener\('blur', closeDesktopRailIfStale\);\s*document\.documentElement\.addEventListener\('mouseleave', closeDesktopRailIfStale\);/,
     'leaving the browser window or alt-tabbing clears any stale desktop railOpen state');
+  assert.match(ui, /\.chip\{display:inline-flex;align-items:center;vertical-align:middle;/,
+    'chips use inline-flex so vertical padding expands the line box instead of bleeding over adjacent lines');
+  assert.match(ui, /@media \(min-width:901px\)\{\s*body:not\(\.tv\) #prefs\{padding-right:calc\(var\(--appClockReserve,144px\) \+ 12px\)!important\}\s*\}/,
+    'Desktop Settings clears the top-right #appClock when scrolled');
+  assert.match(ui, /body\.libGrid:not\(\.tv\) #browse \.filterBar\{flex-wrap:wrap;overflow:visible\}/,
+    'Mobile custom-library filter controls wrap cleanly inside the viewport without clipping admin buttons');
 });
