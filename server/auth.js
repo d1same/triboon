@@ -617,6 +617,64 @@ class Auth {
     if (!verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('current password incorrect');
   }
 
+  verifyAdminPassword(uid, accountPassword) {
+    const u = this._users().list.find((x) => x.id === uid);
+    this._assertAdminWithPassword(u, accountPassword);
+    return u;
+  }
+
+  exportUsersForBackup() {
+    const doc = structuredClone(this._users() || { list: [] });
+    if (!Array.isArray(doc.list)) doc.list = [];
+    for (const u of doc.list) {
+      if (u && u.totp && u.totp.secret && typeof u.totp.secret === 'object') {
+        try {
+          u.totp = { ...u.totp, plainSecret: this._decryptTotpSecret(u.totp.secret) };
+          delete u.totp.secret;
+        } catch {
+          // If unreadable, drop TOTP cleanly rather than exporting an undecryptable server-bound blob.
+          delete u.totp;
+        }
+      }
+    }
+    return doc;
+  }
+
+  validateUsersForBackup(doc) {
+    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.list) || !doc.list.length) {
+      throw Object.assign(new Error('Backup contains no valid user accounts'), { status: 400 });
+    }
+    const admins = doc.list.filter((u) => u && u.id && u.name && u.role === 'admin' && u.salt && u.hash);
+    if (!admins.length) {
+      throw Object.assign(new Error('Backup users list must include at least one valid admin account'), { status: 400 });
+    }
+    for (const u of doc.list) {
+      if (!u || typeof u !== 'object' || !u.id || !u.name || !u.salt || !u.hash) {
+        throw Object.assign(new Error('Backup contains an invalid user record'), { status: 400 });
+      }
+    }
+    return true;
+  }
+
+  importUsersFromBackup(doc) {
+    this.validateUsersForBackup(doc);
+    const next = structuredClone(doc);
+    for (const u of next.list) {
+      if (u && u.totp && typeof u.totp.plainSecret === 'string' && u.totp.plainSecret) {
+        u.totp = { ...u.totp, secret: this._encryptTotpSecret(u.totp.plainSecret) };
+        delete u.totp.plainSecret;
+      } else if (u && u.totp && u.totp.secret) {
+        // Cannot verify a foreign server's encrypted blob; drop instead of locking admin out.
+        delete u.totp;
+      }
+      u.sessionEpoch = (Number(u.sessionEpoch) || 0) + 1;
+    }
+    this._saveUsers(next);
+    this.store.flush(['users']);
+    this.quickConnect.clear();
+    return next.list.length;
+  }
+
   _verifyTotpOrRecovery(u, code) {
     if (!u || !u.totp || !u.totp.enabled) throw new Error('2FA is not enabled');
     const secret = this._decryptTotpSecret(u.totp.secret);

@@ -128,6 +128,29 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-02, v3.6.15 — Providers Top Sub-Tabs, Onboarding Step 2 Auto-Save, Zero-Overlap Left Rail, and Encrypted Server Backup & Restore:
+- What changed:
+  - **Settings → Providers Top Sub-Tabs (`web/index.html`, `test/phase4.test.js`):**
+    - Divided the dense Providers panel into a fitted **`General` · `Usenet` · `Debrid`** top sub-tab bar (`#provSubTabs`) with live count badges (`#provBadgeUsenet`, `#provBadgeDebrid`) and quick-status overview cards on `General` with 1-click jump buttons, while leaving every top-level Settings sidebar section unchanged.
+    - Mode-aware hiding: `Usenet only` hides the `Debrid` sub-tab and card; `Debrid only` hides the `Usenet` sub-tab and card without deleting saved keys. Full Desktop, Mobile, and Graphite TV D-pad focus support.
+  - **Onboarding Step 2 Auto-Save & Cache Invalidation (`web/index.html`, `test/phase4.test.js`):**
+    - Clicking **`Continue`** (`#obNext2`) or jumping to Step 3 now switches label to **`Save & continue`** whenever Usenet, Debrid, Newznab, or Torznab fields contain unsaved input, validates half-filled indexers instead of dropping them, persists every filled source to `/api/settings`, and invalidates the 10-second `S._settingsFreshAt` cache so **Settings → Providers** immediately reflects newly added sources.
+  - **Left Menu Rail Zero-Overlap & Smooth Transitions (`web/index.html`, `test/phase4.test.js`):**
+    - Added `#rail.railSnap` during cross-view click collapses so `#rail::after` never sweeps or stalls across newly opened views (`Profile & settings`, `Movies`, `TV Shows`, `Audiobooks`).
+    - Synced every desktop view (`#prefs`, `#music`, `#audiobooks`, `#bdInfo`, `#home`, `#browse`, etc.) to the `.26s cubic-bezier(.22,1,.36,1)` push curve, snapped TV views on the same frame as `body.tv #rail` (eliminating the `100 ms` TV seam), and added post-click hover recovery plus `blur` / viewport-leave cleanup.
+  - **Encrypted Server Backup & Restore (`server/backup.js`, `server/auth.js`, `server/torrents.js`, `server/index.js`, `web/index.html`, `test/backup.test.js`, `test/security.test.js`):**
+    - Added zero-dependency `scrypt` + `AES-256-GCM` + gzip-bounded (`25 MB` upload / `64 MB` unpacked cap) server migration archive under **Settings → Status → Backup & Restore** (`Export` and `Restore` tabs with scope checkboxes for Settings/Providers, Users/Profiles/Prefs, Watch History/Stats/Favorites, and optional Local Libraries).
+    - Re-encrypts `settings.json` and Admin 2FA TOTP secrets under the target server's own `TRIBOON_SECRET` / `secret.json` on import, writes an automatic pre-import safety snapshot into `DATA_DIR/backups/`, enforces admin password + rate-limiting on all 3 admin-only endpoints (`/api/backup/export`, `/api/backup/inspect`, `/api/backup/import`), and excludes disposable caches.
+- Automated & live verification:
+  - `npm.cmd test`: **1,533 / 1,533 pass, 0 fail** (including new `test/backup.test.js`, updated `test/security.test.js` route-coverage **179/179**, and updated `test/phase4.test.js`).
+  - Tag-mode release contract + all 8 platform suites + `test/backup.test.js` (`TRIBOON_RELEASE_TAG=v3.6.15`): **57 / 57 pass, 0 fail**.
+  - Live browser UI verification on `http://localhost:7779`:
+    - **Providers sub-tabs** (`1440x900` + `390x844`): verified `General`, `Usenet`, `Debrid`, `Sources ▾`, and `usenet_only`/`debrid_only` hiding with zero console errors.
+    - **Onboarding Step 2**: verified typing a host flips button to `Save & continue`, saves automatically, and appears immediately in Settings → Providers without stale cache.
+    - **Left rail geometry**: verified **0px overlap** (`rail.right <= page.left`) across `Home → Profile & settings`, `Profile & settings → Movies`, `Movies → Audiobooks`, and mid-glide hover on `#prefs` (`rail.right=218.2 <= prefs.left=224.9` → `236 == 236`).
+    - **Backup & Restore panel**: verified Desktop (`1440x900`) and Mobile (`390x844`, `358px == 358px`, zero horizontal overflow) on both `Export` and `Restore` tabs.
+  - Version alignment: `package.json`, Android (`versionCode 475`, `versionName 3.6.15`), Apple (`475`, `3.6.15`), Roku (`build_version=15`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.15`.
+
 2026-12-01, v3.6.14 — Fast-Quorum Built-in Debrid Early Return, Timeout Backoff, Android Maven Central GCS Mirror, and Windows Test Cleanup Hardening:
 - What changed:
   - **Built-in Debrid Search Fast-Quorum & Timeout Backoff (`server/torrents.js`, `test/torrents.test.js`):**

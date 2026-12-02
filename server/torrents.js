@@ -1035,6 +1035,11 @@ class DebridMemory {
     this.key = key;
     this.maxEntries = maxEntries;
     this._entries = new Map();
+    this.reload();
+  }
+
+  reload() {
+    this._entries.clear();
     if (this.store) {
       const saved = this.store.read(this.key, null);
       if (saved && Array.isArray(saved.entries)) {

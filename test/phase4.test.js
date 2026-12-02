@@ -13377,3 +13377,105 @@ test('Usenet provider presets include TorBox Pro NNTP with 10-connection cap pre
   assert.match(ui, /id="biSourcesToggle"[^>]*aria-expanded="false"[^>]*aria-controls="biSrcList"[\s\S]*?<div id="biSrcList" class="biSrcList" hidden><\/div>/,
     'Built-in Debrid search sources start collapsed behind a focusable dropdown toggle');
 });
+
+test('Settings Providers uses General/Usenet/Debrid top sub-tabs while keeping Settings menu sections intact', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /<div class="setGrid" data-stab="sources" hidden>\s*<div class="provSubTabs" id="provSubTabs" role="tablist"/,
+    'Providers section renders the top sub-tab bar inside data-stab="sources"');
+  assert.match(ui, /data-prov-tab="general"[\s\S]*?data-prov-tab="usenet"[\s\S]*?id="provBadgeUsenet"[\s\S]*?data-prov-tab="debrid"[\s\S]*?id="provBadgeDebrid"/,
+    'Providers sub-tabs include General, Usenet (with live badge), and Debrid (with live badge)');
+  assert.match(ui, /id="provOverviewGrid" data-prov-group="general"[\s\S]*?data-prov-jump="usenet"[\s\S]*?data-prov-jump="debrid"/,
+    'General sub-tab includes Usenet and Debrid quick-status overview cards with jump buttons');
+  assert.match(ui, /function updateProviderSubTabSummary\([\s\S]*?function setProviderSubTab\([\s\S]*?function applyProviderModeVisibility\(mode\)/,
+    'Providers sub-tab summary, switching, and mode-aware hiding helpers are wired');
+  assert.match(ui, /body\[data-theme="graphite"\]\.tv #provSubTabs \.provSubTab\.on:not\(\.focus\):not\(:focus\):not\(:focus-visible\)/,
+    'Graphite TV keeps single-pill focus styling on Providers sub-tabs');
+  // Main Settings menu sections stay intact
+  for (const tab of ['server', 'activity', 'logs', 'performance', 'sources', 'rules', 'apps', 'livetv', 'catalog', 'users', 'security', 'display']) {
+    assert.match(ui, new RegExp(`data-tab="${tab}"`), `main Settings tab "${tab}" stays unchanged`);
+  }
+});
+
+test('Onboarding Step 2 Continue auto-saves pending Usenet/Debrid/Indexer inputs and invalidates settings cache', async () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /async function closeHostOnboarding\(targetSettingsTab = null\) \{\s*S\._settingsFreshAt = 0;[\s\S]*?openServerSettingsTab\(targetSettingsTab\);\s*try \{ await refreshSettings\(\{ force: true \}\); \} catch \{\}/,
+    'closing onboarding invalidates the 10s settings cache and forces a fresh reload when opening Settings');
+  assert.match(ui, /\$\('obNext2'\)\.addEventListener\('click', async \(\) => \{[\s\S]*?if \(hasPendingOnboardingSources\(\)\) \{[\s\S]*?const res = await savePendingOnboardingSources\(\);[\s\S]*?if \(!res\.ok\) return;/,
+    'clicking Continue on onboarding Step 2 saves any unsaved Usenet/Debrid/Indexer form fields before advancing');
+
+  // Execute the real extracted helper functions against mock DOM inputs to prove every pending source saves
+  const start = ui.indexOf('function hasPendingOnboardingSources()');
+  const end = ui.indexOf("for (const id of ['obProvHost'");
+  assert.ok(start > 0 && end > start, 'onboarding pending-save helpers should be extractable');
+  const els = {
+    obProvHost: { value: 'news.newshosting.com' },
+    obProvPort: { value: '563' },
+    obProvUser: { value: 'alice' },
+    obProvPass: { value: 'secret' },
+    obProvTls: { checked: true },
+    obProvConn: { value: '20' },
+    obIxName: { value: 'NZBgeek' },
+    obIxUrl: { value: 'https://api.nzbgeek.info' },
+    obIxKey: { value: '' }, // half-filled first to test validation guard
+    obDbType: { value: 'torbox' },
+    obDbName: { value: 'TorBox' },
+    obDbKey: { value: 'tb-key-123' },
+    obTzName: { value: 'Prowlarr' },
+    obTzUrl: { value: 'http://localhost:9696/1/api' },
+    obTzKey: { value: 'tz-key-456' },
+    obErr2: { textContent: '' },
+    obNext2: { textContent: 'Continue' },
+  };
+  const posts = [];
+  const S = { _settingsFreshAt: Date.now() };
+  const OB = { sourceTab: 'debrid', providers: 0, providerNames: [], indexers: 0, indexerItems: [], debrids: 0, debridNames: [] };
+  const OB_DB_LABELS = { torbox: 'TorBox', realdebrid: 'Real-Debrid' };
+  const helpers = new Function('$', 'S', 'OB', 'OB_DB_LABELS', 'api', 'renderHostOnboarding', 'setObStatus', 'toast',
+    `${ui.slice(start, end)}\nreturn { hasPendingOnboardingSources, syncObNext2Label, savePendingOnboardingSources };`)(
+    (id) => els[id] || null,
+    S,
+    OB,
+    OB_DB_LABELS,
+    async (url, opts) => { posts.push({ url, body: opts.body }); return { ok: true }; },
+    () => {},
+    () => {},
+    () => {}
+  );
+
+  // 1. Label switches to "Save & continue" when inputs have values
+  helpers.syncObNext2Label();
+  assert.equal(els.obNext2.textContent, 'Save & continue');
+
+  // 2. Half-filled Newznab indexer (URL set, API key missing) blocks advancing instead of silently dropping it
+  const bad = await helpers.savePendingOnboardingSources();
+  assert.equal(bad.ok, false);
+  assert.equal(posts.length, 0);
+  assert.match(els.obErr2.textContent, /Newznab Indexer URL and API key/i);
+
+  // 3. Once completed, Continue saves all 4 pending sources (Usenet, Newznab, Debrid, Torznab) and clears cache
+  els.obIxKey.value = 'ix-key-789';
+  const ok = await helpers.savePendingOnboardingSources();
+  assert.equal(ok.ok, true);
+  assert.equal(ok.saved, 4);
+  assert.equal(posts.length, 4);
+  assert.equal(posts[0].body.addProvider.host, 'news.newshosting.com');
+  assert.equal(posts[1].body.addIndexer.type, 'newznab');
+  assert.equal(posts[2].body.addDebridProvider.type, 'torbox');
+  assert.equal(posts[3].body.addIndexer.type, 'torznab');
+  assert.equal(S._settingsFreshAt, 0, 'settings cache timestamp is cleared after onboarding saves');
+  assert.equal(els.obNext2.textContent, 'Continue', 'button returns to Continue once inputs are saved & cleared');
+});
+
+test('Left rail collapses without sweeping #rail::after over incoming views and syncs all pages on desktop & TV', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /#rail\.railSnap,#rail\.railSnap \.rlabel,#rail\.railSnap \.logo \.wordmark\{transition:none!important\}/,
+    'railSnap instantly collapses the rail width so #rail::after cannot lag over a newly opened view');
+  assert.match(ui, /#home,#discover,#browse,#detail,#person,#settings,#prefs,#music,#audiobooks,#searchBar,#bdInfo,#detail \.back\{transition:transform \.26s cubic-bezier\(\.22,1,\.36,1\)!important\}/,
+    'every desktop view including #prefs, #music, #audiobooks, and #bdInfo shares the exact .26s rail push curve');
+  assert.match(ui, /body\.tv #home,body\.tv #discover,body\.tv #browse,body\.tv #detail,body\.tv #person,body\.tv #settings,body\.tv #prefs,body\.tv #music,body\.tv #audiobooks,body\.tv #searchBar,body\.tv #bdInfo,body\.tv #detail \.back\{transition:none!important\}/,
+    'TV views snap on the exact same frame as body.tv #rail (no 100ms seam where #rail::after flashes over covers)');
+  assert.match(ui, /function collapseRailAfterClick\(\) \{[\s\S]*?S\._snapRailClose = true;\s*leaveRail\(\);/,
+    'clicking a rail destination snaps the rail closed before the incoming view paints at x=64px');
+  assert.match(ui, /window\.addEventListener\('blur', closeDesktopRailIfStale\);\s*document\.documentElement\.addEventListener\('mouseleave', closeDesktopRailIfStale\);/,
+    'leaving the browser window or alt-tabbing clears any stale desktop railOpen state');
+});

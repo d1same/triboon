@@ -50,6 +50,12 @@ const {
   validateSourceUrlOrThrow,
   DebridMemory,
 } = require('./torrents');
+const {
+  createBackup,
+  inspectBackup,
+  applyBackup,
+  MAX_UPLOAD_BYTES: BACKUP_MAX_BYTES,
+} = require('./backup');
 const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn: spawnResumePad } = require('child_process');
 let resumePadReady = null;
@@ -5119,8 +5125,8 @@ async function readBody(req, limit = 50 * 1024 * 1024) {
     req.once('close', onClose);
   });
 }
-async function readJson(req) {
-  const raw = (await readBody(req, 1024 * 1024)).toString('utf8');
+async function readJson(req, limit = 1024 * 1024) {
+  const raw = (await readBody(req, limit)).toString('utf8');
   try { return JSON.parse(raw || '{}'); } catch { const e = new Error('bad json'); e.status = 400; throw e; }
 }
 // Strictly-monotonic timestamp so same-millisecond writes keep a deterministic recency order.
@@ -12902,6 +12908,78 @@ Object.assign(H, {
     send(ctx.res, 200, { ok: true, segmentCache: cache ? cache.stats() : { enabled: false, bytes: 0 } });
   },
 
+  backupExport: async (ctx) => {
+    if (throttled(ctx, `backup-export:${ctx.user.id}:${clientIp(ctx)}`, { max: 15, windowMs: 600000, lockMs: 600000 })) return;
+    const b = await readJson(ctx.req);
+    try { auth.verifyAdminPassword(ctx.user.id, b.password); }
+    catch (e) { return send(ctx.res, 403, { error: (e && e.message) || 'current password incorrect' }); }
+    try {
+      const out = createBackup({
+        store,
+        auth,
+        settings,
+        appVersion: APP_VERSION,
+        scopes: b.scopes,
+        passphrase: b.passphrase,
+      });
+      send(ctx.res, 200, { ok: true, ...out });
+    } catch (e) {
+      send(ctx.res, e.status || 400, { error: (e && e.message) || 'Backup export failed' });
+    }
+  },
+
+  backupInspect: async (ctx) => {
+    if (throttled(ctx, `backup-inspect:${ctx.user.id}:${clientIp(ctx)}`, { max: 20, windowMs: 600000, lockMs: 600000 })) return;
+    const b = await readJson(ctx.req, BACKUP_MAX_BYTES + 65536);
+    try {
+      const info = inspectBackup(b.backup, b.passphrase);
+      send(ctx.res, 200, { ok: true, ...info });
+    } catch (e) {
+      send(ctx.res, e.status || 400, { error: (e && e.message) || 'Could not inspect backup' });
+    }
+  },
+
+  backupImport: async (ctx) => {
+    if (throttled(ctx, `backup-import:${ctx.user.id}:${clientIp(ctx)}`, { max: 10, windowMs: 600000, lockMs: 600000 })) return;
+    const b = await readJson(ctx.req, BACKUP_MAX_BYTES + 65536);
+    try { auth.verifyAdminPassword(ctx.user.id, b.password); }
+    catch (e) { return send(ctx.res, 403, { error: (e && e.message) || 'current password incorrect' }); }
+    try {
+      const res = applyBackup({
+        store,
+        auth,
+        settings,
+        dataDir: DATA_DIR,
+        appVersion: APP_VERSION,
+        rawBackup: b.backup,
+        passphrase: b.passphrase,
+        scopes: b.scopes,
+        onApplied: (restored) => {
+          if (restored.settings) {
+            retirePoolIfProvidersChanged();
+            pipeline.searchCache.clear();
+            clearBuiltInSearchCache();
+            clearDebridCloudCache();
+            if (!viewerGeolocationEnabled()) {
+              geoCache.clear();
+              geoInflight.clear();
+            }
+            applyTranscode4kPolicy();
+            clearAllIptvRuntime();
+            scheduleIptvWarmSoon('backup-import');
+            applyDurableCaches();
+          }
+          if (restored.watch) {
+            try { debridMemory.reload(); } catch {}
+          }
+        },
+      });
+      send(ctx.res, 200, res);
+    } catch (e) {
+      send(ctx.res, e.status || 400, { error: (e && e.message) || 'Backup import failed' });
+    }
+  },
+
   inviteCreate: async (ctx) => {
     const b = await readJson(ctx.req);
     send(ctx.res, 200, auth.createInvite(ctx.user.id, { policy: b.policy || {} }));
@@ -15354,6 +15432,9 @@ const ROUTES = [
   { m: 'POST', re: /^\/api\/settings\/jellyfin-cover\/([a-z-]+)$/, auth: 'admin', h: H.jellyfinCoverSet },
   { m: 'DELETE', re: /^\/api\/settings\/jellyfin-cover\/([a-z-]+)$/, auth: 'admin', h: H.jellyfinCoverClear },
   { m: 'POST', re: /^\/api\/segment-cache\/clear$/, auth: 'admin', h: H.segmentCacheClear },
+  { m: 'POST', re: /^\/api\/backup\/export$/, auth: 'admin', h: H.backupExport },
+  { m: 'POST', re: /^\/api\/backup\/inspect$/, auth: 'admin', h: H.backupInspect },
+  { m: 'POST', re: /^\/api\/backup\/import$/, auth: 'admin', h: H.backupImport },
   { m: 'POST', re: /^\/api\/streaming\/recommend$/, auth: 'admin', h: H.streamingRecommend },
   { m: 'POST', re: /^\/api\/test\/tmdb$/, auth: 'admin', h: H.testTmdb },
   { m: 'POST', re: /^\/api\/test\/provider$/, auth: 'admin', h: H.testProvider },

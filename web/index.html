@@ -1718,8 +1718,38 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .kv span:last-child{font-family:"JetBrains Mono";color:rgba(var(--fg),.76);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #npList .kv,#ixList .kv,#dbList .kv,#tzList .kv{flex-wrap:wrap;gap:6px 12px;align-items:center}
 #npList .kv>span:last-child,#ixList .kv>span:last-child,#dbList .kv>span:last-child,#tzList .kv>span:last-child{max-width:none;overflow:visible;white-space:normal;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.provSubTabs{grid-column:1/-1;width:fit-content;max-width:100%;display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;padding:5px;margin:0 0 8px;border:1px solid var(--line);border-radius:12px;background:var(--field)}
+.provSubTab{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:9px;border:1px solid transparent;background:transparent;color:var(--muted);font:600 13.5px "Albert Sans";cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.provSubTab:hover{color:var(--text);background:rgba(var(--fg),.06)}
+.provSubTab.on{color:var(--text);background:rgba(var(--fg),.12);border-color:rgba(var(--fg),.2);font-weight:700}
+.provSubTab:focus-visible,.provSubTab.focus{outline:none;color:var(--text);background:rgba(var(--fg),.16);border-color:var(--amber)}
+.provSubTab[hidden]{display:none!important}
+.provTabBadge{font:700 10.5px "JetBrains Mono";padding:2px 7px;border-radius:999px;background:rgba(var(--fg),.08);color:rgba(var(--fg),.78);letter-spacing:.02em}
+.provSubTab.on .provTabBadge{background:rgba(255,198,92,.16);color:var(--amber)}
+.provOverviewGrid{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.provOverviewCard{display:flex;flex-direction:column;justify-content:space-between;gap:12px;padding:16px 18px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+.provOverviewCard[hidden]{display:none!important}
+.provOvHead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.provOvTag{font:800 11px "JetBrains Mono";letter-spacing:.1em;text-transform:uppercase;color:var(--amber)}
+.provOvPill{font:600 10.5px "JetBrains Mono";padding:2px 8px;border-radius:999px;background:rgba(var(--fg),.08);color:rgba(var(--fg),.78)}
+.provOvPill.ok{background:rgba(46,204,113,.14);color:#7ce6a0}
+.provOvVal{font:700 15px "Sora";color:var(--text);margin-top:2px}
+.provOvMeta{font:500 12.5px "Albert Sans";color:var(--muted);line-height:1.45}
+.provOvFoot{display:flex;align-items:center;justify-content:flex-start}
+.bkScopeList{display:grid;gap:8px;margin:10px 0 14px;min-width:0}
+.bkScopeList .catRow{margin:0;align-items:flex-start;min-width:0;max-width:100%}
+.bkScopeList .catRow input[type=checkbox]{flex:0 0 auto;margin-top:3px}
+.bkScopeList .cgN{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;min-width:0;flex:1 1 auto;word-break:break-word}
+.bkScopeSub{display:block;font:500 12px "Albert Sans";color:var(--muted);margin-top:2px;white-space:normal}
+.bkPreviewBox{margin:12px 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:var(--field)}
+.bkPreviewBox[hidden]{display:none!important}
+.bkPreviewHead{font:700 13.5px "Sora";color:var(--text);margin-bottom:6px}
+.bkPreviewMeta{font:500 12px "JetBrains Mono";color:var(--muted);line-height:1.5;margin-bottom:10px}
+.bkFileRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.bkFileRow input[type=file]{max-width:340px;font:500 12.5px "Albert Sans";color:var(--text)}
+@media (max-width:720px){.provOverviewGrid{grid-template-columns:1fr}.provSubTabs{gap:6px}.provSubTab{padding:7px 11px;font-size:13px}}
 .provSectionHead{grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:18px 2px 4px;border-bottom:1px solid var(--line);margin-bottom:-4px}
-.provSectionHead:first-child{padding-top:2px}
+.provSectionHead:first-child,#provSubTabs + .provSectionHead{padding-top:4px}
 .provSectionHead .provTag{font:800 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
 .provSectionHead .provSub{font:500 12.5px "Albert Sans";color:var(--muted)}
 [data-prov-group][hidden]{display:none!important}
@@ -2166,18 +2196,21 @@ body.tv .detailScroll{scroll-behavior:smooth;padding-bottom:var(--tvCoverBot)}
 /* MUST match the content-push transform (.26s, same curve) — mismatched clocks made the
    returning content slide under the still-wide rail on collapse. */
 #rail{transition:width .26s cubic-bezier(.22,1,.36,1),background .26s!important}
+/* Instant rail snap when collapsing across a view switch so #rail::after never sweeps across
+   a newly revealed page (Profile & settings, Movies, TV Shows, Audiobooks) mounting at x=64px. */
+#rail.railSnap,#rail.railSnap .rlabel,#rail.railSnap .logo .wordmark{transition:none!important}
 /* Label reveal/hide. Opacity fades ~instantly (.06s) so on COLLAPSE the text is gone before its box
    narrows — no more watching "Audiobooks"→"Audiobo"→"Au" chopped from the right. max-width animates
    in .22s, INSIDE the rail's .26s width transition, so the rail's overflow:hidden never clips it a
    second time (the old .32s > .26s caused the "finishes in stages" lag). Expand is a clean width
    reveal. Was opacity .2s / max-width .32s — the slow fade + over-long width made the collapse ugly. */
 .railBtn .rlabel,#rail .rlabel{transition:opacity .06s ease,max-width .22s cubic-bezier(.22,1,.36,1)!important}
-/* Content push animates TRANSFORM (compositor-smooth), synced to the rail's .26s clock. */
-#home,#discover,#browse,#detail,#person,#settings,#searchBar,#detail .back{transition:transform .26s cubic-bezier(.22,1,.36,1)!important}
-/* Android TV: snap the rail width and menu labels open immediately (matches body.tv .railBtn{transition:none})
-   instead of running 15 per-frame max-width/width layout animations over 220-260ms in TV WebView. */
+/* Content push animates TRANSFORM (compositor-smooth), synced to the rail's .26s clock on EVERY view. */
+#home,#discover,#browse,#detail,#person,#settings,#prefs,#music,#audiobooks,#searchBar,#bdInfo,#detail .back{transition:transform .26s cubic-bezier(.22,1,.36,1)!important}
+/* Android TV: snap both the rail AND the page push together on the same frame (zero 100ms seam
+   where #rail::after flashes over covers/settings, and zero wasted per-frame animations on TV sticks). */
 body.tv #rail,body.tv .railBtn .rlabel,body.tv #rail .rlabel,body.tv #rail .logo .wordmark{transition:none!important}
-body.tv #home,body.tv #discover,body.tv #browse,body.tv #detail,body.tv #person,body.tv #settings,body.tv #prefs,body.tv #music,body.tv #audiobooks,body.tv #searchBar,body.tv #bdInfo,body.tv #detail .back{transition:transform .10s cubic-bezier(.22,1,.36,1)!important}
+body.tv #home,body.tv #discover,body.tv #browse,body.tv #detail,body.tv #person,body.tv #settings,body.tv #prefs,body.tv #music,body.tv #audiobooks,body.tv #searchBar,body.tv #bdInfo,body.tv #detail .back{transition:none!important}
 /* Profile footer collapses to just the avatar when the rail is collapsed (no stray text). */
 #railUser .rlabel{font-weight:600}
 
@@ -4839,6 +4872,14 @@ body[data-theme="graphite"] .filterBar select:is(.focus,:focus,:hover){backgroun
 body[data-theme="graphite"].tv #setTabs button.on:not(.focus):not(:focus):not(:focus-visible),
 body[data-theme="graphite"].tv #prefTabs button.on:not(.focus):not(:focus):not(:focus-visible){
   background:rgba(237,239,243,.12)!important;color:var(--text)!important}
+body[data-theme="graphite"].tv #provSubTabs .provSubTab.on:not(.focus):not(:focus):not(:focus-visible),
+body[data-theme="graphite"].tv #bkModeTabs .provSubTab.on:not(.focus):not(:focus):not(:focus-visible){
+  background:rgba(237,239,243,.12)!important;color:var(--text)!important;border-color:transparent!important}
+body[data-theme="graphite"].tv #provSubTabs .provSubTab:is(.focus,:focus,:focus-visible),
+body[data-theme="graphite"].tv #bkModeTabs .provSubTab:is(.focus,:focus,:focus-visible){
+  background:#EDEFF3!important;color:#14161A!important;border-color:transparent!important}
+body[data-theme="graphite"] #provSubTabs .provSubTab:is(.focus,:focus,:focus-visible,:hover) .provTabBadge{
+  background:rgba(20,22,26,.14)!important;color:#14161A!important}
 /* 3.5.1 (owner, browser): the round back button on title/person pages becomes the same 6px square as the profile tile above it. */
 body[data-theme="graphite"] :is(#detail .back,#person .back){border-radius:6px;box-shadow:none}
 /* 3.5.1 (owner pick "guide C", Live TV page + in-player guide): short channel names with small tags,
@@ -6551,6 +6592,56 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   <div class="panel"><h2>Engine</h2><p>Live status from the Triboon server. The play-by-play is on Logs.</p><div id="engineStatus"><div class="kv"><span>Engine</span><span>Checking...</span></div></div>
     <div class="settingsActions" style="margin-top:14px"><button class="btn ghost focusable" id="openOnboardBtn" type="button">Setup checklist</button></div>
   </div>
+  <div class="panel" id="backupPanel"><h2>Backup &amp; Restore</h2>
+    <p>Export an encrypted copy of your Triboon server to migrate to another machine or keep a safe backup. Disposable caches (TMDB, EPG, thumbnails, local scan index) are excluded so backups stay small and portable.</p>
+    <div class="provSubTabs" id="bkModeTabs" role="tablist" aria-label="Backup actions" style="margin-bottom:14px">
+      <button type="button" class="provSubTab on focusable" data-bk-tab="export" role="tab" aria-selected="true"><span>Export</span></button>
+      <button type="button" class="provSubTab focusable" data-bk-tab="import" role="tab" aria-selected="false"><span>Restore</span></button>
+    </div>
+    <div id="bkPaneExport">
+      <div class="bkScopeList">
+        <label class="catRow"><input type="checkbox" id="bkExpSettings" checked><span class="cgN">Server settings &amp; providers<span class="bkScopeSub">Usenet, Debrid, indexers, TMDB, subtitles, scoring, performance, IPTV playlists &amp; Trakt tokens</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpUsers" checked><span class="cgN">Users, profiles &amp; preferences<span class="bkScopeSub">Accounts, PINs, quality caps, 2FA, pending invites &amp; menu/playback preferences</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpWatch" checked><span class="cgN">Watch history, watchlists &amp; stats<span class="bkScopeSub">Continue Watching, watched marks, watchlists, stats, Live TV favorites &amp; Debrid season memory</span></span></label>
+        <label class="catRow"><input type="checkbox" id="bkExpLibs"><span class="cgN">Local library folder paths <span class="chip" style="margin-left:4px">Optional</span><span class="bkScopeSub">Folder definitions only — disk paths may differ on another machine or OS</span></span></label>
+      </div>
+      <div class="field">
+        <input id="bkExpPw" type="password" autocomplete="current-password" placeholder="Current admin password">
+        <input id="bkExpPass" type="password" autocomplete="new-password" placeholder="Backup passphrase (min 8 chars)">
+      </div>
+      <div class="settingsActions">
+        <button type="button" class="btn primary focusable" id="bkExpBtn">Export encrypted backup</button>
+      </div>
+      <div class="hint" id="bkExpStatus" role="status" aria-live="polite"></div>
+    </div>
+    <div id="bkPaneImport" hidden>
+      <p style="margin-top:0">Select a <code>.triboon-backup</code> file and enter its passphrase to inspect what it contains before restoring. A pre-import safety snapshot is automatically saved on this server first.</p>
+      <div class="bkFileRow">
+        <input id="bkImpFile" type="file" accept=".triboon-backup,.json,application/json">
+      </div>
+      <div class="field">
+        <input id="bkImpPass" type="password" autocomplete="off" placeholder="Backup passphrase">
+        <button type="button" class="btn ghost focusable" id="bkImpInspect">Inspect backup</button>
+      </div>
+      <div class="bkPreviewBox" id="bkImpPreview" hidden>
+        <div class="bkPreviewHead" id="bkImpTitle">Backup verified ✓</div>
+        <div class="bkPreviewMeta" id="bkImpMeta"></div>
+        <div class="bkScopeList" style="margin:8px 0 12px">
+          <label class="catRow"><input type="checkbox" id="bkImpSettings" checked><span class="cgN">Restore server settings &amp; providers</span></label>
+          <label class="catRow"><input type="checkbox" id="bkImpUsers" checked><span class="cgN">Restore users, profiles &amp; preferences (replaces current accounts)</span></label>
+          <label class="catRow"><input type="checkbox" id="bkImpWatch" checked><span class="cgN">Restore watch history, watchlists &amp; stats</span></label>
+          <label class="catRow"><input type="checkbox" id="bkImpLibs"><span class="cgN">Restore local library folder paths</span></label>
+        </div>
+        <div class="field">
+          <input id="bkImpPw" type="password" autocomplete="current-password" placeholder="Current admin password on this server">
+        </div>
+        <div class="settingsActions">
+          <button type="button" class="btn primary focusable" id="bkImpBtn">Restore selected data</button>
+        </div>
+      </div>
+      <div class="hint" id="bkImpStatus" role="status" aria-live="polite"></div>
+    </div>
+  </div>
   </div>
 
   <div class="setGrid" data-stab="logs" hidden>
@@ -6740,12 +6831,17 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   </div>
 
   <div class="setGrid" data-stab="sources" hidden>
-  <div class="provSectionHead">
+  <div class="provSubTabs" id="provSubTabs" role="tablist" aria-label="Provider sections">
+    <button type="button" class="provSubTab on focusable" data-prov-tab="general" role="tab" aria-selected="true"><span>General</span></button>
+    <button type="button" class="provSubTab focusable" data-prov-tab="usenet" role="tab" aria-selected="false"><span>Usenet</span><span class="provTabBadge" id="provBadgeUsenet">0</span></button>
+    <button type="button" class="provSubTab focusable" data-prov-tab="debrid" role="tab" aria-selected="false"><span>Debrid</span><span class="provTabBadge" id="provBadgeDebrid">0</span></button>
+  </div>
+  <div class="provSectionHead" data-prov-group="general">
     <span class="provTag">Source Mode</span>
     <span class="provSub">Use Usenet only, Debrid only, or both together</span>
   </div>
-  <div class="panel"><h2>Streaming sources</h2>
-    <p>Choose which backends to use and show below. Picking <b>Usenet only</b> or <b>Debrid only</b> hides the other side without deleting your saved keys.</p>
+  <div class="panel" data-prov-group="general"><h2>Streaming sources</h2>
+    <p>Choose which backends to use and show in the tabs above. Picking <b>Usenet only</b> or <b>Debrid only</b> hides the other tab without deleting your saved keys.</p>
     <div class="field">
       <select id="srcPriority" style="max-width:400px">
         <option value="auto">Both — Auto (best quality across Usenet &amp; Debrid)</option>
@@ -6757,6 +6853,24 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <button type="button" class="btn primary focusable" id="srcPrioritySave">Save mode</button>
     </div>
     <div class="hint" id="srcPriorityStatus"></div>
+  </div>
+  <div class="provOverviewGrid" id="provOverviewGrid" data-prov-group="general">
+    <div class="provOverviewCard" id="provOvUsenet">
+      <div>
+        <div class="provOvHead"><span class="provOvTag">Usenet</span><span class="provOvPill" id="provOvUsenetPill">Not set</span></div>
+        <div class="provOvVal" id="provOvUsenetVal">0 providers · 0 indexers</div>
+        <div class="provOvMeta" id="provOvUsenetMeta">Direct NNTP streaming and Newznab indexers.</div>
+      </div>
+      <div class="provOvFoot"><button type="button" class="btn ghost focusable" data-prov-jump="usenet">Open Usenet →</button></div>
+    </div>
+    <div class="provOverviewCard" id="provOvDebrid">
+      <div>
+        <div class="provOvHead"><span class="provOvTag">Debrid</span><span class="provOvPill" id="provOvDebridPill">Optional</span></div>
+        <div class="provOvVal" id="provOvDebridVal">0 accounts · Built-in search on</div>
+        <div class="provOvMeta" id="provOvDebridMeta">Single-IP proxied streaming, built-in search, and optional Torznab.</div>
+      </div>
+      <div class="provOvFoot"><button type="button" class="btn ghost focusable" data-prov-jump="debrid">Open Debrid →</button></div>
+    </div>
   </div>
 
   <div class="provSectionHead" data-prov-group="usenet">
@@ -8891,6 +9005,7 @@ async function openHostOnboarding() {
   setObStatus('obDbStatus', '', '');
   setObStatus('obTzStatus', '', '');
   renderHostOnboarding();
+  syncObNext2Label();
   showGate('onboard');
   focusHostOnboardingStep();
 }
@@ -8907,11 +9022,13 @@ document.addEventListener('keydown', (e) => {
   }
 });
 async function closeHostOnboarding(targetSettingsTab = null) {
+  S._settingsFreshAt = 0;
   showGate(null);
   if ($('rail')) $('rail').classList.add('show');
   try { S.serverInfo = await api('/api/server'); } catch {}
   if (targetSettingsTab) {
     openServerSettingsTab(targetSettingsTab);
+    try { await refreshSettings({ force: true }); } catch {}
     return;
   }
   if ($('home')) $('home').classList.add('show');
@@ -8919,9 +9036,15 @@ async function closeHostOnboarding(targetSettingsTab = null) {
   try { await loadHome(); } catch {}
 }
 document.querySelectorAll('#gateOnboard [data-ob-jump]').forEach((btn) => {
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
     const n = Number(btn.dataset.obJump);
-    if (n >= 1 && n <= 3) { OB.step = n; renderHostOnboarding(); focusHostOnboardingStep(); }
+    if (n >= 1 && n <= 3) {
+      if (OB.step === 2 && n === 3 && hasPendingOnboardingSources()) {
+        const res = await savePendingOnboardingSources();
+        if (!res.ok) return;
+      }
+      OB.step = n; renderHostOnboarding(); focusHostOnboardingStep();
+    }
   });
 });
 if ($('obProvPreset')) {
@@ -8938,6 +9061,7 @@ if ($('obProvPreset')) {
       ? 'TorBox Pro NNTP — max 10 connections (get Auth ID & password in TorBox → Tools).'
       : '');
     if ($('obProvUser')) $('obProvUser').focus();
+    syncObNext2Label();
   });
 }
 if ($('obIxPreset')) {
@@ -8950,6 +9074,7 @@ if ($('obIxPreset')) {
     $('obIxPreset').value = '';
     setObStatus('obIxStatus', '', '');
     if ($('obIxKey')) $('obIxKey').focus();
+    syncObNext2Label();
   });
 }
 if ($('obTestTmdb')) {
@@ -8990,6 +9115,7 @@ if ($('obSaveTmdb')) {
         return;
       }
       OB.tmdb = true;
+      S._settingsFreshAt = 0;
       OB.step = 2;
       renderHostOnboarding();
       focusHostOnboardingStep();
@@ -9034,9 +9160,11 @@ if ($('obAddProv')) {
       await api('/api/settings', { method: 'POST', body: { addProvider: { host, port, user, pass, tls, connections } } });
       OB.providers += 1;
       OB.providerNames.push(host);
+      S._settingsFreshAt = 0;
       $('obProvHost').value = ''; $('obProvUser').value = ''; $('obProvPass').value = '';
       setObStatus('obProvStatus', 'ok', `✓ ${host} added — click Test on its chip above anytime.`);
       renderHostOnboarding();
+      syncObNext2Label();
       toast('Usenet provider saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save provider'; }
     finally { $('obAddProv').disabled = false; }
@@ -9070,9 +9198,11 @@ if ($('obAddIx')) {
       await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url, apikey, type: 'newznab' } } });
       OB.indexerItems.push({ name, type: 'newznab' });
       OB.indexers = OB.indexerItems.length;
+      S._settingsFreshAt = 0;
       $('obIxName').value = ''; $('obIxUrl').value = ''; $('obIxKey').value = '';
       setObStatus('obIxStatus', 'ok', `✓ ${name} added — click Test on its chip above anytime.`);
       renderHostOnboarding();
+      syncObNext2Label();
       toast('Newznab indexer saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save indexer'; }
     finally { $('obAddIx').disabled = false; }
@@ -9112,9 +9242,11 @@ if ($('obAddDb')) {
       await api('/api/settings', { method: 'POST', body: { addDebridProvider: { type, name, apiKey } } });
       OB.debridNames.push(name);
       OB.debrids = OB.debridNames.length;
+      S._settingsFreshAt = 0;
       $('obDbName').value = ''; $('obDbKey').value = '';
       setObStatus('obDbStatus', 'ok', `✓ ${name} added (encrypted) — built-in Debrid search is ready! Click Continue, or optionally add Prowlarr below.`);
       renderHostOnboarding();
+      syncObNext2Label();
       toast('Debrid provider saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save Debrid provider'; }
     finally { $('obAddDb').disabled = false; }
@@ -9130,6 +9262,7 @@ if ($('obTzPreset')) {
     $('obTzPreset').value = '';
     setObStatus('obTzStatus', '', '');
     if ($('obTzKey')) $('obTzKey').focus();
+    syncObNext2Label();
   });
 }
 if ($('obTestTz')) {
@@ -9160,15 +9293,124 @@ if ($('obAddTz')) {
       await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url, apikey, type: 'torznab' } } });
       OB.indexerItems.push({ name, type: 'torznab' });
       OB.indexers = OB.indexerItems.length;
+      S._settingsFreshAt = 0;
       $('obTzName').value = ''; $('obTzUrl').value = ''; $('obTzKey').value = '';
       setObStatus('obTzStatus', 'ok', `✓ ${name} added — click Test on its chip above anytime.`);
       renderHostOnboarding();
+      syncObNext2Label();
       toast('Torznab indexer saved');
     } catch (e) { $('obErr2').textContent = (e && e.message) || 'Could not save Torznab indexer'; }
     finally { $('obAddTz').disabled = false; }
   });
 }
-if ($('obNext2')) $('obNext2').addEventListener('click', () => { OB.step = 3; renderHostOnboarding(); focusHostOnboardingStep(); });
+function hasPendingOnboardingSources() {
+  return !!(
+    ($('obProvHost') && $('obProvHost').value.trim()) ||
+    ($('obIxUrl') && $('obIxUrl').value.trim()) ||
+    ($('obIxKey') && $('obIxKey').value.trim()) ||
+    ($('obDbKey') && $('obDbKey').value.trim()) ||
+    ($('obTzUrl') && $('obTzUrl').value.trim()) ||
+    ($('obTzKey') && $('obTzKey').value.trim())
+  );
+}
+function syncObNext2Label() {
+  if (!$('obNext2')) return;
+  $('obNext2').textContent = hasPendingOnboardingSources() ? 'Save & continue' : 'Continue';
+}
+async function savePendingOnboardingSources() {
+  const provHost = ($('obProvHost') && $('obProvHost').value || '').trim();
+  const ixUrl = ($('obIxUrl') && $('obIxUrl').value || '').trim();
+  const ixKey = ($('obIxKey') && $('obIxKey').value || '').trim();
+  const dbKey = ($('obDbKey') && $('obDbKey').value || '').trim();
+  const tzUrl = ($('obTzUrl') && $('obTzUrl').value || '').trim();
+  const tzKey = ($('obTzKey') && $('obTzKey').value || '').trim();
+  if ((ixUrl && !ixKey) || (!ixUrl && ixKey)) {
+    OB.sourceTab = 'usenet';
+    renderHostOnboarding();
+    if ($('obErr2')) $('obErr2').textContent = 'Enter both Newznab Indexer URL and API key, or clear them to continue.';
+    return { ok: false, saved: 0 };
+  }
+  if ((tzUrl && !tzKey) || (!tzUrl && tzKey)) {
+    OB.sourceTab = 'debrid';
+    renderHostOnboarding();
+    if ($('obErr2')) $('obErr2').textContent = 'Enter both Torznab URL and API key, or clear them to continue.';
+    return { ok: false, saved: 0 };
+  }
+  if ($('obErr2')) $('obErr2').textContent = '';
+  let saved = 0;
+  try {
+    if (provHost) {
+      const port = parseInt(($('obProvPort') && $('obProvPort').value) || '563', 10) || 563;
+      const user = ($('obProvUser') && $('obProvUser').value || '').trim();
+      const pass = ($('obProvPass') && $('obProvPass').value) || '';
+      const tls = !!($('obProvTls') && $('obProvTls').checked);
+      const connections = Math.max(1, Math.min(150, parseInt(($('obProvConn') && $('obProvConn').value) || '20', 10) || 20));
+      await api('/api/settings', { method: 'POST', body: { addProvider: { host: provHost, port, user, pass, tls, connections } } });
+      OB.providers += 1;
+      OB.providerNames.push(provHost);
+      $('obProvHost').value = ''; $('obProvUser').value = ''; $('obProvPass').value = '';
+      setObStatus('obProvStatus', 'ok', `✓ ${provHost} saved.`);
+      saved += 1;
+    }
+    if (ixUrl && ixKey) {
+      const name = ($('obIxName') && $('obIxName').value || '').trim() || 'Indexer';
+      await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url: ixUrl, apikey: ixKey, type: 'newznab' } } });
+      OB.indexerItems.push({ name, type: 'newznab' });
+      OB.indexers = OB.indexerItems.length;
+      $('obIxName').value = ''; $('obIxUrl').value = ''; $('obIxKey').value = '';
+      setObStatus('obIxStatus', 'ok', `✓ ${name} saved.`);
+      saved += 1;
+    }
+    if (dbKey) {
+      const type = ($('obDbType') && $('obDbType').value || 'realdebrid').trim();
+      const name = ($('obDbName') && $('obDbName').value || '').trim() || (OB_DB_LABELS[type] || 'Debrid');
+      await api('/api/settings', { method: 'POST', body: { addDebridProvider: { type, name, apiKey: dbKey } } });
+      OB.debridNames.push(name);
+      OB.debrids = OB.debridNames.length;
+      $('obDbName').value = ''; $('obDbKey').value = '';
+      setObStatus('obDbStatus', 'ok', `✓ ${name} saved (encrypted).`);
+      saved += 1;
+    }
+    if (tzUrl && tzKey) {
+      const name = ($('obTzName') && $('obTzName').value || '').trim() || 'Torznab';
+      await api('/api/settings', { method: 'POST', body: { addIndexer: { name, url: tzUrl, apikey: tzKey, type: 'torznab' } } });
+      OB.indexerItems.push({ name, type: 'torznab' });
+      OB.indexers = OB.indexerItems.length;
+      $('obTzName').value = ''; $('obTzUrl').value = ''; $('obTzKey').value = '';
+      setObStatus('obTzStatus', 'ok', `✓ ${name} saved.`);
+      saved += 1;
+    }
+  } catch (e) {
+    if ($('obErr2')) $('obErr2').textContent = (e && e.message) || 'Could not save source';
+    return { ok: false, saved };
+  }
+  if (saved > 0) {
+    S._settingsFreshAt = 0;
+    syncObNext2Label();
+    toast(saved === 1 ? 'Source saved ✓' : `Saved ${saved} sources ✓`);
+  }
+  return { ok: true, saved };
+}
+for (const id of ['obProvHost', 'obIxUrl', 'obIxKey', 'obDbKey', 'obTzUrl', 'obTzKey']) {
+  if ($(id)) $(id).addEventListener('input', syncObNext2Label);
+}
+if ($('obNext2')) {
+  $('obNext2').addEventListener('click', async () => {
+    $('obNext2').disabled = true;
+    try {
+      if (hasPendingOnboardingSources()) {
+        const res = await savePendingOnboardingSources();
+        if (!res.ok) return;
+      }
+      OB.step = 3;
+      renderHostOnboarding();
+      focusHostOnboardingStep();
+    } finally {
+      $('obNext2').disabled = false;
+      syncObNext2Label();
+    }
+  });
+}
 if ($('obBack2')) $('obBack2').addEventListener('click', () => { OB.step = 1; renderHostOnboarding(); focusHostOnboardingStep(); });
 if ($('obBack3')) $('obBack3').addEventListener('click', () => { OB.step = 2; renderHostOnboarding(); focusHostOnboardingStep(); });
 if ($('obLocalJump')) $('obLocalJump').addEventListener('click', () => closeHostOnboarding('rules'));
@@ -36327,6 +36569,15 @@ async function refreshSettings(opts = {}) {
         ? torznabIxs.map(renderIxRow).join('')
         : '<div class="hint">no Torznab indexers yet — add Prowlarr or Jackett below</div>';
     }
+    updateProviderSubTabSummary({
+      providers: s.providers || [],
+      newznabIxs,
+      debrids,
+      biEnabled,
+      biActiveCount,
+      biTotal: biSources.length,
+      torznabIxs,
+    });
     document.querySelectorAll('[data-rmp]').forEach((b) => b.addEventListener('click', async () => {
       try { await api('/api/settings', { method: 'POST', body: { removeProvider: +b.dataset.rmp } }); }
       catch (e) { return toast(e.message); }
@@ -36790,21 +37041,272 @@ if ($('dbTestNew')) {
     } finally { $('dbTestNew').disabled = false; }
   });
 }
+function updateProviderSubTabSummary(info = {}) {
+  const provs = Array.isArray(info.providers) ? info.providers : [];
+  const newznab = Array.isArray(info.newznabIxs) ? info.newznabIxs : [];
+  const debrids = Array.isArray(info.debrids) ? info.debrids : [];
+  const torznab = Array.isArray(info.torznabIxs) ? info.torznabIxs : [];
+  const biEnabled = info.biEnabled !== false;
+  const biActive = Number(info.biActiveCount || 0);
+  const biTotal = Number(info.biTotal || 0);
+  const activeDebrids = debrids.filter((d) => d && d.enabled !== false);
+  if ($('provBadgeUsenet')) {
+    $('provBadgeUsenet').textContent = (provs.length || newznab.length) ? `${provs.length} · ${newznab.length}` : '0';
+  }
+  if ($('provBadgeDebrid')) {
+    $('provBadgeDebrid').textContent = biEnabled && biTotal
+      ? `${activeDebrids.length} · ${biActive}/${biTotal}`
+      : (activeDebrids.length || torznab.length) ? `${activeDebrids.length} · ${torznab.length}` : '0';
+  }
+  if ($('provOvUsenetPill')) {
+    const ready = provs.length > 0 && newznab.length > 0;
+    $('provOvUsenetPill').className = `provOvPill${ready ? ' ok' : ''}`;
+    $('provOvUsenetPill').textContent = ready ? 'Ready' : (provs.length || newznab.length) ? 'Needs setup' : 'Not set';
+  }
+  if ($('provOvUsenetVal')) {
+    $('provOvUsenetVal').textContent = `${provs.length} ${provs.length === 1 ? 'provider' : 'providers'} · ${newznab.length} ${newznab.length === 1 ? 'indexer' : 'indexers'}`;
+  }
+  if ($('provOvUsenetMeta')) {
+    const hosts = provs.slice(0, 2).map((p) => p.host).filter(Boolean);
+    const ixNames = newznab.slice(0, 2).map((x) => x.name).filter(Boolean);
+    const parts = [];
+    if (hosts.length) parts.push(hosts.join(', ') + (provs.length > 2 ? ` +${provs.length - 2}` : ''));
+    if (ixNames.length) parts.push(ixNames.join(', ') + (newznab.length > 2 ? ` +${newznab.length - 2}` : ''));
+    $('provOvUsenetMeta').textContent = parts.length ? parts.join(' · ') : 'Direct NNTP streaming and Newznab indexers.';
+  }
+  if ($('provOvDebridPill')) {
+    const ready = activeDebrids.length > 0 && ((biEnabled && biActive > 0) || torznab.length > 0);
+    $('provOvDebridPill').className = `provOvPill${ready ? ' ok' : ''}`;
+    $('provOvDebridPill').textContent = ready ? 'Ready' : activeDebrids.length ? 'Add search' : 'Optional';
+  }
+  if ($('provOvDebridVal')) {
+    const searchTxt = biEnabled && biTotal
+      ? `${biActive}/${biTotal} built-in`
+      : torznab.length ? `${torznab.length} Torznab` : 'Built-in search off';
+    $('provOvDebridVal').textContent = `${activeDebrids.length} ${activeDebrids.length === 1 ? 'account' : 'accounts'} · ${searchTxt}`;
+  }
+  if ($('provOvDebridMeta')) {
+    const names = activeDebrids.slice(0, 2).map((d) => d.name || d.type).filter(Boolean);
+    const parts = [];
+    if (names.length) parts.push(names.join(', ') + (activeDebrids.length > 2 ? ` +${activeDebrids.length - 2}` : ''));
+    if (biEnabled && biTotal) parts.push('Built-in search on');
+    if (torznab.length) parts.push(`${torznab.length} external Torznab`);
+    $('provOvDebridMeta').textContent = parts.length ? parts.join(' · ') : 'Single-IP proxied streaming, built-in search, and optional Torznab.';
+  }
+}
+function setProviderSubTab(tab, opts = {}) {
+  const next = ['general', 'usenet', 'debrid'].includes(tab) ? tab : 'general';
+  S._provSubTab = next;
+  const mode = ($('srcPriority') && $('srcPriority').value || 'auto').trim();
+  applyProviderModeVisibility(mode);
+  if (opts.focusTab) {
+    const btn = document.querySelector(`#provSubTabs .provSubTab[data-prov-tab="${S._provSubTab}"]:not([hidden])`);
+    if (btn) btn.focus();
+  }
+}
 function applyProviderModeVisibility(mode) {
   const m = ['auto', 'usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(mode) ? mode : 'auto';
   const showUsenet = m !== 'debrid_only';
   const showDebrid = m !== 'usenet_only';
-  document.querySelectorAll('[data-prov-group="usenet"]').forEach((el) => { el.hidden = !showUsenet; });
-  document.querySelectorAll('[data-prov-group="debrid"]').forEach((el) => { el.hidden = !showDebrid; });
+  const uTab = document.querySelector('#provSubTabs [data-prov-tab="usenet"]');
+  const dTab = document.querySelector('#provSubTabs [data-prov-tab="debrid"]');
+  if (uTab) uTab.hidden = !showUsenet;
+  if (dTab) dTab.hidden = !showDebrid;
+  if ($('provOvUsenet')) $('provOvUsenet').hidden = !showUsenet;
+  if ($('provOvDebrid')) $('provOvDebrid').hidden = !showDebrid;
+  let active = ['general', 'usenet', 'debrid'].includes(S._provSubTab) ? S._provSubTab : 'general';
+  if (active === 'usenet' && !showUsenet) active = 'general';
+  if (active === 'debrid' && !showDebrid) active = 'general';
+  S._provSubTab = active;
+  document.querySelectorAll('#provSubTabs .provSubTab').forEach((btn) => {
+    const on = btn.dataset.provTab === active && !btn.hidden;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('[data-prov-group="general"]').forEach((el) => { el.hidden = active !== 'general'; });
+  document.querySelectorAll('[data-prov-group="usenet"]').forEach((el) => { el.hidden = !showUsenet || active !== 'usenet'; });
+  document.querySelectorAll('[data-prov-group="debrid"]').forEach((el) => { el.hidden = !showDebrid || active !== 'debrid'; });
   const pLabels = {
     auto: 'saved ✓ — showing both Usenet & Debrid, ranked together by quality',
     usenet_first: 'saved ✓ — showing both; trying Usenet first, falling back to Debrid automatically',
     debrid_first: 'saved ✓ — showing both; trying Debrid first, falling back to Usenet automatically',
-    usenet_only: 'saved ✓ — Usenet only (Debrid settings hidden; any saved Debrid keys stay encrypted)',
-    debrid_only: 'saved ✓ — Debrid only (Usenet settings hidden; any saved Usenet accounts stay encrypted)',
+    usenet_only: 'saved ✓ — Usenet only (Debrid tab hidden; any saved Debrid keys stay encrypted)',
+    debrid_only: 'saved ✓ — Debrid only (Usenet tab hidden; any saved Usenet accounts stay encrypted)',
   };
   if ($('srcPriorityStatus')) $('srcPriorityStatus').textContent = pLabels[m] || pLabels.auto;
 }
+if ($('provSubTabs')) {
+  $('provSubTabs').querySelectorAll('.provSubTab').forEach((btn) => {
+    btn.addEventListener('click', () => { setProviderSubTab(btn.dataset.provTab); });
+    btn.addEventListener('keydown', (e) => {
+      if (document.body.classList.contains('tv')) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const visible = [...$('provSubTabs').querySelectorAll('.provSubTab')].filter((b) => !b.hidden);
+      const idx = visible.indexOf(btn);
+      if (idx < 0 || visible.length < 2) return;
+      const nextIdx = idx + (e.key === 'ArrowRight' ? 1 : -1);
+      if (nextIdx < 0 || nextIdx >= visible.length) return;
+      e.preventDefault();
+      setProviderSubTab(visible[nextIdx].dataset.provTab, { focusTab: true });
+    });
+  });
+}
+document.querySelectorAll('[data-prov-jump]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setProviderSubTab(btn.dataset.provJump, { focusTab: true });
+  });
+});
+// Backup & Restore panel inside Settings -> Status.
+(function wireBackupPanel() {
+  const tabs = $('bkModeTabs');
+  if (!tabs) return;
+  let pendingBackupText = '';
+  const setBkTab = (which) => {
+    const mode = which === 'import' ? 'import' : 'export';
+    tabs.querySelectorAll('[data-bk-tab]').forEach((b) => {
+      const on = b.dataset.bkTab === mode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    if ($('bkPaneExport')) $('bkPaneExport').hidden = mode !== 'export';
+    if ($('bkPaneImport')) $('bkPaneImport').hidden = mode !== 'import';
+  };
+  tabs.querySelectorAll('[data-bk-tab]').forEach((b) => {
+    b.addEventListener('click', () => setBkTab(b.dataset.bkTab));
+  });
+  if ($('bkExpBtn')) {
+    $('bkExpBtn').addEventListener('click', async () => {
+      const password = ($('bkExpPw') && $('bkExpPw').value) || '';
+      const passphrase = ($('bkExpPass') && $('bkExpPass').value) || '';
+      const scopes = {
+        settings: !!($('bkExpSettings') && $('bkExpSettings').checked),
+        users: !!($('bkExpUsers') && $('bkExpUsers').checked),
+        watch: !!($('bkExpWatch') && $('bkExpWatch').checked),
+        libraries: !!($('bkExpLibs') && $('bkExpLibs').checked),
+      };
+      if (!password) { if ($('bkExpStatus')) $('bkExpStatus').textContent = 'Enter your current admin password.'; return; }
+      if (passphrase.length < 8) { if ($('bkExpStatus')) $('bkExpStatus').textContent = 'Backup passphrase must be at least 8 characters.'; return; }
+      if (!scopes.settings && !scopes.users && !scopes.watch && !scopes.libraries) {
+        if ($('bkExpStatus')) $('bkExpStatus').textContent = 'Select at least one section to export.';
+        return;
+      }
+      $('bkExpBtn').disabled = true;
+      if ($('bkExpStatus')) $('bkExpStatus').textContent = 'Encrypting backup…';
+      try {
+        const r = await api('/api/backup/export', { method: 'POST', body: { password, passphrase, scopes } });
+        const blob = new Blob([JSON.stringify(r.backup)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = r.filename || 'triboon-backup.triboon-backup';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        if ($('bkExpPw')) $('bkExpPw').value = '';
+        if ($('bkExpPass')) $('bkExpPass').value = '';
+        const s = r.summary || {};
+        const kb = Math.max(1, Math.round((r.bytes || 0) / 1024));
+        if ($('bkExpStatus')) {
+          $('bkExpStatus').textContent = `✓ Downloaded ${r.filename} (${kb} KB) — ${s.providers || 0} Usenet · ${s.debridProviders || 0} Debrid · ${s.users || 0} users · ${s.watchEntries || 0} watch entries`;
+        }
+        toast('Encrypted backup downloaded ✓');
+      } catch (e) {
+        if ($('bkExpStatus')) $('bkExpStatus').textContent = `✗ ${(e && e.message) || 'Backup export failed'}`;
+      } finally {
+        $('bkExpBtn').disabled = false;
+      }
+    });
+  }
+  if ($('bkImpFile')) {
+    $('bkImpFile').addEventListener('change', () => {
+      pendingBackupText = '';
+      if ($('bkImpPreview')) $('bkImpPreview').hidden = true;
+      if ($('bkImpStatus')) $('bkImpStatus').textContent = '';
+    });
+  }
+  if ($('bkImpInspect')) {
+    $('bkImpInspect').addEventListener('click', async () => {
+      const file = $('bkImpFile') && $('bkImpFile').files && $('bkImpFile').files[0];
+      const passphrase = ($('bkImpPass') && $('bkImpPass').value) || '';
+      if (!file) { if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Choose a .triboon-backup file first.'; return; }
+      if (!passphrase) { if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Enter the backup passphrase.'; return; }
+      $('bkImpInspect').disabled = true;
+      if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Decrypting and inspecting backup…';
+      try {
+        pendingBackupText = await file.text();
+        const r = await api('/api/backup/inspect', { method: 'POST', body: { backup: pendingBackupText, passphrase } });
+        const s = r.summary || {};
+        const sc = r.scopes || {};
+        const when = r.createdAt ? new Date(r.createdAt).toLocaleString() : 'unknown date';
+        if ($('bkImpTitle')) $('bkImpTitle').textContent = `Backup verified ✓ (${r.appVersion ? `v${r.appVersion} · ` : ''}${when})`;
+        if ($('bkImpMeta')) {
+          $('bkImpMeta').textContent = `${s.providers || 0} Usenet · ${s.debridProviders || 0} Debrid · ${s.indexers || 0} indexers · ${s.iptvSources || 0} IPTV · ${s.users || 0} users (${s.profiles || 0} profiles) · ${s.watchEntries || 0} watch entries · ${s.watchlistEntries || 0} watchlist`;
+        }
+        const bindScope = (id, avail, defaultOn) => {
+          const cb = $(id);
+          if (!cb) return;
+          cb.disabled = !avail;
+          cb.checked = !!(avail && defaultOn);
+        };
+        bindScope('bkImpSettings', sc.settings, true);
+        bindScope('bkImpUsers', sc.users, true);
+        bindScope('bkImpWatch', sc.watch, true);
+        bindScope('bkImpLibs', sc.libraries, false);
+        if ($('bkImpPreview')) $('bkImpPreview').hidden = false;
+        if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Select sections above, enter your current admin password, and click Restore selected data.';
+      } catch (e) {
+        pendingBackupText = '';
+        if ($('bkImpPreview')) $('bkImpPreview').hidden = true;
+        if ($('bkImpStatus')) $('bkImpStatus').textContent = `✗ ${(e && e.message) || 'Could not inspect backup'}`;
+      } finally {
+        $('bkImpInspect').disabled = false;
+      }
+    });
+  }
+  if ($('bkImpBtn')) {
+    $('bkImpBtn').addEventListener('click', async () => {
+      const password = ($('bkImpPw') && $('bkImpPw').value) || '';
+      const passphrase = ($('bkImpPass') && $('bkImpPass').value) || '';
+      if (!pendingBackupText) { if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Inspect a backup file first.'; return; }
+      if (!password) { if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Enter your current admin password on this server.'; return; }
+      const scopes = {
+        settings: !!($('bkImpSettings') && $('bkImpSettings').checked && !$('bkImpSettings').disabled),
+        users: !!($('bkImpUsers') && $('bkImpUsers').checked && !$('bkImpUsers').disabled),
+        watch: !!($('bkImpWatch') && $('bkImpWatch').checked && !$('bkImpWatch').disabled),
+        libraries: !!($('bkImpLibs') && $('bkImpLibs').checked && !$('bkImpLibs').disabled),
+      };
+      if (!scopes.settings && !scopes.users && !scopes.watch && !scopes.libraries) {
+        if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Select at least one section to restore.';
+        return;
+      }
+      $('bkImpBtn').disabled = true;
+      if ($('bkImpStatus')) $('bkImpStatus').textContent = 'Saving safety snapshot and restoring…';
+      try {
+        const r = await api('/api/backup/import', { method: 'POST', body: { password, passphrase, backup: pendingBackupText, scopes } });
+        if ($('bkImpPw')) $('bkImpPw').value = '';
+        if ($('bkImpPass')) $('bkImpPass').value = '';
+        pendingBackupText = '';
+        if ($('bkImpPreview')) $('bkImpPreview').hidden = true;
+        S._settingsFreshAt = 0;
+        const restoredList = (r.restoredScopes || []).join(', ');
+        if (r.reloginRequired) {
+          if ($('bkImpStatus')) $('bkImpStatus').textContent = `✓ Restored (${restoredList}). Please sign in with the restored admin account.`;
+          toast('Backup restored ✓ — sign in with the restored admin account');
+          setTimeout(() => { try { signOutAccount(); } catch {} }, 1200);
+        } else {
+          if ($('bkImpStatus')) $('bkImpStatus').textContent = `✓ Restored (${restoredList})${r.safetySnapshot ? ` · safety copy saved (${r.safetySnapshot})` : ''}`;
+          toast('Backup restored ✓');
+          refreshSettings({ force: true });
+        }
+      } catch (e) {
+        if ($('bkImpStatus')) $('bkImpStatus').textContent = `✗ ${(e && e.message) || 'Backup restore failed'}`;
+      } finally {
+        $('bkImpBtn').disabled = false;
+      }
+    });
+  }
+})();
 async function saveSourcePriorityMode(showToast) {
   const mode = ($('srcPriority') && $('srcPriority').value || 'auto').trim();
   applyProviderModeVisibility(mode);
@@ -37816,8 +38318,10 @@ function switchView(v, push = true, opts = {}) {
       S.zone = '';
     }
     // Always close now. A leftover open menu made Watchlist/Calendar Back
-    // skip the rail and jump Home. The extra frames still slide the page.
+    // skip the rail and jump Home. Snap the rail closed before the incoming
+    // view paints at x=64px so #rail::after never sweeps over covers or Settings.
     const wasOpen = document.body.classList.contains('railOpen') || $('rail').classList.contains('expanded');
+    if (wasOpen) S._snapRailClose = true;
     leaveRail();
     if (wasOpen) requestAnimationFrame(() => requestAnimationFrame(leaveRail));
   }
@@ -39072,9 +39576,16 @@ function leaveRail() {
   S._railPreviewKey = '';
   const rail = $('rail');
   const wasOpen = document.body.classList.contains('railOpen') || rail.classList.contains('expanded');
+  const snap = !!S._snapRailClose;
+  S._snapRailClose = false;
+  if (snap && wasOpen) rail.classList.add('railSnap');
   rail.classList.remove('expanded');
   document.body.classList.remove('railOpen');
   syncTvRailBox();
+  if (snap && wasOpen) {
+    void rail.offsetWidth;
+    requestAnimationFrame(() => rail.classList.remove('railSnap'));
+  }
   if (S.zone === 'rail') S.zone = '';
   if (!wasOpen) return; // D-pad on Home calls this every card — don't relayout a closed rail
   // Focusing a bottom rail item (Preferences/Settings) scrolls the rail list — never leave
@@ -39091,7 +39602,10 @@ function leaveRail() {
 }
 function collapseRailAfterClick() {
   // Picking a nav item collapses the (click-expanded) rail on desktop and clears the D-pad
-  // open state on TV. leaveRail() drops both .expanded and body.railOpen.
+  // open state on TV. Snap-closing avoids dragging #rail::after across a freshly loaded page.
+  S._railCollapsedAt = Date.now();
+  S._railCollapsedPtr = null;
+  S._snapRailClose = true;
   leaveRail();
 }
 function blurTextEntry() {
@@ -41124,11 +41638,30 @@ async function enterAppShell() {
     $('rail').addEventListener('mouseenter', () => {
       if (document.body.classList.contains('tv')) return; // TV drives expand via D-pad, not hover
       if (document.body.classList.contains('iosTablet')) return; // iPad uses #ipadRailToggle (synthesized mouseenter would double-toggle)
+      $('rail').classList.remove('railSnap');
       document.body.classList.add('railOpen'); // PUSH the content right (the Plex-style slide, all pages)
       $('rail').classList.add('expanded');     // widen the rail so the labels show
     });
+    // If the user clicked a nav button (which snapped the rail shut) and then intentionally
+    // moves their pointer over another icon inside the collapsed rail, smoothly re-open the rail
+    // without forcing them to swing the cursor outside the rail and back in.
+    $('rail').addEventListener('pointermove', (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
+      if (document.body.classList.contains('tv') || document.body.classList.contains('iosTablet') || document.body.classList.contains('mobileShell')) return;
+      if (document.body.classList.contains('railOpen')) return;
+      if (Date.now() - (S._railCollapsedAt || 0) < 420) return;
+      if (!S._railCollapsedPtr) { S._railCollapsedPtr = { x: e.clientX, y: e.clientY }; return; }
+      const dx = Math.abs(e.clientX - S._railCollapsedPtr.x);
+      const dy = Math.abs(e.clientY - S._railCollapsedPtr.y);
+      if (dx + dy < 10) return;
+      S._railCollapsedPtr = null;
+      $('rail').classList.remove('railSnap');
+      document.body.classList.add('railOpen');
+      $('rail').classList.add('expanded');
+    }, { passive: true });
     $('rail').addEventListener('mouseleave', () => {
       if (document.body.classList.contains('iosTablet')) return;
+      S._railCollapsedPtr = null;
       // Desktop: leaving the rail slides the content back LEFT and closes the labels.
       if (!document.body.classList.contains('tv')) { document.body.classList.remove('railOpen'); $('rail').classList.remove('expanded'); return; }
       if (S.zone === 'rail') return;
@@ -41140,6 +41673,16 @@ async function enterAppShell() {
         setTimeout(() => focusContent(), 40);
       }
     });
+    // Window blur / leaving the browser viewport: never leave desktop rail stuck expanded.
+    const closeDesktopRailIfStale = () => {
+      if (document.body.classList.contains('tv') || document.body.classList.contains('iosTablet') || document.body.classList.contains('mobileShell')) return;
+      if (document.body.classList.contains('railOpen') || $('rail').classList.contains('expanded')) {
+        document.body.classList.remove('railOpen');
+        $('rail').classList.remove('expanded');
+      }
+    };
+    window.addEventListener('blur', closeDesktopRailIfStale);
+    document.documentElement.addEventListener('mouseleave', closeDesktopRailIfStale);
   }
   $('appClock').classList.add('show'); updateClocks();
   installScreensaverIdle();
