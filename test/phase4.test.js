@@ -13497,3 +13497,17 @@ test('Clean console & home polish: lazy Cast init, ytdlp trailer prefetch guard,
   assert.match(ui, /const rawSeedTitle = String\(d\.title \|\| d\.name \|\| seed\.title \|\| ''\)\.trim\(\);\s*const cleanSeedTitle = \(rawSeedTitle && !\/\^\(\?:tmdb\|local\|ab\|ytm\):\/i\.test\(rawSeedTitle\)\) \? rawSeedTitle : '';\s*if \(cleanSeedTitle && seed\.title !== cleanSeedTitle\) seed = \{ \.\.\.seed, title: cleanSeedTitle \};\s*if \(items\.length >= 4 && cleanSeedTitle\) \{\s*rows\.push\(\{ name: 'Because you watched ' \+ seed\.title, poster: true, items \}\);/,
     'Because you watched resolves a clean TMDB title and never renders raw internal keys like tmdb:movie:603');
 });
+
+test('Android Connect screen scrolls cleanly above phone keyboard and lets Back cancel a slow/dead server without delaying healthy boots', () => {
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const strings = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'res', 'values', 'strings.xml'), 'utf8');
+  assert.match(android, /private ScrollView setupScroll;/, 'Connect screen is wrapped in a ScrollView for phone IME clearance');
+  assert.match(android, /setupScroll = new ScrollView\(this\);\s*setupScroll\.setFillViewport\(true\);/, 'ScrollView fills viewport so TV/landscape stays centered');
+  assert.match(android, /WindowInsets\.Type\.ime\(\)/, 'IME bottom inset applies while setup screen is visible');
+  assert.match(android, /CONNECTING_OVERLAY_DELAY_MS = 2200L/, 'connecting overlay waits 2.2s so healthy servers never flash or slow down');
+  assert.match(android, /if \(!pageReady\) \{\s*if \(connectingServer\) \{ cancelPendingConnect\(\); return; \}/, 'Back during an unreachable server connect returns to the Connect screen instead of exiting');
+  assert.match(android, /if \(connectingOverlay != null && connectingOverlay\.getVisibility\(\) == View\.VISIBLE\) \{\s*return super\.dispatchKeyEvent\(e\);/, 'D-pad OK reaches Change server button on TV while connecting overlay is visible');
+  assert.match(strings, /name="setup_connecting"/);
+  assert.match(strings, /name="setup_change_server"/);
+  assert.match(strings, /name="setup_cancelled"/);
+});

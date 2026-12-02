@@ -14,4 +14,7 @@
     <string name="live">LIVE</string>
     <string name="watched_episode">WATCHED  %1$s</string>
     <string name="insecure_remote_confirmation">Unencrypted connection. Your login and video aren\'t protected on public networks. Press Connect again to continue anyway.</string>
+    <string name="setup_connecting">Connecting to server…</string>
+    <string name="setup_change_server">Change server</string>
+    <string name="setup_cancelled">Connection cancelled — check the server address.</string>
 </resources>

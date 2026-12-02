@@ -128,6 +128,21 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-02, v3.6.19 — Zero-Overhead Android Connect Screen Polish (IME ScrollView + Slow/Dead Server Cancel) & Real Pixel 10 Verification:
+- What changed:
+  - **Android Connect Screen Keyboard Clearance (`android/app/src/main/java/app/triboon/tv/MainActivity.java`, `test/phase4.test.js`):**
+    - Wrapped `setup` (`LinearLayout`) inside `setupScroll` (`ScrollView` with `setFillViewport(true)`) and applied `WindowInsets.Type.ime()` bottom padding only while `setup` is visible (`setSetupVisible`), keeping TV/landscape centered and WebView insets untouched while preventing phone soft keyboards from clipping the Connect button or helper text.
+  - **Zero-Overhead Slow/Unreachable Server Recovery (`MainActivity.java`, `android/app/src/main/res/values/strings.xml`, `test/phase4.test.js`):**
+    - Added a non-blocking `connectingOverlay` (`ProgressBar` + `"Connecting to server…"` + `"Change server"` button) armed on a `2200 ms` delay (`CONNECTING_OVERLAY_DELAY_MS`) when loading the configured server — adds **0 ms** to healthy LAN/VPS boots (cleared immediately in `onPageFinished` before the timer ever fires).
+    - Pressing Hardware Back while `!pageReady && connectingServer` now cancels the dead TCP attempt (`cancelPendingConnect()`) and returns straight to the Connect screen instead of exiting the app; D-pad OK on TV routes directly to the `"Change server"` button while the overlay is visible.
+- Automated & live verification:
+  - Tag-mode release contract + all 8 client suites (`TRIBOON_RELEASE_TAG=v3.6.19`): **54 / 54 pass, 0 fail**.
+  - Focused Android & UI contracts (`test/phase4.test.js`): **212 / 212 pass, 0 fail** (verified `Android native player` + new `Android Connect screen` regression tests after final edit).
+  - Rust lock verification: `cargo check --manifest-path clients/windows-px8/src-tauri/Cargo.toml --no-default-features --locked` clean; `git diff --check` clean.
+  - Real-device TestingBot Android verification (`v3.6.18` pre-fix baseline): **Pixel 10 (Android 16.0, 1080×2424)** via TestingBot (`Parallel tests: 0 / 1` confirmed after clean stop) — verified clean install/launch, Portrait & Landscape Connect layout, HTTP remote-access warning + unreachable timeout handling (`http://192.0.2.1:7777`) with zero crashes/ANRs, and surfaced the two Android Connect polish items fixed in `v3.6.19`.
+  - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, native unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.19`.
+  - Version alignment: `package.json`, Android (`versionCode 479`, `versionName 3.6.19`), Apple (`479`, `3.6.19`), Roku (`build_version=19`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.19`.
+
 2026-12-02, v3.6.18 — Overnight A-to-Z Audit: Debrid Cache-Check Coalescing, Zero-Error Web Polish, Rust `cookie` Security Patch, and Node 24 GitHub Actions Upgrade:
 - What changed:
   - **Debrid Instant-Cache Coalescing & TTL Memo (`server/debrid.js`, `test/debrid.test.js`):**

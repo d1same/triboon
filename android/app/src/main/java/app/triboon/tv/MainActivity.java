@@ -74,6 +74,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -168,7 +169,18 @@ public class MainActivity extends Activity {
     private static final long APP_UPDATE_MAX_BYTES = 256L * 1024L * 1024L;
 
     private WebView web;
+    private ScrollView setupScroll;
     private LinearLayout setup;
+    private LinearLayout connectingOverlay;
+    private Button connectingCancelBtn;
+    private boolean connectingServer;
+    private static final long CONNECTING_OVERLAY_DELAY_MS = 2200L;
+    private final Runnable showConnectingOverlay = () -> {
+        if (!connectingServer || pageReady || connectingOverlay == null) return;
+        if (setup != null && setup.getVisibility() == View.VISIBLE) return;
+        connectingOverlay.setVisibility(View.VISIBLE);
+        if (isTvDevice() && connectingCancelBtn != null) connectingCancelBtn.requestFocus();
+    };
     private EditText addr;
     private TextView setupMsg;
     // Set to a remote plain-HTTP URL after the first Connect tap warns about it; a second tap on the
@@ -539,7 +551,12 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 android.graphics.Insets bars = insets.getInsets(
                         android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
-                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                int bottom = bars.bottom;
+                if (setup != null && setup.getVisibility() == View.VISIBLE) {
+                    android.graphics.Insets ime = insets.getInsets(android.view.WindowInsets.Type.ime());
+                    if (ime.bottom > bottom) bottom = ime.bottom;
+                }
+                v.setPadding(bars.left, bars.top, bars.right, bottom);
                 // Consume the system-bar/cutout insets once applied to root so Chromium WebView
                 // does not apply CSS env(safe-area-inset-*) a second time (dead space above #burger).
                 return android.view.WindowInsets.CONSUMED;
@@ -573,6 +590,7 @@ public class MainActivity extends Activity {
                     && server.equals(prefs().getString(KEY_ALLOW_INSECURE, ""));
             if (!serverError.isEmpty() && !approvedInsecure) showSetup(serverError);
             else web.loadUrl(server);
+            if (setup.getVisibility() != View.VISIBLE) beginConnectingServer();
         }
 
         // First launch: ask for the mic up front so voice search Just Works later. One-shot —
@@ -1443,6 +1461,8 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onPageFinished(WebView v, String url) {
+                clearConnectingServer();
+                if (setup != null && setup.getVisibility() == View.VISIBLE) return;
                 pageReady = true;
                 currentWebUrl = url == null ? "" : url;
                 scheduleTvFocusRecovery("page");
@@ -3039,7 +3059,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        setup.setVisibility(View.GONE);
+        setSetupVisible(false);
         web.loadUrl(url);
         if (nativeVisible) {
             if (nativeGuideMode) {
@@ -10068,6 +10088,10 @@ public class MainActivity extends Activity {
 
     // ---------- first-run / connection-error screen ----------
     private void buildSetupScreen() {
+        setupScroll = new ScrollView(this);
+        setupScroll.setFillViewport(true);
+        setupScroll.setBackgroundColor(0xFF0B0812);
+
         setup = new LinearLayout(this);
         setup.setOrientation(LinearLayout.VERTICAL);
         setup.setGravity(android.view.Gravity.CENTER);
@@ -10112,17 +10136,83 @@ public class MainActivity extends Activity {
         help.setPadding(0, pad / 2, 0, 0);
         setup.addView(help, new LinearLayout.LayoutParams(contentWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        setup.setVisibility(View.GONE);
-        root.addView(setup, new FrameLayout.LayoutParams(
+        setupScroll.addView(setup, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setSetupVisible(false);
+        root.addView(setupScroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Delayed non-blocking feedback shown only if initial server load takes >2.2s (0 ms overhead on healthy servers).
+        connectingOverlay = new LinearLayout(this);
+        connectingOverlay.setOrientation(LinearLayout.VERTICAL);
+        connectingOverlay.setGravity(android.view.Gravity.CENTER);
+        connectingOverlay.setBackgroundColor(0xFF0B0812);
+        connectingOverlay.setPadding(pad, pad, pad, pad);
+
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminate(true);
+        connectingOverlay.addView(spinner, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        TextView connectingLabel = new TextView(this);
+        connectingLabel.setText(R.string.setup_connecting);
+        connectingLabel.setTextColor(Color.WHITE);
+        connectingLabel.setTextSize(17);
+        LinearLayout.LayoutParams lblLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblLp.topMargin = dp(16);
+        connectingOverlay.addView(connectingLabel, lblLp);
+
+        connectingCancelBtn = new Button(this);
+        connectingCancelBtn.setText(R.string.setup_change_server);
+        connectingCancelBtn.setOnClickListener(v -> cancelPendingConnect());
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cancelLp.topMargin = dp(20);
+        connectingOverlay.addView(connectingCancelBtn, cancelLp);
+
+        connectingOverlay.setVisibility(View.GONE);
+        root.addView(connectingOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void beginConnectingServer() {
+        connectingServer = true;
+        if (root != null) {
+            root.removeCallbacks(showConnectingOverlay);
+            root.postDelayed(showConnectingOverlay, CONNECTING_OVERLAY_DELAY_MS);
+        }
+    }
+
+    private void clearConnectingServer() {
+        connectingServer = false;
+        if (root != null) root.removeCallbacks(showConnectingOverlay);
+        if (connectingOverlay != null) connectingOverlay.setVisibility(View.GONE);
+    }
+
+    private void cancelPendingConnect() {
+        clearConnectingServer();
+        pageReady = false;
+        if (web != null) {
+            try { web.stopLoading(); } catch (Throwable ignored) {}
+            web.setVisibility(View.GONE);
+        }
+        showSetup(getString(R.string.setup_cancelled));
+    }
+
+    private void setSetupVisible(boolean visible) {
+        int vis = visible ? View.VISIBLE : View.GONE;
+        if (setupScroll != null) setupScroll.setVisibility(vis);
+        if (setup != null) setup.setVisibility(vis);
+        if (root != null) root.requestApplyInsets();
     }
 
     private void showSetup(String message) {
         pendingInsecureServer = null;
+        clearConnectingServer();
         setupMsg.setText(message == null ? "" : message);
         String saved = prefs().getString(KEY_SERVER, "");
         if (!saved.isEmpty()) addr.setText(saved);
-        setup.setVisibility(View.VISIBLE);
+        setSetupVisible(true);
         if (isTvDevice()) {
             addr.requestFocus();
         } else {
@@ -10164,7 +10254,7 @@ public class MainActivity extends Activity {
             addr.clearFocus();
             root.requestFocus();
         }
-        setup.setVisibility(View.GONE);
+        setSetupVisible(false);
         if (!ensureWebViewReady()) {
             showSetup(webViewUnavailableMessage());
             return;
@@ -10172,6 +10262,7 @@ public class MainActivity extends Activity {
         web.setVisibility(View.VISIBLE);
         if (isTvDevice()) web.requestFocus();
         web.loadUrl(url);
+        beginConnectingServer();
         if (!isTvDevice()) clearPhoneInitialWebInputFocus();
     }
 
@@ -10185,7 +10276,7 @@ public class MainActivity extends Activity {
         if (setup.getVisibility() == View.VISIBLE) {
             if (code == KeyEvent.KEYCODE_BACK && e.getAction() == KeyEvent.ACTION_UP
                     && !prefs().getString(KEY_SERVER, "").isEmpty() && pageReady) {
-                setup.setVisibility(View.GONE);
+                setSetupVisible(false);
                 web.requestFocus();
                 return true;
             }
@@ -10262,6 +10353,10 @@ public class MainActivity extends Activity {
         if (code == KeyEvent.KEYCODE_BACK) {
             if (e.getAction() == KeyEvent.ACTION_UP) handleSystemBack();
             return true; // never let the WebView do raw history.back()
+        }
+
+        if (connectingOverlay != null && connectingOverlay.getVisibility() == View.VISIBLE) {
+            return super.dispatchKeyEvent(e);
         }
 
         // The shell OWNS the D-pad: every arrow/OK press becomes a synthetic DOM key event
@@ -10474,7 +10569,7 @@ public class MainActivity extends Activity {
 
         if (setup != null && setup.getVisibility() == View.VISIBLE) {
             if (!prefs().getString(KEY_SERVER, "").isEmpty() && pageReady) {
-                setup.setVisibility(View.GONE);
+                setSetupVisible(false);
                 web.requestFocus();
             } else finish();
             return;
@@ -10499,7 +10594,11 @@ public class MainActivity extends Activity {
     }
 
     private void handleBack() {
-        if (!pageReady) { finish(); return; }
+        if (!pageReady) {
+            if (connectingServer) { cancelPendingConnect(); return; }
+            finish();
+            return;
+        }
         web.evaluateJavascript("window.__tvBack ? window.__tvBack() : 'exit'", result -> {
             if (result != null && result.contains("exit")) {
                 long now = System.currentTimeMillis();
@@ -10881,6 +10980,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         focusRecoveryEpoch++; // neutralize any pending postDelayed focus-recovery so it can't touch a dead Activity
+        clearConnectingServer();
         AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(nativeAudioOutputCallback);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
