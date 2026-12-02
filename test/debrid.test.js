@@ -1287,6 +1287,40 @@ test('debrid.js: TorBox useSearch defaults off and skips retired search-api.torb
   assert.deepEqual(rows, [], 'searchTorBox with no custom searchBase must return [] immediately without hitting retired host');
 });
 
+test('debrid.js: checkDebridCachedDetailed coalesces concurrent calls and memoizes within TTL', async () => {
+  const { checkDebridCachedDetailed, clearDebridCloudCache } = require('../server/debrid');
+  clearDebridCloudCache();
+  let calls = 0;
+  const hHit = '1111111111111111111111111111111111111111';
+  const hMiss = '2222222222222222222222222222222222222222';
+  const fakeHttp = async (url) => {
+    calls++;
+    await new Promise((r) => setTimeout(r, 25));
+    return {
+      status: 200,
+      json: { success: true, data: { [hHit]: { name: 'Cached.Movie.2024.mkv' } } },
+    };
+  };
+  const provs = [{ type: 'torbox', name: 'TorBox', apiKey: 'tb_memo_test_key', enabled: true }];
 
+  // Two simultaneous callers (e.g. /api/search + /api/prepare) share a single outbound HTTP call
+  const [r1, r2] = await Promise.all([
+    checkDebridCachedDetailed(provs, [hHit, hMiss], { httpFn: fakeHttp }),
+    checkDebridCachedDetailed(provs, [hMiss, hHit], { httpFn: fakeHttp }),
+  ]);
+  assert.equal(calls, 1, 'concurrent identical cache-check batches must coalesce into 1 HTTP call');
+  assert.equal(r1.cached.has(hHit), true);
+  assert.equal(r1.cached.has(hMiss), false);
+  assert.equal(r2.cached.has(hHit), true);
 
+  // Subsequent repeat lookup within TTL is served from memo with 0 additional HTTP calls
+  const r3 = await checkDebridCachedDetailed(provs, [hHit, hMiss], { httpFn: fakeHttp });
+  assert.equal(calls, 1, 'repeat lookup within TTL must hit memo cache');
+  assert.equal(r3.cached.has(hHit), true);
 
+  // clearDebridCloudCache() flushes the memo so fresh lookups hit the provider again
+  clearDebridCloudCache();
+  const r4 = await checkDebridCachedDetailed(provs, [hHit], { httpFn: fakeHttp });
+  assert.equal(calls, 2, 'clearDebridCloudCache must clear cached hash verdicts');
+  assert.equal(r4.cached.has(hHit), true);
+});

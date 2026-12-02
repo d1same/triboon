@@ -128,6 +128,29 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-02, v3.6.18 — Overnight A-to-Z Audit: Debrid Cache-Check Coalescing, Zero-Error Web Polish, Rust `cookie` Security Patch, and Node 24 GitHub Actions Upgrade:
+- What changed:
+  - **Debrid Instant-Cache Coalescing & TTL Memo (`server/debrid.js`, `test/debrid.test.js`):**
+    - Added bounded TTL memoization (`120 s` hits, `15 s` misses, cap `6,000`) and single-flight batch coalescing (`checkProviderCachedMemoized`) in `checkDebridCachedDetailed`, cleared via `clearDebridCloudCache()`. Eliminates duplicate 120-hash `checkcached` calls when `/api/search` and `/api/prepare` run concurrently on detail opens while keeping caller abort signals isolated.
+  - **Zero-Error Web & Home Polish (`web/index.html`, `test/phase4.test.js`):**
+    - Removed eager `initCastSender()` at page boot (kept lazy on Cast click inside `startCast()`), eliminating the guaranteed `cast_sender.js` CSP `ConsoleError` on every browser load.
+    - Guarded `prefetchTrailerStream()` on `S.serverInfo && S.serverInfo.music === false`, eliminating speculative `HTTP 503` `/api/trailer/` errors on servers without `yt-dlp`.
+    - Resolved `seed.title` from TMDB `d.title || d.name` in `loadHomePersonalRows()` and rejected raw internal keys (`tmdb:*`, `local:*`, `ab:*`, `ytm:*`) so Home never flashes `"Because you watched tmdb:movie:603"`.
+  - **Security & CI Toolchain Modernization (`.github/workflows/*.yml`, `clients/windows-px8/src-tauri/Cargo.lock`):**
+    - Resolved GitHub Dependabot Alert #2 (`cookie` crate `< 0.18.3` in Windows Tauri client) by upgrading `cookie v0.18.1 -> v0.18.3` in `Cargo.lock` (`cargo check --locked` clean; `npm --prefix clients/windows-px8 audit --omit=dev`: `0` vulnerabilities).
+    - Upgraded all 8 GitHub Actions workflows from Node 20 Actions to SHA-pinned **Node 24** Actions (`actions/checkout v7.0.1`, `actions/setup-java v6.3.0`, `android-actions/setup-android v4.0.4`, `actions/upload-artifact v7.0.2`), eliminating CI `Node.js 20 is deprecated` warnings (Triboon server runtime, Docker `node:24-alpine`, and Windows installer `v24.22.1` are already on Node 24 LTS).
+- Automated & live verification:
+  - Full `npm.cmd test`: **1,535 / 1,535 pass, 0 fail** (all 75 test files, including new `checkDebridCachedDetailed` coalescing/TTL and zero-console-error/Home regression tests).
+  - Tag-mode release contract + all 8 client suites (`TRIBOON_RELEASE_TAG=v3.6.18`): **54 / 54 pass, 0 fail**.
+  - Syntax & formatting gates: `git diff --check` clean, all `server/*.js` `node --check` pass, all 3 inline `web/index.html` scripts parse cleanly, `cargo check --manifest-path clients/windows-px8/src-tauri/Cargo.toml --no-default-features --locked` clean.
+  - Full A-to-Z live verification on `http://localhost:7779`:
+    - **Zero-error web pass**: Home (`#/home`), Movie Detail (`#/title/movie/603`), Providers (`#/prefs/sources` General/Usenet/Debrid), and Status (`#/prefs/server` Backup & Restore) recorded **0 console errors**, **0 uncaught pageerrors**, **0 HTTP >= 400 responses**, and **0** raw `tmdb:`/`local:` shelf titles.
+    - **Playback, Resume, CW, CC & IPTV**: Debrid-first Movie Play (*The Matrix*, `260` sources) mounted in `1.24 s` (`search 15 ms + mount 1211 ms`), English CC loaded in `2.06 s`, seek +90 s & Continue Watching resume verified; Usenet NNTP mounted in `478 ms` and streamed cleanly; Live TV loaded `9,793` channels / `94` categories in `1.2 s`, started **A&E** in `687 ms`, and zapped to **ANIMAL PLANET** in `2.56 s` with `0` error toasts.
+  - **TestingBot Mobile Verification**:
+    - **iPhone (Simulator, live)**: Tested `TriboonIOS-Simulator-v3.app.zip` (`tb://954656db3c63983706ebac3c`) on **iPhone 17 Pro (iOS 26.5)** via TestingBot (`Parallel tests: 0 / 1` verified after clean stop) — clean launch, crisp dark UI, Portrait & Landscape safe areas, graceful inline ATS error handling on `http://192.0.2.1:7777` with zero crash.
+    - **Real Android device on TestingBot**: Not completed autonomously because TestingBot's Live App Testing web UI does not accept a public APK URL and browser local file upload (`setFiles`) paused on the IDE's manual user upload-approval prompt while the owner was asleep (Android unit tests, lint, and signed APK/AAB build continue to run in GitHub Actions `test & publish` and `play.yml`).
+  - Version alignment: `package.json`, Android (`versionCode 478`, `versionName 3.6.18`), Apple (`478`, `3.6.18`), Roku (`build_version=18`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.18`.
+
 2026-12-02, v3.6.17 — UI Chip/Text Overlap Fix, Desktop Settings Clock Clearance, and Mobile Custom-Library Filter Wrapping:
 - What changed:
   - **Inline `.chip` & Backup Scope Spacing (`web/index.html`, `test/phase4.test.js`):**

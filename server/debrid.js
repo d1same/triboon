@@ -1304,6 +1304,62 @@ async function resolveEasyDebrid(provider, { infoHash, magnet, name = '', wanted
 
 // Unified fast instant-cache check across all enabled providers that support cache lookup
 // (TorBox, Premiumize, EasyDebrid). Runs in parallel and returns a Set of cached hashes.
+async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
+  const fetcher = p.type === 'torbox' ? checkTorBoxCached
+    : p.type === 'premiumize' ? checkPremiumizeCached
+    : p.type === 'easydebrid' ? checkEasyDebridCached
+    : null;
+  if (!fetcher) return new Set();
+  const norm = [...new Set((rawHashes || []).map(extractInfoHash).filter(Boolean))];
+  if (!norm.length) return new Set();
+  const provKey = cloudCacheKey(p);
+  const now = Date.now();
+  const hits = new Set();
+  const missing = [];
+  if (!opts.noCache) {
+    for (const h of norm) {
+      const m = cacheCheckMemo.get(`${provKey}|${h}`);
+      const ttl = m && m.cached ? CACHE_CHECK_TTL_MS : CACHE_CHECK_MISS_TTL_MS;
+      if (m && now - m.at < ttl) {
+        if (m.cached) hits.add(h);
+      } else {
+        missing.push(h);
+      }
+    }
+  } else {
+    missing.push(...norm);
+  }
+  if (!missing.length) return hits;
+  const checkedBatch = missing.slice(0, 120);
+  const flightKey = `${provKey}|${checkedBatch.slice().sort().join(',')}`;
+  const shareable = !opts.noCache;
+  let inflight = shareable ? cacheCheckInflight.get(flightKey) : null;
+  if (!inflight) {
+    const fetchOpts = shareable ? { ...opts, signal: null } : opts;
+    inflight = Promise.resolve().then(() => fetcher(p, checkedBatch, fetchOpts)).then((found) => {
+      const doneAt = Date.now();
+      const fset = found instanceof Set ? found : new Set();
+      if (shareable) {
+        for (const h of checkedBatch) {
+          cacheCheckMemo.set(`${provKey}|${h}`, { cached: fset.has(h), at: doneAt });
+        }
+        while (cacheCheckMemo.size > CACHE_CHECK_MAX_ENTRIES) {
+          const oldest = cacheCheckMemo.keys().next().value;
+          if (oldest === undefined) break;
+          cacheCheckMemo.delete(oldest);
+        }
+      }
+      return fset;
+    }).finally(() => {
+      if (cacheCheckInflight.get(flightKey) === inflight) cacheCheckInflight.delete(flightKey);
+    });
+    if (shareable) cacheCheckInflight.set(flightKey, inflight);
+  }
+  const found = await inflight;
+  for (const h of found) hits.add(h);
+  return hits;
+}
+
 async function checkDebridCachedDetailed(providers, hashes, opts = {}) {
   const enabled = normalizeDebridProviders(providers).filter((p) => p.enabled !== false);
   const cached = new Set();
@@ -1312,15 +1368,9 @@ async function checkDebridCachedDetailed(providers, hashes, opts = {}) {
   if (!enabled.length || !hashes || !hashes.length) return { cached, byProvider, checkedTypes };
   const tasks = [];
   for (const p of enabled) {
-    if (p.type === 'torbox') {
-      checkedTypes.add('torbox');
-      tasks.push(checkTorBoxCached(p, hashes, opts).then((s) => ['torbox', s]));
-    } else if (p.type === 'premiumize') {
-      checkedTypes.add('premiumize');
-      tasks.push(checkPremiumizeCached(p, hashes, opts).then((s) => ['premiumize', s]));
-    } else if (p.type === 'easydebrid') {
-      checkedTypes.add('easydebrid');
-      tasks.push(checkEasyDebridCached(p, hashes, opts).then((s) => ['easydebrid', s]));
+    if (p.type === 'torbox' || p.type === 'premiumize' || p.type === 'easydebrid') {
+      checkedTypes.add(p.type);
+      tasks.push(checkProviderCachedMemoized(p, hashes, opts).then((s) => [p.type, s]));
     }
   }
   if (!tasks.length) return { cached, byProvider, checkedTypes };
@@ -1455,9 +1505,16 @@ async function resolveDebridCandidate(providers, candidate, { wantedEpisode = nu
 // ---- Lightweight, bounded Debrid cloud lookup (user's own already-ready cloud torrents) ----
 const CLOUD_CACHE_TTL_MS = 60 * 1000;
 const cloudListCache = new Map();
+const CACHE_CHECK_TTL_MS = 120 * 1000;
+const CACHE_CHECK_MISS_TTL_MS = 15 * 1000;
+const CACHE_CHECK_MAX_ENTRIES = 6000;
+const cacheCheckMemo = new Map();     // `${provKey}|${hash}` -> { cached: bool, at: number }
+const cacheCheckInflight = new Map(); // `${provKey}|${sortedHashes}` -> Promise<Set<string>>
 
 function clearDebridCloudCache() {
   cloudListCache.clear();
+  cacheCheckMemo.clear();
+  cacheCheckInflight.clear();
 }
 
 function cloudCacheKey(prov) {

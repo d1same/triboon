@@ -13485,3 +13485,15 @@ test('Left rail collapses without sweeping #rail::after over incoming views and 
   assert.match(ui, /body\.libGrid:not\(\.tv\) #browse \.filterBar\{flex-wrap:wrap;overflow:visible\}/,
     'Mobile custom-library filter controls wrap cleanly inside the viewport without clipping admin buttons');
 });
+
+test('Clean console & home polish: lazy Cast init, ytdlp trailer prefetch guard, and no raw tmdb: shelf title', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.doesNotMatch(ui, /\$\('castBtn'\)\.addEventListener\('click', startCast\);\s*initCastSender\(\);/,
+    'initCastSender must stay lazy (called on Cast click) instead of triggering a CSP console error on every page load');
+  assert.match(ui, /async function startCast\(\) \{[\s\S]{0,600}initCastSender\(\)/,
+    'startCast still initializes the Cast sender on demand');
+  assert.match(ui, /function prefetchTrailerStream\(clip\) \{\s*const ref = typeof clip === 'string' \? \{ key: clip, site: 'youtube' \} : clip;\s*if \(!ref \|\| !ref\.key\) return;\s*if \(S\.serverInfo && S\.serverInfo\.music === false\) return;/,
+    'Trailer prefetch skips hitting /api/trailer when the server reports music === false (no yt-dlp)');
+  assert.match(ui, /const rawSeedTitle = String\(d\.title \|\| d\.name \|\| seed\.title \|\| ''\)\.trim\(\);\s*const cleanSeedTitle = \(rawSeedTitle && !\/\^\(\?:tmdb\|local\|ab\|ytm\):\/i\.test\(rawSeedTitle\)\) \? rawSeedTitle : '';\s*if \(cleanSeedTitle && seed\.title !== cleanSeedTitle\) seed = \{ \.\.\.seed, title: cleanSeedTitle \};\s*if \(items\.length >= 4 && cleanSeedTitle\) \{\s*rows\.push\(\{ name: 'Because you watched ' \+ seed\.title, poster: true, items \}\);/,
+    'Because you watched resolves a clean TMDB title and never renders raw internal keys like tmdb:movie:603');
+});

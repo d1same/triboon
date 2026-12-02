@@ -10951,7 +10951,10 @@ async function loadHomePersonalRows(seed) {
   const recs = [...(((d.recommendations || {}).results) || []), ...(((d.similar || {}).results) || [])];
   const rows = [];
   const items = homePersonalItemsFromTmdb(seed, recs);
-  if (items.length >= 4) {
+  const rawSeedTitle = String(d.title || d.name || seed.title || '').trim();
+  const cleanSeedTitle = (rawSeedTitle && !/^(?:tmdb|local|ab|ytm):/i.test(rawSeedTitle)) ? rawSeedTitle : '';
+  if (cleanSeedTitle && seed.title !== cleanSeedTitle) seed = { ...seed, title: cleanSeedTitle };
+  if (items.length >= 4 && cleanSeedTitle) {
     rows.push({ name: 'Because you watched ' + seed.title, poster: true, items });
   }
   const col = d.belongs_to_collection;
@@ -25857,7 +25860,8 @@ if ($('ipadRailToggle')) {
   });
 }
 $('castBtn').addEventListener('click', startCast);
-initCastSender();
+// Lazy-init Cast sender on user Cast click (avoids a guaranteed CSP ConsoleError on every
+// browser page load since web/index.html enforces script-src 'self' 'unsafe-inline').
 initAirPlay();
 window.__tvNativeCastStart = () => {
   startCast();
@@ -27368,6 +27372,7 @@ function trailerTokenUrl(clip) {
 function prefetchTrailerStream(clip) {
   const ref = typeof clip === 'string' ? { key: clip, site: 'youtube' } : clip;
   if (!ref || !ref.key) return;
+  if (S.serverInfo && S.serverInfo.music === false) return;
   if (ref.site === 'vimeo' && !/^\d{6,12}$/.test(ref.key)) return;
   if (ref.site !== 'vimeo' && !/^[\w-]{11}$/.test(ref.key)) return;
   const id = trailerClipId(ref);
