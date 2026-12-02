@@ -42109,18 +42109,40 @@ const AB_GENRE_CHIPS = [
   { id: '4', label: 'Biography', row: 4 },
   { id: '5', label: 'Free Classics', row: 5 },
 ];
+function abHasExternalSources() {
+  return !(S.serverInfo && S.serverInfo.audiobookSources === false);
+}
+function abVisibleRows() {
+  return abHasExternalSources() ? AB_ROWS : AB_ROWS.filter((r) => r.src === 'librivox');
+}
+function abVisibleGenreChips() {
+  if (abHasExternalSources()) return AB_GENRE_CHIPS;
+  const rows = abVisibleRows();
+  return [
+    { id: 'all', label: 'All' },
+    ...rows.map((r, i) => ({
+      id: 'free_' + i,
+      label: r.title.replace(/^Free Classics\s*·\s*/i, ''),
+      row: i,
+    })),
+  ];
+}
 let abDiscoverObserver = null;
 const _abSeenDiscoveryAsins = new Set();
 function renderAbGenreBar() {
   const bar = $('abGenres');
-  if (!bar || bar._built) return;
+  const modeKey = abHasExternalSources() ? 'full' : 'free';
+  if (!bar || (bar._built && bar._modeKey === modeKey)) return;
   bar._built = true;
-  bar.innerHTML = AB_GENRE_CHIPS.map((c, idx) =>
+  bar._modeKey = modeKey;
+  const chips = abVisibleGenreChips();
+  const rows = abVisibleRows();
+  bar.innerHTML = chips.map((c, idx) =>
     `<button type="button" class="abGenreChip${idx === 0 ? ' on' : ''}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}" data-abchip="${c.id}">${abEsc(c.label)}</button>`
   ).join('');
   bar.querySelectorAll('.abGenreChip').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const chip = AB_GENRE_CHIPS.find((c) => c.id === btn.dataset.abchip);
+      const chip = chips.find((c) => c.id === btn.dataset.abchip);
       if (!chip) return;
       bar.querySelectorAll('.abGenreChip').forEach((b) => {
         const active = b === btn;
@@ -42138,7 +42160,7 @@ function renderAbGenreBar() {
       const targetRow = $('abDiscover') && $('abDiscover').querySelector(`.abRow[data-abrow="${chip.row}"]`);
       if (targetRow) {
         if (abDiscoverObserver) abDiscoverObserver.unobserve(targetRow);
-        loadAbRow(targetRow, AB_ROWS[chip.row]);
+        loadAbRow(targetRow, rows[chip.row]);
         try { targetRow.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch {}
       }
     });
@@ -42148,15 +42170,18 @@ function renderAbDiscovery() {
   renderAbGenreBar();
   const box = $('abDiscover');
   box.style.display = '';
-  if (box._built) return; // build the lazy shell once; row data persists across opens
+  const modeKey = abHasExternalSources() ? 'full' : 'free';
+  if (box._built && box._modeKey === modeKey) return; // build the lazy shell once per source mode
   box._built = true;
+  box._modeKey = modeKey;
   _abSeenDiscoveryAsins.clear();
-  box.innerHTML = AB_ROWS.map((r, i) => `<div class="abRow" data-abrow="${i}">
+  const rows = abVisibleRows();
+  box.innerHTML = rows.map((r, i) => `<div class="abRow" data-abrow="${i}">
     <div class="abRowTitle">${abEsc(r.title)}</div>
     <div class="abRowScroll"><div class="abRowSkel">${'<i></i>'.repeat(6)}</div></div></div>`).join('');
   if (abDiscoverObserver) abDiscoverObserver.disconnect();
   abDiscoverObserver = new IntersectionObserver((entries) => {
-    for (const e of entries) if (e.isIntersecting) { abDiscoverObserver.unobserve(e.target); loadAbRow(e.target, AB_ROWS[+e.target.dataset.abrow]); }
+    for (const e of entries) if (e.isIntersecting) { abDiscoverObserver.unobserve(e.target); loadAbRow(e.target, rows[+e.target.dataset.abrow]); }
   }, { rootMargin: '250px' });
   box.querySelectorAll('.abRow').forEach((el) => abDiscoverObserver.observe(el));
 }
@@ -42192,10 +42217,21 @@ async function loadAbRow(el, cfg) {
 // drop dead-ends. Bounded concurrency so we never hammer the indexers.
 const _abAvailMemo = new Map();
 async function abIsAvailable(title, author) {
+  if (!abHasExternalSources()) return false;
   const k = (title + '|' + author).toLowerCase();
   if (_abAvailMemo.has(k)) return _abAvailMemo.get(k);
-  let ok = true; // on any error, keep the card (the click has its own graceful fallback)
-  try { const r = await api(`/api/audiobook/available?title=${encodeURIComponent(title)}&author=${encodeURIComponent(author)}`); ok = !!r.available; } catch {}
+  let ok = true; // on transient error with sources configured, keep the card (click has graceful fallback)
+  try {
+    const r = await api(`/api/audiobook/available?title=${encodeURIComponent(title)}&author=${encodeURIComponent(author)}`);
+    if (r && r.noSources) {
+      if (S.serverInfo) S.serverInfo.audiobookSources = false;
+      ok = false;
+    } else {
+      ok = !!(r && r.available);
+    }
+  } catch {
+    if (!abHasExternalSources()) ok = false;
+  }
   _abAvailMemo.set(k, ok);
   return ok;
 }
@@ -42343,8 +42379,11 @@ async function abSearchRun(q) {
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   abSearchAbort = ac;
   const sig = ac ? ac.signal : undefined;
-  // Fetch Audible and public-domain (LibriVox) results genuinely in parallel, rendering each as it lands.
-  const mainP = (async () => {
+  // When no external audiobook indexers/debrid are configured, search only the free public-domain
+  // library (LibriVox / Internet Archive) so every search result is directly playable.
+  const useExternal = abHasExternalSources();
+  if (!useExternal) $('abGrid').innerHTML = '';
+  const mainP = useExternal ? (async () => {
     try {
       const { results } = await api('/api/audible/search?q=' + encodeURIComponent(q), { signal: sig, timeoutMs: 12000 });
       if (!current()) return false;
@@ -42355,13 +42394,21 @@ async function abSearchRun(q) {
       if (ac && ac.signal.aborted) return false;
       $('abHint').textContent = 'Search failed: ' + e.message;
     }
-  })();
+  })() : Promise.resolve();
   const freeP = (async () => {
     try {
       const pr = await api('/api/pubaudio/search?q=' + encodeURIComponent(q), { signal: sig, timeoutMs: 12000 });
       if (!current()) return false;
-      renderAbFree(pr.results || []);
-    } catch {}
+      const freeResults = pr.results || [];
+      renderAbFree(freeResults);
+      if (!useExternal) {
+        $('abHint').textContent = freeResults.length
+          ? `${freeResults.length} free audiobook${freeResults.length === 1 ? '' : 's'}`
+          : 'No free audiobooks found.';
+      }
+    } catch {
+      if (!useExternal && current()) $('abHint').textContent = 'No free audiobooks found.';
+    }
   })();
   await Promise.allSettled([mainP, freeP]);
   if (abSearchAbort === ac) abSearchAbort = null;
@@ -42567,7 +42614,9 @@ async function openAbDetail(asin, fallback) {
 }
 // Lazy related rows on the detail page: rest of the series (by series name) + more by the author.
 async function abLoadRelated(book, fallback, detailReq, requestedAsin) {
+  if (!abHasExternalSources()) return;
   const reqAsin = book.asin || (fallback && fallback.asin) || requestedAsin;
+  if (String(reqAsin || '').startsWith('pub:')) return;
   const current = () => detailReq === AB.detailReq && S.view === 'audiobooks'
     && String(AB.asin) === String(reqAsin) && $('abDetail').classList.contains('open');
   const author = (book.authors || (fallback && fallback.authors) || [])[0];
@@ -42622,6 +42671,11 @@ async function abStartPlay(book, fallback, seekTo) {
   const resumeFrac = (runtimeSec > 60 && resumeSec > 5 && resumeSec < runtimeSec) ? Math.min(0.98, resumeSec / runtimeSec) : 0;
   let payload;
   try {
+    if (!abHasExternalSources()) {
+      const noSrcErr = new Error('This audiobook requires a configured media source on your server.');
+      noSrcErr.noSources = true;
+      throw noSrcErr;
+    }
     payload = await api('/api/audiobook/play', { method: 'POST', body: { title, author, ...(S.profile && S.profile.id ? { profileId: S.profile.id } : {}), ...(resumeFrac > 0 ? { resumeFrac } : {}) } });
   } catch (e) {
     if (!current()) return;
@@ -42637,7 +42691,11 @@ async function abStartPlay(book, fallback, seekTo) {
       if (match) { toast('Playing free public-domain edition'); return abPlayPubaudio(match); }
     } catch {}
     if (!current()) return;
-    toast((e.detail && e.detail.summary) || e.message || 'Couldn’t start playback.');
+    const rawMsg = (e.detail && e.detail.summary) || e.message || 'Couldn’t start playback.';
+    const friendly = /no indexers configured/i.test(rawMsg)
+      ? 'This audiobook requires a configured media source on your server.'
+      : rawMsg;
+    toast(friendly);
     return;
   }
   if (!current()) {

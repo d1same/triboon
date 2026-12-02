@@ -7963,6 +7963,7 @@ const H = {
     iptv: iptvConfigured(settings.get()),
     music: !!ytmusic.detectYtdlp(), // Music tab shows only when yt-dlp is present
     musicCatalog: !!ytmusic.detectYtMusicApi(),
+    audiobookSources: pipeline.hasAudiobookSources(),
     // Cast receiver app-id (Default Media Receiver unless the owner registered a custom one). The
     // web + Android senders read this to launch the right receiver; the default keeps Phase 1/3 as-is.
     castReceiverAppId: effectiveCastReceiverAppId(),
@@ -8910,6 +8911,9 @@ const H = {
     if (!audiobooksAllowedFor(ctx.user)) return send(ctx.res, 403, { error: 'audiobooks are disabled for your account' });
     const title = ctx.url.searchParams.get('title');
     if (!title) return send(ctx.res, 400, { error: 'title required' });
+    if (!pipeline.hasAudiobookSources()) {
+      return send(ctx.res, 200, { available: false, noSources: true });
+    }
     const author = ctx.url.searchParams.get('author') || '';
     const cacheKey = (title + '|' + author).toLowerCase();
     const cache = store.read('audiobook-avail', {});

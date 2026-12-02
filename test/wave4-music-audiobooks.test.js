@@ -995,3 +995,25 @@ test('TRIBOON_MUSIC=0 disables yt-dlp music detection cleanly', () => {
     ytmusic._resetDetection();
   }
 });
+
+test('audiobooks: zero-indexer servers show only playable free classics and never hit no indexers configured', () => {
+  const { Pipeline } = require('../server/pipeline');
+  const pEmpty = new Pipeline({ indexers: () => [], debridProviders: () => [] });
+  assert.strictEqual(pEmpty.hasAudiobookSources(), false, 'no indexers or debrid -> hasAudiobookSources is false');
+
+  const pWithIx = new Pipeline({
+    indexers: () => [{ name: 'test-nzb', url: 'https://ix.example', apiKey: 'k', type: 'newznab' }],
+    debridProviders: () => [],
+  });
+  assert.strictEqual(pWithIx.hasAudiobookSources(), true, 'newznab indexer -> hasAudiobookSources is true');
+
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  assert.match(srvSrc, /audiobookSources:\s*pipeline\.hasAudiobookSources\(\)/, '/api/server exposes audiobookSources');
+  assert.match(srvSrc, /if \(!pipeline\.hasAudiobookSources\(\)\)\s*\{\s*return send\(ctx\.res, 200, \{ available: false, noSources: true \}\);/, '/api/audiobook/available short-circuits without rate-limiting when no sources exist');
+
+  const webSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(webSrc, /function abHasExternalSources\(\)/, 'web UI checks S.serverInfo.audiobookSources');
+  assert.match(webSrc, /function abVisibleRows\(\)[\s\S]*AB_ROWS\.filter\(\(r\) => r\.src === 'librivox'\)/, 'free-only mode shows only directly playable LibriVox rows');
+  assert.match(webSrc, /const useExternal = abHasExternalSources\(\);/, 'audiobook search skips Audible when no external sources exist');
+  assert.match(webSrc, /async function abLoadRelated\([\s\S]*if \(!abHasExternalSources\(\)\) return;/, 'related Audible books hidden when no external sources exist');
+});

@@ -4019,6 +4019,17 @@ class Pipeline {
     return true;
   }
 
+  // True when at least one external audiobook search/download source (Usenet indexer or
+  // built-in Debrid torrent search) is configured. Servers without external sources still
+  // serve free public-domain (LibriVox / Internet Archive) audiobooks cleanly.
+  hasAudiobookSources() {
+    const ixs = this._usenetIndexers(this.indexers() || []);
+    if (ixs.length > 0) return true;
+    const enabledDebrid = this._enabledDebridProviders();
+    const builtInCfg = enabledDebrid.length ? this._builtInTorrentConfig() : null;
+    return !!(builtInCfg && hasEnabledBuiltInSource(builtInCfg));
+  }
+
   // Audiobook search: same indexer fan-out + verdict-cache + NZB machinery as video, but with the
   // Audio>Audiobook newznab category, the book-aware verifier, and the audiobook scorer. params:
   // { title, author, region, cat }. Returns { candidates, errors } shaped like search().
