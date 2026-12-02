@@ -5199,10 +5199,10 @@ body[data-theme="graphite"].mobileShell:not(.tv) #prefTabs button{white-space:no
 body[data-theme="graphite"].mobileShell:not(.tv) #prefs .setGrid{border:0;padding:6px 0 0}
 body[data-theme="graphite"].mobileShell:not(.tv) #prefs .hint{font:400 var(--ctSetMeta)/1.45 "Albert Sans",system-ui,sans-serif;letter-spacing:0;word-break:normal;overflow-wrap:break-word;color:rgba(237,239,243,.6)}
 
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media (min-width:901px){
   body:not(.tv) #prefs{padding-right:calc(var(--appClockReserve,144px) + 12px)!important}
 }
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 /* Phones: keep genre + sort compact beside the menu button and wrap admin library buttons cleanly inside the viewport. */
 @media (max-width:600px){
   body:not(.tv) #browse .browseHead{flex:0 0 auto;min-height:38px;margin-left:52px!important;margin-bottom:10px;align-items:center}
