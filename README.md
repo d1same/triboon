@@ -15,6 +15,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/d1same/triboon?style=flat-square&color=111827" alt="MIT License"></a>
   <a href="https://github.com/d1same/triboon/pkgs/container/triboon"><img src="https://img.shields.io/badge/image-ghcr.io-0ea5e9?style=flat-square" alt="Container image"></a>
   <a href="https://github.com/d1same/triboon/releases/latest/download/triboon.apk"><img src="https://img.shields.io/badge/android-universal%20APK-3ddc84?style=flat-square" alt="Android APK"></a>
+  <a href="https://apps.microsoft.com/detail/9N12LTV21B88"><img src="https://img.shields.io/badge/windows-Microsoft%20Store-0078d4?style=flat-square" alt="Microsoft Store"></a>
 </p>
 
 <p align="center">
@@ -219,16 +220,20 @@ it; updates only replace the program files.
 
 **Client** (watch on a Windows 10/11 PC):
 
-```text
-https://github.com/d1same/triboon/releases/latest/download/Triboon-Windows-Client.exe
-```
+- **Microsoft Store (recommended — signed, no SmartScreen warning, automatic updates):**
+  https://apps.microsoft.com/detail/9N12LTV21B88
+- **Direct installer (`.exe`):**
+  ```text
+  https://github.com/d1same/triboon/releases/latest/download/Triboon-Windows-Client.exe
+  ```
 
 It connects to your Triboon server and plays with libmpv, using the graphics
 card (NVIDIA, AMD, or Intel) when it can and the CPU when it cannot.
 
-Both installers are not code-signed yet, so Windows SmartScreen warns on first
-run. Choose **More info → Run anyway**. Each release also keeps versioned
-copies (`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`).
+The direct `.exe` installers are not code-signed yet, so Windows SmartScreen
+warns on first run — choose **More info → Run anyway** (or use the Microsoft
+Store app above for the client). Each release also keeps versioned copies
+(`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`).
 
 ### Android
 
