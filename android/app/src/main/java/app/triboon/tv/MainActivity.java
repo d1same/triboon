@@ -175,12 +175,7 @@ public class MainActivity extends Activity {
     private Button connectingCancelBtn;
     private boolean connectingServer;
     private static final long CONNECTING_OVERLAY_DELAY_MS = 2200L;
-    private final Runnable showConnectingOverlay = () -> {
-        if (!connectingServer || pageReady || connectingOverlay == null) return;
-        if (setup != null && setup.getVisibility() == View.VISIBLE) return;
-        connectingOverlay.setVisibility(View.VISIBLE);
-        if (isTvDevice() && connectingCancelBtn != null) connectingCancelBtn.requestFocus();
-    };
+    private final Runnable showConnectingOverlay = this::revealConnectingOverlay;
     private EditText addr;
     private TextView setupMsg;
     // Set to a remote plain-HTTP URL after the first Connect tap warns about it; a second tap on the
@@ -10173,6 +10168,13 @@ public class MainActivity extends Activity {
         connectingOverlay.setVisibility(View.GONE);
         root.addView(connectingOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void revealConnectingOverlay() {
+        if (!connectingServer || pageReady || connectingOverlay == null) return;
+        if (setup != null && setup.getVisibility() == View.VISIBLE) return;
+        connectingOverlay.setVisibility(View.VISIBLE);
+        if (isTvDevice() && connectingCancelBtn != null) connectingCancelBtn.requestFocus();
     }
 
     private void beginConnectingServer() {

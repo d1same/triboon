@@ -128,6 +128,15 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-02, v3.6.20 — Zero-Overhead Android Connect Screen Polish (IME ScrollView + Slow/Dead Server Cancel) & Java Forward-Reference Fix:
+- What changed:
+  - Fixed Java field-initializer forward reference (`showConnectingOverlay = this::revealConnectingOverlay`) caught by `javac` in `v3.6.19` CI so Android `compilePlayReleaseJavaWithJavac`, lint, JVM unit tests, and signed APK/AAB all build cleanly.
+  - Carries the full zero-overhead Android Connect polish (`setupScroll` IME `ScrollView` + `2200 ms` delayed `"Connecting to server…"` / `"Change server"` overlay + Back-to-cancel on dead/unreachable servers, **0 ms** overhead on healthy boots).
+- Automated & live verification:
+  - Tag-mode release contract + all 8 client suites (`TRIBOON_RELEASE_TAG=v3.6.20`): **54 / 54 pass, 0 fail**; Android Connect & native player contracts (`test/phase4.test.js`): **2 / 2 pass**.
+  - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
+  - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
+
 2026-12-02, v3.6.19 — Zero-Overhead Android Connect Screen Polish (IME ScrollView + Slow/Dead Server Cancel) & Real Pixel 10 Verification:
 - What changed:
   - **Android Connect Screen Keyboard Clearance (`android/app/src/main/java/app/triboon/tv/MainActivity.java`, `test/phase4.test.js`):**
