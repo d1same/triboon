@@ -848,7 +848,14 @@ class ProviderPool {
         this.connecting--;
         this.lastErr = e;
         this.lastConnectFailAt = Date.now();
-        if (e && /auth failed/i.test(String(e.message || ''))) {
+        try { c.close(); } catch {}
+        if (isTooManyConnections(e)) {
+          // Some providers (e.g. TorBox Pro NNTP) report over-limit connections with
+          // 482 ("482 too many connections for your user") instead of 502. Treat it as
+          // a connection-cap shrink rather than an auth rejection so existing live lines
+          // stay healthy and work-stealing stays enabled.
+          this._markCapHit(e);
+        } else if (e && /auth failed/i.test(String(e.message || ''))) {
           const authLost = /48[012]/.test(String(e.message || ''));
           // Login itself got 480. That is the same full account as a STAT 480.
           // Say it once per quiet window, then stop opening sockets. _markAuthCap
@@ -863,10 +870,7 @@ class ProviderPool {
             debug.issue(`login refused — reason: ${authLine}`);
             story.noteOpen(`login refused — reason: ${authLine}`);
           }
-        }
-        try { c.close(); } catch {}
-        if (isTooManyConnections(e)) this._markCapHit(e);
-        else if (!(e && /auth failed/i.test(String(e.message || '')))) {
+        } else {
           // A line that never opened (DNS, TCP refused, TLS, 8s connect timeout) used
           // to fail silently: the account showed "0/0 busy (N waiting)" with no reason.
           // debug.fail dedups the same text for 60s, so a dead provider is one line.

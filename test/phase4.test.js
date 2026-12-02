@@ -13363,3 +13363,17 @@ test('TV menu audit: local library switching, Calendar polish, Settings active t
   assert.match(ui, /function peekLocalLibraryPageCache\(lib, opts = \{\}\) \{[\s\S]+function invalidateLocalPageCache\(libId\) \{/,
     'localLibraryPage caches page 0 with explicit scan/match/session invalidation');
 });
+
+test('Usenet provider presets include TorBox Pro NNTP with 10-connection cap prefill', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /id="obProvPreset"[\s\S]*?<option value="nntp\.torbox\.app\|563\|10">TorBox Pro \(NNTP\)<\/option>/,
+    'Onboarding Usenet preset includes TorBox Pro (NNTP) with port 563 and 10 connections');
+  assert.match(ui, /id="npPreset"[\s\S]*?<option value="nntp\.torbox\.app\|563\|10">TorBox Pro \(NNTP\)<\/option>/,
+    'Settings Usenet preset includes TorBox Pro (NNTP) with port 563 and 10 connections');
+  assert.match(ui, /\$\('obProvPreset'\)\.addEventListener\('change'[\s\S]*?const \[host, port, conns\] = v\.split\('\|'\);[\s\S]*?if \(conns && \$\('obProvConn'\)\) \$\('obProvConn'\)\.value = conns;/,
+    'Onboarding preset handler prefills the connection limit when provided by a preset');
+  assert.match(ui, /\$\('npPreset'\)\.addEventListener\('change'[\s\S]*?const \[host, port, conns\] = v\.split\('\|'\);[\s\S]*?if \(conns && \$\('npConn'\)\) \$\('npConn'\)\.value = conns;/,
+    'Settings preset handler prefills the connection limit when provided by a preset');
+  assert.match(ui, /id="biSourcesToggle"[^>]*aria-expanded="false"[^>]*aria-controls="biSrcList"[\s\S]*?<div id="biSrcList" class="biSrcList" hidden><\/div>/,
+    'Built-in Debrid search sources start collapsed behind a focusable dropdown toggle');
+});

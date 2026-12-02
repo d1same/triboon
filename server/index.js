@@ -12210,7 +12210,7 @@ Object.assign(H, {
       providers: (s.providers || []).map((p) => ({ host: p.host, port: p.port, tls: !!p.tls, user: p.user ? '•••' : '', connections: p.connections || 16, backup: p.backup === true })),
       debridProviders: normalizeDebridProviders(s.debridProviders || []).map((p) => ({
         id: p.id, type: p.type, name: p.name, apiKey: p.apiKey ? '•••' : '',
-        enabled: p.enabled !== false, useSearch: p.useSearch !== false,
+        enabled: p.enabled !== false, useSearch: p.useSearch === true,
       })),
       builtInDebridSearch: getBuiltInTorrentSettings(s.builtInDebridSearch),
       sourcePriority: ['usenet_first', 'debrid_first', 'usenet_only', 'debrid_only'].includes(s.sourcePriority) ? s.sourcePriority : 'auto',
@@ -12804,7 +12804,7 @@ Object.assign(H, {
             name: String(b.addDebridProvider.name || debridLabel(type)).trim().slice(0, 40),
             apiKey,
             enabled: b.addDebridProvider.enabled !== false,
-            useSearch: b.addDebridProvider.useSearch !== false,
+            useSearch: b.addDebridProvider.useSearch === true,
           });
         }
       }
@@ -12816,7 +12816,7 @@ Object.assign(H, {
           name: e.name !== undefined && String(e.name).trim() ? String(e.name).trim().slice(0, 40) : cur.name,
           apiKey: e.apiKey && String(e.apiKey).trim() ? String(e.apiKey).trim() : cur.apiKey,
           enabled: e.enabled !== undefined ? e.enabled !== false : cur.enabled !== false,
-          useSearch: e.useSearch !== undefined ? e.useSearch !== false : cur.useSearch !== false,
+          useSearch: e.useSearch !== undefined ? e.useSearch === true : cur.useSearch === true,
         };
       }
       if (b.addIndexer && b.addIndexer.url) {

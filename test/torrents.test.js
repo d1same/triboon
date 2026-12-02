@@ -15,6 +15,8 @@ const {
   builtInSourceStatusSnapshot,
   validateSourceUrlOrThrow,
   detectBlockOrRateLimit,
+  parseTorrentioResponse,
+  parseTorrentsCsvResponse,
   parseKnabenResponse,
   parseApibayResponse,
   parseYtsResponse,
@@ -51,7 +53,52 @@ const H3 = '3333333333333333333333333333333333333333';
 const H4 = '4444444444444444444444444444444444444444';
 const H5 = '5555555555555555555555555555555555555555';
 
-test('torrents.js: parses all 5 API-first adapters accurately', () => {
+test('torrents.js: parses all 7 API-first adapters accurately', () => {
+  // 0a. Torrentio Stremio stream JSON (4K HDR + [PACK] filename hint)
+  const torrentio = parseTorrentioResponse({
+    streams: [
+      {
+        name: 'Torrentio\n4k HDR',
+        title: 'The.Matrix.1999.2160p.UHD.BluRay.x265.10bit.HDR.TrueHD.7.1.Atmos-IAMABLE\n👤 134 💾 35.09 GB ⚙️ RARBG',
+        infoHash: H1.toUpperCase(),
+        behaviorHints: { filename: 'The.Matrix.1999.2160p.UHD.BluRay.X265-IAMABLE.mkv' },
+      },
+      {
+        name: 'Torrentio\n4k HDR',
+        title: '[PACK] The Matrix 4K UHD Collection (1999-2003)\n👤 80 💾 4.98 GB ⚙️ 1337x',
+        infoHash: H2,
+        behaviorHints: { filename: 'The Matrix (1999) (2160p HDR BDRip x265 10bit DTS).mkv' },
+      },
+    ],
+  }, { imdb: 'tt0133093' });
+  assert.equal(torrentio.length, 2);
+  assert.equal(torrentio[0].infoHash, H1);
+  assert.equal(torrentio[0].seeders, 134);
+  assert.ok(torrentio[0].sizeBytes > 35e9 && torrentio[0].sizeBytes < 36e9);
+  assert.equal(torrentio[0].builtInSource, 'torrentio');
+  assert.equal(torrentio[0].imdb, 'tt0133093');
+  assert.match(torrentio[1].name, /The Matrix \(1999\) \(2160p HDR BDRip x265 10bit DTS\)/);
+
+  // 0b. Torrents-CSV JSON (strips site prefix cleanly)
+  const tcsv = parseTorrentsCsvResponse({
+    torrents: [
+      {
+        infohash: H3,
+        name: 'www.UIndex.org - Game of Thrones S01E01 Winter Is Coming 1080p BluRay x264-OFT',
+        size_bytes: 2_862_479_800,
+        seeders: 38,
+        leechers: 24,
+        created_unix: 1700000000,
+      },
+    ],
+  });
+  assert.equal(tcsv.length, 1);
+  assert.equal(tcsv[0].infoHash, H3);
+  assert.equal(tcsv[0].name, 'Game of Thrones S01E01 Winter Is Coming 1080p BluRay x264-OFT');
+  assert.equal(tcsv[0].sizeBytes, 2_862_479_800);
+  assert.equal(tcsv[0].seeders, 38);
+  assert.equal(tcsv[0].builtInSource, 'torrentscsv');
+
   // 1. Knaben JSON
   const knaben = parseKnabenResponse({
     hits: [
@@ -147,37 +194,43 @@ test('torrents.js: media-type routing queries only matching sources', async () =
   const calls = [];
   const fakeHttp = async (url, opts = {}) => {
     calls.push({ url, method: opts.method || 'GET' });
+    if (url.includes('torrentio')) return { status: 200, json: { streams: [] }, text: '{"streams":[]}', contentType: 'application/json' };
+    if (url.includes('torrents-csv')) return { status: 200, json: { torrents: [] }, text: '{"torrents":[]}', contentType: 'application/json' };
     if (url.includes('knaben')) return { status: 200, json: { hits: [] }, text: '{"hits":[]}', contentType: 'application/json' };
     if (url.includes('apibay')) return { status: 200, json: [], text: '[]', contentType: 'application/json' };
-    if (url.includes('yts')) return { status: 200, json: { data: { movies: [] } }, text: '{"data":{"movies":[]}}', contentType: 'application/json' };
+    if (url.includes('yts') || url.includes('accel.li')) return { status: 200, json: { data: { movies: [] } }, text: '{"data":{"movies":[]}}', contentType: 'application/json' };
     if (url.includes('eztv')) return { status: 200, json: { torrents: [] }, text: '{"torrents":[]}', contentType: 'application/json' };
     if (url.includes('nyaa')) return { status: 200, text: '<rss><channel></channel></rss>', contentType: 'application/xml' };
     return { status: 404, text: '' };
   };
 
-  // Movie -> Knaben, APIBay, YTS (NOT EZTV, NOT Nyaa)
+  // Movie -> Torrentio, Knaben, Torrents-CSV, APIBay, YTS (NOT EZTV, NOT Nyaa)
   const mv = await searchBuiltInTorrents({ enabled: true }, { q: 'Inception 2010', imdbid: 'tt1375666', mediaType: 'movie' }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual([...mv.sourcesQueried].sort(), ['apibay', 'knaben', 'yts']);
+  assert.deepEqual([...mv.sourcesQueried].sort(), ['apibay', 'knaben', 'torrentio', 'torrentscsv', 'yts']);
 
-  // TV with IMDb -> Knaben, APIBay, EZTV (NOT YTS, NOT Nyaa)
+  // TV with IMDb + season/ep -> Torrentio, Knaben, Torrents-CSV, APIBay, EZTV (NOT YTS, NOT Nyaa)
   const tv = await searchBuiltInTorrents({ enabled: true }, { q: 'Breaking Bad S01E01', imdbid: 'tt0903747', mediaType: 'tv', season: 1, ep: 1 }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual([...tv.sourcesQueried].sort(), ['apibay', 'eztv', 'knaben']);
+  assert.deepEqual([...tv.sourcesQueried].sort(), ['apibay', 'eztv', 'knaben', 'torrentio', 'torrentscsv']);
 
-  // TV without IMDb -> skips EZTV too
+  // TV without IMDb -> skips EZTV and Torrentio
   const tvNoImdb = await searchBuiltInTorrents({ enabled: true }, { q: 'Some Show S01E01', mediaType: 'tv', season: 1, ep: 1 }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual([...tvNoImdb.sourcesQueried].sort(), ['apibay', 'knaben']);
+  assert.deepEqual([...tvNoImdb.sourcesQueried].sort(), ['apibay', 'knaben', 'torrentscsv']);
 
-  // Anime with IMDb -> Knaben, APIBay, EZTV, Nyaa (NOT YTS)
+  // Anime with IMDb -> Torrentio, Knaben, Torrents-CSV, APIBay, EZTV, Nyaa (NOT YTS)
   const anime = await searchBuiltInTorrents({ enabled: true }, { q: 'Frieren S01E01', imdbid: 'tt22248376', mediaType: 'anime', isAnime: true, season: 1, ep: 1 }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual([...anime.sourcesQueried].sort(), ['apibay', 'eztv', 'knaben', 'nyaa']);
+  assert.deepEqual([...anime.sourcesQueried].sort(), ['apibay', 'eztv', 'knaben', 'nyaa', 'torrentio', 'torrentscsv']);
 
-  // Animation movie (mediaType: movie + isAnime: true) -> includes both YTS and Nyaa
+  // Animation movie (mediaType: movie + isAnime: true) -> includes Torrentio, Torrents-CSV, YTS, and Nyaa
   const animeMovie = await searchBuiltInTorrents({ enabled: true }, { q: 'Spirited Away 2001', imdbid: 'tt0245429', mediaType: 'movie', isAnime: true }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual([...animeMovie.sourcesQueried].sort(), ['apibay', 'knaben', 'nyaa', 'yts']);
+  assert.deepEqual([...animeMovie.sourcesQueried].sort(), ['apibay', 'knaben', 'nyaa', 'torrentio', 'torrentscsv', 'yts']);
 
-  // Bare episode token ("S01E01" with imdbid) skips text-only Knaben/APIBay/Nyaa and queries ONLY EZTV
+  // Bare episode token ("S01E01" with imdbid) skips text-only Knaben/Torrents-CSV/APIBay/Nyaa and queries IMDb-exact Torrentio + EZTV
   const bareEp = await searchBuiltInTorrents({ enabled: true }, { q: 'S01E01', imdbid: 'tt18224594', mediaType: 'tv', season: 1, ep: 1 }, { httpFn: fakeHttp, bypassCache: true });
-  assert.deepEqual(bareEp.sourcesQueried, ['eztv']);
+  assert.deepEqual([...bareEp.sourcesQueried].sort(), ['eztv', 'torrentio']);
+
+  // Audiobook -> Knaben, Torrents-CSV, APIBay (NOT Torrentio/YTS/EZTV/Nyaa)
+  const book = await searchBuiltInTorrents({ enabled: true }, { q: 'Dune Frank Herbert', mediaType: 'audiobook' }, { httpFn: fakeHttp, bypassCache: true });
+  assert.deepEqual([...book.sourcesQueried].sort(), ['apibay', 'knaben', 'torrentscsv']);
   assert.ok(calls.length > 0);
 });
 
@@ -188,6 +241,8 @@ test('torrents.js: concurrent identical searches coalesce into one in-flight fan
   const slowHttp = async (url) => {
     httpCalls++;
     await new Promise((r) => setTimeout(r, 40));
+    if (url.includes('torrentio')) return { status: 200, json: { streams: [] }, text: '{}', contentType: 'application/json' };
+    if (url.includes('torrents-csv')) return { status: 200, json: { torrents: [] }, text: '{}', contentType: 'application/json' };
     if (url.includes('knaben')) return { status: 200, json: { hits: [{ title: 'Blade.Runner.2099.S01E01.2160p', hash: H1, bytes: 12e9, seeders: 60 }] }, text: '{}', contentType: 'application/json' };
     if (url.includes('eztv')) return { status: 200, json: { torrents: [] }, text: '{}', contentType: 'application/json' };
     return { status: 200, json: [], text: '[]', contentType: 'application/json' };
@@ -197,7 +252,7 @@ test('torrents.js: concurrent identical searches coalesce into one in-flight fan
     searchBuiltInTorrents({ enabled: true }, params, { httpFn: slowHttp }),
     searchBuiltInTorrents({ enabled: true }, params, { httpFn: slowHttp }),
   ]);
-  assert.equal(httpCalls, 3, 'concurrent calls must share one 3-source fan-out instead of 6 calls');
+  assert.equal(httpCalls, 5, 'concurrent calls must share one 5-source fan-out instead of 10 calls');
   assert.equal(a.results.length, 1);
   assert.equal(b.results.length, 1);
   assert.equal(b.cached, true);
@@ -234,7 +289,10 @@ test('torrents.js: Cloudflare / 403 / 429 exponential backoff, 0ms cooldown skip
     return { status: 200, json: [], text: '[]', contentType: 'application/json' };
   };
 
-  const onlyKnaben = { enabled: true, sources: { knaben: { enabled: true }, apibay: { enabled: false }, yts: { enabled: false }, eztv: { enabled: false }, nyaa: { enabled: false } } };
+  const onlyKnaben = {
+    enabled: true,
+    sources: Object.fromEntries(BUILTIN_TORRENT_SOURCES.map((s) => [s.id, { enabled: s.id === 'knaben' }])),
+  };
 
   // Strike 1: HTTP 403 Cloudflare -> cooling for 2m
   const r1 = await searchBuiltInTorrents(onlyKnaben, { q: 'Inception 2010', imdbid: 'tt1375666', mediaType: 'movie' }, { httpFn: fakeHttp, bypassCache: true });
@@ -291,7 +349,7 @@ test('torrents.js: in-memory search cache serves repeat calls with 0 outbound HT
         contentType: 'application/json',
       };
     }
-    if (url.includes('yts')) {
+    if (url.includes('yts') || url.includes('accel.li')) {
       return {
         status: 200,
         json: { data: { movies: [{ title: 'Inception', year: 2010, imdb_code: 'tt1375666', torrents: [{ hash: H1, quality: '2160p', type: 'bluray', size_bytes: 7e9, seeds: 90 }] }] } },
@@ -304,8 +362,8 @@ test('torrents.js: in-memory search cache serves repeat calls with 0 outbound HT
 
   const first = await searchBuiltInTorrents({ enabled: true }, { q: 'Inception 2010', imdbid: 'tt1375666', mediaType: 'movie' }, { httpFn: fakeHttp });
   assert.equal(first.cached, false);
-  assert.equal(outboundCalls, 3);
-  assert.equal(first.results.length, 1, 'same infoHash across 3 sources dedupes to 1 candidate');
+  assert.equal(outboundCalls, 5);
+  assert.equal(first.results.length, 1, 'same infoHash across 3 matching movie sources dedupes to 1 candidate');
   assert.equal(first.results[0].sourceCount, 3);
   assert.equal(first.results[0].seeders, 125);
   assert.equal(first.results[0].sizeBytes, 52_000_000_000);
@@ -313,12 +371,12 @@ test('torrents.js: in-memory search cache serves repeat calls with 0 outbound HT
 
   const second = await searchBuiltInTorrents({ enabled: true }, { q: 'Inception 2010', imdbid: 'tt1375666', mediaType: 'movie' }, { httpFn: fakeHttp });
   assert.equal(second.cached, true);
-  assert.equal(outboundCalls, 3, 'cached search must make 0 outbound calls');
+  assert.equal(outboundCalls, 5, 'cached search must make 0 outbound calls');
   assert.equal(second.results.length, 1);
 
   clearBuiltInSearchCache();
   await searchBuiltInTorrents({ enabled: true }, { q: 'Inception 2010', imdbid: 'tt1375666', mediaType: 'movie' }, { httpFn: fakeHttp });
-  assert.equal(outboundCalls, 6, 'clearing cache allows fresh search');
+  assert.equal(outboundCalls, 10, 'clearing cache allows fresh search');
 });
 
 test('DebridMemory: remembers season pack across episodes, persists tiny JSON, and enforces cap', () => {

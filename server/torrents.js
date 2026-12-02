@@ -29,11 +29,25 @@ torrentHttpsAgent.on('free', (sock) => {
 
 const BUILTIN_TORRENT_SOURCES = [
   {
+    id: 'torrentio',
+    name: 'Torrentio',
+    scopeLabel: 'Movies, TV & Anime',
+    mediaTypes: ['movie', 'tv', 'anime'],
+    defaultUrl: 'https://torrentio.strem.fun/providers=yts,eztv,rarbg,1337x,thepiratebay,torrentgalaxy,magnetdl,nyaasi',
+  },
+  {
     id: 'knaben',
     name: 'Knaben',
-    scopeLabel: 'Movies & TV',
-    mediaTypes: ['movie', 'tv'],
+    scopeLabel: 'Movies, TV & Books',
+    mediaTypes: ['movie', 'tv', 'audiobook'],
     defaultUrl: 'https://api.knaben.org/v1',
+  },
+  {
+    id: 'torrentscsv',
+    name: 'Torrents-CSV',
+    scopeLabel: 'Movies, TV & Books',
+    mediaTypes: ['movie', 'tv', 'audiobook'],
+    defaultUrl: 'https://torrents-csv.com/service/search',
   },
   {
     id: 'apibay',
@@ -47,7 +61,7 @@ const BUILTIN_TORRENT_SOURCES = [
     name: 'YTS',
     scopeLabel: 'Movies',
     mediaTypes: ['movie'],
-    defaultUrl: 'https://yts.lt/api/v2/list_movies.json',
+    defaultUrl: 'https://movies-api.accel.li/api/v2/list_movies.json',
   },
   {
     id: 'eztv',
@@ -407,7 +421,77 @@ function makeCandidate({ name, hash, sizeBytes = 0, seeders = 0, peers = 0, sour
   };
 }
 
-// ---- 5 Source Parsers ----
+// ---- 7 Source Parsers ----
+function stripSitePrefix(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^(?:\[?\s*(?:www\.)?[a-z0-9-]+\.(?:org|com|net|to|cc|me|io|li|pw)\s*\]?\s*[-–—|:]\s*)+/i, '')
+    .trim();
+}
+
+function parseTorrentioResponse(json, { imdb = '' } = {}) {
+  const streams = Array.isArray(json && json.streams) ? json.streams : [];
+  const out = [];
+  const limit = Math.min(streams.length, 120);
+  for (let i = 0; i < limit; i++) {
+    const row = streams[i];
+    if (!row || typeof row !== 'object') continue;
+    const hash = extractInfoHash(row.infoHash || row.hash);
+    if (!hash) continue;
+    const rawDesc = String(row.title || row.description || '').trim();
+    const lines = rawDesc.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const firstLine = stripSitePrefix(lines[0] || '');
+    const metaLine = lines.find((l) => /💾|👤/.test(l)) || rawDesc;
+    const seedMatch = /👤\s*(\d+)/.exec(metaLine);
+    const sizeMatch = /💾\s*([\d.,]+\s*(?:[kmgt]i?b|b))/i.exec(metaLine);
+    const fileHintRaw = row.behaviorHints && row.behaviorHints.filename ? String(row.behaviorHints.filename).trim() : '';
+    const fileHint = stripSitePrefix(fileHintRaw.replace(/\.(?:mkv|mp4|avi|mov|m4v|webm|ts)$/i, ''));
+    let pickedName = firstLine || fileHint;
+    if (fileHint && firstLine) {
+      const firstIsPack = /^\s*\[?\s*pack\s*\]?/i.test(firstLine);
+      const hintRich = titleRichness(fileHint);
+      const firstRich = titleRichness(firstLine);
+      if ((firstIsPack && /\b(?:2160p|1080p|720p|4k)\b/i.test(fileHint)) || hintRich > firstRich + 20) {
+        pickedName = fileHint;
+      }
+    }
+    const item = makeCandidate({
+      name: pickedName,
+      hash,
+      sizeBytes: sizeMatch ? parseSizeText(sizeMatch[1]) : 0,
+      seeders: seedMatch ? Number(seedMatch[1]) || 0 : 0,
+      sourceId: 'torrentio',
+      sourceName: 'Torrentio',
+      imdb,
+    });
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+function parseTorrentsCsvResponse(json) {
+  const rows = Array.isArray(json && json.torrents) ? json.torrents : [];
+  const out = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const hash = extractInfoHash(row.infohash || row.infoHash || row.hash);
+    if (!hash) continue;
+    const created = Number(row.created_unix) || 0;
+    const item = makeCandidate({
+      name: stripSitePrefix(row.name || row.title || ''),
+      hash,
+      sizeBytes: parseSizeText(row.size_bytes ?? row.size),
+      seeders: Number(row.seeders) || 0,
+      peers: Number(row.leechers ?? row.peers) || 0,
+      sourceId: 'torrentscsv',
+      sourceName: 'Torrents-CSV',
+      pubDate: created > 0 ? new Date(created * 1000).toISOString() : '',
+    });
+    if (item) out.push(item);
+  }
+  return out;
+}
+
 function parseKnabenResponse(json) {
   const hits = Array.isArray(json && json.hits) ? json.hits
     : Array.isArray(json && json.results) ? json.results
@@ -566,13 +650,18 @@ function isBareEpisodeQuery(q) {
   return /^(?:s\d{1,2}(?:\s*[._-]?\s*e\d{1,3})?|\d{1,2}x\d{1,3})$/i.test(s);
 }
 
-function shouldQuerySource(def, { mediaType, isAnime, imdbId, q }) {
+function shouldQuerySource(def, { mediaType, isAnime, imdbId, q, season = null, ep = null }) {
   const bare = isBareEpisodeQuery(q);
-  if (mediaType === 'audiobook') return (def.id === 'knaben' || def.id === 'apibay') && !bare;
+  if (mediaType === 'audiobook') return (def.id === 'knaben' || def.id === 'torrentscsv' || def.id === 'apibay') && !bare;
+  if (def.id === 'torrentio') {
+    if (!imdbId) return false;
+    if (mediaType === 'movie') return true;
+    return (mediaType === 'tv' || mediaType === 'anime') && Number.isInteger(season) && season > 0 && Number.isInteger(ep) && ep > 0;
+  }
   if (def.id === 'yts') return mediaType === 'movie' && (!!imdbId || !bare);
   if (def.id === 'eztv') return (mediaType === 'tv' || mediaType === 'anime') && !!numericImdbId(imdbId);
   if (def.id === 'nyaa') return (mediaType === 'anime' || !!isAnime) && !bare;
-  if (def.id === 'knaben') return !bare;
+  if (def.id === 'knaben' || def.id === 'torrentscsv') return !bare;
   if (def.id === 'apibay') return (mediaType === 'movie' && !!imdbId) || !bare;
   return true;
 }
@@ -598,14 +687,25 @@ async function queryOneSource(def, urlOverride, params, { timeoutMs = DEFAULT_SO
   const q = String(params.q || '').trim();
   const imdb = normImdbId(params.imdbid || params.imdbId || '');
   const imdbNum = numericImdbId(imdb);
-  const season = Number.isInteger(Number(params.season)) ? Number(params.season) : null;
+  const season = params.season != null && params.season !== '' && Number.isInteger(Number(params.season)) ? Number(params.season) : null;
+  const ep = params.ep != null && params.ep !== '' && Number.isInteger(Number(params.ep)) ? Number(params.ep) : null;
   const mediaType = inferMediaType(params);
   const t0 = Date.now();
 
   try {
     let resp;
     let expect = 'json';
-    if (def.id === 'knaben') {
+    if (def.id === 'torrentio') {
+      const cleanBase = baseUrl.replace(/\/+$/, '');
+      const url = mediaType === 'movie'
+        ? `${cleanBase}/stream/movie/${encodeURIComponent(imdb)}.json`
+        : `${cleanBase}/stream/series/${encodeURIComponent(`${imdb}:${season}:${ep}`)}.json`;
+      resp = await doHttp(url, { method: 'GET', headers: { accept: 'application/json' }, timeoutMs, signal });
+    } else if (def.id === 'torrentscsv') {
+      const size = mediaType === 'audiobook' ? 25 : 40;
+      const url = appendQuery(baseUrl, `q=${encodeURIComponent(q)}&size=${size}`);
+      resp = await doHttp(url, { method: 'GET', headers: { accept: 'application/json' }, timeoutMs, signal });
+    } else if (def.id === 'knaben') {
       const kBody = {
         search_type: '100%',
         search_field: 'title',
@@ -673,7 +773,9 @@ async function queryOneSource(def, urlOverride, params, { timeoutMs = DEFAULT_SO
         recordSourceFailure(def.id, 'invalid JSON response', { backoff: true, now: Date.now() });
         return { source: def.id, results: [], ms, error: 'invalid JSON response', blocked: true };
       }
-      if (def.id === 'knaben') parsed = parseKnabenResponse(json);
+      if (def.id === 'torrentio') parsed = parseTorrentioResponse(json, { imdb });
+      else if (def.id === 'torrentscsv') parsed = parseTorrentsCsvResponse(json);
+      else if (def.id === 'knaben') parsed = parseKnabenResponse(json);
       else if (def.id === 'apibay') parsed = parseApibayResponse(json);
       else if (def.id === 'yts') parsed = parseYtsResponse(json);
       else if (def.id === 'eztv') parsed = parseEztvResponse(json, { season });
@@ -784,10 +886,12 @@ async function searchBuiltInTorrents(rawConfig, params = {}, { timeoutMs = DEFAU
   const mediaType = inferMediaType(params);
   const isAnime = !!params.isAnime || mediaType === 'anime';
   const imdbId = normImdbId(params.imdbid || params.imdbId || '');
+  const season = params.season != null && params.season !== '' && Number.isInteger(Number(params.season)) ? Number(params.season) : null;
+  const ep = params.ep != null && params.ep !== '' && Number.isInteger(Number(params.ep)) ? Number(params.ep) : null;
   const selected = BUILTIN_TORRENT_SOURCES.filter((def) => {
     const sc = cfg.sources[def.id];
     if (!sc || sc.enabled === false) return false;
-    return shouldQuerySource(def, { mediaType, isAnime, imdbId, q: params.q });
+    return shouldQuerySource(def, { mediaType, isAnime, imdbId, q: params.q, season, ep });
   });
   if (!selected.length) return { results: [], errors: [], cached: false, sourcesQueried: [] };
 
@@ -994,6 +1098,8 @@ module.exports = {
   sanitizeSourceUrl,
   validateSourceUrlOrThrow,
   detectBlockOrRateLimit,
+  parseTorrentioResponse,
+  parseTorrentsCsvResponse,
   parseKnabenResponse,
   parseApibayResponse,
   parseYtsResponse,

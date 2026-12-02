@@ -1723,10 +1723,17 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
 .provSectionHead .provTag{font:800 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--amber)}
 .provSectionHead .provSub{font:500 12.5px "Albert Sans";color:var(--muted)}
 [data-prov-group][hidden]{display:none!important}
-.biMasterRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;margin:0 0 12px;border:1px solid var(--line);border-radius:10px;background:var(--field)}
+.biMasterRow{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;margin:0;border:1px solid var(--line);border-radius:10px;background:var(--field)}
 .biMasterRow label{display:inline-flex;align-items:center;gap:10px;font:600 13.5px "Albert Sans";color:var(--text);cursor:pointer;margin:0}
 .biMasterRow input[type=checkbox]{width:16px;height:16px;accent-color:var(--amber);cursor:pointer}
-.biSrcList{display:grid;gap:8px;margin-bottom:6px}
+.biMasterRight{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}
+.biFoldBtn{display:inline-flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:rgba(var(--fg),.06);color:var(--text);font:600 12px "Albert Sans";cursor:pointer;transition:background .15s,border-color .15s}
+.biFoldBtn:hover,.biFoldBtn:focus-visible,.biFoldBtn.focus{background:rgba(var(--fg),.13);border-color:rgba(var(--fg),.3)}
+.biFoldBtn[hidden]{display:none!important}
+.biFoldBtn .biChev{display:inline-block;font-size:11px;opacity:.8;transition:transform .16s ease}
+.biFoldBtn[aria-expanded="true"] .biChev{transform:rotate(180deg)}
+.biSrcList{display:grid;gap:8px;margin-top:10px;margin-bottom:4px}
+.biSrcList[hidden]{display:none!important}
 .biSrcRow{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--field);transition:opacity .15s}
 .biSrcRow.off{opacity:.58}
 .biSrcTop{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -5355,6 +5362,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
               <option value="news.newsdemon.com|563">NewsDemon</option>
               <option value="eunews.frugalusenet.com|563">Frugal Usenet</option>
               <option value="news.usenetexpress.com|563">UsenetExpress</option>
+              <option value="nntp.torbox.app|563|10">TorBox Pro (NNTP)</option>
             </select>
           </div>
           <div class="obGrid2">
@@ -5380,9 +5388,10 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
             <select id="obIxPreset" aria-label="Indexer preset">
               <option value="">Preset</option>
               <option value="NZBgeek|https://api.nzbgeek.info">NZBgeek</option>
-              <option value="NZBFinder|https://nzbfinder.ws">NZBFinder</option>
-              <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug</option>
-              <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet</option>
+              <option value="NZBFinder|https://nzbfinder.ws">NZBFinder (free tier)</option>
+              <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug (free tier)</option>
+              <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet (free tier)</option>
+              <option value="abNZB|https://abnzb.com">abNZB (free tier)</option>
               <option value="NinjaCentral|https://ninjacentral.co.za">NinjaCentral</option>
               <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (local)</option>
               <option value="NZBHydra|http://localhost:5076/api">NZBHydra2 (local)</option>
@@ -6767,6 +6776,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
         <option value="news.frugalusenet.com|563">FrugalUsenet</option>
         <option value="news.giganews.com|563">Giganews</option>
         <option value="news.usenet.farm|563">Usenet.Farm</option>
+        <option value="nntp.torbox.app|563|10">TorBox Pro (NNTP)</option>
         <option value="custom">Custom…</option>
       </select>
       <input id="npHost" placeholder="news.example.com" style="flex:2 1 180px">
@@ -6788,11 +6798,11 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <select id="ixPreset" style="flex:0 0 auto;min-width:136px;max-width:176px">
         <option value="">Preset</option>
         <option value="NZBgeek|https://api.nzbgeek.info">NZBgeek</option>
-        <option value="NZBFinder|https://nzbfinder.ws">NZBFinder</option>
-        <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug</option>
-        <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet</option>
+        <option value="NZBFinder|https://nzbfinder.ws">NZBFinder (free tier)</option>
+        <option value="DrunkenSlug|https://api.drunkenslug.com">DrunkenSlug (free tier)</option>
+        <option value="NZBPlanet|https://api.nzbplanet.net">NZBPlanet (free tier)</option>
         <option value="NinjaCentral|https://ninjacentral.co.za">NinjaCentral</option>
-        <option value="abNZB|https://abnzb.com">abNZB</option>
+        <option value="abNZB|https://abnzb.com">abNZB (free tier)</option>
         <option value="NZB.su|https://api.nzb.su">NZB.su</option>
         <option value="Prowlarr|http://localhost:9696/1/api">Prowlarr (Newznab)</option>
         <option value="NZBHydra|http://localhost:5076/api">NZBHydra2 (local)</option>
@@ -6838,9 +6848,12 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <p>Lightweight, on-demand torrent discovery built right into Triboon — zero extra containers and zero background crawling. Queries run only when you browse or press Play, with automatic backoff if a source is rate-limited or blocked.</p>
     <div class="biMasterRow">
       <label for="biDbEnabled"><input type="checkbox" id="biDbEnabled" checked><span>Enable built-in Debrid search</span></label>
-      <span class="hint" id="biDbStatus" style="margin:0">on</span>
+      <div class="biMasterRight">
+        <span class="hint" id="biDbStatus" style="margin:0">on</span>
+        <button type="button" class="biFoldBtn focusable" id="biSourcesToggle" aria-expanded="false" aria-controls="biSrcList"><span>Sources</span><span class="biChev" aria-hidden="true">▾</span></button>
+      </div>
     </div>
-    <div id="biSrcList" class="biSrcList"></div>
+    <div id="biSrcList" class="biSrcList" hidden></div>
   </div>
 
   <div class="panel" data-prov-group="debrid"><h2>External Debrid indexers — Prowlarr / Jackett / Bitmagnet <span class="chip" style="margin-left:6px;vertical-align:middle">Optional</span></h2>
@@ -8915,12 +8928,15 @@ if ($('obProvPreset')) {
   $('obProvPreset').addEventListener('change', () => {
     const v = $('obProvPreset').value;
     if (!v) return;
-    const [host, port] = v.split('|');
+    const [host, port, conns] = v.split('|');
     if (host && $('obProvHost')) $('obProvHost').value = host;
     if (port && $('obProvPort')) $('obProvPort').value = port;
+    if (conns && $('obProvConn')) $('obProvConn').value = conns;
     if ($('obProvTls')) $('obProvTls').checked = true;
     $('obProvPreset').value = '';
-    setObStatus('obProvStatus', '', '');
+    setObStatus('obProvStatus', '', host === 'nntp.torbox.app'
+      ? 'TorBox Pro NNTP — max 10 connections (get Auth ID & password in TorBox → Tools).'
+      : '');
     if ($('obProvUser')) $('obProvUser').focus();
   });
 }
@@ -36125,13 +36141,38 @@ async function refreshSettings(opts = {}) {
     }
     if ($('biDbEnabled')) {
       $('biDbEnabled').checked = biEnabled;
+      const biBlockedCount = biEnabled
+        ? biSources.filter((src) => src.enabled !== false && src.health && (src.health.state === 'blocked' || src.health.state === 'cooling')).length
+        : 0;
       if ($('biDbStatus')) {
-        $('biDbStatus').textContent = biEnabled ? `${biActiveCount} of ${biSources.length} active` : 'off';
+        $('biDbStatus').textContent = biEnabled
+          ? `${biActiveCount} of ${biSources.length} active${biBlockedCount ? ` · ${biBlockedCount} cooling/blocked` : ''}`
+          : 'off';
       }
+      if (!biEnabled) S._biSourcesOpen = false;
+      const syncBiDrawer = () => {
+        const open = !!(biEnabled && S._biSourcesOpen);
+        if ($('biSourcesToggle')) {
+          $('biSourcesToggle').hidden = !biEnabled;
+          $('biSourcesToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        if ($('biSrcList')) $('biSrcList').hidden = !open;
+      };
+      if ($('biSourcesToggle') && !$('biSourcesToggle').dataset.wired) {
+        $('biSourcesToggle').dataset.wired = '1';
+        $('biSourcesToggle').addEventListener('click', () => {
+          S._biSourcesOpen = !S._biSourcesOpen;
+          const open = !!($('biDbEnabled') && $('biDbEnabled').checked && S._biSourcesOpen);
+          $('biSourcesToggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+          if ($('biSrcList')) $('biSrcList').hidden = !open;
+        });
+      }
+      syncBiDrawer();
       if (!$('biDbEnabled').dataset.wired) {
         $('biDbEnabled').dataset.wired = '1';
         $('biDbEnabled').addEventListener('change', async () => {
           const on = $('biDbEnabled').checked;
+          if (!on) S._biSourcesOpen = false;
           try {
             await api('/api/settings', { method: 'POST', body: { builtInDebridSearch: { enabled: on } } });
             toast(on ? 'Built-in Debrid search enabled' : 'Built-in Debrid search disabled');
@@ -36639,8 +36680,22 @@ if ($('perfConnMode')) $('perfConnMode').addEventListener('change', syncConnMode
 });
 $('npPreset').addEventListener('change', () => {
   const v = $('npPreset').value;
-  if (!v || v === 'custom') { if (v === 'custom') $('npHost').focus(); return; }
-  const [host, port] = v.split('|'); $('npHost').value = host; $('npPort').value = port; $('npUser').focus();
+  if (!v || v === 'custom') {
+    if ($('npNewTestOut')) { $('npNewTestOut').className = 'srcTestOut'; $('npNewTestOut').textContent = ''; }
+    if (v === 'custom') $('npHost').focus();
+    return;
+  }
+  const [host, port, conns] = v.split('|');
+  $('npHost').value = host;
+  $('npPort').value = port;
+  if (conns && $('npConn')) $('npConn').value = conns;
+  if ($('npNewTestOut')) {
+    $('npNewTestOut').className = 'srcTestOut';
+    $('npNewTestOut').textContent = host === 'nntp.torbox.app'
+      ? 'TorBox Pro NNTP — max 10 connections (get Auth ID & password in TorBox → Tools)'
+      : '';
+  }
+  $('npUser').focus();
 });
 $('npSave').addEventListener('click', async () => {
   if (!$('npHost').value.trim()) return toast('Enter a provider host');

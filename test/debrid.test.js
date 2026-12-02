@@ -1279,6 +1279,14 @@ test('scoring: RiffTrax and commentary-only tracks are strongly demoted below no
   assert.ok(riff.score > -5000, 'RiffTrax remains manually pickable in Sources');
 });
 
+test('debrid.js: TorBox useSearch defaults off and skips retired search-api.torbox.app when no searchBase is set', async () => {
+  const { normalizeDebridProviders } = require('../server/debrid');
+  const [norm] = normalizeDebridProviders([{ type: 'torbox', apiKey: 'tb_key' }]);
+  assert.equal(norm.useSearch, false, 'TorBox useSearch must default to false after search-api.torbox.app retirement');
+  const rows = await searchTorBox({ type: 'torbox', apiKey: 'tb_key', useSearch: true }, { imdbid: 'tt0133093' });
+  assert.deepEqual(rows, [], 'searchTorBox with no custom searchBase must return [] immediately without hitting retired host');
+});
+
 
 
 

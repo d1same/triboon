@@ -128,6 +128,25 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ### Latest Evidence
 
+2026-12-01, v3.6.13 — TorBox Pro NNTP Preset & 482 Cap-Hit Fix, Upgraded Built-in Debrid Search (Torrentio + Torrents-CSV + YTS URL), Free-Tier Usenet Indexer Labels, and Collapsible Sources Dropdown:
+- What changed:
+  - **TorBox Pro NNTP Support (`server/nntp.js`, `web/index.html`, `test/e2e.test.js`, `test/phase4.test.js`):**
+    - Fixed `ProviderPool` connection-failure handling so `482 too many connections for your user` (TorBox Pro NNTP's exact over-limit response) is handled via `isTooManyConnections()` -> `_markCapHit()` instead of falsely tripping `48[012]` `_markAuthCap()` / quiet mode.
+    - Added one-click **`TorBox Pro (NNTP)`** preset (`nntp.torbox.app`, port `563`, auto-prefilling `10` connections + TorBox Tools hint) to both Onboarding (`#obProvPreset`) and Settings (`#npPreset`).
+    - Labeled free-tier Usenet indexers (`NZBFinder`, `DrunkenSlug`, `NZBPlanet`, `abNZB`) in both `#obIxPreset` and `#ixPreset`.
+  - **Retired TorBox Search API Cleanup (`server/debrid.js`, `server/index.js`, `test/debrid.test.js`):**
+    - Defaulted TorBox `useSearch` to `false` and short-circuited `searchTorBox()` when no custom `searchBase` is configured, avoiding dead DNS lookups to retired `search-api.torbox.app` (`NXDOMAIN`).
+  - **Upgraded Built-in Debrid Search & Collapsible Settings Dropdown (`server/torrents.js`, `web/index.html`, `test/torrents.test.js`, `test/phase4.test.js`):**
+    - Added **Torrentio** (`Movies, TV & Anime`, IMDb-exact 4K DV/HDR/Atmos/Remux/BluRay/WEB-DL) and **Torrents-CSV** (`Movies, TV & Books`, zero-Cloudflare open JSON API, also boosting Debrid Audiobooks) and updated **YTS** to its new official base URL (`https://movies-api.accel.li/api/v2/list_movies.json`), bringing built-in Debrid discovery to 7 API-first sources with existing exponential backoff and mirror overrides.
+    - Wrapped Built-in Debrid sources in Settings (`#biSrcList`) behind a focusable **`Sources ▾`** dropdown toggle (`#biSourcesToggle`, collapsed by default when enabled, hidden when disabled, showing glanceable active + cooling/blocked counts in `#biDbStatus`).
+- Automated & live verification:
+  - `npm.cmd test`: **1,526 / 1,526 pass, 0 fail** (sequential across all 74 suites including new TorBox 482, retired `search-api.torbox.app`, Torrentio/Torrents-CSV/7-source routing, and UI preset/dropdown tests).
+  - Tag-mode release contract + all 8 platform suites (`GITHUB_REF_NAME=v3.6.13`): **54 / 54 pass, 0 fail**.
+  - Live NNTP verification against `nntp.torbox.app:563`: TLS+Auth `744 ms`, `NntpPool(10)` `10/10` parallel `STAT`s pass, 11th connection confirmed `482 too many connections for your user`.
+  - Live Built-in Debrid verification: Movies `201` hits (`Torrentio` `67–217 ms`, `Torrents-CSV` `251 ms`, `YTS accel.li` `316 ms`, `Knaben` `549 ms`, `Nyaa` `513 ms`), TV `161` hits, Audiobooks `30` hits.
+  - Visual browser verification on `http://localhost:7779/#/prefs/sources` (`1440x900`): verified `TorBox Pro (NNTP)` autofill + hint, collapsed default `Sources ▾` (`7 of 7 active`), expanded 7-source layout with live `Torrentio ✓ 67ms` and `Torrents-CSV ✓ 251ms` TEST buttons, and clean re-collapse with zero new console errors.
+  - Version alignment: `package.json`, Android (`versionCode 473`, `versionName 3.6.13`), Apple (`473`, `3.6.13`), Roku (`build_version=13`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.13`.
+
 2026-12-01, v3.6.12 — Local Library Switching & SQLite I/O Recovery, Full TV Menu Audit (Calendar / Settings / Rail), Desktop Filter Polish, and Cross-Platform + Low-RAM TV Stick Smoothness:
 - What changed:
   - **Local Libraries (`IR - TV Shows` / `IR - Movies`) Reliability & 0ms Switching (`web/index.html`, `server/library-db.js`, `test/library-db.test.js`, `test/phase4.test.js`):**

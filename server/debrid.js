@@ -410,8 +410,9 @@ function normalizeDebridProviders(list, { allowCustomBase = false } = {}) {
       name: String(raw.name || debridLabel(type)).trim().slice(0, 40),
       apiKey,
       enabled: raw.enabled !== false,
-      // TorBox offers a built-in search API so a TorBox key works even with zero Torznab indexers.
-      useSearch: type === 'torbox' ? raw.useSearch !== false : false,
+      // TorBox retired public search-api.torbox.app (NXDOMAIN); keep opt-in only when explicitly
+      // enabled with a custom searchBase or test stub.
+      useSearch: type === 'torbox' ? raw.useSearch === true : false,
       ...(allowCustomBase && raw.apiBase ? { apiBase: String(raw.apiBase).trim() } : {}),
       ...(allowCustomBase && raw.searchBase ? { searchBase: String(raw.searchBase).trim() } : {}),
     });
@@ -644,9 +645,11 @@ async function checkTorBoxCached(provider, hashes, { httpFn = httpJson, signal =
   return cached;
 }
 
-// TorBox built-in Search API: allows standalone TorBox playback with zero Torznab indexers.
+// Legacy TorBox Search API adapter (public search-api.torbox.app was retired by TorBox).
+// Only runs when explicitly enabled with a custom searchBase or an injected test httpFn.
 async function searchTorBox(provider, params = {}, { httpFn = httpJson, signal = null, timeoutMs = 5500 } = {}) {
   if (!provider || provider.type !== 'torbox' || provider.useSearch === false) return [];
+  if (httpFn === httpJson && !provider.searchBase) return [];
   const searchBase = (provider.searchBase || DEFAULT_ENDPOINTS.torboxSearch).replace(/\/+$/, '');
   const imdb = params.imdbid ? (String(params.imdbid).startsWith('tt') ? String(params.imdbid) : `tt${params.imdbid}`) : '';
   const tmdb = params.tmdbId ? String(params.tmdbId).replace(/[^\d]/g, '') : '';

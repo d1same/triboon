@@ -1359,6 +1359,26 @@ test('nntp: 502 too many connections stops opening more sockets', async () => {
   }
 });
 
+test('nntp: 482 too many connections (TorBox Pro NNTP) shrinks cap without marking authCapped', async () => {
+  const orig = NntpConnection.prototype.connect;
+  NntpConnection.prototype.connect = async () => {
+    throw new Error('NNTP auth failed: 482 too many connections for your user');
+  };
+  try {
+    const pool = new ProviderPool({ host: 'nntp.torbox.app' }, 16);
+    for (let i = 0; i < 10; i++) pool.conns.push({ alive: true, lastUsed: Date.now(), close() {} });
+    pool._ensure(16);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(pool.capHitAt > 0, '482 too many connections must record a cap hit');
+    assert.strictEqual(pool.size, shrinkSizeFromLive(10, null), 'shrink target cleanly below the 10 live sockets');
+    assert.strictEqual(!!pool.authCapped, false, '482 too many connections must not flag the account as authCapped');
+    assert.strictEqual(pool.refusingNewLogins(), false, '482 too many connections must not put the account into quiet/refusingNewLogins mode');
+    assert.strictEqual(pool.conns.length, 10, 'existing live sockets stay open and usable');
+  } finally {
+    NntpConnection.prototype.connect = orig;
+  }
+});
+
 test('nntp: 502 with zero live sockets still freezes the plan', async () => {
   const orig = NntpConnection.prototype.connect;
   let attempts = 0;
