@@ -354,6 +354,9 @@
                 <Label id="sidebarBrandText" text="Triboon" translation="[86, 40]" width="180" color="0xEDEFF3FF" visible="false">
                     <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="27" />
                 </Label>
+                <Label id="sidebarMoreUp" text="^" translation="[34, 86]" width="210" height="24" horizAlign="left" color="0x9B8FADFF" visible="false">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+                </Label>
 
                 <!-- 0: Search -->
                 <Group id="navTab0" translation="[0, 128]">
@@ -468,6 +471,12 @@
                         <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="22" />
                     </Label>
                 </Group>
+                <Label id="sidebarMoreDown" text="v" translation="[34, 962]" width="210" height="24" horizAlign="left" color="0x9B8FADFF" visible="false">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+                </Label>
+                <Label id="sidebarCustomizeHint" text="* Hide / Reorder" translation="[24, 1004]" width="240" height="32" vertAlign="center" color="0x9B8FADFF" visible="false">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="18" />
+                </Label>
             </Group>
         </Group>
 
@@ -707,6 +716,30 @@
                     </Label>
                 </Group>
             </Group>
+        </Group>
+
+        <!-- =============================================================== -->
+        <!-- LEFT MENU CUSTOMIZER OVERLAY (Reorder / Hide / Unhide / Sync)   -->
+        <!-- =============================================================== -->
+        <Group id="menuEditorOverlay" visible="false">
+            <Rectangle width="1920" height="1080" color="0x0B0812D4" />
+            <Poster uri="pkg:/images/ui/card-panel.png" width="1080" height="760" translation="[420, 160]" />
+            <Poster uri="pkg:/images/ui/triboon-mark.png" width="46" height="46" translation="[488, 214]" />
+            <Label text="Customize Left Menu" translation="[550, 212]" width="760" color="0xF3EFF7FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="38" />
+            </Label>
+            <Label text="OK: Hide / Show   •   LEFT / RIGHT: Reorder   •   *: Reset Default   •   Back: Done"
+                   translation="[488, 274]" width="944" color="0x9B8FADFF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
+            </Label>
+            <Rectangle translation="[488, 314]" width="944" height="2" color="0xFFFFFF1F" />
+            <LabelList id="menuEditorList" translation="[488, 336]" itemSize="[944, 58]" numRows="8"
+                       vertFocusAnimationStyle="floatingFocus" color="0xEDEFF3FF" focusedColor="0x14161AFF"
+                       focusBitmapUri="pkg:/images/ui/pill-wide-focus.png" />
+            <Label id="menuEditorStatus" text="Changes save and sync across your Triboon devices."
+                   translation="[488, 846]" width="944" height="42" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
+            </Label>
         </Group>
 
         <!-- TIMERS & ROKU CHANNEL STORE (RFI) -->

@@ -41,24 +41,110 @@ Triboon for Roku (`clients/roku/`) is a **100% native BrightScript + SceneGraph*
 
 ---
 
-## Pushing & Installing (Free Roku Developer Account)
+## Published Channel Identity & Signing Contract (CRITICAL)
 
-### Option A — Instant Sideload on Your Own Roku (10 seconds)
-1. Enable Developer Mode on your Roku (Home ×3, Up ×2, Right, Left, Right, Left, Right).
-2. Download `Triboon-Roku-vX.Y.Z.zip` from the `Roku Channel Package` GitHub Actions workflow.
-3. Open `http://<roku-ip>` in your browser, log in with `rokudev`, and upload the `.zip`.
+- **Public Channel Name:** `Triboon`
+- **Public Channel ID:** `896950`
+- **Overview & Publishing URL:** `https://developer.roku.com/apps/public/896950/overview`
+- **Package Upload URL:** `https://developer.roku.com/apps/public/896950/package`
+- **Static Analysis URL:** `https://developer.roku.com/apps/public/896950/staticAnalysis`
+- **Pinned Signing Dev ID:** `862b63973d1bca2bd11401e0c62b9b24770778bc`
 
-### Option B — Roku Channel Store & Beta Channel Link (Free, 1-Command Signer)
-1. Register a free developer account at **https://developer.roku.com** and enable Developer Mode + `genkey` on your Roku device once.
-2. Run the zero-dependency packager script from the repo root (secrets stay in local env vars, never committed):
+> **CRITICAL SIGNING RULE — NEVER RUN `genkey` ON A PUBLISHED CHANNEL:**
+> Channel `896950` is permanently bound to Dev ID `862b63973d1bca2bd11401e0c62b9b24770778bc`.
+> Running `genkey` generates a brand-new Dev ID and causes the Roku Channel Store to **reject all future package updates**.
+> Keep the signing password and a previously signed `.pkg` backup in a safe location outside git (password manager + local `dist/roku/` or `store-assets/roku-store-upload/`). Never commit, log, or write `ROKU_DEV_PASSWORD` or `ROKU_SIGNING_PASSWORD` into repository files or docs.
+
+---
+
+## Local Environment Setup (One-Time Per Dev Machine)
+
+Roku does **not** provide a public Store Publishing REST API and requires `.pkg` signing on a physical Roku device in Developer Mode. GitHub Actions (`.github/workflows/roku.yml`) validates BrightScript syntax and builds the unsigned `.zip` on every `v*` tag, while signed `.pkg` generation runs locally via `npm run release:roku`.
+
+Store the three local environment variables once in Windows User Environment Variables (outside git) so any future terminal or agent session can package without prompting:
+
+```powershell
+setx ROKU_HOST "<roku-lan-ip>"
+setx ROKU_DEV_PASSWORD "<roku-dev-mode-password>"
+setx ROKU_SIGNING_PASSWORD "<permanent-signing-password>"
+```
+
+Optional overrides:
+- `ROKU_DEV_USER` (defaults to `rokudev`)
+- `ROKU_CHANNEL_ID` (defaults to `896950`)
+
+Open a new shell after running `setx` so the process inherits the values.
+
+---
+
+## Release & Roku Channel Store Submission Runbook (For Agents & Maintainers)
+
+Follow these exact steps whenever shipping a new Triboon version (`vX.Y.Z`) to the Roku Channel Store:
+
+1. **Align manifest version with `package.json`:**
+   - Update `major_version`, `minor_version`, and `build_version` in `clients/roku/manifest` to match `X.Y.Z` in `package.json`.
+   - `package-roku.js` refuses to build if `clients/roku/manifest` and `package.json` disagree.
+
+2. **Run Roku contract tests & BrightScript syntax check:**
    ```powershell
-   $env:ROKU_HOST = "192.168.1.50"
-   $env:ROKU_DEV_PASSWORD = "<your-roku-dev-password>"
-   $env:ROKU_SIGNING_PASSWORD = "<your-roku-signing-password>"
-   npm run release:roku
+   node --test test/roku-client.test.js
    ```
-   This builds a POSIX-clean `dist/roku/Triboon-Roku-vX.Y.Z.zip`, sideloads it to your Roku over HTTP Digest Auth, signs and downloads `dist/roku/Triboon-Roku-vX.Y.Z.pkg` (+ `.sha256`), opens the Roku Developer Dashboard, and highlights the `.pkg` in Explorer/Finder.
-3. Drag and drop `Triboon-Roku-vX.Y.Z.pkg` into **Developer Dashboard → Manage My Channels → Package Upload**:
-   - **Beta Channel (Instant, up to 20 testers, no store review):** Share the install link immediately with friends & family.
-   - **Public Channel (Roku Channel Store):** Provide Roku certification reviewers a temporary read-only HTTPS demo Triboon server URL + test login with 2–3 open-source videos (*Big Buck Bunny*, *Sintel*).
-   - *(Note: Roku does not provide a public REST API for submitting `.pkg` files to the Streaming Store, so the final drag-and-drop in the Roku Developer Dashboard is manual; GitHub Actions `roku.yml` validates and archives the unsigned `.zip` on every `v*` tag.)*
+
+3. **Build and sign `dist/roku/Triboon-Roku-vX.Y.Z.pkg`:**
+   - Interactive (opens Explorer highlighting `.pkg` and opens `https://developer.roku.com/apps/public/896950/package`):
+     ```powershell
+     npm run release:roku
+     ```
+   - Headless / agent-driven (skips launching Explorer & browser):
+     ```powershell
+     node clients/roku/scripts/package-roku.js --no-open
+     ```
+   - What `clients/roku/scripts/package-roku.js` handles automatically:
+     - Builds a POSIX forward-slash zip (`dist/roku/Triboon-Roku-vX.Y.Z.zip`), excluding store-only `images/icon-store-540x405.png`.
+     - Sends ECP `POST :8060/keypress/Home` so an active dev channel does not block replacement.
+     - Sideloads via HTTP Digest Auth (`POST /plugin_install` with `mysubmit=Install`, `Connection: close`, and `agent: false` — required on Roku OS 11.5 to prevent `socket hang up`).
+     - Signs via `POST /plugin_package` (`app_name=Triboon/X.Y.Z`), with a follow-up `GET /plugin_package` fallback when Roku OS 11.5 returns `Success.` without an inline `pkgs/*.pkg` link.
+     - Downloads `dist/roku/Triboon-Roku-vX.Y.Z.pkg` and writes `.sha256`.
+
+4. **Upload the signed `.pkg` in Roku Developer Portal:**
+   - Open `https://developer.roku.com/apps/public/896950/package` (requires the owner's logged-in Roku Developer session).
+   - Upload `dist/roku/Triboon-Roku-vX.Y.Z.pkg` and save.
+   - *(Browser-agent note: if an agent uploads via a sandboxed browser, wait until any Roku SSO login redirect completes on `developer.roku.com` before staging the `.pkg` into the upload directory, since cross-domain navigations clear temporary upload staging.)*
+
+5. **Confirm Static Analysis passes with `0 Errors`:**
+   - Open `https://developer.roku.com/apps/public/896950/staticAnalysis` and wait for analysis to finish.
+   - Require **`0 Errors`**. Standard warnings (such as Payouts Program or optional memory-monitoring APIs) are expected and do not block publishing.
+
+6. **Schedule publishing:**
+   - Open `https://developer.roku.com/apps/public/896950/overview`.
+   - Click **Schedule publishing** / **Submit for publishing**.
+   - Confirm the status badge reads **`PUBLISHING`** (`Cancel publish` visible) and note the scheduled publish timestamp and pending access code.
+   - **IMPORTANT:** Do **not** edit anything on Public App `896950` while status is `PUBLISHING` — Roku automatically cancels a scheduled release on any edit.
+
+---
+
+## Rekeying a Replacement Roku Device
+
+If the Roku device used for signing is ever replaced or factory-reset, restore the exact same Dev ID (`862b63973d1bca2bd11401e0c62b9b24770778bc`) instead of running `genkey`:
+
+1. Enable Developer Mode on the replacement Roku (`Home ×3, Up ×2, Right, Left, Right, Left, Right`) and note its LAN IP (`ROKU_HOST`) and dev password (`ROKU_DEV_PASSWORD`).
+2. Open `http://<ROKU_HOST>/plugin_inspect` (**Utilities → Rekey**) in a browser and log in as `rokudev`.
+3. Upload any previously signed Triboon `.pkg` backup (e.g., `Triboon-Roku-v3.6.22.pkg`) and enter `ROKU_SIGNING_PASSWORD`.
+4. Confirm the resulting **Dev ID** matches `862b63973d1bca2bd11401e0c62b9b24770778bc` before building any store package.
+
+---
+
+## Live Hardware Sideload & Debugging Cheat Sheet
+
+- **Sideload only (no `.pkg` signing):**
+  ```powershell
+  node clients/roku/scripts/package-roku.js --sideload-only --no-open
+  ```
+- **Manual sideload (10 seconds):** Enable Developer Mode, download `Triboon-Roku-vX.Y.Z.zip` from the `roku channel package` GitHub Actions artifact (or build via `node clients/roku/scripts/package-roku.js --zip-only`), open `http://<ROKU_HOST>`, log in as `rokudev`, and upload the `.zip`.
+- **BrightScript runtime debug console:** Connect TCP to `<ROKU_HOST>:8085` (e.g., `telnet <ROKU_HOST> 8085` or a Node `net.connect(8085, host)` helper) to inspect live logs, `AppLaunchComplete` beacons, and runtime errors.
+- **ECP remote control automation:** `POST http://<ROKU_HOST>:8060/keypress/<Key>` (`Home`, `Up`, `Down`, `Left`, `Right`, `Select`, `Back`, `Info`, `Play`, `Rev`, `Fwd`, `InstantReplay`).
+- **Live TV screenshot capture (while dev channel is running):** Send HTTP Digest Auth `POST http://<ROKU_HOST>/plugin_inspect` with multipart field `mysubmit=Screenshot`, then `GET http://<ROKU_HOST>/pkgs/dev.jpg`.
+- **Roku OS 11.5 engineering notes:**
+  - Always use `Connection: close` and `agent: false` on HTTP calls to the Roku developer web server (`:80`) to avoid premature `socket hang up`.
+  - Keep `vertFocusAnimationStyle="fixedFocus"` on `browseRows`, `browseGrid`, `episodeRows`, and `detailExtraRows` so bottom rows and titles stay unclipped at 1080p.
+  - Keep `heroBackdropTimer` (140 ms debounce) and explicit poster decode sizing so fast vertical scrolling stays ~220 ms/row on older hardware (Roku 4).

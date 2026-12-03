@@ -182,6 +182,33 @@ artifacts, checksum, and container publication have also passed. The fallback
 refuses dirty worktrees, non-main tag commits, a missing successful `main` push
 workflow for the exact commit, existing releases, and asset overwrites.
 
+## Roku Channel Store Contract
+
+Triboon's native BrightScript/SceneGraph Roku client (`clients/roku/`) is
+published on the Roku Channel Store under Public Channel ID **`896950`** and
+permanently bound to signing Dev ID
+`862b63973d1bca2bd11401e0c62b9b24770778bc`.
+
+- **Version lockstep:** `clients/roku/manifest` (`major_version`,
+  `minor_version`, `build_version`) must match `package.json` (`X.Y.Z`) on every
+  release.
+- **Signing Hard Rule:** Never run `genkey` on a Roku device used to package
+  Channel `896950`. Changing the signing key changes the Dev ID and causes the
+  Roku Channel Store to reject updates. If replacing the signing Roku device,
+  use **Utilities → Rekey** with a previously signed `.pkg` backup and
+  `ROKU_SIGNING_PASSWORD`, then verify the Dev ID matches
+  `862b63973d1bca2bd11401e0c62b9b24770778bc`.
+- **Why local packaging + portal upload:** Roku does not expose a public Store
+  Publishing REST API and requires `.pkg` signing on a physical Developer Mode
+  Roku. GitHub Actions (`.github/workflows/roku.yml`) validates BrightScript
+  syntax and archives the unsigned `.zip` on every `v*` tag; local signing runs
+  via `npm run release:roku` (`clients/roku/scripts/package-roku.js`) using
+  `ROKU_HOST`, `ROKU_DEV_PASSWORD`, and `ROKU_SIGNING_PASSWORD` kept strictly in
+  local environment variables / password manager outside git.
+- **Full step-by-step runbook** (including Roku Developer Portal upload, Static
+  Analysis `0 Errors` check, scheduled publishing, rekeying, and hardware
+  debugging): [clients/roku/ROKU_STORE_LISTING.md](clients/roku/ROKU_STORE_LISTING.md).
+
 ## Release Checklist
 
 Before calling a release done:
@@ -225,7 +252,14 @@ Before calling a release done:
   final publisher marks the release latest.
 - Confirm the public image contains no runtime data, credentials, signing
   material, or CI secrets.
-- Keep secrets, local `data/`, logs, databases, and old scratch APKs out of git.
+- When Roku client changes ship, confirm `clients/roku/manifest` matches
+  `X.Y.Z`, run `node --test test/roku-client.test.js`, sign the `.pkg` via
+  `npm run release:roku` with the permanent Channel `896950` signing key, verify
+  Roku Static Analysis reports `0 Errors`, and schedule publishing in the Roku
+  Developer Portal (without editing the listing again while status is
+  `PUBLISHING`).
+- Keep secrets, local `data/`, logs, databases, old scratch APKs, and signed
+  `.pkg` files out of git.
 
 Never tag a public release, mark a release as latest, or tell users to update
 Unraid/Android/Windows until, at the publication moment, the code, anonymously

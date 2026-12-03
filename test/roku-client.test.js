@@ -495,3 +495,36 @@ test('Roku 1-command local packager: builds POSIX zip and signs .pkg over HTTP D
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
 });
+
+test('Roku left-menu customization: reorder, hide/unhide, reset, sidebar * options, and /api/me/prefs sync', () => {
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+  assert.match(xml, /id="menuEditorOverlay"/);
+  assert.match(xml, /id="menuEditorList"/);
+  assert.match(xml, /id="menuEditorStatus"/);
+  assert.match(xml, /id="sidebarMoreUp"/);
+  assert.match(xml, /id="sidebarMoreDown"/);
+  assert.match(xml, /id="sidebarCustomizeHint"/);
+  for (const icon of ['ic-discover.png', 'ic-calendar.png', 'ic-kids.png']) {
+    const rel = `clients/roku/images/ui/${icon}`;
+    assert.ok(fs.existsSync(path.join(root, rel)), `missing sidebar icon: ${rel}`);
+    assert.deepStrictEqual(pngSize(rel), { width: 64, height: 64 });
+  }
+  assert.match(brs, /sub fetchProfilePrefs\(\)/);
+  assert.match(brs, /\/api\/me\/prefs\?profile=/);
+  assert.match(brs, /apiRequest\("save_profile_prefs",\s*"POST",\s*"\/api\/me\/prefs"/);
+  assert.match(brs, /function moveMenuKeyInOrder\(/);
+  assert.match(brs, /function toggleMenuKeyHidden\(/);
+  assert.match(brs, /sub resetMenuPrefsToDefault\(\)/);
+  assert.match(brs, /sub openMenuEditor\(/);
+  assert.match(brs, /action:\s*"customize_menu"/);
+  assert.match(brs, /act:\s*"menu_move_up"/);
+  assert.match(brs, /act:\s*"menu_hide"/);
+  assert.match(brs, /if menuKey = "home" or menuKey = "account" then return false/, 'Home and Account stay protected from being hidden');
+  assert.match(brs, /key:\s*"watchlist"[\s\S]*key:\s*"discover"[\s\S]*key:\s*"calendar"[\s\S]*key:\s*"kids"/);
+  assert.match(brs, /sub loadDiscoverTab\(/);
+  assert.match(brs, /sub loadCalendarTab\(/);
+  assert.match(brs, /sub handleWatchlistTab\(/);
+  assert.match(brs, /function isGridTabKey\(/);
+  assert.match(brs, /m\.navScrollOffset/);
+});

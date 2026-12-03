@@ -37,7 +37,8 @@ const { spawn } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const ROKU_DIR = path.join(REPO_ROOT, 'clients', 'roku');
-const ROKU_DASHBOARD_URL = 'https://developer.roku.com/developer/channels';
+const ROKU_CHANNEL_ID = String(process.env.ROKU_CHANNEL_ID || '896950').trim() || '896950';
+const ROKU_DASHBOARD_URL = `https://developer.roku.com/apps/public/${ROKU_CHANNEL_ID}/package`;
 const ROKU_INCLUDE = ['manifest', 'source', 'components', 'images', 'fonts'];
 const ROKU_EXCLUDED_REL = new Set(['images/icon-store-540x405.png']);
 
@@ -255,11 +256,11 @@ function buildMultipartForm(fields, file) {
 
 function httpRequest({ host, port = 80, method = 'GET', path: reqPath = '/', headers = {}, body = null, timeoutMs = 60000 }) {
   return new Promise((resolve, reject) => {
-    const reqHeaders = { ...headers };
+    const reqHeaders = { Connection: 'close', ...headers };
     if (body && reqHeaders['Content-Length'] === undefined) {
       reqHeaders['Content-Length'] = Buffer.byteLength(body);
     }
-    const req = http.request({ host, port, method, path: reqPath, headers: reqHeaders, timeout: timeoutMs }, (res) => {
+    const req = http.request({ host, port, method, path: reqPath, headers: reqHeaders, agent: false, timeout: timeoutMs }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve({
@@ -410,7 +411,7 @@ async function packageRoku(opts) {
 
   // Step 1: Sideload zip via /plugin_install
   const installForm = buildMultipartForm(
-    { mysubmit: 'Replace' },
+    { mysubmit: 'Install' },
     { field: 'archive', filename: path.basename(zipPath), contentType: 'application/zip', data: zipBuf },
   );
   const installRes = await digestRequest({
@@ -436,7 +437,7 @@ async function packageRoku(opts) {
   // Step 2: Package & sign via /plugin_package
   const pkgForm = buildMultipartForm({
     mysubmit: 'Package',
-    app_name: `Triboon v${pkgVersion}`,
+    app_name: `Triboon/${pkgVersion}`,
     passwd: opts.signingPass,
     pkg_time: String(Date.now()),
   });
@@ -450,8 +451,24 @@ async function packageRoku(opts) {
     headers: { 'Content-Type': pkgForm.contentType },
     body: pkgForm.body,
   });
-  const pkgHtml = pkgRes.body.toString('utf8');
-  const remotePkgPath = extractPkgPath(pkgHtml);
+  let pkgHtml = pkgRes.body.toString('utf8');
+  let remotePkgPath = extractPkgPath(pkgHtml);
+  // Roku OS 11.5+ often responds with "Success." on POST and only renders the pkgs/*.pkg link on a follow-up GET.
+  if (pkgRes.status >= 200 && pkgRes.status < 300 && !remotePkgPath && !/Failure|Invalid/i.test(pkgHtml)) {
+    const followRes = await digestRequest({
+      host: target.host,
+      port: target.port,
+      username: opts.user,
+      password: opts.devPass,
+      method: 'GET',
+      path: '/plugin_package',
+    });
+    if (followRes.status >= 200 && followRes.status < 300) {
+      const followHtml = followRes.body.toString('utf8');
+      remotePkgPath = extractPkgPath(followHtml);
+      if (remotePkgPath) pkgHtml = followHtml;
+    }
+  }
   if (pkgRes.status < 200 || pkgRes.status >= 300 || !remotePkgPath) {
     const detail = extractRokuMessage(pkgHtml) || `HTTP ${pkgRes.status} (no pkgs/*.pkg link returned)`;
     throw new Error(`Roku packaging/signing failed: ${detail}`);

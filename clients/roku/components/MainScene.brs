@@ -9,6 +9,8 @@ sub init()
     m.activeView = "connect"
     m.activeTab = "home"
     m.navFocusIdx = 1
+    m.navScrollOffset = 0
+    m.tabEntries = []
     m.connectBtnIdx = 0
     m.loginBtnIdx = 0
     m.detailBtnIdx = 0
@@ -30,9 +32,19 @@ sub init()
     m.liveChannelPos = -1
     m.pendingTasks = {}
     m.homeRowsCache = {}
+    m.discoverTabCache = {}
+    m.discoverTabSeq = 0
+    m.calendarTabCache = {}
+    m.calendarTabSeq = 0
+    m.calendarUpcoming = []
+    m.calendarShowQueried = {}
     m.searchCache = {}
     m.homeLibsMeta = []
     m.librariesMeta = []
+    m.menuPrefs = invalid
+    m.menuEditorOpen = false
+    m.menuEditorReturnTo = "account"
+    m.menuEditorEntries = []
     m.browseHasRows = false
     m.videoHasPlayed = false
     m.videoSwitching = false
@@ -146,6 +158,9 @@ sub bindNodes()
     m.sidebarBgCollapsed = m.top.findNode("sidebarBgCollapsed")
     m.sidebarBgExpanded = m.top.findNode("sidebarBgExpanded")
     m.sidebarBrandText = m.top.findNode("sidebarBrandText")
+    m.sidebarMoreUp = m.top.findNode("sidebarMoreUp")
+    m.sidebarMoreDown = m.top.findNode("sidebarMoreDown")
+    m.sidebarCustomizeHint = m.top.findNode("sidebarCustomizeHint")
     m.navTabGroups = []
     m.navIconBgs = []
     m.navPillFocus = []
@@ -250,6 +265,9 @@ sub bindNodes()
     m.hudTickTimer = m.top.findNode("hudTickTimer")
     m.heroBackdropTimer = m.top.findNode("heroBackdropTimer")
     m.channelStore = m.top.findNode("channelStore")
+    m.menuEditorOverlay = m.top.findNode("menuEditorOverlay")
+    m.menuEditorList = m.top.findNode("menuEditorList")
+    m.menuEditorStatus = m.top.findNode("menuEditorStatus")
     m.rfiEmail = ""
     m.dialogBeaconOpen = false
     m.pendingDeepLink = invalid
@@ -296,6 +314,11 @@ sub setupControls()
     end if
     m.episodeRows.observeField("rowItemSelected", "onEpisodeItemSelected")
     m.episodeRows.observeField("rowItemFocused", "onEpisodeItemFocused")
+    if m.menuEditorList <> invalid
+        m.menuEditorList.font = TriboonMakeFont(24, false)
+        m.menuEditorList.focusedFont = TriboonMakeFont(24, true)
+        m.menuEditorList.observeField("itemSelected", "onMenuEditorItemSelected")
+    end if
 
     m.videoPlayer.observeField("state", "onVideoStateChanged")
     m.qcPollTimer.observeField("fire", "onQuickConnectPollTick")
@@ -525,6 +548,326 @@ function iconUriForLibrary(lib as Object) as String
     return "pkg:/images/ui/ic-libraries.png"
 end function
 
+function defaultMenuPrefsObject() as Object
+    return {
+        order: ["search", "home", "watchlist", "discover", "calendar", "movies", "tv", "kids", "livetv", "music", "audiobooks"],
+        hidden: [],
+        known: ["search", "home", "watchlist", "discover", "calendar", "movies", "tv", "kids", "livetv", "music", "audiobooks"]
+    }
+end function
+
+function normalizeMenuPrefsObject(raw as Object) as Object
+    def = defaultMenuPrefsObject()
+    if raw = invalid or type(raw) <> "roAssociativeArray" then return def
+    ord = []
+    if raw.order <> invalid and type(raw.order) = "roArray"
+        seenOrd = {}
+        for each k in raw.order
+            if k <> invalid
+                ks = k.ToStr().Trim()
+                if ks <> "" and not seenOrd.DoesExist(ks)
+                    seenOrd[ks] = true
+                    ord.Push(ks)
+                end if
+            end if
+        end for
+    end if
+    if ord.Count() = 0 then ord = def.order
+
+    hid = []
+    if raw.hidden <> invalid and type(raw.hidden) = "roArray"
+        seenHid = {}
+        for each k in raw.hidden
+            if k <> invalid
+                ks = k.ToStr().Trim()
+                if ks <> "" and ks <> "home" and ks <> "account" and not seenHid.DoesExist(ks)
+                    seenHid[ks] = true
+                    hid.Push(ks)
+                end if
+            end if
+        end for
+    end if
+
+    knw = []
+    if raw.known <> invalid and type(raw.known) = "roArray"
+        for each k in raw.known
+            if k <> invalid and k.ToStr().Trim() <> "" then knw.Push(k.ToStr().Trim())
+        end for
+    else
+        knw = def.known
+    end if
+    return { order: ord, hidden: hid, known: knw }
+end function
+
+sub loadMenuPrefsFromRegistry()
+    rawJson = TriboonRegRead("menu_prefs_" + m.profileId)
+    if rawJson <> ""
+        parsed = ParseJson(rawJson)
+        if parsed <> invalid and type(parsed) = "roAssociativeArray"
+            m.menuPrefs = normalizeMenuPrefsObject(parsed)
+            return
+        end if
+    end if
+    m.menuPrefs = defaultMenuPrefsObject()
+end sub
+
+sub fetchProfilePrefs()
+    loadMenuPrefsFromRegistry()
+    rebuildSidebarWithLibraries(m.librariesMeta)
+    apiRequest("profile_prefs", "GET", "/api/me/prefs?profile=" + m.profileId.EncodeUriComponent(), invalid, true, 12)
+end sub
+
+sub handleProfilePrefs(res as Object)
+    if not res.ok or res.data = invalid or type(res.data) <> "roAssociativeArray" then return
+    prefsObj = res.data.prefs
+    if prefsObj = invalid or type(prefsObj) <> "roAssociativeArray" then return
+    if prefsObj.menu <> invalid and prefsObj.menu.ToStr() <> ""
+        parsed = ParseJson(prefsObj.menu.ToStr())
+        if parsed <> invalid and type(parsed) = "roAssociativeArray"
+            m.menuPrefs = normalizeMenuPrefsObject(parsed)
+            TriboonRegWrite("menu_prefs_" + m.profileId, FormatJson(m.menuPrefs))
+            rebuildSidebarWithLibraries(m.librariesMeta)
+            if m.menuEditorOpen then renderMenuEditorList(-1)
+        end if
+    end if
+end sub
+
+sub saveMenuPrefs()
+    if m.menuPrefs = invalid then m.menuPrefs = defaultMenuPrefsObject()
+    m.menuPrefs = normalizeMenuPrefsObject(m.menuPrefs)
+    jsonStr = FormatJson(m.menuPrefs)
+    TriboonRegWrite("menu_prefs_" + m.profileId, jsonStr)
+    apiRequest("save_profile_prefs", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { menu: jsonStr } }, true, 12)
+    rebuildSidebarWithLibraries(m.librariesMeta)
+    stillVisible = false
+    for each tk in m.tabKeys
+        if tk = m.activeTab
+            stillVisible = true
+            exit for
+        end if
+    end for
+    if not stillVisible and not m.menuEditorOpen
+        loadTab("home")
+    end if
+end sub
+
+function isMenuKeyHidden(menuKey as String) as Boolean
+    if menuKey = "home" or menuKey = "account" then return false
+    if m.menuPrefs = invalid or m.menuPrefs.hidden = invalid then return false
+    for each hk in m.menuPrefs.hidden
+        if hk = menuKey then return true
+    end for
+    return false
+end function
+
+function buildAllCustomizableSidebarEntries(validLibs as Object) as Object
+    baseList = [
+        { key: "search", label: "Search", title: "SEARCH", icon: "pkg:/images/ui/ic-search.png" },
+        { key: "home", label: "Home", title: "HOME", icon: "pkg:/images/ui/ic-home.png" },
+        { key: "watchlist", label: "Watchlist", title: "WATCHLIST", icon: "pkg:/images/ui/ic-bookmark.png" },
+        { key: "discover", label: "Discover", title: "DISCOVER", icon: "pkg:/images/ui/ic-discover.png" },
+        { key: "calendar", label: "Calendar", title: "CALENDAR", icon: "pkg:/images/ui/ic-calendar.png" },
+        { key: "movies", label: "Movies", title: "MOVIES", icon: "pkg:/images/ui/ic-movies.png" },
+        { key: "tv", label: "TV Shows", title: "TV SHOWS", icon: "pkg:/images/ui/ic-tv.png" },
+        { key: "kids", label: "Kids", title: "KIDS", icon: "pkg:/images/ui/ic-kids.png" }
+    ]
+    if validLibs <> invalid and type(validLibs) = "roArray"
+        for each lib in validLibs
+            dispName = TriboonFormatText(lib.name.ToStr().Trim())
+            baseList.Push({ key: "lib:" + lib.id.ToStr(), label: dispName, title: UCase(dispName), icon: iconUriForLibrary(lib) })
+        end for
+    end if
+    baseList.Push({ key: "livetv", label: "Live TV", title: "LIVE TV", icon: "pkg:/images/ui/ic-live.png" })
+
+    byKey = {}
+    for each e in baseList
+        byKey[e.key] = e
+    end for
+
+    ordered = []
+    used = {}
+    if m.menuPrefs <> invalid and m.menuPrefs.order <> invalid and type(m.menuPrefs.order) = "roArray"
+        for each ok in m.menuPrefs.order
+            if byKey.DoesExist(ok) and not used.DoesExist(ok)
+                ordered.Push(byKey[ok])
+                used[ok] = true
+            end if
+        end for
+    end if
+    for each e in baseList
+        if not used.DoesExist(e.key)
+            ordered.Push(e)
+            used[e.key] = true
+        end if
+    end for
+    return ordered
+end function
+
+sub ensureRokuKeysInMenuOrder(entries as Object)
+    if m.menuPrefs = invalid then m.menuPrefs = defaultMenuPrefsObject()
+    seen = {}
+    for each k in m.menuPrefs.order
+        seen[k] = true
+    end for
+    for each e in entries
+        if not seen.DoesExist(e.key)
+            m.menuPrefs.order.Push(e.key)
+            seen[e.key] = true
+        end if
+    end for
+end sub
+
+function moveMenuKeyInOrder(menuKey as String, delta as Integer, visibleOnly = false as Boolean) as Boolean
+    entries = buildAllCustomizableSidebarEntries(m.librariesMeta)
+    workList = entries
+    if visibleOnly
+        workList = []
+        for each e in entries
+            if not isMenuKeyHidden(e.key) then workList.Push(e)
+        end for
+    end if
+    curIdx = -1
+    for i = 0 to workList.Count() - 1
+        if workList[i].key = menuKey
+            curIdx = i
+            exit for
+        end if
+    end for
+    targetIdx = curIdx + delta
+    if curIdx < 0 or targetIdx < 0 or targetIdx >= workList.Count() then return false
+
+    ensureRokuKeysInMenuOrder(entries)
+    otherKey = workList[targetIdx].key
+    idxA = -1
+    idxB = -1
+    for i = 0 to m.menuPrefs.order.Count() - 1
+        if m.menuPrefs.order[i] = menuKey then idxA = i
+        if m.menuPrefs.order[i] = otherKey then idxB = i
+    end for
+    if idxA < 0 or idxB < 0 then return false
+    m.menuPrefs.order[idxA] = otherKey
+    m.menuPrefs.order[idxB] = menuKey
+    saveMenuPrefs()
+    return true
+end function
+
+function toggleMenuKeyHidden(menuKey as String) as Boolean
+    if menuKey = "home" or menuKey = "account" then return false
+    if m.menuPrefs = invalid then m.menuPrefs = defaultMenuPrefsObject()
+    nextHidden = []
+    wasHidden = false
+    for each hk in m.menuPrefs.hidden
+        if hk = menuKey
+            wasHidden = true
+        else
+            nextHidden.Push(hk)
+        end if
+    end for
+    if not wasHidden then nextHidden.Push(menuKey)
+    m.menuPrefs.hidden = nextHidden
+    saveMenuPrefs()
+    return not wasHidden
+end function
+
+sub resetMenuPrefsToDefault()
+    m.menuPrefs = defaultMenuPrefsObject()
+    saveMenuPrefs()
+end sub
+
+sub openMenuEditor(returnTo as String)
+    if m.menuEditorOverlay = invalid or m.menuEditorList = invalid then return
+    m.menuEditorReturnTo = returnTo
+    m.menuEditorOpen = true
+    m.menuEditorOverlay.visible = true
+    renderMenuEditorList(0)
+    if m.menuEditorStatus <> invalid
+        m.menuEditorStatus.text = "Changes save and sync across your Triboon devices."
+    end if
+    m.menuEditorList.setFocus(true)
+end sub
+
+sub closeMenuEditor()
+    if m.menuEditorOverlay <> invalid then m.menuEditorOverlay.visible = false
+    m.menuEditorOpen = false
+    stillVisible = false
+    for each tk in m.tabKeys
+        if tk = m.activeTab
+            stillVisible = true
+            exit for
+        end if
+    end for
+    if not stillVisible
+        loadTab("home")
+        return
+    end if
+    if m.menuEditorReturnTo = "sidebar"
+        m.navBar.setFocus(true)
+        updateNavBarVisuals(true)
+    else
+        focusActiveBrowseContent()
+    end if
+end sub
+
+sub renderMenuEditorList(keepIdx as Integer)
+    if m.menuEditorList = invalid then return
+    prevIdx = keepIdx
+    if prevIdx < 0 then prevIdx = m.menuEditorList.itemFocused
+    if prevIdx < 0 then prevIdx = 0
+    m.menuEditorEntries = buildAllCustomizableSidebarEntries(m.librariesMeta)
+    root = CreateObject("roSGNode", "ContentNode")
+    for i = 0 to m.menuEditorEntries.Count() - 1
+        e = m.menuEditorEntries[i]
+        nd = root.createChild("ContentNode")
+        numPrefix = "   " + (i + 1).ToStr() + ".  "
+        if e.key = "home"
+            nd.title = numPrefix + "[Pinned]  " + e.label
+        else if isMenuKeyHidden(e.key)
+            nd.title = numPrefix + "[Hidden]  " + e.label
+        else
+            nd.title = numPrefix + "[Shown]   " + e.label
+        end if
+    end for
+    m.menuEditorList.content = root
+    if prevIdx >= m.menuEditorEntries.Count() then prevIdx = m.menuEditorEntries.Count() - 1
+    if prevIdx >= 0 then m.menuEditorList.jumpToItem = prevIdx
+end sub
+
+sub onMenuEditorItemSelected()
+    if not m.menuEditorOpen or m.menuEditorList = invalid then return
+    idx = m.menuEditorList.itemSelected
+    if idx < 0 or idx >= m.menuEditorEntries.Count() then return
+    e = m.menuEditorEntries[idx]
+    if e.key = "home"
+        if m.menuEditorStatus <> invalid then m.menuEditorStatus.text = "Home stays visible (you can still reorder it with LEFT / RIGHT)."
+        return
+    end if
+    nowHidden = toggleMenuKeyHidden(e.key)
+    renderMenuEditorList(idx)
+    if m.menuEditorStatus <> invalid
+        if nowHidden
+            m.menuEditorStatus.text = "Hid """ + e.label + """ from Left Menu (saved & synced)."
+        else
+            m.menuEditorStatus.text = "Showing """ + e.label + """ in Left Menu (saved & synced)."
+        end if
+    end if
+end sub
+
+sub moveMenuEditorItem(delta as Integer)
+    if not m.menuEditorOpen or m.menuEditorList = invalid then return
+    idx = m.menuEditorList.itemFocused
+    if idx < 0 or idx >= m.menuEditorEntries.Count() then return
+    e = m.menuEditorEntries[idx]
+    if moveMenuKeyInOrder(e.key, delta)
+        nextIdx = idx + delta
+        renderMenuEditorList(nextIdx)
+        if m.menuEditorStatus <> invalid
+            dirLbl = "up"
+            if delta > 0 then dirLbl = "down"
+            m.menuEditorStatus.text = "Moved """ + e.label + """ " + dirLbl + " (saved & synced)."
+        end if
+    end if
+end sub
+
 sub rebuildSidebarWithLibraries(libs as Object)
     validLibs = []
     if libs <> invalid and type(libs) = "roArray"
@@ -535,79 +878,57 @@ sub rebuildSidebarWithLibraries(libs as Object)
         end for
     end if
     m.librariesMeta = validLibs
+    if m.menuPrefs = invalid then loadMenuPrefsFromRegistry()
 
-    entries = [
-        { key: "search", label: "Search", title: "SEARCH", icon: "pkg:/images/ui/ic-search.png" },
-        { key: "home", label: "Home", title: "HOME", icon: "pkg:/images/ui/ic-home.png" },
-        { key: "movies", label: "Movies", title: "MOVIES", icon: "pkg:/images/ui/ic-movies.png" },
-        { key: "tv", label: "TV Shows", title: "TV SHOWS", icon: "pkg:/images/ui/ic-tv.png" }
-    ]
+    allCustom = buildAllCustomizableSidebarEntries(validLibs)
+    visibleCustom = []
+    for each e in allCustom
+        if not isMenuKeyHidden(e.key) then visibleCustom.Push(e)
+    end for
 
-    maxDirectLibs = 6
-    if validLibs.Count() > maxDirectLibs
-        for i = 0 to 4
-            lib = validLibs[i]
-            dispName = TriboonFormatText(lib.name.ToStr().Trim())
-            entries.Push({ key: "lib:" + lib.id.ToStr(), label: dispName, title: UCase(dispName), icon: iconUriForLibrary(lib) })
-        end for
-        entries.Push({ key: "libraries", label: "All Libraries", title: "LIBRARIES", icon: "pkg:/images/ui/ic-libraries.png" })
-    else
-        for each lib in validLibs
-            dispName = TriboonFormatText(lib.name.ToStr().Trim())
-            entries.Push({ key: "lib:" + lib.id.ToStr(), label: dispName, title: UCase(dispName), icon: iconUriForLibrary(lib) })
-        end for
-    end if
-
-    entries.Push({ key: "livetv", label: "Live TV", title: "LIVE TV", icon: "pkg:/images/ui/ic-live.png" })
+    entries = []
+    for each e in visibleCustom
+        entries.Push(e)
+    end for
     entries.Push({ key: "account", label: "Account", title: "ACCOUNT", icon: "pkg:/images/ui/ic-account.png" })
 
-    m.tabKeys = []
-    m.tabTitles = []
-    total = entries.Count()
-    if total > 12 then total = 12
-
-    stride = 74
-    startY = 128
-    if total >= 11
-        stride = 62
-        startY = 114
-    else if total >= 9
-        stride = 68
-        startY = 120
+    prevFocusedKey = ""
+    if m.tabKeys <> invalid and m.navFocusIdx >= 0 and m.navFocusIdx < m.tabKeys.Count()
+        prevFocusedKey = m.tabKeys[m.navFocusIdx]
     end if
 
-    for i = 0 to 11
-        grp = m.navTabGroups[i]
-        icNode = m.navIcons[i]
-        lblNode = m.navLbls[i]
-        if i < total
-            e = entries[i]
-            m.tabKeys.Push(e.key)
-            m.tabTitles.Push(e.title)
-            if grp <> invalid
-                grp.translation = [0, startY + i * stride]
-                grp.visible = true
-            end if
-            if icNode <> invalid then icNode.uri = e.icon
-            if lblNode <> invalid then lblNode.text = e.label
-        else
-            if grp <> invalid then grp.visible = false
-        end if
+    m.tabEntries = entries
+    m.tabKeys = []
+    m.tabTitles = []
+    for each e in entries
+        m.tabKeys.Push(e.key)
+        m.tabTitles.Push(e.title)
     end for
 
-    if m.navFocusIdx >= m.tabKeys.Count() then m.navFocusIdx = 1
-    for i = 0 to m.tabKeys.Count() - 1
-        if m.tabKeys[i] = m.activeTab
-            if not m.navBar.isInFocusChain() then m.navFocusIdx = i
-            exit for
-        end if
-    end for
+    if m.navFocusIdx >= m.tabKeys.Count() then m.navFocusIdx = 0
+    if m.navBar <> invalid and m.navBar.isInFocusChain() and prevFocusedKey <> ""
+        for i = 0 to m.tabKeys.Count() - 1
+            if m.tabKeys[i] = prevFocusedKey
+                m.navFocusIdx = i
+                exit for
+            end if
+        end for
+    else
+        for i = 0 to m.tabKeys.Count() - 1
+            if m.tabKeys[i] = m.activeTab
+                m.navFocusIdx = i
+                exit for
+            end if
+        end for
+    end if
     updateNavBarVisuals(m.navBar <> invalid and m.navBar.isInFocusChain())
 end sub
 
 sub updateNavBarVisuals(barHasFocus as Boolean)
+    tabCount = m.tabKeys.Count()
     activeIdx = 1
-    for i = 0 to m.tabKeys.Count() - 1
+    if activeIdx >= tabCount then activeIdx = 0
+    for i = 0 to tabCount - 1
         if m.tabKeys[i] = m.activeTab then activeIdx = i
     end for
     if m.browseSectionLabel <> invalid and activeIdx < m.tabTitles.Count()
@@ -616,22 +937,79 @@ sub updateNavBarVisuals(barHasFocus as Boolean)
     if m.sidebarBgCollapsed <> invalid then m.sidebarBgCollapsed.visible = not barHasFocus
     if m.sidebarBgExpanded <> invalid then m.sidebarBgExpanded.visible = barHasFocus
     if m.sidebarBrandText <> invalid then m.sidebarBrandText.visible = barHasFocus
+    if m.sidebarCustomizeHint <> invalid then m.sidebarCustomizeHint.visible = barHasFocus
 
-    tabCount = m.tabKeys.Count()
-    for i = 0 to 11
-        if i >= tabCount
-            if m.navTabGroups[i] <> invalid then m.navTabGroups[i].visible = false
+    maxSlots = 12
+    anchorIdx = activeIdx
+    if barHasFocus then anchorIdx = m.navFocusIdx
+    if anchorIdx < 0 then anchorIdx = 0
+    if anchorIdx >= tabCount and tabCount > 0 then anchorIdx = tabCount - 1
+
+    if tabCount <= maxSlots
+        m.navScrollOffset = 0
+    else
+        if anchorIdx < m.navScrollOffset then m.navScrollOffset = anchorIdx
+        if anchorIdx >= m.navScrollOffset + maxSlots then m.navScrollOffset = anchorIdx - maxSlots + 1
+        maxOff = tabCount - maxSlots
+        if m.navScrollOffset > maxOff then m.navScrollOffset = maxOff
+        if m.navScrollOffset < 0 then m.navScrollOffset = 0
+    end if
+
+    shownCount = tabCount - m.navScrollOffset
+    if shownCount > maxSlots then shownCount = maxSlots
+    if shownCount < 0 then shownCount = 0
+
+    stride = 72
+    startY = 124
+    if shownCount >= 11
+        stride = 68
+        startY = 118
+    else if shownCount >= 9
+        stride = 70
+        startY = 122
+    end if
+
+    if m.sidebarMoreUp <> invalid
+        m.sidebarMoreUp.visible = (m.navScrollOffset > 0)
+        if barHasFocus
+            m.sidebarMoreUp.text = "^  More above"
+        else
+            m.sidebarMoreUp.text = "^"
+        end if
+    end if
+    if m.sidebarMoreDown <> invalid
+        m.sidebarMoreDown.visible = (m.navScrollOffset + maxSlots < tabCount)
+        if barHasFocus
+            m.sidebarMoreDown.text = "v  More below"
+        else
+            m.sidebarMoreDown.text = "v"
+        end if
+    end if
+
+    for slot = 0 to maxSlots - 1
+        dataIdx = m.navScrollOffset + slot
+        grp = m.navTabGroups[slot]
+        if dataIdx >= tabCount or dataIdx >= m.tabEntries.Count()
+            if grp <> invalid then grp.visible = false
             continue for
         end if
-        iconBg = m.navIconBgs[i]
-        pillFoc = m.navPillFocus[i]
-        pillAct = m.navPillActive[i]
-        icNode = m.navIcons[i]
-        lblNode = m.navLbls[i]
+        e = m.tabEntries[dataIdx]
+        if grp <> invalid
+            grp.translation = [0, startY + slot * stride]
+            grp.visible = true
+        end if
+        iconBg = m.navIconBgs[slot]
+        pillFoc = m.navPillFocus[slot]
+        pillAct = m.navPillActive[slot]
+        icNode = m.navIcons[slot]
+        lblNode = m.navLbls[slot]
         if iconBg = invalid or pillFoc = invalid or pillAct = invalid or icNode = invalid or lblNode = invalid then continue for
 
-        isFocused = barHasFocus and (i = m.navFocusIdx)
-        isActive = (i = activeIdx)
+        if icNode.uri <> e.icon then icNode.uri = e.icon
+        if lblNode.text <> e.label then lblNode.text = e.label
+
+        isFocused = barHasFocus and (dataIdx = m.navFocusIdx)
+        isActive = (dataIdx = activeIdx)
 
         iconBg.visible = (not barHasFocus) and isActive
         pillFoc.visible = isFocused
@@ -774,7 +1152,7 @@ sub showView(name as String)
             end if
         else
             if m.liveGuideView <> invalid then m.liveGuideView.visible = false
-            useGrid = isCatalogTabKey(m.activeTab)
+            useGrid = isGridTabKey(m.activeTab)
             m.browseRows.visible = not useGrid
             if m.browseGrid <> invalid then m.browseGrid.visible = useGrid
             focusActiveBrowseContent()
@@ -832,10 +1210,20 @@ sub onApiResponse(event as Object)
         handleLoginResponse(res)
     else if tag = "me"
         handleMeResponse(res)
+    else if tag = "profile_prefs"
+        handleProfilePrefs(res)
+    else if tag = "save_profile_prefs"
+        ' Persisted remotely to /api/me/prefs; local registry already updated.
     else if tag = "home_watch_local_art"
         handleWatchArtLookup(res)
     else if tag = "home_watchlist"
         handleHomeWatchlist(res)
+    else if tag = "tab_watchlist"
+        handleWatchlistTab(res)
+    else if Left(tag, 9) = "disc_tab_"
+        handleDiscoverTabResponse(tag, res)
+    else if Left(tag, 8) = "cal_tab_" or Left(tag, 7) = "cal_tv_"
+        handleCalendarTabResponse(tag, res)
     else if tag = "watchlist_toggle"
         handleWatchlistToggle(res)
     else if tag = "trailer_resolve"
@@ -1049,6 +1437,7 @@ sub afterUserLoaded()
         end if
     end if
     showView("browse")
+    fetchProfilePrefs()
     loadTab("home")
     handlePendingDeepLink()
 end sub
@@ -1095,6 +1484,7 @@ sub onProfileSelectedIdx(idx as Integer)
     end if
     m.pickedProfileThisSession = true
     showView("browse")
+    fetchProfilePrefs()
     loadTab("home")
     handlePendingDeepLink()
 end sub
@@ -1112,7 +1502,7 @@ sub focusActiveBrowseContent()
         end if
         return
     end if
-    if isCatalogTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
+    if isGridTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
         m.browseGrid.setFocus(true)
     else if m.browseRows <> invalid
         m.browseRows.setFocus(true)
@@ -1122,6 +1512,7 @@ end sub
 sub loadTab(tabKey as String)
     m.activeTab = tabKey
     activeIdx = 1
+    if activeIdx >= m.tabKeys.Count() then activeIdx = 0
     for i = 0 to m.tabKeys.Count() - 1
         if m.tabKeys[i] = tabKey
             m.navFocusIdx = i
@@ -1131,6 +1522,12 @@ sub loadTab(tabKey as String)
     updateNavBarVisuals(false)
     m.browseHasRows = false
     m.homeRowsCache = {}
+    m.discoverTabCache = {}
+    m.discoverTabSeq = m.discoverTabSeq + 1
+    m.calendarTabCache = {}
+    m.calendarTabSeq = m.calendarTabSeq + 1
+    m.calendarUpcoming = []
+    m.calendarShowQueried = {}
     m.searchCache = {}
     m.discoverBaseQuery = ""
     m.discoverDone = true
@@ -1156,15 +1553,21 @@ sub loadTab(tabKey as String)
     end if
     isLiveTab = (tabKey = "livetv")
     isCatalogTab = isCatalogTabKey(tabKey)
+    isGridTab = isGridTabKey(tabKey)
     if m.liveGuideView <> invalid
         m.liveGuideView.visible = isLiveTab
     end if
     if m.browseFilterBar <> invalid
         m.browseFilterBar.visible = isCatalogTab
     end if
-    m.browseRows.visible = (not isLiveTab and not isCatalogTab)
+    m.browseRows.visible = (not isLiveTab and not isGridTab)
     if m.browseGrid <> invalid
-        m.browseGrid.visible = (not isLiveTab and isCatalogTab)
+        m.browseGrid.visible = (not isLiveTab and isGridTab)
+        if isCatalogTab
+            m.browseGrid.translation = [128, 292]
+        else
+            m.browseGrid.translation = [128, 258]
+        end if
     end if
     if isCatalogTab
         ensureTabFilter(tabKey)
@@ -1183,6 +1586,13 @@ sub loadTab(tabKey as String)
         apiRequest("home_trending", "GET", "/api/tmdb/trending/all/day", invalid, true, 12)
         apiRequest("home_movies", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
         apiRequest("home_tv", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
+    else if tabKey = "watchlist"
+        m.browseStatus.text = "Loading Watchlist..."
+        apiRequest("tab_watchlist", "GET", "/api/watchlist", invalid, true, 12)
+    else if tabKey = "discover"
+        loadDiscoverTab()
+    else if tabKey = "calendar"
+        loadCalendarTab()
     else if tabKey = "movies"
         if m.tmdbGenres.movie.Count() = 0
             apiRequest("genres_movie", "GET", "/api/tmdb/genre/movie/list", invalid, true, 12)
@@ -1193,6 +1603,11 @@ sub loadTab(tabKey as String)
             apiRequest("genres_tv", "GET", "/api/tmdb/genre/tv/list", invalid, true, 12)
         end if
         loadCatalogTabRows("tv")
+    else if tabKey = "kids"
+        if m.tmdbGenres.movie.Count() = 0
+            apiRequest("genres_movie", "GET", "/api/tmdb/genre/movie/list", invalid, true, 12)
+        end if
+        loadCatalogTabRows("kids")
     else if Left(tabKey, 4) = "lib:"
         if m.tmdbGenres.movie.Count() = 0
             apiRequest("genres_movie", "GET", "/api/tmdb/genre/movie/list", invalid, true, 12)
@@ -1253,6 +1668,7 @@ sub renderAccountTab()
     skipLbl = "Skip Startup Picker: Off"
     if m.skipProfilePicker then skipLbl = "Skip Startup Picker: On"
     actions = [
+        { title: "Customize Left Menu", action: "customize_menu", desc: "Reorder or hide items in the left sidebar (syncs across devices)." },
         { title: "Switch Profile", action: "switch_profile", desc: "Switch to another profile on this Triboon account." },
         { title: skipLbl, action: "toggle_skip_picker", desc: "Skip the profile picker when opening Triboon on this Roku." },
         { title: "Change Server", action: "change_server", desc: "Connect this Roku to a different Triboon server address." },
@@ -1436,6 +1852,129 @@ sub handleWatchlistToggle(res as Object)
     end if
     if m.activeView = "detail" and m.detailContext <> invalid
         refreshDetailActionBar()
+    else if m.activeView = "browse" and m.activeTab = "watchlist"
+        apiRequest("tab_watchlist", "GET", "/api/watchlist", invalid, true, 12)
+    end if
+end sub
+
+function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
+    if parent = invalid or w = invalid or w.key = invalid then return false
+    wk = w.key.ToStr()
+    meta = w.meta
+    if meta = invalid then return false
+    wType = ""
+    if meta.type <> invalid then wType = LCase(meta.type.ToStr())
+    if Left(LCase(wk), 10) = "audiobook:" or wType = "audiobook" then return false
+    rawTitle = "Saved"
+    if meta.title <> invalid and meta.title.ToStr() <> "" then rawTitle = meta.title.ToStr()
+    wPoster = ""
+    if meta.poster <> invalid and meta.poster.ToStr() <> ""
+        pRaw = meta.poster.ToStr()
+        if Left(pRaw, 5) = "/api/" or Left(LCase(pRaw), 4) = "http"
+            wPoster = TriboonResolveUrl(m.serverUrl, pRaw)
+        else
+            wPoster = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pRaw, "w342"))
+        end if
+    end if
+    wBg = ""
+    if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
+        bRaw = meta.backdrop.ToStr()
+        if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
+            wBg = TriboonResolveUrl(m.serverUrl, bRaw)
+        else
+            wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
+        end if
+    end if
+    wYear = 0
+    if meta.year <> invalid then wYear = Int(Val(meta.year.ToStr()))
+    wOv = ""
+    if meta.overview <> invalid then wOv = meta.overview.ToStr()
+    tmdbIdNum = 0
+    if meta.tmdbId <> invalid then tmdbIdNum = Int(Val(meta.tmdbId.ToStr()))
+    if tmdbIdNum = 0 and Left(LCase(wk), 5) = "tmdb:"
+        kp = wk.Split(":")
+        if kp.Count() >= 3
+            wType = LCase(kp[1])
+            tmdbIdNum = Int(Val(kp[2]))
+        end if
+    end if
+    if tmdbIdNum > 0
+        mType = "movie"
+        if wType = "tv" or wType = "series" then mType = "tv"
+        pPath = ""
+        if meta.poster <> invalid then pPath = meta.poster.ToStr()
+        item = parent.createChild("ContentNode")
+        item.title = TriboonFormatText(rawTitle)
+        if wPoster <> "" then item.HDPosterUrl = wPoster
+        item.addFields({
+            itemKind: "tmdb",
+            rawTitle: rawTitle,
+            tmdbId: tmdbIdNum,
+            mediaType: mType,
+            watchKey: wk,
+            year: wYear,
+            overview: wOv,
+            posterPath: pPath,
+            backdropUrl: wBg,
+            voteAverage: 0.0,
+            isWatched: isTmdbWatched(mType, tmdbIdNum),
+            progress: 0.0
+        })
+        return true
+    else if meta.libId <> invalid and meta.idx <> invalid
+        locKind = "movie"
+        if wType = "tv" or wType = "series" or wType = "show" then locKind = "show"
+        item = parent.createChild("ContentNode")
+        item.title = TriboonFormatText(rawTitle)
+        if wPoster <> "" then item.HDPosterUrl = wPoster
+        item.addFields({
+            itemKind: "local",
+            rawTitle: rawTitle,
+            libId: meta.libId.ToStr(),
+            libName: "Library",
+            localIdx: Int(Val(meta.idx.ToStr())),
+            localKind: locKind,
+            tmdbId: 0,
+            voteAverage: 0.0,
+            watchKey: wk,
+            year: wYear,
+            overview: wOv,
+            backdropUrl: wBg,
+            fallbackThumbUrl: wBg,
+            isWatched: (wk <> "" and m.watchedMap.DoesExist(wk)),
+            progress: 0.0
+        })
+        return true
+    end if
+    return false
+end function
+
+sub handleWatchlistTab(res as Object)
+    if res.ok and res.data <> invalid and type(res.data) = "roArray"
+        m.watchlistMap = {}
+        for each w in res.data
+            if w <> invalid and w.key <> invalid and w.key.ToStr() <> ""
+                m.watchlistMap[w.key.ToStr()] = true
+            end if
+        end for
+    end if
+    if m.activeTab <> "watchlist" or m.browseGrid = invalid then return
+    gridRoot = CreateObject("roSGNode", "ContentNode")
+    added = 0
+    if res.ok and res.data <> invalid and type(res.data) = "roArray"
+        for each w in res.data
+            if appendWatchlistItemToParent(gridRoot, w) then added = added + 1
+        end for
+    end if
+    m.browseGrid.content = gridRoot
+    if added > 0
+        m.browseHasRows = true
+        m.browseStatus.text = ""
+        m.browseGrid.jumpToItem = 0
+        syncBrowseHeroToFocused()
+        if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseGrid.setFocus(true)
+    else
+        m.browseStatus.text = "Your Watchlist is empty. Open any movie or show and select Watchlist to save it here."
     end if
 end sub
 
@@ -1445,89 +1984,10 @@ sub addWatchlistRow(root as Object, rowTitle as String, rows as Dynamic)
     row.title = TriboonFormatText(rowTitle)
     added = 0
     for each w in rows
-        if w = invalid or w.key = invalid then continue for
-        wk = w.key.ToStr()
-        meta = w.meta
-        if meta = invalid then continue for
-        wType = ""
-        if meta.type <> invalid then wType = LCase(meta.type.ToStr())
-        if Left(LCase(wk), 10) = "audiobook:" or wType = "audiobook" then continue for
-        rawTitle = "Saved"
-        if meta.title <> invalid and meta.title.ToStr() <> "" then rawTitle = meta.title.ToStr()
-        item = row.createChild("ContentNode")
-        item.title = TriboonFormatText(rawTitle)
-        wPoster = ""
-        if meta.poster <> invalid and meta.poster.ToStr() <> ""
-            pRaw = meta.poster.ToStr()
-            if Left(pRaw, 5) = "/api/" or Left(LCase(pRaw), 4) = "http"
-                wPoster = TriboonResolveUrl(m.serverUrl, pRaw)
-            else
-                wPoster = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pRaw, "w342"))
-            end if
-        end if
-        if wPoster <> "" then item.HDPosterUrl = wPoster
-        wBg = ""
-        if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
-            bRaw = meta.backdrop.ToStr()
-            if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
-                wBg = TriboonResolveUrl(m.serverUrl, bRaw)
-            else
-                wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
-            end if
-        end if
-        wYear = 0
-        if meta.year <> invalid then wYear = Int(Val(meta.year.ToStr()))
-        wOv = ""
-        if meta.overview <> invalid then wOv = meta.overview.ToStr()
-        tmdbIdNum = 0
-        if meta.tmdbId <> invalid then tmdbIdNum = Int(Val(meta.tmdbId.ToStr()))
-        if tmdbIdNum = 0 and Left(LCase(wk), 5) = "tmdb:"
-            kp = wk.Split(":")
-            if kp.Count() >= 3
-                wType = LCase(kp[1])
-                tmdbIdNum = Int(Val(kp[2]))
-            end if
-        end if
-        if tmdbIdNum > 0
-            mType = "movie"
-            if wType = "tv" or wType = "series" then mType = "tv"
-            pPath = ""
-            if meta.poster <> invalid then pPath = meta.poster.ToStr()
-            item.addFields({
-                itemKind: "tmdb",
-                rawTitle: rawTitle,
-                tmdbId: tmdbIdNum,
-                mediaType: mType,
-                year: wYear,
-                overview: wOv,
-                posterPath: pPath,
-                backdropUrl: wBg,
-                voteAverage: 0.0,
-                progress: 0.0
-            })
+        if appendWatchlistItemToParent(row, w)
             added = added + 1
-        else if meta.libId <> invalid and meta.idx <> invalid
-            locKind = "movie"
-            if wType = "tv" or wType = "series" or wType = "show" then locKind = "show"
-            item.addFields({
-                itemKind: "local",
-                rawTitle: rawTitle,
-                libId: meta.libId.ToStr(),
-                libName: "Library",
-                localIdx: Int(Val(meta.idx.ToStr())),
-                localKind: locKind,
-                tmdbId: 0,
-                voteAverage: 0.0,
-                watchKey: wk,
-                year: wYear,
-                overview: wOv,
-                backdropUrl: wBg,
-                fallbackThumbUrl: wBg,
-                progress: 0.0
-            })
-            added = added + 1
+            if added >= 20 then exit for
         end if
-        if added >= 20 then exit for
     end for
     if added > 0 then root.appendChild(row)
 end sub
@@ -1703,7 +2163,13 @@ sub addLocalItemsRow(root as Object, lib as Object, items as Dynamic)
 end sub
 
 function todayIsoDate() as String
+    return isoDateWithDayOffset(0)
+end function
+
+function isoDateWithDayOffset(offsetDays as Integer) as String
     dt = CreateObject("roDateTime")
+    sec = dt.AsSeconds() + (offsetDays * 86400)
+    dt.FromSeconds(sec)
     dt.ToLocalTime()
     y = dt.GetYear().ToStr()
     mo = dt.GetMonth().ToStr()
@@ -1713,8 +2179,201 @@ function todayIsoDate() as String
     return y + "-" + mo + "-" + da
 end function
 
+sub loadDiscoverTab()
+    m.browseStatus.text = "Loading Discover..."
+    seqStr = m.discoverTabSeq.ToStr()
+    today = isoDateWithDayOffset(0)
+    newFrom = isoDateWithDayOffset(-150)
+    soonFrom = isoDateWithDayOffset(1)
+    soonTo = isoDateWithDayOffset(365)
+    apiRequest("disc_tab_" + seqStr + "_newm", "GET", "/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=20&primary_release_date.gte=" + newFrom + "&primary_release_date.lte=" + today, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_newt", "GET", "/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=8&first_air_date.gte=" + newFrom + "&first_air_date.lte=" + today, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_trend", "GET", "/api/tmdb/trending/all/week", invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_topm", "GET", "/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600", invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_topt", "GET", "/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250", invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_soonm", "GET", "/api/tmdb/discover/movie?sort_by=popularity.desc&primary_release_date.gte=" + soonFrom + "&primary_release_date.lte=" + soonTo, invalid, true, 12)
+end sub
+
+sub handleDiscoverTabResponse(tag as String, res as Object)
+    if m.activeTab <> "discover" then return
+    prefix = "disc_tab_" + m.discoverTabSeq.ToStr() + "_"
+    if Left(tag, Len(prefix)) <> prefix then return
+    slotKey = Mid(tag, Len(prefix) + 1)
+    if res.ok and res.data <> invalid
+        m.discoverTabCache[slotKey] = res.data
+    end if
+    rebuildDiscoverRows()
+end sub
+
+sub rebuildDiscoverRows()
+    root = CreateObject("roSGNode", "ContentNode")
+    seen = {}
+    if m.discoverTabCache.DoesExist("newm")
+        addTmdbRow(root, "New Movies", m.discoverTabCache["newm"], "movie", "all", seen)
+    end if
+    if m.discoverTabCache.DoesExist("newt")
+        addTmdbRow(root, "New TV Shows", m.discoverTabCache["newt"], "tv", "all", seen)
+    end if
+    if m.discoverTabCache.DoesExist("trend")
+        addTmdbRow(root, "Trending This Week", m.discoverTabCache["trend"], "", "all", seen)
+    end if
+    if m.discoverTabCache.DoesExist("topm")
+        addTmdbRow(root, "Top Rated Movies", m.discoverTabCache["topm"], "movie", "all", seen)
+    end if
+    if m.discoverTabCache.DoesExist("topt")
+        addTmdbRow(root, "Top Rated Series", m.discoverTabCache["topt"], "tv", "all", seen)
+    end if
+    if m.discoverTabCache.DoesExist("soonm")
+        addTmdbRow(root, "Coming Soon", m.discoverTabCache["soonm"], "movie", "all", seen)
+    end if
+    if root.getChildCount() > 0 then m.browseStatus.text = ""
+    setBrowseContent(root)
+end sub
+
+sub loadCalendarTab()
+    m.browseStatus.text = "Loading Calendar..."
+    seqStr = m.calendarTabSeq.ToStr()
+    today = isoDateWithDayOffset(0)
+    soonEnd = isoDateWithDayOffset(90)
+    apiRequest("cal_tab_" + seqStr + "_watch", "GET", "/api/watch?profile=" + m.profileId, invalid, true, 12)
+    apiRequest("cal_tab_" + seqStr + "_watchlist", "GET", "/api/watchlist", invalid, true, 12)
+    apiRequest("cal_tab_" + seqStr + "_soonm", "GET", "/api/tmdb/discover/movie?sort_by=popularity.desc&primary_release_date.gte=" + today + "&primary_release_date.lte=" + soonEnd, invalid, true, 12)
+    apiRequest("cal_tab_" + seqStr + "_soont", "GET", "/api/tmdb/discover/tv?sort_by=popularity.desc&first_air_date.gte=" + today + "&first_air_date.lte=" + soonEnd, invalid, true, 12)
+end sub
+
+sub queueCalendarShowChecks(rows as Dynamic)
+    if type(rows) <> "roArray" then return
+    seqStr = m.calendarTabSeq.ToStr()
+    for each r in rows
+        if m.calendarShowQueried.Count() >= 12 then exit for
+        if r = invalid or r.key = invalid then continue for
+        wk = r.key.ToStr()
+        tmdbIdNum = 0
+        isTv = false
+        if Left(LCase(wk), 8) = "tmdb:tv:"
+            kp = wk.Split(":")
+            if kp.Count() >= 3
+                tmdbIdNum = Int(Val(kp[2]))
+                isTv = true
+            end if
+        else if r.meta <> invalid and r.meta.tmdbId <> invalid and r.meta.type <> invalid and LCase(r.meta.type.ToStr()) = "tv"
+            tmdbIdNum = Int(Val(r.meta.tmdbId.ToStr()))
+            isTv = true
+        end if
+        if isTv and tmdbIdNum > 0
+            sid = tmdbIdNum.ToStr()
+            if not m.calendarShowQueried.DoesExist(sid)
+                m.calendarShowQueried[sid] = true
+                apiRequest("cal_tv_" + seqStr + "_" + sid, "GET", "/api/tmdb/tv/" + sid, invalid, true, 10)
+            end if
+        end if
+    end for
+end sub
+
+sub handleCalendarTabResponse(tag as String, res as Object)
+    if m.activeTab <> "calendar" then return
+    seqStr = m.calendarTabSeq.ToStr()
+    tabPrefix = "cal_tab_" + seqStr + "_"
+    tvPrefix = "cal_tv_" + seqStr + "_"
+    if Left(tag, Len(tabPrefix)) = tabPrefix
+        slotKey = Mid(tag, Len(tabPrefix) + 1)
+        if res.ok and res.data <> invalid
+            m.calendarTabCache[slotKey] = res.data
+            if slotKey = "watch" or slotKey = "watchlist"
+                queueCalendarShowChecks(res.data)
+            end if
+        end if
+        rebuildCalendarRows()
+    else if Left(tag, Len(tvPrefix)) = tvPrefix
+        if res.ok and res.data <> invalid and res.data.next_episode_to_air <> invalid
+            ne = res.data.next_episode_to_air
+            if ne.air_date <> invalid and ne.air_date.ToStr() <> ""
+                ad = ne.air_date.ToStr()
+                today = isoDateWithDayOffset(0)
+                maxDay = isoDateWithDayOffset(30)
+                if ad >= today and ad <= maxDay
+                    m.calendarUpcoming.Push({ show: res.data, ep: ne, airDate: ad })
+                    rebuildCalendarRows()
+                end if
+            end if
+        end if
+    end if
+end sub
+
+sub rebuildCalendarRows()
+    root = CreateObject("roSGNode", "ContentNode")
+    if m.calendarUpcoming.Count() > 0
+        ' Insertion sort chronologically by airDate
+        ordered = []
+        for each u in m.calendarUpcoming
+            ordered.Push(u)
+        end for
+        for i = 1 to ordered.Count() - 1
+            cur = ordered[i]
+            j = i - 1
+            while j >= 0 and ordered[j].airDate > cur.airDate
+                ordered[j + 1] = ordered[j]
+                j = j - 1
+            end while
+            ordered[j + 1] = cur
+        end for
+        row = CreateObject("roSGNode", "ContentNode")
+        row.title = "My Upcoming Episodes (Next 30 Days)"
+        for each u in ordered
+            sh = u.show
+            ne = u.ep
+            rawTitle = "Show"
+            if sh.name <> invalid and sh.name.ToStr() <> "" then rawTitle = sh.name.ToStr()
+            sNum = 0
+            epNum = 0
+            if ne.season_number <> invalid then sNum = Int(Val(ne.season_number.ToStr()))
+            if ne.episode_number <> invalid then epNum = Int(Val(ne.episode_number.ToStr()))
+            epTag = "S" + sNum.ToStr() + "E" + epNum.ToStr()
+            epName = ""
+            if ne.name <> invalid and ne.name.ToStr() <> "" then epName = " • " + ne.name.ToStr()
+            ovText = "Airs " + u.airDate + "  •  " + epTag + epName
+            if sh.overview <> invalid and sh.overview.ToStr() <> "" then ovText = ovText + " — " + sh.overview.ToStr()
+            item = row.createChild("ContentNode")
+            item.title = TriboonFormatText(rawTitle + " (" + epTag + ")")
+            pPath = ""
+            if sh.poster_path <> invalid then pPath = sh.poster_path.ToStr()
+            if pPath <> "" then item.HDPosterUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pPath, "w342"))
+            bgUrl = ""
+            if sh.backdrop_path <> invalid and sh.backdrop_path.ToStr() <> ""
+                bgUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop_path.ToStr(), "w1280"))
+            end if
+            item.addFields({
+                itemKind: "tmdb",
+                rawTitle: rawTitle,
+                tmdbId: Int(Val(sh.id.ToStr())),
+                mediaType: "tv",
+                year: Int(Val(Left(u.airDate, 4))),
+                overview: ovText,
+                posterPath: pPath,
+                backdropUrl: bgUrl,
+                voteAverage: 0.0,
+                isWatched: false,
+                progress: 0.0
+            })
+        end for
+        if row.getChildCount() > 0 then root.appendChild(row)
+    end if
+    if m.calendarTabCache.DoesExist("soonm")
+        addTmdbRow(root, "Coming Soon Movies", m.calendarTabCache["soonm"], "movie")
+    end if
+    if m.calendarTabCache.DoesExist("soont")
+        addTmdbRow(root, "Upcoming TV Premieres", m.calendarTabCache["soont"], "tv")
+    end if
+    if root.getChildCount() > 0 then m.browseStatus.text = ""
+    setBrowseContent(root)
+end sub
+
 function isCatalogTabKey(tabKey as String) as Boolean
-    return (tabKey = "movies" or tabKey = "tv" or Left(tabKey, 4) = "lib:")
+    return (tabKey = "movies" or tabKey = "tv" or tabKey = "kids" or Left(tabKey, 4) = "lib:")
+end function
+
+function isGridTabKey(tabKey as String) as Boolean
+    return (isCatalogTabKey(tabKey) or tabKey = "watchlist")
 end function
 
 function getLibraryMetaByTab(tabKey as String) as Dynamic
@@ -2080,12 +2739,18 @@ sub loadCatalogTabRows(tabKey as String)
         end if
     end if
     if f.genreId <> "" then baseQ = baseQ + "&with_genres=" + f.genreId
+    if tabKey = "kids"
+        baseQ = baseQ + "&certification_country=US&certification.lte=PG"
+        if f.genreId = "" then baseQ = baseQ + "&with_genres=10751%7C16"
+    end if
 
     m.discoverBaseQuery = baseQ
     m.discoverStartPage = 1
     m.discoverNextPage = 1
     if tabKey = "tv"
         m.browseStatus.text = "Loading TV Shows..."
+    else if tabKey = "kids"
+        m.browseStatus.text = "Loading Kids & Family..."
     else
         m.browseStatus.text = "Loading Movies..."
     end if
@@ -2167,6 +2832,7 @@ sub openCatalogFilterPicker(kind as String)
     isLocLib = isLocalLibraryMeta(lib)
     dispCat = "Movies"
     if m.activeTab = "tv" then dispCat = "TV Shows"
+    if m.activeTab = "kids" then dispCat = "Kids & Family"
     if lib <> invalid and lib.name <> invalid then dispCat = TriboonFormatText(lib.name.ToStr())
 
     btns = []
@@ -2466,13 +3132,13 @@ function appendTmdbItemToParent(parent as Object, it as Object, defaultType as S
     return true
 end function
 
-sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String, watchFilter = "all" as String)
+sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String, watchFilter = "all" as String, seenIds = invalid as Dynamic)
     if pageObj = invalid or pageObj.results = invalid or type(pageObj.results) <> "roArray" then return
     row = CreateObject("roSGNode", "ContentNode")
     row.title = TriboonFormatText(rowTitle)
     added = 0
     for each it in pageObj.results
-        if appendTmdbItemToParent(row, it, defaultType, watchFilter, invalid)
+        if appendTmdbItemToParent(row, it, defaultType, watchFilter, seenIds)
             added = added + 1
             if added >= 24 then exit for
         end if
@@ -3072,7 +3738,7 @@ end sub
 ' =============================================================================
 
 sub syncBrowseHeroToFocused()
-    if isCatalogTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
+    if isGridTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
         if m.browseGrid.content = invalid or m.browseGrid.content.getChildCount() = 0 then return
         idx = m.browseGrid.itemFocused
         if idx < 0 or idx >= m.browseGrid.content.getChildCount() then idx = 0
@@ -3257,7 +3923,9 @@ sub openBrowseItem(item as Object)
     end if
 
     if kind = "account_action"
-        if item.actionId = "switch_profile"
+        if item.actionId = "customize_menu"
+            openMenuEditor("account")
+        else if item.actionId = "switch_profile"
             if m.currentUser <> invalid and m.currentUser.profiles <> invalid
                 openProfilePicker(m.currentUser.profiles)
             end if
@@ -5460,6 +6128,37 @@ sub onKeyboardDialogButton()
 end sub
 
 sub openContextOptionsMenu()
+    if m.activeView = "browse" and m.navBar <> invalid and m.navBar.isInFocusChain() and m.navFocusIdx >= 0 and m.navFocusIdx < m.tabKeys.Count()
+        navKey = m.tabKeys[m.navFocusIdx]
+        navLbl = navKey
+        if m.tabEntries <> invalid and m.navFocusIdx < m.tabEntries.Count() and m.tabEntries[m.navFocusIdx] <> invalid and m.tabEntries[m.navFocusIdx].label <> ""
+            navLbl = m.tabEntries[m.navFocusIdx].label
+        end if
+        btns = []
+        acts = []
+        if navKey <> "account" and navKey <> "libraries"
+            customCount = m.tabKeys.Count() - 1
+            if m.navFocusIdx > 0
+                btns.Push("Move """ + navLbl + """ Up")
+                acts.Push({ act: "menu_move_up", key: navKey })
+            end if
+            if m.navFocusIdx < customCount - 1
+                btns.Push("Move """ + navLbl + """ Down")
+                acts.Push({ act: "menu_move_down", key: navKey })
+            end if
+            if navKey <> "home"
+                btns.Push("Hide """ + navLbl + """ from Left Menu")
+                acts.Push({ act: "menu_hide", key: navKey })
+            end if
+        end if
+        btns.Push("Customize Left Menu (Reorder / Unhide)...")
+        acts.Push({ act: "menu_customize" })
+        btns.Push("Cancel")
+        acts.Push({ act: "cancel" })
+        showActionMenu(navLbl, "Left menu options", btns, acts)
+        return
+    end if
+
     if m.activeView = "browse" and m.activeTab = "livetv"
         btns = []
         acts = []
@@ -5506,6 +6205,17 @@ sub openContextOptionsMenu()
         end if
     end if
 
+    if m.activeView = "browse" and m.activeTab = "watchlist"
+        focNode = getFocusedBrowseNode()
+        if focNode <> invalid and focNode.HasField("itemKind") and (focNode.itemKind = "tmdb" or focNode.itemKind = "local")
+            wk = watchKeyForBrowseNode(focNode)
+            if wk <> ""
+                showActionMenu(focNode.title, "Watchlist options", ["Remove from Watchlist", "Search Movies, Shows & Local Files...", "Cancel"], [{ act: "watchlist_remove", key: wk }, { act: "global_search" }, { act: "cancel" }])
+                return
+            end if
+        end if
+    end if
+
     if m.activeView = "browse" and isCatalogTabKey(m.activeTab)
         ensureTabFilter(m.activeTab)
         f = m.catalogFilters[m.activeTab]
@@ -5540,6 +6250,7 @@ sub openContextOptionsMenu()
         acts.Push({ act: "cancel" })
         catTitle = "Movies Options"
         if m.activeTab = "tv" then catTitle = "TV Shows Options"
+        if m.activeTab = "kids" then catTitle = "Kids & Family Options"
         catMsg = "Filter by genre, sort order, or watched status."
         if focNode <> invalid and focNode.title <> "" then catMsg = focNode.title
         showActionMenu(catTitle, catMsg, btns, acts)
@@ -5672,7 +6383,21 @@ sub onActionMenuSelected()
         return
     end if
 
-    if item.act = "live_fav"
+    if item.act = "menu_move_up"
+        moveMenuKeyInOrder(item.key, -1, true)
+        m.navBar.setFocus(true)
+        updateNavBarVisuals(true)
+    else if item.act = "menu_move_down"
+        moveMenuKeyInOrder(item.key, 1, true)
+        m.navBar.setFocus(true)
+        updateNavBarVisuals(true)
+    else if item.act = "menu_hide"
+        toggleMenuKeyHidden(item.key)
+        m.navBar.setFocus(true)
+        updateNavBarVisuals(true)
+    else if item.act = "menu_customize"
+        openMenuEditor("sidebar")
+    else if item.act = "live_fav"
         toggleLiveChannelFav(item.id, item.name)
     else if item.act = "live_search"
         openKeyboardDialog("live_search", "Search Live TV Channels", "Enter channel name or category (e.g. ESPN, HBO, News)", m.liveSearchQuery, false)
@@ -5684,6 +6409,9 @@ sub onActionMenuSelected()
     else if item.act = "cw_remove"
         m.browseStatus.text = "Removing """ + item.title + """ from Continue Watching..."
         apiRequest("watch_remove", "POST", "/api/watch", { profile: m.profileId, key: item.key, remove: true }, true, 12)
+    else if item.act = "watchlist_remove"
+        m.browseStatus.text = "Removing from Watchlist..."
+        apiRequest("watchlist_toggle", "POST", "/api/watchlist", { key: item.key, on: false }, true, 12)
     else if item.act = "pick_source"
         openSourcesPicker()
     else if item.act = "open_genre"
@@ -5752,7 +6480,7 @@ sub onActionMenuSelected()
 end sub
 
 function getFocusedBrowseNode() as Dynamic
-    if isCatalogTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
+    if isGridTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
         if m.browseGrid.content = invalid then return invalid
         idx = m.browseGrid.itemFocused
         if idx < 0 or idx >= m.browseGrid.content.getChildCount() then return invalid
@@ -6006,6 +6734,27 @@ end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
+
+    if m.menuEditorOpen
+        if key = "left"
+            moveMenuEditorItem(-1)
+            return true
+        else if key = "right"
+            moveMenuEditorItem(1)
+            return true
+        else if key = "options"
+            resetMenuPrefsToDefault()
+            renderMenuEditorList(0)
+            if m.menuEditorStatus <> invalid
+                m.menuEditorStatus.text = "Left menu reset to default order and visibility."
+            end if
+            return true
+        else if key = "back"
+            closeMenuEditor()
+            return true
+        end if
+        return false
+    end if
 
     if key = "options" and (m.activeView = "browse" or m.activeView = "detail")
         openContextOptionsMenu()

@@ -76,6 +76,13 @@ Always follow the owner's method:
   gate, build the signed universal APK, and stage both APK names. CI is the
   normal publisher; optional `npm run release:apk -- -Publish` creates only a
   new draft after clean-main/tag/CI checks and never overwrites a release.
+- `npm run release:roku` - build a POSIX-clean Roku `.zip`, sideload over HTTP
+  Digest Auth to `ROKU_HOST`, sign and download `dist/roku/Triboon-Roku-vX.Y.Z.pkg`
+  using `ROKU_DEV_PASSWORD` and `ROKU_SIGNING_PASSWORD` (kept in local env vars /
+  password manager, never committed), and open Roku Channel `896950` Package
+  Upload. Pass `--no-open` when an agent drives the upload. See
+  `clients/roku/ROKU_STORE_LISTING.md` for the full signing, rekeying, and store
+  submission runbook.
 - `node server/index.js` - starts the app at `http://localhost:7777`.
 - `docker compose up --build` - containerized app with ffmpeg and `/data`.
 - Android build:
@@ -130,6 +137,9 @@ in production; otherwise the app generates a secret into `./data`.
   navigation, screensaver, music mini-player.
 - `android/` - Android TV shell, native Media3/ExoPlayer, D-pad/back bridge,
   PiP guide recovery, APK build.
+- `clients/roku/` - native BrightScript/SceneGraph Roku TV channel, local
+  packager (`scripts/package-roku.js`), and Channel Store runbook
+  (`ROKU_STORE_LISTING.md`).
 - `test/` - mock NNTP server, archive fixtures, phase tests, security tests,
   IPTV cache/source tests.
 - `bench/` - provider/debug scripts and Android TV smoke/stress helpers.
@@ -241,6 +251,15 @@ Parked (do not re-open unless the owner asks):
   signature forces EVERY installed device to uninstall + reinstall. The keystore file + its
   passwords are the owner's secret (password manager + GitHub secrets) and must never be committed,
   logged, or written into docs. Do NOT ship debug-signed builds as releases.
+- Roku signing & publishing (CRITICAL): Public Roku Channel `896950` is permanently bound to
+  Dev ID `862b63973d1bca2bd11401e0c62b9b24770778bc`. NEVER run `genkey` on a Roku used to sign
+  Triboon releases (it breaks Store updates); use **Utilities → Rekey** with a saved `.pkg` backup
+  and `ROKU_SIGNING_PASSWORD` if switching devices. Keep `ROKU_HOST`, `ROKU_DEV_PASSWORD`, and
+  `ROKU_SIGNING_PASSWORD` strictly in local env vars / password manager (never in git or docs).
+  Roku has no public Store Publishing REST API, so after tagging a release, run
+  `npm run release:roku` and upload/publish through `https://developer.roku.com/apps/public/896950/package`
+  following `clients/roku/ROKU_STORE_LISTING.md` (confirm `0 Errors` in Static Analysis and never
+  edit the portal entry while status is `PUBLISHING`).
 - Unraid/container delivery is not complete when the publish workflow is merely
   green. Verify unauthenticated pulls for both `latest` and the release semver,
   confirm the manifest contains `linux/amd64` and `linux/arm64`, and start the

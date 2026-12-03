@@ -48,6 +48,7 @@ android/build/
 android/app/build/
 *.apk
 *.aab
+*.pkg
 *.msix
 *.wgt
 *.ipk
