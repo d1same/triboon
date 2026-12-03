@@ -54,6 +54,12 @@ public class MusicService extends Service {
     private long lastDurationMs = 0, lastPositionMs = 0;
     private float lastSpeed = 1f;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService artExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "TriboonMusicArt");
+        t.setDaemon(true);
+        return t;
+    });
+    private int transientStopSeq;
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -113,6 +119,7 @@ public class MusicService extends Service {
                 || !nextAlbum.equals(lastAlbum) || nextDurationMs != lastDurationMs || !url.equals(artUrl);
             boolean playChanged = !hasMusicSnapshot || nextPlaying != lastPlaying;
             hasMusicSnapshot = true;
+            transientStopSeq++;
             lastPlaying = nextPlaying;
             lastTitle = nextTitle;
             lastArtist = nextArtist;
@@ -152,8 +159,10 @@ public class MusicService extends Service {
     private void finishTransientMediaButtonStart(int startId) {
         // Give a cold WebView music session one beat to publish ACTION_UPDATE and become a real
         // long-lived music service. Native VOD and idle button starts have no snapshot and exit.
+        final int seq = ++transientStopSeq;
         mainHandler.postDelayed(() -> {
             if (hasMusicSnapshot) return;
+            if (seq != transientStopSeq) return;
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     stopForeground(Service.STOP_FOREGROUND_REMOVE);
@@ -228,7 +237,9 @@ public class MusicService extends Service {
     @Override public void onDestroy() {
         destroyed = true;
         hasMusicSnapshot = false;
+        transientStopSeq++;
         mainHandler.removeCallbacksAndMessages(null);
+        try { artExecutor.shutdownNow(); } catch (Throwable ignored) {}
         try { if (session != null) session.release(); } catch (Throwable ignored) {}
         super.onDestroy();
     }
@@ -304,7 +315,9 @@ public class MusicService extends Service {
     // HttpURLConnection sends no referrer, so yt3.googleusercontent art (which rejects a full-URL
     // referrer in the browser) loads fine here.
     private void loadArt(final String url) {
-        new Thread(() -> {
+        if (destroyed || artExecutor.isShutdown()) return;
+        artExecutor.execute(() -> {
+            if (destroyed || !url.equals(artUrl)) return;
             Bitmap bmp = null;
             HttpURLConnection c = null;
             try {
@@ -344,7 +357,7 @@ public class MusicService extends Service {
                     if (nm != null) nm.notify(NOTIF_ID, buildNotification());
                 } catch (Throwable ignored) {}
             });
-        }).start();
+        });
     }
 
     private static String orEmpty(String s) { return s == null ? "" : s; }

@@ -36,8 +36,20 @@ android {
         targetSdk = 36
         versionCode = 482
         versionName = "3.6.22"
+        resourceConfigurations += ["en"]
         buildConfigField "boolean", "PLAY_DISTRIBUTION", "false"
         buildConfigField "boolean", "AMAZON_DISTRIBUTION", "false"
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/*.kotlin_module',
+                'META-INF/versions/**',
+                'DebugProbesKt.bin',
+                'kotlin/**'
+            ]
+        }
     }
 
     signingConfigs {

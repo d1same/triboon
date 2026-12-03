@@ -49,6 +49,7 @@ final class StreamPrecache {
     private final SimpleCache cache;
     private final DefaultHttpDataSource.Factory upstream;
     private Future<?> job;
+    private volatile CacheWriter activeWriter;
 
     StreamPrecache(Context context, String userAgent) {
         this.cache = new SimpleCache(
@@ -76,6 +77,11 @@ final class StreamPrecache {
 
     // Cancel any in-flight prefetch when live playback starts so it never competes for bandwidth.
     synchronized void cancel() {
+        CacheWriter w = activeWriter;
+        activeWriter = null;
+        if (w != null) {
+            try { w.cancel(); } catch (Throwable ignored) {}
+        }
         if (job != null) {
             job.cancel(true);
             job = null;
@@ -83,11 +89,12 @@ final class StreamPrecache {
     }
 
     // Fetch [0, budgetBytes) of the stream into the cache. One job at a time: a newer prefetch
-    // (focus moved to another title) interrupts the old one. Best-effort — failures only log.
+    // (focus moved to another title) cancels the old CacheWriter immediately. Best-effort.
     synchronized void prefetch(String url, long budgetBytes) {
         if (budgetBytes <= 0) return;
-        if (job != null) job.cancel(true);
+        cancel();
         job = executor.submit(() -> {
+            CacheWriter writer = null;
             try {
                 DataSpec spec = new DataSpec.Builder()
                         .setUri(Uri.parse(url))
@@ -100,11 +107,15 @@ final class StreamPrecache {
                         .setCacheKeyFactory(KEY_FACTORY)
                         .setUpstreamDataSourceFactory(upstream)
                         .createDataSource();
-                new CacheWriter(writeThrough, spec, null, null).cache();
+                writer = new CacheWriter(writeThrough, spec, null, null);
+                activeWriter = writer;
+                writer.cache();
                 Log.i(TAG, "Precache complete: " + budgetBytes + "B for " + cacheKey(url));
             } catch (Exception e) {
-                // Interrupt (superseded prefetch) and network hiccups land here; playback is unaffected.
+                // Cancel (superseded prefetch / playback start) and network hiccups land here.
                 Log.w(TAG, "Precache stopped: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            } finally {
+                if (activeWriter == writer) activeWriter = null;
             }
         });
     }

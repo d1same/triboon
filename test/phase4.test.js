@@ -13526,3 +13526,17 @@ test('Web UI & Cast Receiver audit fixes: AbortSignal polyfill, profile isolatio
   assert.match(cast, /if \(force \|\| !u\.searchParams\.get\('t'\)\) u\.searchParams\.set\('t', token\);/, 'Cast receiver overwrites expired ?t= token on refresh');
   assert.match(cast, /if \(tokenRetries >= 3\)/, 'Cast receiver bounds 401 token refresh retries');
 });
+
+test('Android shell audit fixes: episode strip safety, StreamPrecache cancel, web null guards, volatile bridge fields, and low-RAM cap', () => {
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const precache = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'StreamPrecache.java'), 'utf8');
+  const music = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MusicService.java'), 'utf8');
+  assert.match(precache, /private volatile CacheWriter activeWriter;[\s\S]+w\.cancel\(\)/, 'StreamPrecache actively cancels in-flight CacheWriter');
+  assert.match(music, /artExecutor\.execute\(/, 'MusicService bounds artwork loading onto a single daemon executor');
+  assert.match(android, /private void clearNativeEpisodes\(\) \{[\s\S]+nativeEpisodeList\.removeAllViews\(\);\s*nativeEpisodes\.clear\(\);/, 'clearNativeEpisodes detaches views before clearing nativeEpisodes');
+  assert.match(android, /private void evalJs\(String script,/, 'MainActivity routes JS evaluations through null-safe evalJs');
+  assert.match(android, /private volatile long nativePlaybackToken/, 'nativePlaybackToken is volatile across bridge and UI threads');
+  assert.match(android, /public boolean castAvailable\(\) \{\s*if \(!trustedBridgeOrigin\(\)\) return false;/, 'castAvailable checks trustedBridgeOrigin');
+  assert.match(android, /if \(lowRam\) cap = Math\.min\(cap, heavyVod \? 48 : 32\);/, 'low-RAM Android devices cap ExoPlayer buffer memory');
+  assert.match(android, /if \(!nativePlayer\.getPlayWhenReady\(\)\) \{[\s\S]{0,80}nativeLiveUnhealthySinceMs = 0L;/, 'live watchdog does not auto-unpause user-paused live streams');
+});

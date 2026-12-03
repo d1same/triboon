@@ -305,7 +305,7 @@ public class MainActivity extends Activity {
     private String nativePlaybackDelivery = "";
     private String nativePlaybackBackdropUrl = "";
     private long nativePlaybackSizeBytes = 0L;
-    private long nativePlaybackToken = 0L;
+    private volatile long nativePlaybackToken = 0L;
     private int nativeBufferGoalSec = 0;        // server read-ahead goal (s) for this stream's resolution
     private double nativePlaybackDurationSec = 0; // for turning the goal (s) into a byte budget
     private boolean nativeTriedFallback = false;
@@ -368,7 +368,7 @@ public class MainActivity extends Activity {
     // keeps the line up until the new copy arrives.
     private String nativeSubtitleLoadedKey = "";
     private final Handler nativeSubtitleHandler = new Handler(Looper.getMainLooper());
-    private int nativeSubtitleLoadToken;
+    private volatile int nativeSubtitleLoadToken;
     private final Object nativeSubtitleFetchLock = new Object();
     private HttpURLConnection nativeSubtitleConn;
     private float nativeSubtitleShift;
@@ -395,7 +395,7 @@ public class MainActivity extends Activity {
     private volatile boolean musicPlaying;
     private boolean musicServiceUp; // whether the foreground MusicService is currently running
     // Weak-ish static handle so the MusicService can forward lock-screen transport to the WebView.
-    static MainActivity active;
+    static volatile MainActivity active;
     private View nativeClickArmedView;
     private long nativeClickArmedAtMs;
     private boolean nativeOpenSubtitleMenuAfterRefresh;
@@ -411,6 +411,7 @@ public class MainActivity extends Activity {
     private long nativeStartOffsetMs;
     private long nativeLiveUnhealthySinceMs;
     private long nativeLiveLastRecoveryMs;
+    private int nativeLiveRecoveryCount;
     private long nativeVideoUnhealthySinceMs;
     private long nativeIssuePauseAtMs;
     private boolean nativeIssuePauseNoted;
@@ -455,7 +456,7 @@ public class MainActivity extends Activity {
     private com.google.android.gms.cast.framework.media.RemoteMediaClient.ProgressListener castProgress;
     private com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback castCallback;
     private boolean castUnavailable;   // Play Services / SDK missing → never retry, keep the button hidden
-    private boolean castHasDevices;    // a Cast route is discoverable right now (updated by castStateListener)
+    private volatile boolean castHasDevices;    // a Cast route is discoverable right now (updated by castStateListener)
     private String castPendingJson;    // stream intent held until the picked session connects
     private androidx.mediarouter.media.MediaRouter mediaRouter;
     private androidx.mediarouter.media.MediaRouter.Callback castRouteCallback;
@@ -514,7 +515,7 @@ public class MainActivity extends Activity {
         @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { onNativeAudioOutputChanged(); }
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { onNativeAudioOutputChanged(); }
     };
-    private MediaCodecInfo[] nativeDecoderInfoCache;
+    private volatile MediaCodecInfo[] nativeDecoderInfoCache;
     private boolean nativeVoiceDucked;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1908,6 +1909,7 @@ public class MainActivity extends Activity {
             // CastStateListener (this runs on the JS bridge thread, so it must not init CastContext).
             @android.webkit.JavascriptInterface
             public boolean castAvailable() {
+                if (!trustedBridgeOrigin()) return false;
                 return castHasDevices;
             }
             // Pre-cache the opening bytes of a prepared DIRECT-PLAY stream so press-play buffers
@@ -3088,6 +3090,14 @@ public class MainActivity extends Activity {
         if (target == web) web = null;
     }
 
+    private void evalJs(String script, android.webkit.ValueCallback<String> callback) {
+        WebView target = web;
+        if (target == null || script == null) return;
+        try {
+            target.evaluateJavascript(script, callback);
+        } catch (Throwable ignored) {}
+    }
+
     private String redactedWebUrl(String url) {
         if (url == null || url.isEmpty()) return "";
         try {
@@ -3264,10 +3274,16 @@ public class MainActivity extends Activity {
             boolean playerAc3 = nativePlayerPassesThrough(player, MimeTypes.AUDIO_AC3);
             boolean playerEac3 = nativePlayerPassesThrough(player, MimeTypes.AUDIO_E_AC3);
             boolean playerJoc = nativePlayerPassesThrough(player, MimeTypes.AUDIO_E_AC3_JOC);
+            boolean playerDts = nativePlayerPassesThrough(player, MimeTypes.AUDIO_DTS);
+            boolean playerDtsHd = nativePlayerPassesThrough(player, MimeTypes.AUDIO_DTS_HD);
+            boolean playerTruehd = nativePlayerPassesThrough(player, MimeTypes.AUDIO_TRUEHD);
             out.put("ac3", out.optBoolean("ac3") || playerAc3);
             out.put("eac3", out.optBoolean("eac3") || playerEac3 || playerJoc);
             out.put("eac3Joc", out.optBoolean("eac3Joc") || playerJoc);
-            any = any || playerAc3 || playerEac3 || playerJoc;
+            out.put("dts", out.optBoolean("dts") || playerDts || playerDtsHd);
+            out.put("dtsHd", out.optBoolean("dtsHd") || playerDtsHd);
+            out.put("truehd", out.optBoolean("truehd") || playerTruehd);
+            any = any || playerAc3 || playerEac3 || playerJoc || (trustHdAudio && (playerDts || playerDtsHd || playerTruehd));
             out.put("passthrough", any);
             out.put("output", output);
         } catch (Exception ignored) {}
@@ -4114,6 +4130,8 @@ public class MainActivity extends Activity {
     }
 
     private void snapNativeAboutOverlayGone() {
+        if (nativeAboutPoster != null) nativeAboutPoster.setImageDrawable(null);
+        if (nativeAboutCast != null) nativeAboutCast.removeAllViews();
         if (nativeAboutOverlay == null) return;
         nativeAboutOverlay.animate().cancel();
         nativeAboutOverlay.setVisibility(View.GONE);
@@ -4360,6 +4378,8 @@ public class MainActivity extends Activity {
         nativeAboutOpen = true;
         fadeNativeAboutOverlay(false, () -> {
             nativeAboutOpen = false;
+            if (nativeAboutPoster != null) nativeAboutPoster.setImageDrawable(null);
+            if (nativeAboutCast != null) nativeAboutCast.removeAllViews();
             if (nativePlayerOpen()) focusNativeDefaultControl();
         });
         return true;
@@ -4371,10 +4391,12 @@ public class MainActivity extends Activity {
         if (code != KeyEvent.KEYCODE_DPAD_UP && code != KeyEvent.KEYCODE_DPAD_DOWN
                 && code != KeyEvent.KEYCODE_DPAD_LEFT && code != KeyEvent.KEYCODE_DPAD_RIGHT
                 && code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER
+                && code != KeyEvent.KEYCODE_NUMPAD_ENTER && code != KeyEvent.KEYCODE_BUTTON_A
                 && code != KeyEvent.KEYCODE_BACK) return false;
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_DPAD_UP
-                || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
             return hideNativeTitleInfo();
         }
         if ((code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -5204,7 +5226,7 @@ public class MainActivity extends Activity {
                                   + "var shell=document.getElementById('player');if(shell)shell.classList.add('open');"
                                   + "var loader=document.getElementById('playerLoader');if(loader)loader.classList.remove('show');}"
                                 : "";
-                        web.evaluateJavascript("window.__tvNativeVideoEnded ? __tvNativeVideoEnded("
+                        evalJs("window.__tvNativeVideoEnded ? __tvNativeVideoEnded("
                                 + nativePosSecondsPrecise() + "," + dur + "," + listenerPlaybackToken + ") : "
                                 + "(function(){"
                                 + "if(window.TriboonTV&&window.TriboonTV.closeVideo)window.TriboonTV.closeVideo();"
@@ -5213,7 +5235,9 @@ public class MainActivity extends Activity {
                                 + legacyNextShell
                                 + "return result;})()", null);
                     } else if (state == Player.STATE_ENDED && "live".equals(nativeMode)) {
-                        recoverNativeLivePlayback("ended");
+                        if (nativePlayer != null && nativePlayer.getPlayWhenReady()) {
+                            recoverNativeLivePlayback("ended");
+                        }
                     }
                 }
 
@@ -5247,8 +5271,11 @@ public class MainActivity extends Activity {
                 @Override public void onIsPlayingChanged(boolean isPlaying) {
                     if (listenerPlayer != nativePlayer || listenerPlaybackToken != nativePlaybackToken) return;
                     updateNativeChrome();
-                    if ("live".equals(nativeMode) && isPlaying) nativeLiveUnhealthySinceMs = 0L;
-                    if ("live".equals(nativeMode) && isPlaying) nativeLiveStarted = true;
+                    if ("live".equals(nativeMode) && isPlaying) {
+                        nativeLiveUnhealthySinceMs = 0L;
+                        nativeLiveRecoveryCount = 0;
+                        nativeLiveStarted = true;
+                    }
                     if ("video".equals(nativeMode) && isPlaying) {
                         if (nativeIssuePauseAtMs > 0L) {
                             long waited = (SystemClock.elapsedRealtime() - nativeIssuePauseAtMs) / 1000L;
@@ -5509,12 +5536,21 @@ public class MainActivity extends Activity {
 
     private void setNativeSubtitleLift(boolean lift) {
         if (nativePlayerView != null && nativePlayerView.getSubtitleView() != null) {
-            nativePlayerView.getSubtitleView().setBottomPaddingFraction(lift ? 0.30f : 0.08f);
-            nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(178) : dp(28));
+            if (isTvDevice()) {
+                nativePlayerView.getSubtitleView().setBottomPaddingFraction(lift ? 0.30f : 0.08f);
+                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(178) : dp(28));
+            } else {
+                nativePlayerView.getSubtitleView().setBottomPaddingFraction(lift ? 0.22f : 0.05f);
+                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(96) : dp(16));
+            }
         }
         if (nativeSubtitleOverlay != null) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) nativeSubtitleOverlay.getLayoutParams();
-            lp.bottomMargin = lift ? dp(206) : dp(82);
+            if (isTvDevice()) {
+                lp.bottomMargin = lift ? dp(206) : dp(82);
+            } else {
+                lp.bottomMargin = lift ? dp(110) : dp(34);
+            }
             nativeSubtitleOverlay.setLayoutParams(lp);
         }
     }
@@ -7104,14 +7140,17 @@ public class MainActivity extends Activity {
     // native RAM — ignoring maxMemory() caused OutOfMemoryError on fast 60GB+ 4K remuxes).
     private int nativeBufferCeilingMb(boolean conservative, boolean heavyVod) {
         long totalRamMb = 2048;
+        boolean lowRam = false;
         try {
             android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
             if (am != null) {
+                lowRam = am.isLowRamDevice();
                 android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
                 if (mi.totalMem > 0) totalRamMb = mi.totalMem / (1024 * 1024);
             }
         } catch (Exception ignored) { }
+        if (totalRamMb <= 1600) lowRam = true;
         long maxHeapBytes = Runtime.getRuntime().maxMemory();
         long maxHeapMb = (maxHeapBytes > 0 && maxHeapBytes < (16L * 1024L * 1024L * 1024L))
                 ? (maxHeapBytes / (1024L * 1024L))
@@ -7123,7 +7162,8 @@ public class MainActivity extends Activity {
         long byHeap = Math.min((maxHeapMb * 42L) / 100L, Math.max(24L, maxHeapMb - 96L));
         int tierCap = conservative ? (heavyVod ? 96 : 48) : (heavyVod ? 384 : 200);
         int cap = (int) Math.min(tierCap, Math.min(byRam, byHeap));
-        int floor = conservative ? 24 : 32;
+        if (lowRam) cap = Math.min(cap, heavyVod ? 48 : 32);
+        int floor = lowRam ? 16 : (conservative ? 24 : 32);
         return Math.max(floor, cap);
     }
 
@@ -7224,9 +7264,15 @@ public class MainActivity extends Activity {
 
     private void recoverNativeLivePlayback(String reason) {
         if (!"live".equals(nativeMode) || nativePlayer == null || nativeUrl == null || nativeUrl.isEmpty()) return;
+        if (!nativePlayer.getPlayWhenReady()) { nativeLiveUnhealthySinceMs = 0L; return; }
         long now = SystemClock.elapsedRealtime();
         if (now - nativeLiveLastRecoveryMs < NATIVE_LIVE_RECOVERY_COOLDOWN_MS) return;
         if (tryNativeLiveFallback()) return;
+        if (nativeLiveRecoveryCount >= 6) {
+            nativeLiveUnhealthySinceMs = 0L;
+            return;
+        }
+        nativeLiveRecoveryCount++;
         nativeLiveLastRecoveryMs = now;
         reportNativePlaybackIssue("live", reason == null ? "live tv stalled" : reason, 0L);
         nativeLiveUnhealthySinceMs = 0L;
@@ -7962,8 +8008,6 @@ public class MainActivity extends Activity {
     }
 
     private void clearNativeEpisodes() {
-        nativeEpisodes.clear();
-        nativeEpisodeIndex = 0;
         nativeEpisodeStripOpen = false;
         nativeEpisodeScrollAtMs = 0L;
         if (nativeEpisodeStrip != null) {
@@ -7972,7 +8016,10 @@ public class MainActivity extends Activity {
             nativeEpisodeStrip.setTranslationY(0f);
             nativeEpisodeStrip.setVisibility(View.GONE);
         }
+        // Detach cards BEFORE clearing nativeEpisodes so focus-loss callbacks cannot hit IndexOutOfBoundsException.
         if (nativeEpisodeList != null) nativeEpisodeList.removeAllViews();
+        nativeEpisodes.clear();
+        nativeEpisodeIndex = 0;
     }
 
     private void updateNativeEpisodeChoices(String json) {
@@ -7987,6 +8034,7 @@ public class MainActivity extends Activity {
                 episodes = obj.optJSONArray("episodes");
                 focusIndex = obj.optInt("focusIndex", -1);
             }
+            if (nativeEpisodeList != null) nativeEpisodeList.removeAllViews();
             nativeEpisodes.clear();
             nativeEpisodeIndex = 0;
             if (episodes != null) {
@@ -8248,22 +8296,24 @@ public class MainActivity extends Activity {
             card.setElevation(0);
             card.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
             final int idx = i;
+            final boolean isCurrent = ep.current;
             card.setOnFocusChangeListener((v, hasFocus) -> {
                 v.animate().cancel();
+                boolean cur = (idx >= 0 && idx < nativeEpisodes.size()) ? nativeEpisodes.get(idx).current : isCurrent;
                 if (hasFocus) {
                     nativeEpisodeIndex = idx;
                     showNativeChrome(false);
-                    v.setBackground(nativeEpisodeCardBg(true, nativeEpisodes.get(idx).current));
+                    v.setBackground(nativeEpisodeCardBg(true, cur));
                     ImageView focusedStill = v.findViewWithTag("nativeEpisodeStill");
-                    if (focusedStill != null) focusedStill.setForeground(nativeEpisodeStillFrame(true, nativeEpisodes.get(idx).current));
+                    if (focusedStill != null) focusedStill.setForeground(nativeEpisodeStillFrame(true, cur));
                     v.setElevation(0);
                     v.setTranslationY(0f); // Quiet Graphite: the ring is the cue; the card never lifts
                     scrollNativeEpisodeIntoView(v);
                     loadNativeEpisodeStillsAround(idx); // D-pad movement pulls the next image window in
                 } else {
-                    v.setBackground(nativeEpisodeCardBg(false, nativeEpisodes.get(idx).current));
+                    v.setBackground(nativeEpisodeCardBg(false, cur));
                     ImageView blurredStill = v.findViewWithTag("nativeEpisodeStill");
-                    if (blurredStill != null) blurredStill.setForeground(nativeEpisodeStillFrame(false, nativeEpisodes.get(idx).current));
+                    if (blurredStill != null) blurredStill.setForeground(nativeEpisodeStillFrame(false, cur));
                     v.setElevation(0);
                     v.animate().translationY(0f).setDuration(100).start();
                 }
@@ -9013,8 +9063,9 @@ public class MainActivity extends Activity {
         int safe = Math.max(0, Math.min(rows.size() - 1, index));
         View row = rows.get(safe);
         row.requestFocus();
-        if (nativeSheetScroll != null) {
-            nativeSheetScroll.post(() -> nativeSheetScroll.scrollTo(0, Math.max(0, row.getTop() - dp(8))));
+        final ScrollView sv = nativeSheetScroll;
+        if (sv != null) {
+            sv.post(() -> sv.scrollTo(0, Math.max(0, row.getTop() - dp(8))));
         }
     }
 
@@ -9462,7 +9513,7 @@ public class MainActivity extends Activity {
         }
         // JS owns the atomic player-to-player handoff. Cover first so the next title
         // cannot flash at 00:00 while /api/play is still mounting.
-        web.evaluateJavascript("window.__tvNativeVideoNext && __tvNativeVideoNext("
+        evalJs("window.__tvNativeVideoNext && __tvNativeVideoNext("
                 + nativePosSecondsPrecise() + "," + dur + "," + playbackToken + ")", null);
     }
 
@@ -9478,14 +9529,14 @@ public class MainActivity extends Activity {
                 if ("video".equals(nativeMode)) {
                     if (!nativePercentResumePending) {
                         rememberNativeVideoPosition();
-                        web.evaluateJavascript("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
+                        evalJs("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
                                 + nativePosSecondsPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ")", null);
                     }
                 }
                 long now = SystemClock.elapsedRealtime();
                 if (!nativePercentResumePending && now - nativeLastStatsMs >= 2000L) {
                     nativeLastStatsMs = now;
-                    web.evaluateJavascript("window.__tvNativeVideoStats && window.__tvNativeVideoStats("
+                    evalJs("window.__tvNativeVideoStats && window.__tvNativeVideoStats("
                             + nativeStatsJson() + "," + nativePlaybackToken + ")", null);
                 }
                 nativeProgress.postDelayed(this, 1000);
@@ -9495,6 +9546,10 @@ public class MainActivity extends Activity {
 
     private void updateNativeLiveWatchdog() {
         if (!"live".equals(nativeMode) || nativePlayer == null) return;
+        if (!nativePlayer.getPlayWhenReady()) {
+            nativeLiveUnhealthySinceMs = 0L;
+            return;
+        }
         int state = nativePlayer.getPlaybackState();
         boolean waitingForLiveData = state == Player.STATE_BUFFERING
                 || (state == Player.STATE_READY && nativePlayer.getPlayWhenReady()
@@ -9657,6 +9712,9 @@ public class MainActivity extends Activity {
         bumpNativeSubtitleLoadToken();
         nativeSeekAccel.reset(); // a new playback must start at the base seek step
         nativeBadDataToken = -1L;
+        nativeLiveRecoveryCount = 0;
+        if (nativeAboutPoster != null) nativeAboutPoster.setImageDrawable(null);
+        if (nativeAboutCast != null) nativeAboutCast.removeAllViews();
         if (!keepLoading) hideNativeLoading();
         hideNativeGuidePipReveal();
         if (nativeSheet != null) {
@@ -9811,6 +9869,10 @@ public class MainActivity extends Activity {
             web.postDelayed(() -> {
                 if (nativePlayer == closingPlayer) releaseNativePlayer(false);
             }, 90);
+            // Safety net on the main looper in case WebView dies during the 90ms handoff.
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                if (nativePlayer == closingPlayer) releaseNativePlayer(false);
+            }, 250);
         } else if (nativePlayer == closingPlayer) {
             releaseNativePlayer(false);
         }
@@ -10426,7 +10488,9 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_LEFT: return "ArrowLeft";
             case KeyEvent.KEYCODE_DPAD_RIGHT: return "ArrowRight";
             case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER: return "Enter";
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_A: return "Enter";
             default: return null;
         }
     }
@@ -10436,7 +10500,7 @@ public class MainActivity extends Activity {
             queuePendingTvKey(key, repeat);
             return;
         }
-        web.evaluateJavascript(
+        evalJs(
                 "document.dispatchEvent(new KeyboardEvent('" + type + "',{key:'" + key
                         + "',repeat:" + repeat + ",bubbles:true,cancelable:true}))",
                 null);
@@ -10950,11 +11014,25 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         // If the user dismissed the PiP window (X or swipe away), Android jumps straight to onStop()
-        // without onPause(). Pause ExoPlayer so audio doesn't keep playing invisibly in the background.
+        // without onPause(). Pause ExoPlayer, flush final progress, and stop background timers so
+        // audio doesn't keep playing invisibly and the 1s progress loop doesn't drain battery.
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (nativePlayer != null && !inPip && nativePlayer.isPlaying()) {
-            nativePauseCause = "playback dismissed";
-            try { nativePlayer.pause(); } catch (Throwable ignored) {}
+        if (!inPip) {
+            nativeProgress.removeCallbacksAndMessages(null);
+            if (nativePlayer != null) {
+                if ("video".equals(nativeMode) && !nativePercentResumePending) {
+                    rememberNativeVideoPosition();
+                    evalJs("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
+                            + nativeSafePosPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ")", null);
+                }
+                if (nativePlayer.isPlaying()) {
+                    nativePauseCause = "playback dismissed";
+                    try { nativePlayer.pause(); } catch (Throwable ignored) {}
+                }
+            }
+            if (web != null && !musicServiceUp) {
+                try { web.onPause(); } catch (Throwable ignored) {}
+            }
         }
     }
 
