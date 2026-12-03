@@ -58,11 +58,23 @@ jobs:
             echo "FAIL: Google Cast OPTIONS_PROVIDER_CLASS_NAME must not be present in Amazon Appstore builds"
             exit 1
           fi
+          if grep -q "com\.google\.android\.gms" "$manifest"; then
+            echo "FAIL: com.google.android.gms must not be present in Amazon Appstore manifest"
+            exit 1
+          fi
+          if grep -q "com\.google\.android\.datatransport" "$manifest"; then
+            echo "FAIL: com.google.android.datatransport must not be present in Amazon Appstore manifest"
+            exit 1
+          fi
           grep -q 'android.software.leanback' "$manifest"
           grep -q 'android.intent.category.LEANBACK_LAUNCHER' "$manifest"
           grep -q 'android.intent.category.LAUNCHER' "$manifest"
           apk=android/app/build/outputs/apk/amazonRelease/app-amazonRelease-unsigned.apk
           test -s "$apk" || { echo "Expected unsigned Amazon APK at $apk"; exit 1; }
+          if unzip -p "$apk" "classes*.dex" | grep -aqE "com/google/android/(gms|datatransport)/"; then
+            echo "FAIL: Google Play Services / datatransport bytecode must not be present in Amazon APK"
+            exit 1
+          fi
           echo "Amazon Appstore policy check passed for $apk"
 
   amazon-signed-apk:
@@ -110,6 +122,9 @@ jobs:
           ! grep -q "REQUEST_INSTALL_PACKAGES" "$manifest"
           ! grep -q "updateprovider" "$manifest"
           ! grep -q "OPTIONS_PROVIDER_CLASS_NAME" "$manifest"
+          ! grep -q "com\.google\.android\.gms" "$manifest"
+          ! grep -q "com\.google\.android\.datatransport" "$manifest"
+          ! unzip -p "$apk" "classes*.dex" | grep -aqE "com/google/android/(gms|datatransport)/"
           ver=$(node -p "require('./package.json').version")
           mkdir -p dist
           cp "$apk" "dist/triboon-amazon-v${ver}.apk"

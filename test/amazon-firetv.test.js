@@ -14,30 +14,46 @@ function pngSize(rel) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test('Amazon Fire TV build: amazonRelease strips self-update and Google Cast without altering direct/Play builds', () => {
+test('Amazon Fire TV build: amazonRelease strips self-update, Google Cast/GMS, and datatransport without altering direct/Play builds', () => {
   const gradle = read('android/app/build.gradle');
   assert.match(gradle, /buildConfigField "boolean", "AMAZON_DISTRIBUTION", "false"/);
   assert.match(gradle, /amazonRelease\s*\{[\s\S]*initWith release[\s\S]*buildConfigField "boolean", "AMAZON_DISTRIBUTION", "true"/);
   assert.match(gradle, /assembleAmazonRelease/);
+  assert.match(gradle, /debug\.java\.srcDirs \+= 'src\/gmsCast\/java'/);
+  assert.match(gradle, /release\.java\.srcDirs \+= 'src\/gmsCast\/java'/);
+  assert.match(gradle, /playRelease\.java\.srcDirs \+= 'src\/gmsCast\/java'/);
+  assert.doesNotMatch(gradle, /amazonRelease\.java\.srcDirs \+= 'src\/gmsCast\/java'/);
+  assert.match(gradle, /'debugImplementation', 'releaseImplementation', 'playReleaseImplementation'/);
+  assert.doesNotMatch(gradle, /^\s*implementation\s+"com\.google\.android\.gms:play-services-cast-framework/m);
 
   const amazonManifest = read('android/app/src/amazonRelease/AndroidManifest.xml');
   assert.match(amazonManifest, /android\.permission\.REQUEST_INSTALL_PACKAGES[\s\S]*tools:node="remove"/);
   assert.match(amazonManifest, /com\.google\.android\.gms\.cast\.framework\.OPTIONS_PROVIDER_CLASS_NAME[\s\S]*tools:node="remove"/);
   assert.match(amazonManifest, /androidx\.core\.content\.FileProvider[\s\S]*tools:node="remove"/);
+
+  const amazonCastStub = read('android/app/src/amazonRelease/java/app/triboon/tv/CastSender.java');
+  assert.doesNotMatch(amazonCastStub, /com\.google\.android\.gms|androidx\.mediarouter|androidx\.appcompat/);
+  const gmsCast = read('android/app/src/gmsCast/java/app/triboon/tv/CastSender.java');
+  assert.match(gmsCast, /com\.google\.android\.gms\.cast\.framework\.CastContext/);
+  assert.ok(fs.existsSync(path.join(root, 'android/app/src/gmsCast/java/app/triboon/tv/CastOptionsProvider.java')));
+  assert.ok(!fs.existsSync(path.join(root, 'android/app/src/main/java/app/triboon/tv/CastOptionsProvider.java')));
 });
 
-test('Amazon Fire TV shell: MainActivity and web UI disable GMS Cast and route updates through Amazon Appstore', () => {
+test('Amazon Fire TV shell: MainActivity and web UI exclude GMS Cast, hide Audiobooks on Amazon, and route updates through Amazon Appstore', () => {
   const java = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
+  assert.doesNotMatch(java, /com\.google\.android\.gms|androidx\.mediarouter|androidx\.appcompat/);
   assert.match(java, /BuildConfig\.AMAZON_DISTRIBUTION \? "amazon" :/);
   assert.match(java, /private void openAmazonAppstoreListing\(\)/);
   assert.match(java, /amzn:\/\/apps\/android\?p=/);
   assert.match(java, /if \(BuildConfig\.AMAZON_DISTRIBUTION\)\s*\{\s*openAmazonAppstoreListing\(\);\s*return;\s*\}/);
-  assert.match(java, /if \(BuildConfig\.AMAZON_DISTRIBUTION\)\s*\{\s*castUnavailable = true;\s*return null;\s*\}/);
+  assert.match(java, /if \(BuildConfig\.AMAZON_DISTRIBUTION\)\s*\{\s*return null;\s*\}/);
 
   const html = read('web/index.html');
   assert.match(html, /function isAmazonStoreAndroidShell\(\)/);
   assert.match(html, /ver\.distribution === 'amazon'/);
   assert.match(html, /Triboon updates automatically through the Amazon Appstore\./);
+  assert.match(html, /nav === 'audiobooks'[\s\S]{0,120}!isAmazonStoreAndroidShell\(\)/);
+  assert.match(html, /v === 'audiobooks' && \(isAmazonStoreAndroidShell\(\)/);
 });
 
 test('Amazon Appstore listing assets and CI workflow match Fire TV requirements', () => {

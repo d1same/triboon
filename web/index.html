@@ -32848,8 +32848,8 @@ function applyMenuPrefs() {
     else if (nav === 'kids') btn.style.display = (!hideByPref && kidsUiAvailable()) ? '' : 'none';
     else if (nav === 'music') btn.style.display = (!hideByPref && S.serverInfo && S.serverInfo.music) ? '' : 'none';
     // Audiobooks: admin can disable it globally or per-user (S.user.audiobooksAllowed); the per-device
-    // hide pref still applies on top.
-    else if (nav === 'audiobooks') btn.style.display = (!hideByPref && (!S.user || S.user.audiobooksAllowed !== false)) ? '' : 'none';
+    // hide pref still applies on top. Amazon Appstore (Fire TV) builds omit Audiobooks.
+    else if (nav === 'audiobooks') btn.style.display = (!hideByPref && !isAmazonStoreAndroidShell() && (!S.user || S.user.audiobooksAllowed !== false)) ? '' : 'none';
     else btn.style.display = hideByPref ? 'none' : '';
   }
   for (const key of libKeys) {
@@ -38819,8 +38819,8 @@ $('qcApprove').addEventListener('click', async () => {
 /* ============ views + spatial nav ============ */
 function switchView(v, push = true, opts = {}) {
   if (v === 'settings') return openServerSettings(); // Server settings folded into the account page now
-  // Admin disabled audiobooks for this user → never land on the section (even via a stale route/link).
-  if (v === 'audiobooks' && S.user && S.user.audiobooksAllowed === false) return switchView('home');
+  // Admin disabled audiobooks for this user (or Amazon Fire TV store build) → never land on the section.
+  if (v === 'audiobooks' && (isAmazonStoreAndroidShell() || (S.user && S.user.audiobooksAllowed === false))) return switchView('home');
   if (v === 'kids' && !kidsUiAvailable()) return switchView('home', push, opts);
   if (v === 'livetv' && !liveTvAvailable()) return switchView('home', push, opts);
   const prevView = S.view;

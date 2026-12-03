@@ -2862,7 +2862,8 @@ test('autoplay with no Next click plays the same warmed next episode', () => {
 test('casting Phase 3: native Android Cast sender is wired (cast from the app)', () => {
   const androidDir = path.join(__dirname, '..', 'android', 'app');
   const main = fs.readFileSync(path.join(androidDir, 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
-  const provider = fs.readFileSync(path.join(androidDir, 'src', 'main', 'java', 'app', 'triboon', 'tv', 'CastOptionsProvider.java'), 'utf8');
+  const sender = fs.readFileSync(path.join(androidDir, 'src', 'gmsCast', 'java', 'app', 'triboon', 'tv', 'CastSender.java'), 'utf8');
+  const provider = fs.readFileSync(path.join(androidDir, 'src', 'gmsCast', 'java', 'app', 'triboon', 'tv', 'CastOptionsProvider.java'), 'utf8');
   const gradle = fs.readFileSync(path.join(androidDir, 'build.gradle'), 'utf8');
   const manifest = fs.readFileSync(path.join(androidDir, 'src', 'main', 'AndroidManifest.xml'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
@@ -2883,20 +2884,22 @@ test('casting Phase 3: native Android Cast sender is wired (cast from the app)',
   assert.match(main, /public void castRequest\(String json\)/, 'a castRequest bridge method exists');
   assert.match(main, /public void castControl\(String action\)/, 'a castControl bridge method exists');
   assert.match(main, /public void castStop\(\)/, 'a castStop bridge method exists');
-  assert.match(main, /int gp = com\.google\.android\.gms\.common\.GoogleApiAvailability[\s\S]+castUnavailable = true;/,
+  assert.match(sender, /int gp = GoogleApiAvailability\.getInstance\(\)\.isGooglePlayServicesAvailable\(activity\)[\s\S]+castUnavailable = true;/,
     'CastContext init is guarded on Google Play Services so degoogled/Fire boxes never crash');
-  assert.match(main, /closeNativePlayback\(false\);[\s\S]+new com\.google\.android\.gms\.cast\.MediaInfo\.Builder/,
-    'loading the receiver stops the local ExoPlayer first (no double-play)');
+  assert.match(sender, /new MediaInfo\.Builder\(url\)[\s\S]+rmc\.load\(req\)[\s\S]+host\.onCastMediaLoaded\(\)/,
+    'loading the receiver notifies MainActivity to stop local ExoPlayer (no double-play)');
+  assert.match(main, /public void onCastMediaLoaded\(\) \{\s*closeNativePlayback\(false\);\s*\}/,
+    'MainActivity stops local ExoPlayer once Cast load succeeds');
   assert.match(main, /window\.__tvCast && window\.__tvCast\(/, 'native pushes cast state to the web via __tvCast');
-  assert.match(main, /boolean show = !isTvDevice\(\) && !castActive\(\) && "video"\.equals\(nativeMode\) && nativePlayerOpen\(\)/,
-    'Cast stays on phone and tablet VOD, and stays off Android TV');
+  assert.match(main, /boolean show = !BuildConfig\.AMAZON_DISTRIBUTION && !isTvDevice\(\) && !castActive\(\) && "video"\.equals\(nativeMode\) && nativePlayerOpen\(\)/,
+    'Cast stays on phone and tablet VOD, and stays off Android TV and Amazon Fire OS');
   // castHasDevices is only accurate while a MediaRouter discovery scan runs — CAF does not keep one
   // alive on its own and there is no MediaRouteButton, so without this the button never appears.
-  assert.match(main, /mediaRouter\.addCallback\(castRouteSelector\(\), castRouteCallback,\s*\n?\s*androidx\.mediarouter\.media\.MediaRouter\.CALLBACK_FLAG_REQUEST_DISCOVERY\)/,
+  assert.match(sender, /mediaRouter\.addCallback\(castRouteSelector\(\), castRouteCallback,\s*\n?\s*MediaRouter\.CALLBACK_FLAG_REQUEST_DISCOVERY\)/,
     'foreground MediaRouter discovery is started so castHasDevices reflects real device availability');
-  assert.match(main, /try \{ castCtx\(\); startCastDiscovery\(\); \}/, 'discovery starts on resume');
+  assert.match(main, /try \{ startCastDiscovery\(\); \}/, 'discovery starts on resume');
   assert.match(main, /stopCastDiscovery\(\); \/\/ foreground-only scan/, 'discovery stops on pause (foreground-only, session left running)');
-  assert.match(main, /castContext\.getMergedSelector\(\)/,
+  assert.match(sender, /castContext\.getMergedSelector\(\)/,
     'the route selector uses CastContext.getMergedSelector so it matches the configured (possibly custom) receiver id');
   assert.match(main, /nativeAudioBtn, nativeCastBtn, nativeQualityBtn/, 'the native Cast button is in the D-pad control order');
   assert.match(main, /detachCastMediaListeners\(\);\s*\n\s*removeCastListeners\(\);/,

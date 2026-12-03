@@ -93,7 +93,8 @@ android {
         }
         // Amazon Appstore distribution (Fire TV Stick, Fire TV Cube, Fire TV Edition, Fire Tablets).
         // Inherits R8/shrinking from release, strips REQUEST_INSTALL_PACKAGES + FileProvider + Cast
-        // metadata via src/amazonRelease/AndroidManifest.xml, disables GMS Cast at runtime, and
+        // metadata via src/amazonRelease/AndroidManifest.xml, compiles a zero-dependency Cast stub
+        // (excluding com.google.android.gms and com.google.android.datatransport completely), and
         // routes updates through Amazon Appstore.
         amazonRelease {
             initWith release
@@ -103,6 +104,15 @@ android {
                 signingConfig = signingConfigs.release
             }
         }
+    }
+
+    // Google Cast sender + OptionsProvider live in src/gmsCast/java and are compiled ONLY into
+    // debug, direct release, and Google Play builds. amazonRelease compiles src/amazonRelease/java
+    // (a zero-dependency Cast stub) so Fire OS APKs ship with zero GMS/datatransport classes.
+    sourceSets {
+        debug.java.srcDirs += 'src/gmsCast/java'
+        release.java.srcDirs += 'src/gmsCast/java'
+        playRelease.java.srcDirs += 'src/gmsCast/java'
     }
 
     buildFeatures {
@@ -172,12 +182,14 @@ dependencies {
     // MediaSessionCompat + MediaStyle notification for the WebView-audio Music player: keeps music
     // playing in a foreground service when backgrounded and shows lock-screen/notification controls.
     implementation "androidx.media:media:1.7.0"
-    // Google Cast (sender): cast VOD FROM the app to Chromecast/Google TV. mediarouter provides the
-    // route-picker dialog (shown via a ContextThemeWrapper so the app-wide theme stays DeviceDefault);
-    // appcompat is required on the compile classpath because the picker dialog extends AppCompatDialog.
-    implementation "com.google.android.gms:play-services-cast-framework:21.5.0"
-    implementation "androidx.mediarouter:mediarouter:1.7.0"
-    implementation "androidx.appcompat:appcompat:1.7.0"
+    // Google Cast (sender): cast VOD FROM the app to Chromecast/Google TV. Scoped strictly to
+    // debug, direct release, and Google Play builds — never linked into amazonRelease so Fire TV
+    // APKs stay completely free of com.google.android.gms and com.google.android.datatransport.
+    for (String castCfg : ['debugImplementation', 'releaseImplementation', 'playReleaseImplementation']) {
+        add(castCfg, "com.google.android.gms:play-services-cast-framework:21.5.0")
+        add(castCfg, "androidx.mediarouter:mediarouter:1.7.0")
+        add(castCfg, "androidx.appcompat:appcompat:1.7.0")
+    }
     testImplementation "junit:junit:4.13.2"
 }
 

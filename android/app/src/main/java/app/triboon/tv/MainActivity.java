@@ -452,18 +452,8 @@ public class MainActivity extends Activity {
     private static final long NATIVE_LIVE_STARTUP_STALL_RECOVERY_MS = 12000L;
     private static final long NATIVE_LIVE_RECOVERY_COOLDOWN_MS = 15000L;
     private static final int NATIVE_LIVE_READ_TIMEOUT_MS = 60000;
-    // ---- Google Cast (sender) ----
-    private com.google.android.gms.cast.framework.CastContext castContext;
-    private com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> castSessionListener;
-    private com.google.android.gms.cast.framework.CastStateListener castStateListener;
-    private com.google.android.gms.cast.framework.media.RemoteMediaClient.ProgressListener castProgress;
-    private com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback castCallback;
-    private boolean castUnavailable;   // Play Services / SDK missing → never retry, keep the button hidden
-    private volatile boolean castHasDevices;    // a Cast route is discoverable right now (updated by castStateListener)
-    private String castPendingJson;    // stream intent held until the picked session connects
-    private androidx.mediarouter.media.MediaRouter mediaRouter;
-    private androidx.mediarouter.media.MediaRouter.Callback castRouteCallback;
-    private boolean castDiscovering;   // a foreground MediaRouter discovery scan is active
+    // ---- Google Cast (sender; zero-dependency stub in amazonRelease) ----
+    private CastSender castSender;
     private final Handler nativeProgress = new Handler(Looper.getMainLooper());
     // Remux/transcode cannot seek in-place. Each Left used to spawn a new ffmpeg + usenet
     // reader immediately. Hold 320ms (same as web nudgeSeek) and remount only the last target.
@@ -622,8 +612,8 @@ public class MainActivity extends Activity {
         }
         // Lazily bring up Google Cast on phones/tablets only (TV boxes are receivers, not senders;
         // skipping MediaRouter discovery on Android TV saves continuous mDNS/CPU wakeups).
-        if (!isTvDevice()) {
-            try { castCtx(); startCastDiscovery(); } catch (Throwable ignored) {}
+        if (!isTvDevice() && !BuildConfig.AMAZON_DISTRIBUTION) {
+            try { startCastDiscovery(); } catch (Throwable ignored) {}
         }
         scheduleTvFocusRecovery("resume");
         // Returned from granting "install unknown apps"? Continue the update the user already started,
@@ -1961,7 +1951,8 @@ public class MainActivity extends Activity {
             @android.webkit.JavascriptInterface
             public boolean castAvailable() {
                 if (!trustedBridgeOrigin()) return false;
-                return castHasDevices;
+                CastSender cs = castSender;
+                return cs != null && cs.hasDevices();
             }
             // Pre-cache the opening bytes of a prepared DIRECT-PLAY stream so press-play buffers
             // from disk. json: { url, budgetMb, size }. Best-effort — errors only log.
@@ -7025,12 +7016,12 @@ public class MainActivity extends Activity {
     }
 
     // Phone and tablet VOD keep Cast up even before a Chromecast appears — YouTube does the same.
-    // Android TV is already the TV, so the icon stays gone there.
+    // Android TV and Amazon Fire OS hide the Google Cast icon.
     private void updateNativeCastButton() {
         if (nativeCastBtn == null) return;
         runOnUiThread(() -> {
             if (nativeCastBtn == null) return;
-            boolean show = !isTvDevice() && !castActive() && "video".equals(nativeMode) && nativePlayerOpen();
+            boolean show = !BuildConfig.AMAZON_DISTRIBUTION && !isTvDevice() && !castActive() && "video".equals(nativeMode) && nativePlayerOpen();
             nativeCastBtn.setVisibility(show ? View.VISIBLE : View.GONE);
         });
     }
@@ -10243,89 +10234,45 @@ public class MainActivity extends Activity {
     }
 
     /* ============ Google Cast (sender) ============ */
-    // Lazy CastContext init on the UI thread, guarded on Google Play Services so degoogled / Fire /
-    // sideloaded boxes never crash — they simply never show a Cast button. All Cast SDK callbacks
-    // (session/state/progress) fire on the main thread; we still wrap web pushes in runOnUiThread.
-    private com.google.android.gms.cast.framework.CastContext castCtx() {
-        if (BuildConfig.AMAZON_DISTRIBUTION) { castUnavailable = true; return null; }
-        if (castUnavailable) return null;
-        if (castContext != null) return castContext;
-        try {
-            int gp = com.google.android.gms.common.GoogleApiAvailability.getInstance()
-                    .isGooglePlayServicesAvailable(this);
-            if (gp != com.google.android.gms.common.ConnectionResult.SUCCESS) { castUnavailable = true; return null; }
-            castContext = com.google.android.gms.cast.framework.CastContext.getSharedInstance(this);
-            installCastListeners();
-            return castContext;
-        } catch (Throwable t) {
-            castUnavailable = true;
-            Log.w(TAG, "Cast unavailable: " + nativeThrowableMessage(t));
-            return null;
+    // Delegates to CastSender: full GMS CAF implementation in debug/release/playRelease, and a
+    // zero-dependency no-op stub in amazonRelease (keeping Fire TV APKs free of GMS/datatransport).
+    private CastSender ensureCastSender() {
+        if (BuildConfig.AMAZON_DISTRIBUTION) { return null; }
+        if (castSender == null) {
+            castSender = new CastSender(this, new CastSenderHost() {
+                @Override public void onCastStateChanged() { updateNativeCastButton(); }
+                @Override public void onCastPayload(String payload) {
+                    if (web == null) return;
+                    final String p = payload == null ? "{\"connected\":false}" : payload;
+                    runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCast && window.__tvCast(" + p + ")", null); });
+                }
+                @Override public void onCastError(String msg) { pushCastError(msg); }
+                @Override public void onCastMediaLoaded() { closeNativePlayback(false); }
+            });
         }
-    }
-    private void installCastListeners() {
-        if (castContext == null) return;
-        if (castStateListener == null) castStateListener = newState -> {
-            castHasDevices = newState != com.google.android.gms.cast.framework.CastState.NO_DEVICES_AVAILABLE;
-            updateNativeCastButton();
-        };
-        if (castSessionListener == null) castSessionListener = new CastSessionWatcher();
-        try {
-            castContext.addCastStateListener(castStateListener);
-            castHasDevices = castContext.getCastState() != com.google.android.gms.cast.framework.CastState.NO_DEVICES_AVAILABLE;
-            castContext.getSessionManager().addSessionManagerListener(
-                    castSessionListener, com.google.android.gms.cast.framework.CastSession.class);
-        } catch (Throwable ignored) {}
-        updateNativeCastButton();
+        return castSender;
     }
     private void removeCastListeners() {
-        if (castContext == null) return;
-        try { if (castStateListener != null) castContext.removeCastStateListener(castStateListener); } catch (Throwable ignored) {}
-        try { if (castSessionListener != null) castContext.getSessionManager().removeSessionManagerListener(
-                castSessionListener, com.google.android.gms.cast.framework.CastSession.class); } catch (Throwable ignored) {}
+        CastSender cs = castSender;
+        if (cs != null) cs.removeListeners();
     }
-    // The route selector, taken from CastContext's MERGED selector so it always matches the id
-    // CastOptionsProvider actually registered — including a custom receiver id — instead of the
-    // hardcoded Default Media Receiver (which would filter out a custom receiver's routes).
-    private androidx.mediarouter.media.MediaRouteSelector castRouteSelector() {
-        try { if (castContext != null) { androidx.mediarouter.media.MediaRouteSelector s = castContext.getMergedSelector(); if (s != null) return s; } } catch (Throwable ignored) {}
-        return new androidx.mediarouter.media.MediaRouteSelector.Builder()
-                .addControlCategory(com.google.android.gms.cast.CastMediaControlIntent.categoryForCast(
-                        com.google.android.gms.cast.CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
-                .build();
-    }
-    // Passive foreground discovery. CAF does NOT keep an active scan running, so getCastState()/the
-    // CastStateListener sit at NO_DEVICES_AVAILABLE — and the cast button stays hidden — unless a
-    // MediaRouter discovery callback is registered (there is no MediaRouteButton to do it for us).
-    // REQUEST_DISCOVERY (not the battery-heavy PERFORM_ACTIVE_SCAN — the chooser dialog does the
-    // active scan itself on tap). Main-thread only; paired with stopCastDiscovery on pause/destroy.
     private void startCastDiscovery() {
-        if (castContext == null || castDiscovering) return;
-        try {
-            if (mediaRouter == null) mediaRouter = androidx.mediarouter.media.MediaRouter.getInstance(this);
-            if (castRouteCallback == null) castRouteCallback = new androidx.mediarouter.media.MediaRouter.Callback() {};
-            mediaRouter.addCallback(castRouteSelector(), castRouteCallback,
-                    androidx.mediarouter.media.MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY);
-            castDiscovering = true;
-        } catch (Throwable t) { Log.w(TAG, "Cast discovery start failed: " + nativeThrowableMessage(t)); }
+        CastSender cs = ensureCastSender();
+        if (cs != null) cs.startDiscovery();
     }
     private void stopCastDiscovery() {
-        if (!castDiscovering || mediaRouter == null || castRouteCallback == null) return;
-        try { mediaRouter.removeCallback(castRouteCallback); } catch (Throwable ignored) {}
-        castDiscovering = false;
-    }
-    private com.google.android.gms.cast.framework.CastSession currentCastSession() {
-        try { return castContext == null ? null : castContext.getSessionManager().getCurrentCastSession(); }
-        catch (Throwable t) { return null; }
+        CastSender cs = castSender;
+        if (cs != null) cs.stopDiscovery();
     }
     private boolean castActive() {
-        com.google.android.gms.cast.framework.CastSession s = currentCastSession();
-        return s != null && s.isConnected();
+        CastSender cs = castSender;
+        return cs != null && cs.isActive();
     }
     // Cast whatever the native player is currently showing (VOD only). Captures the live position so
     // the receiver resumes where the phone left off.
     private void castCurrentNativeVideo() {
-        if (castCtx() == null) { pushCastError("Casting is not available on this device"); return; }
+        CastSender cs = ensureCastSender();
+        if (cs == null || !cs.isAvailable()) { pushCastError("Casting is not available on this device"); return; }
         if (nativePlayer == null || !"video".equals(nativeMode)) return;
         String url = "";
         try {
@@ -10349,152 +10296,26 @@ public class MainActivity extends Activity {
         handleCastRequest(j.toString());
     }
     private void handleCastRequest(String json) {
-        com.google.android.gms.cast.framework.CastContext ctx = castCtx();
-        if (ctx == null) { pushCastError("Casting is not available on this device"); return; }
-        castPendingJson = (json == null ? "{}" : json);
-        com.google.android.gms.cast.framework.CastSession cur = currentCastSession();
-        if (cur != null && cur.isConnected()) { String j = castPendingJson; castPendingJson = null; loadCastMedia(cur, j); }
-        else showCastRoutePicker();
-    }
-    // Show the MediaRouter chooser through an AppCompat-themed ContextThemeWrapper so the app-wide
-    // theme stays ink-black DeviceDefault (no white flash). On route selection the Cast framework
-    // auto-starts a CastSession → CastSessionWatcher.onSessionStarted loads the pending media.
-    private void showCastRoutePicker() {
-        try {
-            android.view.ContextThemeWrapper ctw = new android.view.ContextThemeWrapper(
-                    this, androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog);
-            androidx.mediarouter.app.MediaRouteChooserDialog dialog =
-                    new androidx.mediarouter.app.MediaRouteChooserDialog(ctw);
-            dialog.setRouteSelector(castRouteSelector());
-            dialog.show();
-        } catch (Throwable t) {
-            Log.w(TAG, "Cast picker failed: " + nativeThrowableMessage(t));
-            pushCastError("Could not open the Cast menu");
-        }
-    }
-    private void loadCastMedia(com.google.android.gms.cast.framework.CastSession session, String json) {
-        if (session == null) return;
-        com.google.android.gms.cast.framework.media.RemoteMediaClient rmc = session.getRemoteMediaClient();
-        if (rmc == null) { pushCastError("Cast device is not ready"); return; }
-        String url, title, poster, contentType; long posMs;
-        try {
-            org.json.JSONObject j = new org.json.JSONObject(json == null ? "{}" : json);
-            url = j.optString("url", "");
-            title = j.optString("title", "Triboon");
-            poster = j.optString("poster", "");
-            contentType = j.optString("contentType", "video/mp4");
-            posMs = Math.max(0L, (long) (j.optDouble("position", 0) * 1000));
-        } catch (Throwable t) { pushCastError("Bad cast request"); return; }
-        if (url.isEmpty()) { pushCastError("No stream URL to cast"); return; }
-        com.google.android.gms.cast.MediaMetadata md =
-                new com.google.android.gms.cast.MediaMetadata(com.google.android.gms.cast.MediaMetadata.MEDIA_TYPE_MOVIE);
-        md.putString(com.google.android.gms.cast.MediaMetadata.KEY_TITLE, title);
-        if (!poster.isEmpty()) { try { md.addImage(new com.google.android.gms.common.images.WebImage(android.net.Uri.parse(poster))); } catch (Throwable ignored) {} }
-        com.google.android.gms.cast.MediaInfo info = new com.google.android.gms.cast.MediaInfo.Builder(url)
-                .setStreamType(com.google.android.gms.cast.MediaInfo.STREAM_TYPE_BUFFERED)
-                .setContentType(contentType)
-                .setMetadata(md)
-                .build();
-        com.google.android.gms.cast.MediaLoadRequestData req =
-                new com.google.android.gms.cast.MediaLoadRequestData.Builder()
-                        .setMediaInfo(info).setAutoplay(true).setCurrentTime(posMs).build();
-        attachCastMediaListeners(rmc);
-        try { rmc.load(req); } catch (Throwable t) { pushCastError("Cast could not load this title"); return; }
-        // Stop local ExoPlayer only after rmc.load(req) succeeded so Cast failures don't kill playback.
-        closeNativePlayback(false);
-        pushCast("connected", session);
-    }
-    private void attachCastMediaListeners(com.google.android.gms.cast.framework.media.RemoteMediaClient rmc) {
-        if (rmc == null) return;
-        if (castProgress == null) castProgress = (pos, dur) -> pushCastProgress();
-        if (castCallback == null) castCallback = new com.google.android.gms.cast.framework.media.RemoteMediaClient.Callback() {
-            @Override public void onStatusUpdated() { pushCastProgress(); }
-        };
-        try { rmc.removeProgressListener(castProgress); } catch (Throwable ignored) {}
-        try { rmc.unregisterCallback(castCallback); } catch (Throwable ignored) {}
-        try { rmc.addProgressListener(castProgress, 1000); rmc.registerCallback(castCallback); } catch (Throwable ignored) {}
+        CastSender cs = ensureCastSender();
+        if (cs == null) { pushCastError("Casting is not available on this device"); return; }
+        cs.handleRequest(json);
     }
     private void detachCastMediaListeners() {
-        com.google.android.gms.cast.framework.CastSession s = currentCastSession();
-        com.google.android.gms.cast.framework.media.RemoteMediaClient rmc = (s == null) ? null : s.getRemoteMediaClient();
-        if (rmc == null) return;
-        try { if (castProgress != null) rmc.removeProgressListener(castProgress); } catch (Throwable ignored) {}
-        try { if (castCallback != null) rmc.unregisterCallback(castCallback); } catch (Throwable ignored) {}
+        CastSender cs = castSender;
+        if (cs != null) cs.detachMediaListeners();
     }
     private void handleCastControl(String action) {
-        com.google.android.gms.cast.framework.CastSession s = currentCastSession();
-        com.google.android.gms.cast.framework.media.RemoteMediaClient rmc = (s == null) ? null : s.getRemoteMediaClient();
-        if (rmc == null || action == null) return;
-        try {
-            if ("play".equals(action)) rmc.play();
-            else if ("pause".equals(action)) rmc.pause();
-            else if (action.startsWith("seek:")) {
-                long ms = (long) (Double.parseDouble(action.substring(5)) * 1000);
-                rmc.seek(new com.google.android.gms.cast.MediaSeekOptions.Builder().setPosition(Math.max(0, ms)).build());
-            }
-        } catch (Throwable ignored) {}
+        CastSender cs = castSender;
+        if (cs != null) cs.handleControl(action);
     }
     private void handleCastStop() {
-        try { if (castContext != null) castContext.getSessionManager().endCurrentSession(true); } catch (Throwable ignored) {}
-    }
-    private String castStateName(int playerState) {
-        switch (playerState) {
-            case com.google.android.gms.cast.MediaStatus.PLAYER_STATE_PLAYING: return "playing";
-            case com.google.android.gms.cast.MediaStatus.PLAYER_STATE_PAUSED: return "paused";
-            case com.google.android.gms.cast.MediaStatus.PLAYER_STATE_BUFFERING: return "buffering";
-            case com.google.android.gms.cast.MediaStatus.PLAYER_STATE_IDLE: return "idle";
-            default: return "unknown";
-        }
-    }
-    private void pushCastProgress() {
-        com.google.android.gms.cast.framework.CastSession s = currentCastSession();
-        com.google.android.gms.cast.framework.media.RemoteMediaClient rmc = (s == null) ? null : s.getRemoteMediaClient();
-        pushCast(rmc != null ? castStateName(rmc.getPlayerState()) : "unknown", s);
-    }
-    private void pushCast(String state, com.google.android.gms.cast.framework.CastSession s) {
-        if (web == null) return;
-        com.google.android.gms.cast.framework.media.RemoteMediaClient rmc = (s != null) ? s.getRemoteMediaClient() : null;
-        long posSec = 0, durSec = 0; String device = "";
-        try {
-            if (rmc != null) { posSec = rmc.getApproximateStreamPosition() / 1000; durSec = rmc.getStreamDuration() / 1000; }
-            if (s != null && s.getCastDevice() != null) device = s.getCastDevice().getFriendlyName();
-        } catch (Throwable ignored) {}
-        org.json.JSONObject j = new org.json.JSONObject();
-        try {
-            j.put("connected", s != null && s.isConnected());
-            j.put("device", device == null ? "" : device);
-            j.put("position", posSec);
-            j.put("duration", durSec);
-            j.put("state", state == null ? "" : state);
-        } catch (Throwable ignored) {}
-        final String payload = j.toString();
-        runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCast && window.__tvCast(" + payload + ")", null); });
+        CastSender cs = castSender;
+        if (cs != null) cs.handleStop();
     }
     private void pushCastError(String msg) {
         if (web == null) return;
         final String m = msg == null ? "" : msg;
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCastError && __tvCastError(" + org.json.JSONObject.quote(m) + ")", null); });
-    }
-    private final class CastSessionWatcher implements com.google.android.gms.cast.framework.SessionManagerListener<com.google.android.gms.cast.framework.CastSession> {
-        @Override public void onSessionStarted(com.google.android.gms.cast.framework.CastSession s, String id) {
-            if (castPendingJson != null) { String j = castPendingJson; castPendingJson = null; loadCastMedia(s, j); }
-            else { attachCastMediaListeners(s.getRemoteMediaClient()); pushCast("connected", s); }
-            updateNativeCastButton();
-        }
-        @Override public void onSessionResumed(com.google.android.gms.cast.framework.CastSession s, boolean wasSuspended) {
-            attachCastMediaListeners(s.getRemoteMediaClient()); pushCast("connected", s); updateNativeCastButton();
-        }
-        @Override public void onSessionEnded(com.google.android.gms.cast.framework.CastSession s, int error) {
-            detachCastMediaListeners();
-            updateNativeCastButton();
-            if (web != null) runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCast && window.__tvCast({\"connected\":false})", null); });
-        }
-        @Override public void onSessionStarting(com.google.android.gms.cast.framework.CastSession s) {}
-        @Override public void onSessionStartFailed(com.google.android.gms.cast.framework.CastSession s, int error) { pushCastError("Cast connection failed"); }
-        @Override public void onSessionResuming(com.google.android.gms.cast.framework.CastSession s, String id) {}
-        @Override public void onSessionResumeFailed(com.google.android.gms.cast.framework.CastSession s, int error) {}
-        @Override public void onSessionSuspended(com.google.android.gms.cast.framework.CastSession s, int reason) {}
-        @Override public void onSessionEnding(com.google.android.gms.cast.framework.CastSession s) {}
     }
 
     // ---------- first-run / connection-error screen ----------
