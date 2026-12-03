@@ -1115,14 +1115,13 @@ class ProviderPool {
     const hh = this.household;
     if (!lendingEnabled()) return;
     if (!hh || typeof hh.viewerSharesActive !== 'function' || !hh.viewerSharesActive()) return;
-    const readAhead = this._priorityRank('readAhead');
     let idle = this.conns.filter((c) => c.alive && !this.busy.has(c));
     let lent = 0;
     while (idle.length > 1 && this.queue.length) {
       let best = -1;
       for (let i = 0; i < this.queue.length; i++) {
         const t = this.queue[i];
-        if (signalAborted(t.signal) || this._priorityRank(t.priority) > readAhead) continue;
+        if (signalAborted(t.signal)) continue;
         if (now - (t.at || now) < LEND_IDLE_MS) continue;
         if (best < 0 || this._priorityRank(t.priority) < this._priorityRank(this.queue[best].priority)) best = i;
       }

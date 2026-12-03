@@ -2808,6 +2808,16 @@ test('nntp: an idle line is lent to another viewer\'s read-ahead that has waited
     assert.ok(acct.conns.includes(ran), 'B\'s read-ahead that waited 1s ran on one of A\'s idle lines');
     const idleLeft = acct.conns.filter((c) => !acct.busy.has(c)).length;
     assert.ok(idleLeft >= 1, `A keeps at least one idle line for its next picture piece (${idleLeft} idle)`);
+
+    // Unowned background work (e.g. subtitle extraction or post-speed-test reads) must also be lent
+    // an idle line after LEND_IDLE_MS instead of starving for the full 120s viewer-share grace window.
+    let bgRan = null;
+    const bgTask = { priority: 'background', at: old, fn: (c) => { bgRan = c; return Promise.resolve('bg'); }, resolve() {}, reject() {} };
+    acct.busy.clear();
+    acct.queue = [bgTask];
+    acct._lendIdle();
+    assert.ok(acct.conns.includes(bgRan), 'waiting background work is lent an idle line instead of starving');
+    assert.ok(acct.conns.filter((c) => !acct.busy.has(c)).length >= 1, 'viewer still keeps at least one free line');
   } finally {
     if (prevLend === undefined) delete process.env.TRIBOON_NNTP_LEND; else process.env.TRIBOON_NNTP_LEND = prevLend;
     acct.queue = [];
