@@ -3,17 +3,19 @@
     <interface>
         <field id="itemContent" type="node" onChange="onItemContentChanged" />
         <field id="focusPercent" type="float" onChange="onFocusChanged" />
-        <field id="rowFocusPercent" type="float" onChange="onFocusChanged" />
+        <field id="rowFocusPercent" type="float" value="-1.0" onChange="onFocusChanged" />
+        <field id="rowListHasFocus" type="boolean" onChange="onFocusChanged" />
+        <field id="gridHasFocus" type="boolean" onChange="onFocusChanged" />
     </interface>
     <children>
-        <Group id="cardRoot" translation="[22, 20]" scaleRotateCenter="[105, 160]">
+        <Group id="cardRoot" translation="[22, 14]" scaleRotateCenter="[105, 160]">
             <!-- Soft magenta-to-coral neon focus glow ring -->
             <Poster id="focusGlow" uri="pkg:/images/ui/card-focus-poster.png"
-                    width="242" height="347" translation="[-16, -16]" opacity="0.0" />
+                    width="242" height="343" translation="[-16, -14]" opacity="0.0" />
 
             <!-- Card surface + artwork (exact 2:3 poster 210x315) -->
             <Rectangle id="cardBg" width="210" height="315" color="0x161020FF" />
-            <Poster id="poster" width="210" height="315" loadWidth="240" loadHeight="360"
+            <Poster id="poster" width="210" height="315" loadWidth="210" loadHeight="315"
                     loadDisplayMode="scaleToZoom"
                     failedBitmapUri="pkg:/images/ui/triboon-mark.png" />
 
@@ -34,9 +36,9 @@
                        color="0xC13BD6FF" visible="false" />
 
             <!-- Crisp title below card -->
-            <Label id="titleLabel" width="206" height="34" translation="[2, 323]"
+            <Label id="titleLabel" width="206" height="32" translation="[2, 320]"
                    color="0x9B8FADFF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="20" />
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
             </Label>
         </Group>
     </children>

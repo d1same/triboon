@@ -345,7 +345,7 @@ test('Roku full parity: IPTV favorites, channel search, live EPG HUD, unified se
   assert.match(read('clients/roku/components/EpisodeItem.xml'), /id="watchedBadge"/);
   assert.match(xml, /id="filterBtn2"/);
   assert.match(brs, /sub ingestWatchRows\(/);
-  assert.match(brs, /sub addWatchedCatalogRow\(/);
+  assert.match(brs, /sub addWatchedCatalogGridItems\(/);
   assert.match(brs, /sub toggleSeasonWatched\(/);
   assert.match(brs, /\/api\/watch\/bulk/);
   for (const icon of ['ic-sources.png', 'ic-bookmark.png', 'ic-trailer.png', 'detail-icon-idle.png', 'detail-icon-focus.png', 'seg-pill-idle.png', 'seg-pill-focus.png', 'seg-half-idle.png', 'seg-half-focus.png']) {
@@ -359,4 +359,22 @@ test('Roku full parity: IPTV favorites, channel search, live EPG HUD, unified se
   assert.match(brs, /sub loadLibraryTabRows\(/);
   assert.match(brs, /sub handleLibraryViewPage\(/);
   assert.match(brs, /function isCatalogTabKey\(/);
+  // Fixed vertical focus keeps the last row 100% unclipped on Home/Movies/TV/Libraries/Detail
+  assert.match(xml, /id="browseRows"[\s\S]*?vertFocusAnimationStyle="fixedFocus"/);
+  assert.match(xml, /id="browseGrid"[\s\S]*?numColumns="7"[\s\S]*?vertFocusAnimationStyle="fixedFocus"/);
+  assert.match(xml, /id="episodeRows"[\s\S]*?vertFocusAnimationStyle="fixedFocus"/);
+  assert.match(xml, /id="detailExtraRows"[\s\S]*?vertFocusAnimationStyle="fixedFocus"/);
+  assert.match(xml, /id="heroBackdropTimer"/);
+  assert.match(read('clients/roku/components/PosterItem.xml'), /id="gridHasFocus"/);
+  // Browser-style continuous vertical poster grid with infinite scroll + debounced backdrop speed optimization
+  assert.match(brs, /sub fetchMoreDiscoverPages\(/);
+  assert.match(brs, /sub appendReadyDiscoverGridItems\(/);
+  assert.match(brs, /sub onBrowseGridItemFocused\(/);
+  assert.match(brs, /sub onHeroBackdropTick\(/);
+  assert.match(brs, /function continueWatchingIdentityFor\(/);
+  assert.match(brs, /m\.browseRows\.jumpToRowItem\s*=\s*\[0,\s*0\]/);
+  assert.ok(fs.existsSync(path.join(root, 'clients/roku/images/ui', 'spinner-ring.png')), 'missing spinner-ring.png');
+  assert.match(xml, /id="playerLoading"[\s\S]*?id="playerSpinnerAnim"/);
+  assert.match(brs, /sub showPlaybackSpinner\(/);
+  assert.match(brs, /sub hidePlaybackSpinner\(/);
 });

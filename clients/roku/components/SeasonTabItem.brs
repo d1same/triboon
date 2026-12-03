@@ -23,7 +23,7 @@ end sub
 sub onFocusChanged()
     it = m.top.itemContent
     isSel = (it <> invalid and it.HasField("isSelected") and it.isSelected = true)
-    foc = (m.top.rowListHasFocus = true and (m.top.itemHasFocus = true or m.top.focusPercent > 0.5))
+    foc = (m.top.rowListHasFocus = true and m.top.itemHasFocus = true)
     if foc
         m.tabBg.color = "0xEDEFF3FF"
         m.tabLabel.color = "0x14161AFF"

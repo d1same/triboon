@@ -75,7 +75,10 @@ sub onWatchedChanged()
 end sub
 
 sub onFocusChanged()
-    fp = m.top.focusPercent * m.top.rowFocusPercent
+    fp = 0.0
+    if m.top.rowListHasFocus
+        fp = m.top.focusPercent * m.top.rowFocusPercent
+    end if
     if fp < 0 then fp = 0
     if fp > 1 then fp = 1
     m.focusGlow.opacity = fp

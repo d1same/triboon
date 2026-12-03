@@ -189,22 +189,22 @@
                 <FloatFieldInterpolator key="[0.0, 1.0]" keyValue="[0.35, 1.0]" fieldToInterp="browseBackdrop.opacity" />
             </Animation>
 
-            <!-- Hero Spotlight (Upper-Left, sitting cleanly on deep plum ink) -->
-            <Label id="browseSectionLabel" text="HOME" translation="[144, 38]" width="480" color="0xEDEFF3FF">
+            <!-- Hero Spotlight (Upper-Left, compact so 2 full rows + titles fit cleanly in 1080p) -->
+            <Label id="browseSectionLabel" text="HOME" translation="[144, 24]" width="480" color="0xEDEFF3FF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
             </Label>
-            <Label id="navHint" text="* Search   •   LEFT Menu" translation="[1400, 38]"
+            <Label id="navHint" text="* Search   •   LEFT Menu" translation="[1400, 24]"
                    width="440" horizAlign="right" color="0xF3EFF7FF" opacity="0.82">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="19" />
             </Label>
 
-            <Label id="browseHeroTitle" text="Triboon" translation="[144, 68]" width="840"
+            <Label id="browseHeroTitle" text="Triboon" translation="[144, 48]" width="840"
                    color="0xF3EFF7FF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="48" />
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="44" />
             </Label>
 
             <!-- Triboon Rounded Metadata Chips -->
-            <Group id="heroBadges" translation="[144, 142]">
+            <Group id="heroBadges" translation="[144, 114]">
                 <Group id="heroBadge0" visible="false" translation="[0, 0]">
                     <Poster uri="pkg:/images/ui/badge-accent.png" width="136" height="40" translation="[-2, -2]" />
                     <Label id="heroBadgeLbl0" text="" width="132" height="36" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
@@ -225,52 +225,62 @@
                 </Group>
             </Group>
 
-            <Label id="browseHeroOverview" text="" translation="[144, 196]" width="780" height="98"
-                   wrap="true" maxLines="3" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
-            </Label>
-            <Label id="browseStatus" text="" translation="[144, 304]" width="920" color="0xEDEFF3FF">
+            <Label id="browseHeroOverview" text="" translation="[144, 162]" width="780" height="64"
+                   wrap="true" maxLines="2" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
+            </Label>
+            <Label id="browseStatus" text="" translation="[144, 244]" width="920" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
             </Label>
 
             <!-- Movies & TV Shows Filter + Sort + Watched Status Bar (Quiet Graphite) -->
-            <Group id="browseFilterBar" focusable="true" visible="false" translation="[1176, 266]">
+            <Group id="browseFilterBar" focusable="true" visible="false" translation="[1176, 230]">
                 <Group id="filterBtn0" translation="[0, 0]">
-                    <Rectangle id="filterBg0" width="216" height="50" color="0x18191FE6" />
-                    <Rectangle id="filterAccent0" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
-                    <Label id="filterLbl0" text="Genre: All" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                    <Rectangle id="filterBg0" width="216" height="48" color="0x18191FE6" />
+                    <Rectangle id="filterAccent0" width="216" height="3" translation="[0, 45]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl0" text="Genre: All" translation="[10, 0]" width="196" height="48" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
                         <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
                     </Label>
                 </Group>
                 <Group id="filterBtn1" translation="[228, 0]">
-                    <Rectangle id="filterBg1" width="216" height="50" color="0x18191FE6" />
-                    <Rectangle id="filterAccent1" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
-                    <Label id="filterLbl1" text="Sort: Default" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                    <Rectangle id="filterBg1" width="216" height="48" color="0x18191FE6" />
+                    <Rectangle id="filterAccent1" width="216" height="3" translation="[0, 45]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl1" text="Sort: Default" translation="[10, 0]" width="196" height="48" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
                         <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
                     </Label>
                 </Group>
                 <Group id="filterBtn2" translation="[456, 0]">
-                    <Rectangle id="filterBg2" width="216" height="50" color="0x18191FE6" />
-                    <Rectangle id="filterAccent2" width="216" height="3" translation="[0, 47]" color="0xC13BD6FF" visible="false" />
-                    <Label id="filterLbl2" text="Status: All" translation="[10, 0]" width="196" height="50" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                    <Rectangle id="filterBg2" width="216" height="48" color="0x18191FE6" />
+                    <Rectangle id="filterAccent2" width="216" height="3" translation="[0, 45]" color="0xC13BD6FF" visible="false" />
+                    <Label id="filterLbl2" text="Status: All" translation="[10, 0]" width="196" height="48" horizAlign="center" vertAlign="center" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
                         <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="19" />
                     </Label>
                 </Group>
             </Group>
 
-            <!-- Netflix-Style Horizontal Content Rows -->
-            <RowList id="browseRows" translation="[122, 354]"
+            <!-- Netflix-Style Horizontal Content Rows (2 full rows + titles fit cleanly in 1080p) -->
+            <RowList id="browseRows" translation="[122, 258]"
                      itemComponentName="PosterItem"
                      numRows="2"
-                     itemSize="[1736, 444]"
-                     rowItemSize="[[254, 404]]"
+                     itemSize="[1736, 402]"
+                     rowItemSize="[[254, 372]]"
                      rowItemSpacing="[[-16, 0]]"
                      showRowLabel="[true]"
                      showRowCounter="[true]"
-                     rowLabelOffset="[[22, 2]]"
+                     rowLabelOffset="[[22, -2]]"
                      drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
-                     vertFocusAnimationStyle="floatingFocus" />
+                     vertFocusAnimationStyle="fixedFocus" />
+
+            <!-- Browser-Style Continuous Vertical Poster Grid (2 full rows + bottom titles fit in 1080p) -->
+            <MarkupGrid id="browseGrid" visible="false" translation="[122, 292]"
+                        itemComponentName="PosterItem"
+                        numColumns="7"
+                        numRows="2"
+                        itemSize="[242, 378]"
+                        itemSpacing="[0, 8]"
+                        drawFocusFeedback="false"
+                        vertFocusAnimationStyle="fixedFocus" />
 
             <!-- Quiet Graphite Guide C — Two-Pane Live TV Guide (TV-Safe Margins on 720p/1080p/4K) -->
             <Group id="liveGuideView" visible="false" translation="[112, 0]">
@@ -579,7 +589,7 @@
                      rowLabelOffset="[[22, 2]]"
                      drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
-                     vertFocusAnimationStyle="floatingFocus" />
+                     vertFocusAnimationStyle="fixedFocus" />
 
             <!-- Cast & More Like This Poster Rows (Movies & TV Shows) -->
             <RowList id="detailExtraRows" translation="[82, 492]" visible="false"
@@ -593,7 +603,7 @@
                      rowLabelOffset="[[22, 2]]"
                      drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
-                     vertFocusAnimationStyle="floatingFocus" />
+                     vertFocusAnimationStyle="fixedFocus" />
         </Group>
 
         <!-- =============================================================== -->
@@ -601,6 +611,27 @@
         <!-- =============================================================== -->
         <Group id="playerView" focusable="true" visible="false">
             <Video id="videoPlayer" width="1920" height="1080" enableUI="false" />
+
+            <!-- Cinematic Playback Loading Overlay (rotating Triboon ring + dimmed backdrop) -->
+            <Group id="playerLoading" visible="false">
+                <Poster id="playerLoadingBg" width="1920" height="1080" loadDisplayMode="scaleToZoom" opacity="0.28" />
+                <Rectangle id="playerLoadingScrim" width="1920" height="1080" color="0x090A0FD6" />
+                <Poster id="playerSpinner" uri="pkg:/images/ui/spinner-ring.png"
+                        width="96" height="96" translation="[912, 430]"
+                        scaleRotateCenter="[48, 48]" />
+                <Animation id="playerSpinnerAnim" duration="0.95" repeat="true" easeFunction="linear">
+                    <FloatFieldInterpolator key="[0.0, 1.0]" keyValue="[0.0, -6.283185]" fieldToInterp="playerSpinner.rotation" />
+                </Animation>
+                <Label id="playerLoadingTitle" text="" translation="[260, 554]" width="1400"
+                       horizAlign="center" color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="38" />
+                </Label>
+                <Label id="playerLoadingStatus" text="" translation="[260, 610]" width="1400"
+                       horizAlign="center" color="0xB8B2C4FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+                </Label>
+            </Group>
+
             <Group id="playerOverlay" translation="[0, 706]" visible="false">
                 <Poster uri="pkg:/images/ui/player-hud-scrim.png" width="1920" height="374" />
 
@@ -682,6 +713,7 @@
         <Timer id="qcPollTimer" repeat="true" duration="2.5" />
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
         <Timer id="hudTickTimer" repeat="true" duration="1.0" />
+        <Timer id="heroBackdropTimer" repeat="false" duration="0.14" />
         <ChannelStore id="channelStore" />
     </children>
 

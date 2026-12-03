@@ -264,3 +264,128 @@ test('catalog show: the title-page watched button on an episode list keeps the l
   assert.equal(t.ids.epGrid.style.display, 'flex', 'still on the season 2 episode list');
   assert.equal(cardAfterMark(t.ids), t.ids.dPlayed);
 });
+
+test('marking TV episodes/seasons/shows watched keeps Continue Watching cache & Next-Up intact on Home return', async () => {
+  const ids = freshDom();
+  const S = {
+    view: 'detail',
+    pointer: false,
+    profile: { id: 'p1' },
+    _watchKey: 'p1',
+    _watchAt: Date.now(),
+    _watchRows: [
+      { key: 'tmdb:movie:555', watched: false, position: 600, duration: 7200, meta: { title: 'In Progress Movie' }, updatedAt: 100 },
+      { key: 'tmdb:tv:99:s1e1', watched: true, position: 0, duration: 2400, meta: { title: 'Other Show', type: 'episode', tmdbId: 99 }, updatedAt: 90 },
+    ],
+    watchMap: {
+      'tmdb:movie:555': { key: 'tmdb:movie:555', watched: false, position: 600, duration: 7200 },
+      'tmdb:tv:99:s1e1': { key: 'tmdb:tv:99:s1e1', watched: true, position: 0, duration: 2400 },
+    },
+  };
+  let trackedPosts = 0;
+  let invalidated = 0;
+  const cacheNames = [
+    'watchCacheKey', 'upsertWatchCache', 'removeWatchCacheKey', 'cachedWatchRowsForHome',
+    'parseStableLocalKey', 'cwNextFingerprint', 'pruneStaleHomeTvNext', 'resetHomeTvNextFor', 'pendingHomeNextCard',
+  ];
+  const stubs = {
+    S, document: doc, $: (id) => ids[id],
+    api: async (url) => {
+      const m = /\/api\/tmdb\/tv\/(\d+)\/season\/(\d+)/.exec(url);
+      if (m) return { episodes: Array.from({ length: 4 }, (_, i) => ({ episode_number: i + 1, name: 'E' + (i + 1) })) };
+      return { ok: true };
+    },
+    trackWatchPost: (p) => { trackedPosts++; return p; },
+    invalidateWatchCache: () => { invalidated++; S._watchRows = null; S._watchAt = 0; },
+    wlMeta: (it) => ({ title: it.title || '' }), pickLocalShowPlayTarget() {}, pickNextUp() {}, toast() {}, play() {},
+    applyFocus: (el) => { focused().forEach((f) => f.classList.remove('focus')); if (el) el.classList.add('focus'); },
+    retargetDetailFromEpisodeCard() {}, scrollDetailRowIntoView() {}, bindEpisodeOptionsButton() {}, bindEdgeScroll() {},
+    artBackgroundHtml: () => '', artFallback: () => '', img: () => '', esc: (s) => String(s), pad2: (n) => String(n).padStart(2, '0'),
+    localEpisodeDisplayName: (ep) => 'Episode ' + ep.e, seasonEpisodeCountLabel: () => '', seasonYearLabel: () => '',
+    openSeasonMenu() {}, CARD_MENU_DOTS: '…', STILL_W: 300, POSTER_W: 300, PAGE_CACHE_MS: 60000,
+    todayStr: () => '2026-11-17', fmtDate: (d) => d,
+    localEpisodeItemOf: (show, ep) => ({ key: `local:L:${ep.idx}`, backdrop: '' }),
+    epItemOf: (show, season, ep) => ({ key: `tmdb:tv:${show.tmdbId}:s${season.season_number || 1}e${ep.episode_number}` }),
+  };
+  const allNames = [...cacheNames, ...NAMES];
+  const src = allNames.map(extractFunction).join('\n');
+  const fns = new Function(...Object.keys(stubs), `${src}\nreturn { ${allNames.join(', ')} };`)(...Object.values(stubs));
+
+  // Seed Home's Up Next cache with Other Show S01E02 (only Up Next, plus In Progress Movie).
+  fns.resetHomeTvNextFor(S._watchRows);
+  S._homeTvNext = [
+    { key: 'tmdb:tv:99:s1e2', title: 'Other Show', tmdbId: 99, type: 'episode', _nextEp: true },
+    { key: 'tmdb:tv:77:s1e1', title: 'Catalog Show', tmdbId: 77, type: 'episode', _nextEp: true },
+  ];
+  S._homeTvNextAt = Date.now();
+
+  const show = { title: 'Catalog Show', tmdbId: 77, type: 'tv' };
+  S.detailItem = show; S.detailReq = 1;
+  S.detailSeasons = [{ season_number: 1, name: 'Season 1', episode_count: 3 }];
+  await fns.openSeasonEpisodes(show, 1);
+
+  // 1. Mark single episode watched: must NOT wipe S._watchRows and must keep existing CW rows + track POST.
+  await fns.setEpisodeWatched({ key: 'tmdb:tv:77:s1e1' }, { episode_number: 1, runtime: 45 }, show, 1, true);
+  assert.equal(invalidated, 0, 'setEpisodeWatched must not wipe S._watchRows via invalidateWatchCache');
+  assert.ok(Array.isArray(S._watchRows), 'S._watchRows must stay an array');
+  assert.ok(fns.cachedWatchRowsForHome().some((w) => w.key === 'tmdb:movie:555'), 'in-progress movie stays in Home cache');
+  assert.ok(fns.cachedWatchRowsForHome().some((w) => w.key === 'tmdb:tv:77:s1e1' && w.watched), 'marked episode is upserted');
+  assert.equal(S._homeWatchDirty, true, 'Home is marked dirty for next visit');
+
+  // Stale-while-revalidate on S._homeTvNext: Other Show S01E02 stays visible while newly-watched 77:s1e1 is pruned.
+  fns.resetHomeTvNextFor(fns.cachedWatchRowsForHome());
+  assert.deepEqual((S._homeTvNext || []).map((x) => x.key), ['tmdb:tv:99:s1e2'],
+    'Other Show Up Next survives while the just-watched episode is pruned');
+  assert.equal(S._homeTvNextAt, 0, 'next-up timestamp resets so /api/watch/next refetches');
+
+  // 2. Mark season & whole show watched: tracked via trackWatchPost, watch cache stays intact.
+  const postsBeforeBulk = trackedPosts;
+  await fns.markSeasonWatched(show, S.detailSeasons[0], true);
+  await fns.markShowWatched(show, true);
+  assert.equal(invalidated, 0, 'bulk mark handlers must not wipe S._watchRows');
+  assert.equal(trackedPosts, postsBeforeBulk + 2, 'bulk watch POSTs must register with trackWatchPost');
+  assert.ok(fns.cachedWatchRowsForHome().some((w) => w.key === 'tmdb:movie:555'), 'existing CW rows remain after bulk mark');
+
+  // 3. Unmark episode (TMDB + local): removes from S._watchRows and S.watchMap cleanly.
+  await fns.setEpisodeWatched({ key: 'tmdb:tv:77:s1e1' }, { episode_number: 1 }, show, 1, false);
+  assert.ok(!S.watchMap['tmdb:tv:77:s1e1'] && !fns.cachedWatchRowsForHome().some((w) => w.key === 'tmdb:tv:77:s1e1'));
+  S.detailItem = { title: 'Local Show', _localShow: true, _lib: { id: 'L' } };
+  S.localDetailEpisodes = [{ s: 1, e: 1, idx: 1 }];
+  await fns.setLocalEpisodeWatched({ key: 'local:L:1', title: 'Local Show' }, true, 1);
+  assert.ok(fns.cachedWatchRowsForHome().some((w) => w.key === 'local:L:1' && w.watched));
+  await fns.setLocalEpisodeWatched({ key: 'local:L:1', title: 'Local Show' }, false, 1);
+  assert.ok(!S.watchMap['local:L:1'] && !fns.cachedWatchRowsForHome().some((w) => w.key === 'local:L:1'),
+    'unmarking a local episode removes it from S._watchRows instead of upserting watched:false');
+
+  // 4. Profile switch clears S._homeTvNext cleanly (no cross-profile leakage).
+  S.profile = { id: 'p2' };
+  fns.resetHomeTvNextFor([]);
+  assert.equal(S._homeTvNext, undefined, 'profile change must not carry over previous profile Up Next cards');
+});
+
+test('restoreDetailReturn fetches fresh watch state instead of painting empty when S._watchRows is null or partial', () => {
+  const restoreSrc = extractFunction('restoreDetailReturn');
+  for (const [label, watchState] of [
+    ['null cache (invalidated)', { _watchRows: null, _watchAt: 0 }],
+    ['partial cache (cold deep-link upsert)', { _watchRows: [{ key: 'tmdb:tv:77:s1e1', watched: true }], _watchAt: 0 }],
+  ]) {
+    const calls = [];
+    const S = { detailReturn: { view: 'home' }, ...watchState };
+    const restoreDetailReturn = new Function(
+      'S', 'switchView', 'publishHomeRows', 'homeRowsFromWatch', 'cachedWatchRowsForHome',
+      'loadRows', 'replaceRoute', 'detailReturnRoute', 'requestAnimationFrame', 'restoreHomeFocus', 'restoreDetailFocus',
+      `${restoreSrc}\nreturn restoreDetailReturn;`,
+    )(
+      S,
+      (view) => { S.view = view; calls.push(['switch', view]); },
+      (rows) => calls.push(['publish', rows]),
+      (cw) => [{ name: 'Continue watching', items: cw }],
+      () => S._watchRows || [],
+      (opts) => { calls.push(['load', opts]); return Promise.resolve(); },
+      () => {}, () => '#/home', (fn) => fn(), () => {}, () => {},
+    );
+    restoreDetailReturn();
+    assert.deepEqual(calls.map((c) => c[0]), ['switch', 'load'], `${label}: must not synchronously clobber Home with empty/partial watch rows`);
+    assert.ok(!calls[1][1].watchReady, `${label}: loadRows must NOT pass watchReady:true so /api/watch is actually fetched`);
+  }
+});

@@ -37,18 +37,18 @@ end sub
 sub onFocusChanged()
     it = m.top.itemContent
     isSel = (it <> invalid and it.HasField("isSelected") and it.isSelected = true)
-    foc = (m.top.listHasFocus = true and (m.top.itemHasFocus = true or m.top.focusPercent > 0.5))
+    foc = (m.top.listHasFocus = true and m.top.itemHasFocus = true)
     if foc
         m.catBg.color = "0xEDEFF3FF"
         m.catName.color = "0x14161AFF"
         m.catCount.color = "0x4A4E58FF"
     else if isSel
-        m.catBg.color = "0xEDEFF31F"
+        m.catBg.color = "0xEDEFF318"
         m.catName.color = "0xEDEFF3FF"
         m.catCount.color = "0xB4B8C4FF"
     else
         m.catBg.color = "0x00000000"
-        m.catName.color = "0xC6BDCEFF"
-        m.catCount.color = "0x7F798EFF"
+        m.catName.color = "0x9E9AB0FF"
+        m.catCount.color = "0x6E6A7DFF"
     end if
 end sub

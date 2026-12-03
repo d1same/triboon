@@ -128,7 +128,7 @@ sub renderEpg(it as Object)
 end sub
 
 sub onFocusChanged()
-    foc = (m.top.listHasFocus = true and (m.top.itemHasFocus = true or m.top.focusPercent > 0.5))
+    foc = (m.top.listHasFocus = true and m.top.itemHasFocus = true)
     if foc
         m.rowWash.color = "0xEDEFF30D"
         m.chBg.color = "0xEDEFF3FF"

@@ -10006,20 +10006,25 @@ function upsertWatchCache(row) {
   const key = String(row.key);
   S.watchMap = S.watchMap || {};
   S.watchMap[key] = row;
-  S._watchKey = watchCacheKey();
-  const rows = Array.isArray(S._watchRows) ? S._watchRows.filter((w) => w.key !== key) : [];
+  const cacheKey = watchCacheKey();
+  const sameProfileRows = S._watchKey === cacheKey && Array.isArray(S._watchRows);
+  const hadFullList = sameProfileRows && (S._watchAt || 0) > 0;
+  S._watchKey = cacheKey;
+  const rows = sameProfileRows ? S._watchRows.filter((w) => w.key !== key) : [];
   rows.unshift(row);
   S._watchRows = rows;
-  S._watchAt = Date.now();
+  if (hadFullList) S._watchAt = Date.now();
 }
 function removeWatchCacheKey(key) {
   key = String(key || '');
   if (!key) return;
   S.watchMap = S.watchMap || {};
   delete S.watchMap[key];
-  if (Array.isArray(S._watchRows)) S._watchRows = S._watchRows.filter((w) => w && w.key !== key);
-  S._watchKey = watchCacheKey();
-  S._watchAt = Date.now();
+  const cacheKey = watchCacheKey();
+  if (S._watchKey === cacheKey && Array.isArray(S._watchRows)) {
+    S._watchRows = S._watchRows.filter((w) => w && w.key !== key);
+    if ((S._watchAt || 0) > 0) S._watchAt = Date.now();
+  }
 }
 async function loadWatchState(force) {
   const key = watchCacheKey();
@@ -10339,11 +10344,44 @@ const HOME_NEXT_STALE_MS = 30 * 60 * 1000;
 function waitMs(ms, value) {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms));
 }
+function pruneStaleHomeTvNext(items, cw) {
+  if (!Array.isArray(items) || !items.length) return undefined;
+  const byKey = new Map();
+  const watchedShows = new Set();
+  const inProgressShows = new Set();
+  for (const w of (cw || [])) {
+    if (!w || !w.key) continue;
+    const k = String(w.key);
+    byKey.set(k, w);
+    const ep = /^tmdb:tv:(\d+):s\d+e\d+$/i.exec(k);
+    const loc = !ep ? parseStableLocalKey(k) : null;
+    const showId = ep ? `tmdb:${ep[1]}` : (loc && loc.season != null ? `local:${loc.libId}:${loc.id}` : '');
+    if (!showId) continue;
+    if (w.watched) watchedShows.add(showId);
+    else if (!w.hidden && ((+w.position || 0) > 30 || (+w.traktPct || 0) > 2)) inProgressShows.add(showId);
+  }
+  const kept = items.filter((it) => {
+    if (!it || !it.key) return false;
+    const k = String(it.key);
+    const rec = byKey.get(k);
+    if (rec && (rec.watched || rec.hidden || (+rec.position || 0) > 30 || (+rec.traktPct || 0) > 2)) return false;
+    const ep = /^tmdb:tv:(\d+):s\d+e\d+$/i.exec(k);
+    const loc = !ep ? parseStableLocalKey(k) : null;
+    const showId = ep ? `tmdb:${ep[1]}` : (loc && loc.season != null ? `local:${loc.libId}:${loc.id}` : '');
+    if (showId && (!watchedShows.has(showId) || inProgressShows.has(showId))) return false;
+    return true;
+  });
+  return kept.length ? kept : undefined;
+}
 function resetHomeTvNextFor(cw) {
   const fp = cwNextFingerprint(cw);
   if (S._homeTvNextFp !== fp) {
+    const prevProf = String(S._homeTvNextFp || '').split(':')[1] || '';
+    const nextProf = String(fp || '').split(':')[1] || '';
     S._homeTvNextFp = fp;
-    S._homeTvNext = undefined;
+    // Stale-while-revalidate within the same profile: keep still-valid Up Next cards visible while
+    // /api/watch/next refreshes so marking an episode watched never flashes Continue Watching away.
+    S._homeTvNext = (prevProf && prevProf === nextProf) ? pruneStaleHomeTvNext(S._homeTvNext, cw) : undefined;
     S._homeTvNextAt = 0;
     S._homeTvNextJob = null;
   }
@@ -10358,7 +10396,6 @@ async function prepareHomeTvNext(cw, timeoutMs = HOME_NEXT_WAIT_MS) {
     return true;
   }
   if (Array.isArray(S._homeTvNext) && (Date.now() - (S._homeTvNextAt || 0)) < HOME_NEXT_STALE_MS) return true;
-  if (Array.isArray(S._homeTvNext)) S._homeTvNext = undefined;
   if (!S._homeTvNextJob) {
     // Ordered behind pending watch POSTs: /api/watch/next is computed from the SERVER's watch
     // store, so answering before the just-finished episode's save landed produced a stale
@@ -10378,7 +10415,7 @@ async function prepareHomeTvNext(cw, timeoutMs = HOME_NEXT_WAIT_MS) {
         return list;
       })
       .catch(() => {
-        if (S._homeTvNextFp === fp) S._homeTvNext = [];
+        if (S._homeTvNextFp === fp && !Array.isArray(S._homeTvNext)) S._homeTvNext = [];
         return S._homeTvNext;
       })
       .finally(() => { if (S._homeTvNextFp === fp) S._homeTvNextJob = null; });
@@ -10424,6 +10461,7 @@ function rememberPendingHomeNext(ne) {
 function pendingHomeNextCard(seen) {
   const it = S._pendingHomeNext;
   if (!it || !it.key) return null;
+  if (S.watchMap && S.watchMap[it.key] && (S.watchMap[it.key].watched || S.watchMap[it.key].hidden)) return null;
   if (seen && seen.has(it.key)) return null;
   return it;
 }
@@ -10444,10 +10482,13 @@ function applyPendingDetailNext() {
 function maybeRepaintHomeNextUp(items) {
   if (S.view !== 'home' || S._booting) return;
   const cw = (S.rows || []).find((r) => r && r.name === 'Continue watching');
-  const have = new Set((cw && cw.items || []).map((it) => it && it.key).filter(Boolean));
+  const cwItems = (cw && cw.items) || [];
+  const have = new Set(cwItems.map((it) => it && it.key).filter(Boolean));
+  const nextKeys = new Set((items || []).map((it) => it && it.key).filter(Boolean));
   const pendingKey = S._pendingHomeNext && S._pendingHomeNext.key;
   const missing = (items || []).some((it) => it && it.key && !have.has(it.key));
-  if (!missing && (!pendingKey || have.has(pendingKey))) return;
+  const removed = cwItems.some((it) => it && it._nextEp && !it._localNext && it.key && !nextKeys.has(it.key) && it.key !== pendingKey);
+  if (!missing && !removed && (!pendingKey || have.has(pendingKey))) return;
   publishHomeRows(homeRowsFromWatch(cachedWatchRowsForHome(), false), { preserveFocus: true, focusSnapshot: homeFocusSnapshot() });
   for (const it of (items || [])) {
     if (it && it._nextEp) preparePlaybackSource(it, 900);
@@ -11281,24 +11322,28 @@ async function markItemWatched(it, watched) {
   if (it.type === 'tv' && it.tmdbId) {
     try {
       const d = await api(`/api/tmdb/tv/${it.tmdbId}`);
+      const now = Date.now();
       const items = [];
       for (const s of (d.seasons || []).filter((x) => x.season_number > 0)) {
         for (let ep = 1; ep <= s.episode_count; ep++) {
           const key = `tmdb:tv:${it.tmdbId}:s${s.season_number}e${ep}`;
-          items.push({ key, meta: { title: it.title, type: 'episode', tmdbId: it.tmdbId } });
-          if (watched) S.watchMap[key] = { watched: true, position: 0, duration: 0 };
-          else delete S.watchMap[key];
+          const meta = { title: it.title, type: 'episode', tmdbId: it.tmdbId };
+          items.push({ key, meta });
+          if (watched) upsertWatchCache({ key, watched: true, position: 0, duration: 0, meta, updatedAt: now });
+          else removeWatchCacheKey(key);
         }
       }
-      await api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } });
-      invalidateWatchCache();
+      await trackWatchPost(api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } }));
+      S._homeWatchDirty = true;
     } catch (e) { return toast(e.message); }
   } else {
     try {
-      await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: it.key, profile: S.profile ? S.profile.id : undefined, meta: wlMeta(it), ...(watched ? { watched: true, position: 0, duration: 0 } : { remove: true, unwatch: true }) } }));
-      invalidateWatchCache();
+      const meta = wlMeta(it);
+      await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: it.key, profile: S.profile ? S.profile.id : undefined, meta, ...(watched ? { watched: true, position: 0, duration: 0 } : { remove: true, unwatch: true }) } }));
+      if (watched) upsertWatchCache({ key: it.key, watched: true, position: 0, duration: 0, meta, updatedAt: Date.now() });
+      else removeWatchCacheKey(it.key);
+      S._homeWatchDirty = true;
     } catch (e) { return toast(e.message); }
-    if (watched) S.watchMap[it.key] = { watched: true, position: 0, duration: 0 }; else delete S.watchMap[it.key];
   }
   toast(watched ? `“${it.title}” marked watched` : `“${it.title}” marked unwatched`);
   // Flip the badge on the visible card in place — full re-render would yank the focus.
@@ -13925,8 +13970,12 @@ function restoreDetailReturn() {
       zone: ret.zone || 'rows', rowIdx: ret.rowIdx || 0, colIdx: { ...(ret.colIdx || {}) },
       heroIdx: ret.heroIdx || 0, scrollTop: ret.rowScrollTop || 0, rowScrollLeft: 0,
     };
-    publishHomeRows(homeRowsFromWatch(cachedWatchRowsForHome(), false), { preserveFocus: true, focusSnapshot: homeSnap });
-    loadRows({ watchReady: true, preserveFocus: true, focusSnapshot: homeSnap, background: true }).catch(() => {});
+    if (S._watchRows === null || (Array.isArray(S._watchRows) && !(S._watchAt > 0))) {
+      loadRows({ preserveFocus: true, focusSnapshot: homeSnap, background: true }).catch(() => {});
+    } else {
+      publishHomeRows(homeRowsFromWatch(cachedWatchRowsForHome(), false), { preserveFocus: true, focusSnapshot: homeSnap });
+      loadRows({ watchReady: true, preserveFocus: true, focusSnapshot: homeSnap, background: true }).catch(() => {});
+    }
   }
   replaceRoute(detailReturnRoute(ret));
   requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -14481,18 +14530,24 @@ async function markShowWatched(show, watched, opts = {}) {
   if (!S.detailSeasons) return;
   const marked = opts.season != null ? null : document.querySelector('#epGrid .epCard.focus');
   S.watchMap = S.watchMap || {};
+  const now = Date.now();
   const items = [];
   for (const s of S.detailSeasons) {
     for (let e = 1; e <= s.episode_count; e++) {
       const key = `tmdb:tv:${show.tmdbId}:s${s.season_number}e${e}`;
-      items.push({ key, meta: { title: show.title, type: 'episode', tmdbId: show.tmdbId } });
-      if (watched) S.watchMap[key] = { watched: true, position: 0, duration: 0 };
+      const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+      items.push({ key, meta });
+      if (watched) S.watchMap[key] = { key, watched: true, position: 0, duration: 0, meta, updatedAt: now };
       else delete S.watchMap[key];
     }
   }
   try {
-    await api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } });
-    invalidateWatchCache();
+    await trackWatchPost(api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } }));
+    for (const it of items) {
+      if (watched) upsertWatchCache({ key: it.key, watched: true, position: 0, duration: 0, meta: it.meta, updatedAt: now });
+      else removeWatchCacheKey(it.key);
+    }
+    S._homeWatchDirty = true;
   } catch {}
   // Refresh the view on screen (the watched button on an episode list used to swap the page to
   // the season grid) and keep focus where it was — see episodeMarkFocusPlan.
@@ -14513,16 +14568,22 @@ async function markSeasonWatched(show, season, watched) {
   const count = parseInt(season.episode_count, 10) || 0;
   if (!count) return;
   const sNum = season.season_number;
+  const now = Date.now();
   const items = [];
   for (let e = 1; e <= count; e++) {
     const key = `tmdb:tv:${show.tmdbId}:s${sNum}e${e}`;
-    items.push({ key, meta: { title: show.title, type: 'episode', tmdbId: show.tmdbId } });
-    if (watched) S.watchMap[key] = { watched: true, position: 0, duration: 0 };
+    const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+    items.push({ key, meta });
+    if (watched) S.watchMap[key] = { key, watched: true, position: 0, duration: 0, meta, updatedAt: now };
     else delete S.watchMap[key];
   }
   try {
-    await api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } });
-    invalidateWatchCache();
+    await trackWatchPost(api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } }));
+    for (const it of items) {
+      if (watched) upsertWatchCache({ key: it.key, watched: true, position: 0, duration: 0, meta: it.meta, updatedAt: now });
+      else removeWatchCacheKey(it.key);
+    }
+    S._homeWatchDirty = true;
   } catch {}
   const focusSeason = seasonMarkFocusSeason(document.querySelector('.focus'), sNum);
   renderSeasonGrid(show, S.detailSeasons || [season]);
@@ -14827,7 +14888,9 @@ async function setLocalEpisodeWatched(item, watched, seasonNumber) {
       key: item.key, watched, unwatch: !watched || undefined, position: 0, duration: 0,
       profile: S.profile ? S.profile.id : undefined, meta,
     } }));
-    upsertWatchCache(row);
+    if (watched) upsertWatchCache(row);
+    else removeWatchCacheKey(item.key);
+    S._homeWatchDirty = true;
   } catch {}
   const plan = episodeMarkFocusPlan(document.querySelector('.focus'), marked, watched);
   openLocalShowSeasonEpisodes(S.detailItem, seasonNumber, plan.key ? { focusKey: plan.key } : {});
@@ -14846,13 +14909,14 @@ async function markLocalEpisodeGroupWatched(show, episodes, watched, msg, opts =
     return { key: item.key, meta: wlMeta(item) };
   });
   try {
-    await api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } });
+    await trackWatchPost(api('/api/watch/bulk', { method: 'POST', body: { items, watched, profile: S.profile ? S.profile.id : undefined } }));
     for (const ep of (episodes || [])) {
       const item = localEpisodeItemOf(show, ep);
       const meta = wlMeta(item);
       if (watched) upsertWatchCache({ key: item.key, watched: true, position: 0, duration: 0, meta, updatedAt: Date.now() });
       else removeWatchCacheKey(item.key);
     }
+    S._homeWatchDirty = true;
   } catch {}
   $('dPlayed').classList.toggle('on', localEpisodeGroupWatched(S.localDetailEpisodes || []));
   // Re-render the view the user is LOOKING at. S.detailSeason outlives a trip to "All seasons", so a
@@ -14874,11 +14938,16 @@ async function markLocalEpisodeGroupWatched(show, episodes, watched, msg, opts =
 async function setEpisodeWatched(item, ep, show, seasonNumber, watched) {
   const marked = renderedEpisodeCardByKey(item.key);
   S.watchMap = S.watchMap || {};
-  if (watched) S.watchMap[item.key] = { watched: true, position: 0, duration: 0 };
+  const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+  const duration = ep.runtime ? ep.runtime * 60 : 0;
+  const row = { key: item.key, watched: !!watched, position: 0, duration, meta, updatedAt: Date.now() };
+  if (watched) S.watchMap[item.key] = row;
   else delete S.watchMap[item.key];
   try {
-    await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: item.key, watched, unwatch: !watched || undefined, position: 0, duration: ep.runtime ? ep.runtime * 60 : 0, profile: S.profile ? S.profile.id : undefined, meta: { title: show.title, type: 'episode', tmdbId: show.tmdbId } } }));
-    invalidateWatchCache();
+    await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: item.key, watched, unwatch: !watched || undefined, position: 0, duration, profile: S.profile ? S.profile.id : undefined, meta } }));
+    if (watched) upsertWatchCache(row);
+    else removeWatchCacheKey(item.key);
+    S._homeWatchDirty = true;
   } catch {}
   // Re-render to update the watched badge, then keep D-pad focus PUT: advance to the next episode
   // after marking watched (natural when working through a season), or stay on the same one when
@@ -15352,10 +15421,15 @@ $('dPlayed').addEventListener('click', async () => {
   const w = S.watchMap[it.key];
   const nowWatched = !(w && w.watched);
   $('dPlayed').classList.toggle('on', nowWatched);
-  S.watchMap[it.key] = { ...(w || {}), watched: nowWatched };
+  const meta = wlMeta(it);
+  const row = { ...(w || {}), key: it.key, watched: nowWatched, position: 0, duration: w ? w.duration : 0, meta, updatedAt: Date.now() };
+  if (nowWatched) S.watchMap[it.key] = row;
+  else delete S.watchMap[it.key];
   try {
-    await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: it.key, watched: nowWatched, unwatch: !nowWatched || undefined, position: 0, duration: w ? w.duration : 0, profile: S.profile ? S.profile.id : undefined, meta: wlMeta(it) } }));
-    invalidateWatchCache();
+    await trackWatchPost(api('/api/watch', { method: 'POST', body: { key: it.key, watched: nowWatched, unwatch: !nowWatched || undefined, position: 0, duration: w ? w.duration : 0, profile: S.profile ? S.profile.id : undefined, meta } }));
+    if (nowWatched) upsertWatchCache(row);
+    else removeWatchCacheKey(it.key);
+    S._homeWatchDirty = true;
     toast(nowWatched ? 'Marked as watched' : 'Marked unwatched');
   }
   catch (e) { toast(e.message); }

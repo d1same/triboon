@@ -4,6 +4,7 @@
         <field id="itemContent" type="node" onChange="onItemContentChanged" />
         <field id="focusPercent" type="float" onChange="onFocusChanged" />
         <field id="rowFocusPercent" type="float" onChange="onFocusChanged" />
+        <field id="rowListHasFocus" type="boolean" onChange="onFocusChanged" />
     </interface>
     <children>
         <Group id="cardRoot" translation="[22, 18]" scaleRotateCenter="[176, 100]">
