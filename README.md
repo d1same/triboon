@@ -216,7 +216,9 @@ network only. When it finishes, open `http://localhost:7777`. Other devices use
 `http://<pc-name-or-ip>:7777`.
 
 Your data lives in `C:\ProgramData\Triboon\data`. Updates and uninstalls keep
-it; updates only replace the program files.
+it; updates only replace the program files. Existing Windows Server installs can
+also update in place from **Settings → Status → Server update** using the
+SHA-256-verified app bundle (`triboon-app.tar.gz`) without running a new `.exe`.
 
 **Client** (watch on a Windows 10/11 PC):
 
@@ -230,10 +232,15 @@ it; updates only replace the program files.
 It connects to your Triboon server and plays with libmpv, using the graphics
 card (NVIDIA, AMD, or Intel) when it can and the CPU when it cannot.
 
-The direct `.exe` installers are not code-signed yet, so Windows SmartScreen
-warns on first run — choose **More info → Run anyway** (or use the Microsoft
-Store app above for the client). Each release also keeps versioned copies
-(`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`).
+Free code signing for official Windows release builds is provided by
+[SignPath.io](https://signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/) (onboarding in progress; see our
+[Code Signing Policy](SECURITY.md#code-signing-policy)). Until signing is active
+on a release, Windows SmartScreen may warn on first run of the direct `.exe`
+installers — choose **More info → Run anyway** (or use the Microsoft Store app
+above for the client). Each release also keeps versioned copies
+(`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`,
+`triboon-app-vX.Y.Z.tar.gz`).
 
 ### Android
 
