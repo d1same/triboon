@@ -203,6 +203,8 @@
       return playerControl('toast', { message: String(message || '').slice(0, 180) });
     },
     closeVideo() { return playerControl('close'); },
+    pauseVideo() { return playerControl('pause'); },
+    toggleVideo() { return playerControl('toggle'); },
     play() { return playerControl('play'); },
     pause() { return playerControl('pause'); },
     resume() { return playerControl('play'); },

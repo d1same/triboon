@@ -7,10 +7,13 @@ use crate::parse_http_url;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+static PORT_SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 pub const DEFAULT_RECEIVER_APP_ID: &str = "CC1AD845";
 const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
@@ -138,19 +141,26 @@ pub fn media_url_for_receiver(url: &str, server: &str, lan_origin: &str) -> Resu
 
 pub fn with_cast_start(url: &str, start: f64) -> String {
     let start = start.max(0.0);
-    let mut base = url.to_string();
-    if let Some(idx) = base.find("&start=") {
-        base.truncate(idx);
-    }
-    if let Some(idx) = base.find("?start=") {
-        if !base[idx + 1..].contains('&') {
-            base.truncate(idx);
+    if let Ok(mut parsed) = url::Url::parse(url) {
+        let kept: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| k != "start")
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        parsed.set_query(None);
+        {
+            let mut pairs = parsed.query_pairs_mut();
+            for (k, v) in kept {
+                pairs.append_pair(&k, &v);
+            }
+            pairs.append_pair("start", &format!("{start:.3}"));
         }
+        return parsed.into();
     }
-    if base.contains('?') {
-        format!("{base}&start={start:.3}")
+    if url.contains('?') {
+        format!("{url}&start={start:.3}")
     } else {
-        format!("{base}?start={start:.3}")
+        format!("{url}?start={start:.3}")
     }
 }
 
@@ -202,14 +212,11 @@ fn http_get_json(origin: &str, path: &str) -> Result<Value, String> {
     } else {
         parsed.host.trim_start_matches('[').trim_end_matches(']')
     };
-    let addr = format!("{connect_host}:{}", parsed.port)
-        .parse::<SocketAddr>()
-        .or_else(|_| {
-            format!("{connect_host}:{}", parsed.port)
-                .parse::<SocketAddrV4>()
-                .map(SocketAddr::V4)
-        })
-        .map_err(|_| "server address is invalid".to_string())?;
+    let addr = (connect_host, parsed.port)
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut it| it.next())
+        .ok_or_else(|| "server address is invalid".to_string())?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("could not reach Triboon: {e}"))?;
     stream
@@ -233,7 +240,10 @@ fn http_get_json(origin: &str, path: &str) -> Result<Value, String> {
         .write_all(request.as_bytes())
         .map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    stream
+        .take(256 * 1024)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&buf);
     let body = text
         .split("\r\n\r\n")
@@ -388,6 +398,16 @@ fn scan_cast_port_8009(ifaces: &[Ipv4Addr], budget: Duration) -> Vec<CastDevice>
     if budget < Duration::from_millis(200) {
         return Vec::new();
     }
+    if PORT_SCAN_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return Vec::new();
+    }
+    struct ScanGuard;
+    impl Drop for ScanGuard {
+        fn drop(&mut self) {
+            PORT_SCAN_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let _scan_guard = ScanGuard;
     let mut nets = HashSet::new();
     let own: HashSet<Ipv4Addr> = ifaces.iter().copied().collect();
     for ip in ifaces {
@@ -909,6 +929,7 @@ mod session {
             state: "playing".into(),
             device: name.to_string(),
         });
+        let _ = tls.get_ref().set_read_timeout(Some(Duration::from_millis(500)));
         let mut last_ping = Instant::now();
         while !stop.load(Ordering::SeqCst) {
             if last_ping.elapsed() >= Duration::from_secs(5) {
@@ -1267,5 +1288,14 @@ mod tests {
     fn wsl_subnets_are_not_port_scanned() {
         assert!(super::skip_cast_scan_network(Ipv4Addr::new(172, 24, 16, 1)));
         assert!(!super::skip_cast_scan_network(Ipv4Addr::new(10, 0, 0, 20)));
+    }
+
+    #[test]
+    fn with_cast_start_preserves_trailing_stream_token() {
+        let updated = with_cast_start("http://10.0.0.20:7777/api/remux/m1?start=10&t=tok123&a=0", 42.5);
+        assert!(updated.contains("t=tok123"), "stream token must be preserved: {updated}");
+        assert!(updated.contains("a=0"), "audio param must be preserved: {updated}");
+        assert!(updated.contains("start=42.500"), "start param must be updated: {updated}");
+        assert!(!updated.contains("start=10"), "old start param must be removed: {updated}");
     }
 }

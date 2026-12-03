@@ -481,6 +481,7 @@
         if (state.playback !== 'loading') {
           sawFirstFrame = false;
           loadingStarted = false;
+          state.stats = { player: 'libmpv' };
           setPlayback('loading');
         }
         beginLoadingStages(loadingHot);
@@ -526,6 +527,7 @@
         loadingHot = false;
         state.mode = 'vod';
         state.liveEpg = [];
+        state.stats = { player: 'libmpv' };
         clearLoadingStages();
         setPlayback('idle');
         break;
@@ -1025,10 +1027,19 @@
       send('volume', { volume: value });
     });
     $('mute').addEventListener('click', () => {
-      if (!state.muted && state.volume > 0) lastVolume = state.volume;
-      const volume = state.muted || state.volume === 0 ? Math.max(1, lastVolume) : 0;
-      state.volume = volume; state.muted = volume === 0; render();
-      send('volume', { volume });
+      const nextMuted = !state.muted;
+      if (!nextMuted && state.volume === 0) {
+        const volume = Math.max(1, lastVolume || 100);
+        state.volume = volume;
+        state.muted = false;
+        render();
+        send('volume', { volume });
+        send('mute', { muted: false });
+        return;
+      }
+      state.muted = nextMuted;
+      render();
+      send('mute', { muted: nextMuted });
     });
   }
 
@@ -1061,7 +1072,7 @@
       (document.activeElement === $('upNextDismiss') ? $('upNextDismiss') : $('upNextPlay')).click();
       return true;
     }
-    return true;
+    return false;
   }
 
   function handleKey(event) {

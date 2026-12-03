@@ -1185,7 +1185,7 @@ fn other_version_rows(rows: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-fn sanitize_title_info(payload: Value) -> Value {
+fn sanitize_title_info(payload: Value, server: &str) -> Value {
     let take_str = |obj: &serde_json::Map<String, Value>, key: &str, max: usize| -> String {
         obj.get(key)
             .and_then(Value::as_str)
@@ -1194,11 +1194,7 @@ fn sanitize_title_info(payload: Value) -> Value {
     };
     let take_url = |obj: &serde_json::Map<String, Value>, key: &str| -> String {
         let raw = take_str(obj, key, 1024);
-        if raw.starts_with("http://") || raw.starts_with("https://") {
-            raw
-        } else {
-            String::new()
-        }
+        validated_optional_artwork(&raw, server).unwrap_or_default()
     };
     let Some(obj) = payload.as_object() else {
         return Value::Null;
@@ -1330,12 +1326,21 @@ fn parse_update(kind: &str, payload: Value, server: &str) -> Result<UpdateAction
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
                 .min(MAX_CHOICES as u64) as usize;
+            let mut choices = value_choices(payload, "episodes")?;
+            for ep in &mut choices {
+                if let Some(obj) = ep.as_object_mut() {
+                    if let Some(raw_still) = obj.get("still").and_then(Value::as_str).map(str::to_string) {
+                        let safe = validated_optional_artwork(&raw_still, server).unwrap_or_default();
+                        obj.insert("still".into(), Value::String(safe));
+                    }
+                }
+            }
             Ok(UpdateAction::EpisodeChoices {
-                choices: value_choices(payload, "episodes")?,
+                choices,
                 focus_index,
             })
         }
-        "title_info" => Ok(UpdateAction::TitleInfo(sanitize_title_info(payload))),
+        "title_info" => Ok(UpdateAction::TitleInfo(sanitize_title_info(payload, server))),
         "up_next" => Ok(UpdateAction::UpNext(payload)),
         "up_next_hide" => Ok(UpdateAction::UpNextHide),
         "live_epg" => Ok(UpdateAction::LiveEpg(value_choices(payload, "programs")?)),
@@ -1484,6 +1489,7 @@ enum PlayerCommand {
 
 struct ActorHandle {
     tx: Sender<PlayerCommand>,
+    join: Option<thread::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1559,11 +1565,14 @@ impl PlayerController {
             let last_ui = Arc::clone(&self.last_ui);
             let cast_stop = Arc::clone(&self.cast_stop);
             let cmd_tx = tx.clone();
-            thread::Builder::new()
+            let join = thread::Builder::new()
                 .name("triboon-libmpv".into())
                 .spawn(move || actor_loop(app_handle, surface, rx, last_ui, cast_stop, cmd_tx))
                 .map_err(|e| format!("could not start native player: {e}"))?;
-            *actor = Some(ActorHandle { tx: thread_tx });
+            *actor = Some(ActorHandle {
+                tx: thread_tx,
+                join: Some(join),
+            });
         }
         let Some(handle) = actor.as_ref() else {
             return Err("native player is not active".into());
@@ -1586,8 +1595,12 @@ impl PlayerController {
 
     pub(crate) fn shutdown(&self, app: &tauri::AppHandle) {
         let _ = self.send(app, PlayerCommand::Shutdown, false);
-        if let Ok(mut actor) = self.actor.lock() {
-            actor.take();
+        let handle = self.actor.lock().ok().and_then(|mut actor| actor.take());
+        if let Some(mut handle) = handle {
+            drop(handle.tx);
+            if let Some(join) = handle.join.take() {
+                let _ = join.join();
+            }
         }
     }
 }
@@ -1672,10 +1685,13 @@ fn restore_windowed_player(app: &tauri::AppHandle, player: &WebviewWindow) {
 }
 
 fn remember_windowed_bounds(app: &tauri::AppHandle, player: &WebviewWindow) {
+    if player.is_maximized().unwrap_or(false) {
+        return;
+    }
     let Ok(pos) = player.outer_position() else {
         return;
     };
-    let Ok(size) = player.outer_size() else {
+    let Ok(size) = player.inner_size() else {
         return;
     };
     if size.width < 880 || size.height < 560 {
@@ -2456,12 +2472,17 @@ fn actor_loop(
     request_warning_logs(&mpv);
     let mut session: Option<NativeSession> = None;
     loop {
-        let poll_ms = if session.as_ref().is_some_and(|s| !s.ready) {
-            25
+        let received = if session.is_none() {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            200
+            let poll_ms = if session.as_ref().is_some_and(|s| !s.ready) {
+                25
+            } else {
+                200
+            };
+            rx.recv_timeout(Duration::from_millis(poll_ms))
         };
-        match rx.recv_timeout(Duration::from_millis(poll_ms)) {
+        match received {
             Ok(PlayerCommand::ShowLoading(state)) => {
                 clear_cast_stop(&cast_stop);
                 flush_progress(&app, session.as_mut());
@@ -2762,6 +2783,11 @@ fn load_session(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> Result<(), S
     session.video_reconfigured = false;
     session.subtitle_attached = session.subtitle.is_off() && !session.file_subtitles_active;
     session.audio_description_checked = false;
+    // Reset sticky track/timing properties on the shared libmpv instance so picking audio/subtitles
+    // or a subtitle delay on a previous movie never silences or corrupts the next title / Live TV.
+    let _ = mpv.set_property("aid", "auto");
+    let _ = mpv.set_property("sid", "no");
+    let _ = mpv.set_property("sub-delay", 0.0_f64);
     apply_session_buffer(mpv, session)?;
     if session.reset_audio_state {
         // The shared mpv keeps `mute` (and a volume of 0) from the previous title, so a new film
@@ -3084,7 +3110,8 @@ fn tick_session(
         publish_ui(app, shared, session.ui.clone());
         return;
     }
-    let raw_position = property::<f64>(mpv, "time-pos").unwrap_or(session.last_raw_pos);
+    let raw_pos_opt = property::<f64>(mpv, "time-pos");
+    let raw_position = raw_pos_opt.unwrap_or(session.last_raw_pos);
     let raw_duration = property::<f64>(mpv, "duration").unwrap_or(0.0);
     let mut paused = property::<bool>(mpv, "pause").unwrap_or(!session.requested_playing);
     // The viewer pressed Pause. mpv clears that when the cache fills or the
@@ -3099,8 +3126,11 @@ fn tick_session(
     let width = property::<i64>(mpv, "video-out-params/w").unwrap_or(0);
     let height = property::<i64>(mpv, "video-out-params/h").unwrap_or(0);
 
-    session.last_raw_pos = raw_position.max(0.0);
-    session.last_position = session.display_position(session.last_raw_pos).max(0.0);
+    // Do not overwrite the resume position with 0.0 while the new file is still opening/seeking.
+    if session.file_loaded || raw_pos_opt.is_some_and(|p| p > 0.0) {
+        session.last_raw_pos = raw_position.max(0.0);
+        session.last_position = session.display_position(session.last_raw_pos).max(0.0);
+    }
     session.last_duration = session.display_duration(raw_duration).max(0.0);
     session.ui.pos = session.last_position;
     session.ui.duration = session.last_duration;
@@ -3298,7 +3328,7 @@ fn tick_session(
         publish_ui(app, shared, session.ui.clone());
     }
 
-    if now.duration_since(session.last_progress) >= Duration::from_secs(1) {
+    if session.ready && now.duration_since(session.last_progress) >= Duration::from_secs(1) {
         session.last_progress = now;
         session.ui.event_type = "progress".into();
         if session.mode == SessionMode::Vod {
@@ -3674,19 +3704,23 @@ fn notify_error(app: &tauri::AppHandle, session: &mut NativeSession, message: &s
 
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn try_live_fallback(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> bool {
-    if session.mode != SessionMode::Live || session.candidate_index + 1 >= session.candidates.len()
-    {
+    if session.mode != SessionMode::Live {
         return false;
     }
-    session.candidate_index += 1;
-    session.ui.event_type = "loading".into();
-    session.ui.buffering = true;
-    session.ui.message = format!(
-        "Trying live fallback {} of {}",
-        session.candidate_index,
-        session.candidates.len() - 1
-    );
-    load_session(mpv, session).is_ok()
+    while session.candidate_index + 1 < session.candidates.len() {
+        session.candidate_index += 1;
+        session.ui.event_type = "loading".into();
+        session.ui.buffering = true;
+        session.ui.message = format!(
+            "Trying live fallback {} of {}",
+            session.candidate_index,
+            session.candidates.len() - 1
+        );
+        if load_session(mpv, session).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(all(feature = "player", target_os = "windows"))]
@@ -3973,6 +4007,9 @@ fn handle_control(
         ControlAction::Retry => {
             active.error_sent = false;
             active.ended = false;
+            if active.mode == SessionMode::Live {
+                active.candidate_index = 0;
+            }
             if active.mode == SessionMode::Vod
                 && active.last_position > 1.0
                 && active.start_offset <= 0.0
@@ -3980,15 +4017,22 @@ fn handle_control(
                 active.start = active.last_position;
             }
             if let Err(error) = load_session(mpv, active) {
-                notify_error(
-                    app,
-                    active,
-                    &format!("native playback retry failed: {error}"),
-                );
+                if !(active.mode == SessionMode::Live && try_live_fallback(mpv, active)) {
+                    notify_error(
+                        app,
+                        active,
+                        &format!("native playback retry failed: {error}"),
+                    );
+                }
             }
         }
         ControlAction::ToggleFullscreen => {
+            let was_pip = stored_guide_pip(app).is_some() || active.ui.guide;
             let _ = toggle_player_fullscreen(app);
+            if was_pip {
+                active.ui.guide = false;
+                eval_callback(app, "__tvNativeGuideClosed", Vec::new());
+            }
         }
         ControlAction::Minimize => {
             if let Some(window) = app.get_webview_window(PLAYER_WINDOW_LABEL) {

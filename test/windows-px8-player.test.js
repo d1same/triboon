@@ -766,3 +766,30 @@ test('Platform UX & performance polish contracts hold across Web, Android, and W
   assert.match(winJs, /if \(document\.visibilityState !== 'visible' \|\| state\.playback === 'idle'\) return;/,
     'Windows gamepad polling skips work when hidden or idle');
 });
+
+test('Windows audit fixes: track reset, 0.0 resume guard, UAC ShellExecuteW, idle recv, artwork validation, and mute', () => {
+  const playerRs = read('clients/windows-px8/src-tauri/src/player.rs');
+  const updateRs = read('clients/windows-px8/src-tauri/src/update.rs');
+  const castRs = read('clients/windows-px8/src-tauri/src/cast.rs');
+  const bridgeJs = read('clients/windows-px8/ui/bridge.js');
+  const playerJs = read('clients/windows-px8/ui/player.js');
+
+  assert.match(playerRs, /mpv\.set_property\("aid", "auto"\)[\s\S]{0,120}mpv\.set_property\("sid", "no"\)[\s\S]{0,120}mpv\.set_property\("sub-delay", 0\.0_f64\)/,
+    'load_session resets sticky aid, sid, and sub-delay between titles');
+  assert.match(playerRs, /if session\.file_loaded \|\| raw_pos_opt\.is_some_and\(\|p\| p > 0\.0\)/,
+    'direct-play startup does not overwrite resume position with 0.0');
+  assert.match(playerRs, /if session\.ready && now\.duration_since\(session\.last_progress\)/,
+    '1s progress callback waits until session.ready');
+  assert.match(playerRs, /let _ = join\.join\(\);/, 'shutdown joins the triboon-libmpv actor thread cleanly');
+  assert.match(playerRs, /if session\.is_none\(\) \{\s*rx\.recv\(\)/, 'idle actor_loop blocks on rx.recv() with zero CPU polling');
+  assert.match(playerRs, /if player\.is_maximized\(\)\.unwrap_or\(false\)[\s\S]{0,140}player\.inner_size\(\)/,
+    'remember_windowed_bounds uses inner_size and skips maximized windows');
+  assert.match(playerRs, /validated_optional_artwork\(&raw, server\)/, 'sanitize_title_info validates artwork URLs');
+  assert.match(updateRs, /fn ShellExecuteW\(/, 'Windows updater launches installers via ShellExecuteW so admin installers trigger UAC');
+  assert.match(updateRs, /resolve_latest_release_tag/, 'Windows updater pins /releases/latest tag once across checksum and installer');
+  assert.match(castRs, /PORT_SCAN_IN_FLIGHT/, 'Cast port scan uses a single-flight atomic guard');
+  assert.match(castRs, /\.take\(256 \* 1024\)/, 'http_get_json bounds response reads');
+  assert.match(bridgeJs, /pauseVideo\(\) \{ return playerControl\('pause'\); \}[\s\S]{0,80}toggleVideo\(\)/,
+    'Windows bridge exposes pauseVideo and toggleVideo aliases');
+  assert.match(playerJs, /send\('mute', \{ muted: nextMuted \}\)/, 'mute toggles mute state without clobbering saved volume');
+});

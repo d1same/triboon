@@ -112,12 +112,64 @@ fn run_windows_update(url: &str, filename: &str) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let sums = download_text(SUMS_URL)?;
+    // Pin /releases/latest to a concrete tag URL once so SHA256SUMS.txt and the installer
+    // are guaranteed to come from the exact same release even if a new tag publishes mid-download.
+    let (sums_url, installer_url) = match resolve_latest_release_tag() {
+        Some(tag) => (
+            format!("https://github.com/d1same/triboon/releases/download/{tag}/SHA256SUMS.txt"),
+            format!("https://github.com/d1same/triboon/releases/download/{tag}/{filename}"),
+        ),
+        None => (SUMS_URL.to_string(), url.to_string()),
+    };
+    let sums = download_text(&sums_url)?;
     let expected = sha256_for_file(&sums, filename)
         .ok_or_else(|| "release checksum is missing".to_string())?;
-    download_file(url, &dest)?;
+    download_file(&installer_url, &dest)?;
     verify_installer(&dest, &expected)?;
     launch_installer(&dest)
+}
+
+#[cfg(target_os = "windows")]
+fn system32_program(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows"));
+    std::path::PathBuf::from(root).join("System32").join(name)
+}
+
+#[cfg(target_os = "windows")]
+fn resolve_latest_release_tag() -> Option<String> {
+    let out = hidden_command(system32_program("curl.exe"))
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "15",
+            "-o",
+            "NUL",
+            "-w",
+            "%{url_effective}",
+            "https://github.com/d1same/triboon/releases/latest",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let effective = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = effective.rsplit("/releases/tag/").next()?;
+    if tag.len() >= 2
+        && tag.len() <= 64
+        && tag.starts_with('v')
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        Some(tag.to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -126,7 +178,7 @@ fn update_path(filename: &str) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn hidden_command(program: &str) -> std::process::Command {
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new(program);
@@ -138,7 +190,7 @@ fn hidden_command(program: &str) -> std::process::Command {
 fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
     use std::fs;
     let _ = fs::remove_file(dest);
-    let status = hidden_command("curl.exe")
+    let status = hidden_command(system32_program("curl.exe"))
         .args([
             "-fL",
             "--proto",
@@ -183,7 +235,7 @@ fn download_text(url: &str) -> Result<String, String> {
 
 #[cfg(target_os = "windows")]
 fn file_sha256_hex(path: &std::path::Path) -> Result<String, String> {
-    let out = hidden_command("certutil")
+    let out = hidden_command(system32_program("certutil.exe"))
         .args(["-hashfile"])
         .arg(path)
         .arg("SHA256")
@@ -193,10 +245,18 @@ fn file_sha256_hex(path: &std::path::Path) -> Result<String, String> {
         return Err("could not hash the downloaded installer".into());
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let hex: String = line.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-        if hex.len() == 64 {
-            return Ok(hex.to_ascii_lowercase());
+    // Skip line 0 ("SHA256 hash of <path>:") and require the line itself to be purely 64 hex chars
+    // (optionally space-separated) so a long file path can never mimic a hash.
+    for line in text.lines().skip(1) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == ' ') {
+            let hex: String = trimmed.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            if hex.len() == 64 {
+                return Ok(hex.to_ascii_lowercase());
+            }
         }
     }
     Err("could not hash the downloaded installer".into())
@@ -231,10 +291,39 @@ fn verify_installer(path: &std::path::Path, expected: &str) -> Result<(), String
 
 #[cfg(target_os = "windows")]
 fn launch_installer(path: &std::path::Path) -> Result<(), String> {
-    std::process::Command::new(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not open the installer: {e}"))
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let op = wide(OsStr::new("open"));
+    let file = wide(path.as_os_str());
+    let ret = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if ret <= 32 {
+        return Err(format!("could not open the installer (code {ret})"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
