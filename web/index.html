@@ -8613,8 +8613,10 @@ function signOutAccount() {
   location.reload();
 }
 function showProfilePicker() {
-  // Leaving the active profile to "Who's watching?" immediately drops any active PIN proofs and
-  // session profile lock so refreshing the page from the picker never re-enters a locked adult profile.
+  // Leaving the active profile to "Who's watching?" saves and stops active background audio under
+  // the departing profile, then immediately drops any active PIN proofs and session profile lock
+  // so refreshing the page from the picker never re-enters a locked adult profile.
+  if (typeof stopAudiobook === 'function') { try { stopAudiobook(); } catch {} }
   const lastId = (S.profile && S.profile.id) || (() => { try { return localStorage.getItem('triboon.profile'); } catch { return null; } })();
   profileProofs.clearAll({ keepSkipPicker: true });
   try { sessionStorage.removeItem('triboon.profileSession'); } catch {}
@@ -9954,26 +9956,47 @@ function invalidateWatchCache() {
 // must never carry into the new one.
 function resetProfileScopedState() {
   invalidateWatchCache();
+  // Stop background audio (audiobook / music) and close Multiview before wiping caches so an
+  // adult title never keeps playing or writes watch progress into a Kids profile.
+  if (typeof stopAudiobook === 'function') { try { stopAudiobook({ skipSave: true }); } catch {} }
+  const byId = typeof $ === 'function' ? $ : () => null;
+  try {
+    const ma = byId('musicAudio');
+    if (ma) { try { ma.pause(); ma.removeAttribute('src'); ma.load(); } catch {} }
+    if (typeof window !== 'undefined' && window.TriboonTV && typeof window.TriboonTV.musicStop === 'function') {
+      try { window.TriboonTV.musicStop(); } catch {}
+    }
+  } catch {}
+  if (S.multiView && S.multiView.open && typeof closeMultiView === 'function') {
+    try { closeMultiView({ silent: true }); } catch {}
+  }
   S.watch = []; S.watchMap = {}; S._watchKey = '';
   S.watchlist = []; S.watchlistMap = {};
   S._homeTvNext = undefined; S._homeTvNextFp = ''; S._homeTvNextAt = 0; S._homeTvNextJob = null;
   S._pendingHomeNext = null; S._homeRowsSig = ''; S.rows = [];
-  S.focusedItem = null; S.detailItem = null;
+  S._homePersonalRows = null; S._homeCatalogGood = null; S._cwArtTried = {};
+  S.focusedItem = null; S.detailItem = null; S.detailStack = []; S.returnVod = null;
+  S.settingsCache = null; S.detailRelatedCache = {}; S._localShowEpsCache = {}; S._prepareSent = {};
   S.libCache = {}; S._localPageCache = {}; S.localMap = null; S.libByTmdb = {}; S.localDetailEpisodes = null; S.localGridAll = null;
   S._preparedWarm = {};
+  S.musicCur = null; S.musicQueue = []; S.musicQueueIdx = -1; S.ytmPlaylists = null; S.musicCoverCache = {}; S.musicCoverFeedCache = {};
   S._chSearchCache = null; S.liveChannels = null; S._liveAt = 0; S._liveHost = null;
   S._homeLiveFav = undefined; S._homeLiveFavRetryAfter = 0;
   S._screensaverTrendingItems = null; S._screensaverTrendingKey = ''; S._screensaverTrendingAt = 0; S._screensaverTrendingJob = null;
   S._discoverTrailerMemo = null;
   S._srvSettingsLoaded = false; S._prefsPainted = false;
+  if (typeof AB === 'object' && AB) { AB.now = null; AB.contMeta = null; }
+  if (typeof _abAvailMemo === 'object' && _abAvailMemo) { try { _abAvailMemo.clear ? _abAvailMemo.clear() : Object.keys(_abAvailMemo).forEach((k) => delete _abAvailMemo[k]); } catch {} }
   if (typeof _catalogSearchMemo === 'object' && _catalogSearchMemo) { _catalogSearchMemo.at = 0; _catalogSearchMemo.items = null; }
   if (typeof _scoreMemo === 'object' && _scoreMemo) { _scoreMemo.q = ''; _scoreMemo.at = 0; _scoreMemo.scored = []; }
-  const byId = typeof $ === 'function' ? $ : () => null;
   if (byId('searchInput')) byId('searchInput').value = '';
   if (typeof clearSearchResults === 'function') { try { clearSearchResults({ invalidate: true }); } catch {} }
   if (byId('detail') && byId('detail').classList.contains('open')) byId('detail').classList.remove('open');
   if (byId('person') && byId('person').classList.contains('open')) byId('person').classList.remove('open');
   if (byId('abDetail') && byId('abDetail').classList.contains('open')) byId('abDetail').classList.remove('open');
+  if (byId('abPlayer') && byId('abPlayer').classList.contains('open')) byId('abPlayer').classList.remove('open');
+  if (byId('musicNow') && byId('musicNow').classList.contains('open')) byId('musicNow').classList.remove('open', 'queueOpen', 'lyricsOpen');
+  if (typeof updateAbMini === 'function') { try { updateAbMini(); } catch {} }
   if (typeof document !== 'undefined' && document.body) document.body.classList.remove('detailOpen', 'personOpen');
   if (typeof abDiscoverObserver !== 'undefined' && abDiscoverObserver) { try { abDiscoverObserver.disconnect(); } catch {} abDiscoverObserver = null; }
   if (typeof _abSeenDiscoveryAsins !== 'undefined' && _abSeenDiscoveryAsins) _abSeenDiscoveryAsins.clear();
@@ -15832,6 +15855,8 @@ function hideSeekHoldFrame() {
   const c = $('seekHold');
   if (!c) return;
   c.classList.remove('show');
+  // Release GPU/RAM backing store (a 4K RGBA canvas otherwise stays pinned at ~33 MB forever).
+  if (c.width || c.height) { c.width = 0; c.height = 0; }
 }
 function showSeekHoldFrame() {
   const v = $('video'), c = $('seekHold'), player = $('player');
@@ -15842,8 +15867,10 @@ function showSeekHoldFrame() {
     const scale = Math.min(pr.width / v.videoWidth, pr.height / v.videoHeight);
     const w = Math.max(1, Math.round(v.videoWidth * scale));
     const h = Math.max(1, Math.round(v.videoHeight * scale));
-    c.width = v.videoWidth;
-    c.height = v.videoHeight;
+    // Cap bitmap to 720p max so 4K seek snapshots use ~3.6 MB instead of 33 MB.
+    const cap = Math.min(1, 1280 / v.videoWidth, 720 / v.videoHeight);
+    c.width = Math.max(1, Math.round(v.videoWidth * cap));
+    c.height = Math.max(1, Math.round(v.videoHeight * cap));
     c.style.left = Math.round((pr.width - w) / 2) + 'px';
     c.style.top = Math.round((pr.height - h) / 2) + 'px';
     c.style.width = w + 'px';
@@ -16599,6 +16626,12 @@ function saveMultiViewVodProgress(i, final = false) {
 function cleanupMultiViewSlot(i, clearItem = false) {
   cancelLiveTune(`multiview:${i}`);
   saveMultiViewVodProgress(i, true);
+  const existing = S.multiView && S.multiView.slots ? S.multiView.slots[i] : null;
+  if (existing && existing.sessionId) {
+    const sid = existing.sessionId;
+    existing.sessionId = null;
+    if (typeof releasePlaybackSession === 'function') releasePlaybackSession(sid);
+  }
   cleanupLiveMse('multi' + i);
   const v = multiViewSlotVideo(i);
   if (v) {
@@ -16986,12 +17019,14 @@ function renderMultiViewPicker() {
     } else {
       // Logo + name only. The group ("United States") is implied by the category — repeating it on
       // every row was noise; a channel logo reads far more professionally.
-      const logoUrl = ch._logo || ch.logo;
+      const logoUrl = safeUrl(ch._logo || ch.logo);
       const logo = logoUrl
-        ? `<img class="mvChLogo" src="${esc(logoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.classList.add('mvChLogoOff')">`
+        ? `<img class="mvChLogo" src="${esc(logoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
         : '<span class="mvChLogo mvChLogoOff"></span>';
       const np = liveNameParts(ch.title || ch.name || 'Live TV'); // 3.5.1 guide C: short name + tags
       btn.innerHTML = `${logo}<span class="mvChName">${esc(np.name)}</span>${liveTagsHtml(np.tags)}`;
+      const logoEl = btn.querySelector('img.mvChLogo');
+      if (logoEl) logoEl.addEventListener('error', () => logoEl.classList.add('mvChLogoOff'), { once: true });
     }
     btn.addEventListener('click', () => {
       const slot = S.multiView.pickSlot ?? multiViewActiveSlot();
@@ -17281,12 +17316,18 @@ async function playMultiViewVodItem(it, slotIndex = multiViewActiveSlot()) {
     } else {
       mount = await api('/api/play', { method: 'POST', body: playbackRequestBody(item, null, qRank) });
     }
+    if (!S.multiView || !S.multiView.open || S.multiView.slots[i] !== slot) {
+      if (mount && mount.sessionId && typeof releasePlaybackSession === 'function') releasePlaybackSession(mount.sessionId);
+      return false;
+    }
+    if (mount && mount.sessionId) slot.sessionId = mount.sessionId;
     const media = multiViewVodUrl(mount, item, item.resume || 0);
     if (!media.url) throw new Error('No playable browser URL');
     slot.name = mount.name || slot.name;
     slot.status = 'Starting';
     return startMultiViewVodSlot(i, slot, media);
   } catch (e) {
+    if (!S.multiView || !S.multiView.open || S.multiView.slots[i] !== slot) return false;
     slot.error = e.message || 'source failed';
     renderMultiView();
     toast('Movie companion failed: ' + slot.error);
@@ -20648,6 +20689,11 @@ function maybeHoldPlaybackAcrossRestart(p = S.playing) {
 function stopVodServerWatch() {
   if (S._vodServerWatchT) { clearInterval(S._vodServerWatchT); S._vodServerWatchT = null; }
 }
+function fetchWithTimeout(url, ms) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = ctl ? setTimeout(() => { try { ctl.abort(); } catch {} }, ms) : null;
+  return fetch(url, ctl ? { signal: ctl.signal } : undefined).finally(() => { if (t) clearTimeout(t); });
+}
 function startVodServerWatch() {
   stopVodServerWatch();
   const playing = S.playing;
@@ -20666,7 +20712,7 @@ function startVodServerWatch() {
     if (!p || !p.item || p.item.type === 'live' || S.view !== 'player' || p._reMounting) return;
     let info = null;
     try {
-      const r = await fetch('/api/server', { signal: AbortSignal.timeout(2500) });
+      const r = await fetchWithTimeout('/api/server', 2500);
       if (r.ok) info = await r.json();
     } catch {}
     if (info) {
@@ -20691,7 +20737,7 @@ async function waitForTriboonServer(ms = 6 * 60 * 1000) {
   const deadline = Date.now() + Math.max(2000, ms);
   while (Date.now() < deadline) {
     try {
-      const r = await fetch('/api/server', { signal: AbortSignal.timeout(2500) });
+      const r = await fetchWithTimeout('/api/server', 2500);
       if (r.ok) return true;
     } catch {}
     await new Promise((ok) => setTimeout(ok, 2000));
@@ -25078,7 +25124,18 @@ function renderSubCues() {
   const p = S.playing;
   const tt = p && p._textTrack;
   const active = activeSubtitleCues(tt);
-  if (!active.length) { box.innerHTML = ''; return; }
+  if (!active.length) {
+    if (box._lastCueSig !== '') { box.innerHTML = ''; box._lastCueSig = ''; }
+    return;
+  }
+  const shown = active.slice(-5);
+  let sig = '';
+  for (let i = 0; i < shown.length; i++) {
+    const c = shown[i];
+    sig += (c.startTime || 0) + ':' + (c.endTime || 0) + ':' + (c.text || '') + '\x1e';
+  }
+  if (sig && box._lastCueSig === sig && box.children && box.children.length === shown.length) return;
+  box._lastCueSig = sig;
   box.innerHTML = '';
   // At most the LAST 5 active cues — matches the native overlay. 3 used to clip a 4-line SDH cue.
   for (const c of active.slice(-5)) {
@@ -25116,7 +25173,16 @@ function parseVttCues(text) {
 function fileSideTextTrack(p) {
   const v = $('video');
   if (p._fsTextTrack && [...(v.textTracks || [])].includes(p._fsTextTrack)) return p._fsTextTrack;
-  p._fsTextTrack = v.addTextTrack('subtitles', 'Subtitles (file)');
+  let tr = v._triboonFsTrack && [...(v.textTracks || [])].includes(v._triboonFsTrack) ? v._triboonFsTrack : null;
+  if (!tr) {
+    tr = v.addTextTrack('subtitles', 'Subtitles (file)');
+    v._triboonFsTrack = tr;
+  } else if (tr.cues && tr.cues.length) {
+    for (let i = tr.cues.length - 1; i >= 0; i--) {
+      try { tr.removeCue(tr.cues[i]); } catch {}
+    }
+  }
+  p._fsTextTrack = tr;
   p._fsCueKeys = new Set();
   return p._fsTextTrack;
 }
@@ -27917,7 +27983,7 @@ function localPageCacheKey(lib, opts = {}) {
   const sort = opts.showIdx !== undefined ? '' : (opts.sort || $('sortSel').value || 'added.desc');
   const genre = opts.showIdx !== undefined ? '' : String(opts.genre !== undefined ? opts.genre : ($('genreSel').value || ''));
   const showPart = opts.showIdx !== undefined ? String(opts.showIdx) : '';
-  const pf = (S.activeProfile && S.activeProfile.id) ? String(S.activeProfile.id) : '';
+  const pf = (S.profile && S.profile.id) ? String(S.profile.id) : '';
   return `${pf}|${lib.id}|${showPart}|${sort}|${genre}|${limit}`;
 }
 function peekLocalLibraryPageCache(lib, opts = {}) {
@@ -40493,6 +40559,11 @@ document.addEventListener('keydown', (e) => {
     else dpadCycle($('catModal'), k);
     return;
   }
+  if ($('tvConnectMenu') && $('tvConnectMenu').classList.contains('open')) {
+    if (k === 'Escape' || k === 'Backspace') return closeTvConnectMenu();
+    dpadCycle($('tvConnectMenu'), k);
+    return;
+  }
 
   if ($('drawer').classList.contains('open')) {
     const sortBtns = drawerSortButtons();
@@ -41389,7 +41460,7 @@ window.__tvBack = () => {
   }
   const overlay = document.querySelector(
     '.gate.open, #detail.open, #player.open, #abDetail.open, #abPlayer.open, #drawer.open, #trailer.open, ' +
-    '#libModal.open, #matchModal.open, #updateModal.open, #pwModal.open, #catModal.open, #filterMenu.open, #cwMenu.open, #trackMenu.open, #musicNow.open');
+    '#libModal.open, #matchModal.open, #updateModal.open, #pwModal.open, #catModal.open, #filterMenu.open, #cwMenu.open, #trackMenu.open, #musicNow.open, #tvConnectMenu.open');
   if (overlay) {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     return 'ok';
@@ -41989,7 +42060,7 @@ async function checkServerVersionForReload() {
   if (!st || st.reloading) return;
   let info = null;
   try {
-    const r = await fetch('/api/server', { signal: AbortSignal.timeout(5000) });
+    const r = await fetchWithTimeout('/api/server', 5000);
     if (r.ok) info = await r.json();
   } catch {}
   if (!info) return;
@@ -42910,11 +42981,11 @@ function openAbPlayer() { $('abPlayer').classList.add('open'); updateAbMini(); i
 function closeAbPlayer() { $('abPlayer').classList.remove('open'); updateAbMini(); }
 // Stop playback entirely — used when leaving the Audiobooks section. Saves position first so the
 // book reappears under "Continue Listening" and resumes where it left off.
-function stopAudiobook() {
+function stopAudiobook(opts = {}) {
   AB.playReq = (AB.playReq || 0) + 1; // cancel any in-flight abStartPlay/abPlayPubaudio
   const sid = AB.sessionId;
   if (!AB.now && !$('abAudio').src && !sid) return;
-  abSaveWatch();
+  if (!(opts && opts.skipSave)) abSaveWatch();
   const a = $('abAudio');
   try { a.pause(); a.removeAttribute('src'); a.load(); } catch {}
   clearInterval(AB.saveTimer); AB.saveTimer = null;

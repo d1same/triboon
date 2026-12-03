@@ -13511,3 +13511,18 @@ test('Android Connect screen scrolls cleanly above phone keyboard and lets Back 
   assert.match(strings, /name="setup_change_server"/);
   assert.match(strings, /name="setup_cancelled"/);
 });
+
+test('Web UI & Cast Receiver audit fixes: AbortSignal polyfill, profile isolation, seekHold release, subtitle diffing, and Cast token refresh', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const cast = fs.readFileSync(path.join(__dirname, '..', 'web', 'cast-receiver.html'), 'utf8');
+  assert.doesNotMatch(ui, /AbortSignal\.timeout\(/, 'old TV/WebView browsers must use fetchWithTimeout instead of AbortSignal.timeout');
+  assert.match(ui, /function hideSeekHoldFrame\(\) \{[\s\S]{0,260}c\.width = 0; c\.height = 0;/, 'hideSeekHoldFrame releases canvas backing store');
+  assert.match(ui, /function resetProfileScopedState\(\) \{[\s\S]{0,1200}stopAudiobook\(\{ skipSave: true \}\)[\s\S]{0,1200}S\.returnVod = null;/, 'profile switch stops background audio and clears returnVod');
+  assert.match(ui, /function localPageCacheKey\(lib, opts = \{\}\) \{[\s\S]{0,600}S\.profile && S\.profile\.id/, 'localPageCacheKey uses S.profile instead of undefined S.activeProfile');
+  assert.match(ui, /const logoUrl = safeUrl\(ch\._logo \|\| ch\.logo\);/, 'Multiview picker validates M3U logo URLs through safeUrl');
+  assert.match(ui, /#tvConnectMenu\.open/, 'Back handler closes #tvConnectMenu overlay');
+  assert.match(ui, /function renderSubCues\(\) \{[\s\S]{0,600}box\._lastCueSig/, 'renderSubCues skips redundant DOM rebuilds when active cues are unchanged');
+  assert.match(ui, /v\._triboonFsTrack/, 'fileSideTextTrack reuses a single TextTrack across plays');
+  assert.match(cast, /if \(force \|\| !u\.searchParams\.get\('t'\)\) u\.searchParams\.set\('t', token\);/, 'Cast receiver overwrites expired ?t= token on refresh');
+  assert.match(cast, /if \(tokenRetries >= 3\)/, 'Cast receiver bounds 401 token refresh retries');
+});

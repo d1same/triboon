@@ -68,17 +68,18 @@
 
     // --- last-known sender request, so a 401 mid-movie can ask for a fresh token & rebuild the URL.
     var lastRequest = null;
+    var tokenRetries = 0;
 
     // Build the absolute media URL Triboon should stream. The sender may send either a fully-formed
     // contentUrl/contentId (simplest — Phase 1 style), or a compact { itemId, token, kind } that we
     // expand against this receiver page's own origin (which IS the Triboon host, since the owner
     // registered https://<host>/cast/receiver). We never invent hosts — device-reachability is the
     // sender's responsibility.
-    function resolveContentUrl(media, custom) {
+    function resolveContentUrl(media, custom, forceToken) {
       custom = custom || {};
-      // 1) Explicit URL wins (Default-Receiver-compatible senders already send this).
+      // 1) Explicit contentUrl / contentId (full URL): attach or refresh the stream token.
       var explicit = media && (media.contentUrl || media.contentId);
-      if (explicit && /^https?:\/\//i.test(explicit)) return applyToken(explicit, custom.token);
+      if (explicit && /^https?:\/\//i.test(explicit)) return applyToken(explicit, custom.token, forceToken);
       // 2) Compact form: build /api/<kind>/<itemId>?t=<token> against our origin.
       var itemId = custom.itemId || (media && media.entity) || explicit;
       if (!itemId) return null;
@@ -92,11 +93,11 @@
       return base + (extra.length ? ('?' + extra.join('&')) : '');
     }
 
-    function applyToken(url, token) {
+    function applyToken(url, token, force) {
       if (!token) return url;
       try {
         var u = new URL(url);
-        if (!u.searchParams.get('t')) u.searchParams.set('t', token);
+        if (force || !u.searchParams.get('t')) u.searchParams.set('t', token);
         return u.toString();
       } catch (e) { return url; }
     }
@@ -121,10 +122,10 @@
     // Attach any subtitle tracks the sender declared (side-loaded VTT — CORS-enabled on the server).
     // The sender is expected to include tracks[] in the LOAD MediaInformation the standard way; we
     // only ensure the token rides along on each track URL when the sender passed a shared token.
-    function tokenizeTracks(media, token) {
+    function tokenizeTracks(media, token, force) {
       if (!media || !Array.isArray(media.tracks) || !token) return;
       media.tracks.forEach(function (tr) {
-        if (tr && tr.trackContentId) tr.trackContentId = applyToken(tr.trackContentId, token);
+        if (tr && tr.trackContentId) tr.trackContentId = applyToken(tr.trackContentId, token, force);
       });
     }
 
@@ -136,15 +137,16 @@
         try {
           var media = request.media || {};
           var custom = request.customData || media.customData || {};
-          var url = resolveContentUrl(media, custom);
+          var url = resolveContentUrl(media, custom, false);
           if (url) {
             media.contentUrl = url;
             if (!media.contentType) media.contentType = /\.m3u8(\?|$)/i.test(url) ? 'application/vnd.apple.mpegurl' : 'video/mp4';
             media.streamType = media.streamType || cast.framework.messages.StreamType.BUFFERED;
           }
-          tokenizeTracks(media, custom.token);
+          tokenizeTracks(media, custom.token, false);
           request.media = media;
           lastRequest = { custom: custom, media: media };
+          tokenRetries = 0;
           hideSplash();
         } catch (e) {
           setSplash('Could not start this title');
@@ -161,9 +163,10 @@
         lastRequest.custom.token = data.token;
         var pos = 0;
         try { pos = playerManager.getCurrentTimeSec() || 0; } catch (e) {}
-        var url = resolveContentUrl(lastRequest.media, lastRequest.custom);
+        var url = resolveContentUrl(lastRequest.media, lastRequest.custom, true);
         if (url) {
           var media = Object.assign({}, lastRequest.media, { contentUrl: url });
+          tokenizeTracks(media, data.token, true);
           var lr = new cast.framework.messages.LoadRequestData();
           lr.media = media;
           lr.currentTime = pos;
@@ -178,13 +181,18 @@
       var data = (event && event.data) || {};
       if (data.type === 'caps?') {
         try {
-          var sess = context.getSenders && context.getSenders()[0];
-          context.sendCustomMessage(NS, sess && sess.id, { type: 'caps', caps: deviceCaps() });
+          var targetSender = (event && event.senderId) || (context.getSenders && context.getSenders()[0] && context.getSenders()[0].id);
+          context.sendCustomMessage(NS, targetSender, { type: 'caps', caps: deviceCaps() });
         } catch (e) {}
       }
     });
 
-    // Detect a media 401 → prompt the sender to refresh the token (single retry per stall).
+    playerManager.addEventListener(cast.framework.events.EventType.PLAYING, function () {
+      tokenRetries = 0;
+      hideSplash();
+    });
+
+    // Detect a media 401 → prompt the sender to refresh the token (bounded retries per stall).
     playerManager.addEventListener(cast.framework.events.EventType.ERROR, function (e) {
       var detail = e && e.detailedErrorCode;
       // NETWORK/LOAD errors cover an HTTP 401 from an expired stream token.
@@ -193,6 +201,11 @@
         cast.framework.events.DetailedErrorCode.SEGMENT_NETWORK,
         cast.framework.events.DetailedErrorCode.MANIFEST_UNKNOWN];
       if (netCodes.indexOf(detail) >= 0 && lastRequest) {
+        if (tokenRetries >= 3) {
+          setSplash('Stream interrupted — please retry from your device');
+          return;
+        }
+        tokenRetries++;
         try { context.sendCustomMessage(NS, undefined, { type: 'token?', itemId: lastRequest.custom.itemId }); } catch (err) {}
         setSplash('Reconnecting…');
       }
