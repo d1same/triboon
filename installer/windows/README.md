@@ -83,10 +83,20 @@ Install-time end-to-end can't be fully checked from CI — run it on a real box:
 
 - **Other devices** reach the server at `http://<PC-name>:7777` or `http://<LAN-IP>:7777`. Tell the
   host their machine's address; the installer opens `localhost` only.
-- **Unsigned installer → SmartScreen.** Until the installer is code-signed, each new build shows the
-  "unknown publisher" warning; users click **More info → Run anyway** (or right-click the `.exe` →
-  Properties → **Unblock**). The only true fix is a code-signing certificate — a future step. Never
-  tell users to disable SmartScreen globally.
+- **In-place updates (Smart App Control safe):** Starting in `v3.6.25`, packaged Windows Server
+  installs can update in one click from **Settings → Status → Server update** (or **Preferences →
+  App updates**). The running OpenJS-signed `node.exe` service downloads `SHA256SUMS.txt` and the
+  executable-free `triboon-app-vX.Y.Z.tar.gz` bundle, verifies the SHA-256 checksum, syntax-checks
+  every staged `server/*.js` with `node --check`, backs up the previous code to `.update-backup\`,
+  swaps `server\` + `web\` + `package.json`, and restarts the `Triboon` service cleanly — no
+  unsigned `.exe` is executed, and `C:\ProgramData\Triboon\data` is never touched.
+- **Authenticode signing (SignPath Foundation):** CI supports automated SignPath Foundation signing
+  for both `Triboon-Windows-Server.exe` and `Triboon-Windows-Client.exe`. Configure repository
+  secret `SIGNPATH_API_TOKEN` plus repository variables `SIGNPATH_ORGANIZATION_ID` and
+  `SIGNPATH_PROJECT_SLUG` (and optional `SIGNPATH_SIGNING_POLICY_SLUG`,
+  `SIGNPATH_SERVER_ARTIFACT_CONFIG`, `SIGNPATH_CLIENT_ARTIFACT_CONFIG`). Until configured, installers
+  remain unsigned and SmartScreen / Smart App Control may warn or block fresh installs; never tell
+  users to disable SmartScreen or Smart App Control globally.
 - **ffmpeg is GPLv3.** Triboon stays MIT because it only spawns ffmpeg as a separate subprocess (mere
   aggregation). The bundled binary ships with its license/attribution in `licenses\ffmpeg\` and a
   source link in `licenses\THIRD-PARTY-NOTICES.txt`. To avoid redistributing GPL binaries entirely,

@@ -289,6 +289,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -311,10 +314,82 @@ jobs:
           mkdir -p dist
           cp "$setup" dist/Triboon-Windows-Server.exe
           cp "$setup" "dist/Triboon-Windows-Server-${TAG}.exe"
+      - name: Check SignPath Foundation signing configuration
+        id: signpath-check
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ] && [ -n "$SIGNPATH_PROJECT_SLUG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SignPath Foundation secrets/vars not configured yet (SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG); staging unsigned Windows server installer."
+          fi
+      - name: Upload unsigned Windows server installer for SignPath
+        id: upload-unsigned-server
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-server-${{ github.ref_name }}
+          path: dist/Triboon-Windows-Server-${{ github.ref_name }}.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign Windows server installer with SignPath Foundation
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_SERVER_ARTIFACT_CONFIG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-server.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-server
+      - name: Verify Authenticode signature and sync stable server alias
+        if: steps.signpath-check.outputs.enabled == 'true'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $signed = Get-ChildItem -Path signed-server -Filter '*.exe' -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath did not produce a signed Windows server installer' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "Signed server installer Authenticode status is $($sig.Status)" }
+          Copy-Item -LiteralPath $signed.FullName -Destination "dist/Triboon-Windows-Server-$($env:TAG).exe" -Force
+          Copy-Item -LiteralPath $signed.FullName -Destination 'dist/Triboon-Windows-Server.exe' -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows-server
           path: dist/Triboon-Windows-Server*.exe
+          if-no-files-found: error
+          retention-days: 2
+
+  # Build the deterministic executable-free app update bundle used by Windows Server's in-place
+  # updater (runs under the already-signed node.exe, bypassing Smart App Control blocks).
+  release-app-bundle:
+    needs: [test, android, release-preflight]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Build deterministic app update bundle
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/build-app-bundle.js --tag "$TAG" --out-dir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-app-bundle
+          path: dist/triboon-app*.tar.gz
           if-no-files-found: error
           retention-days: 2
 
@@ -427,7 +502,7 @@ jobs:
           NODE
 
   publish-release:
-    needs: [release-preflight, release-apk, release-windows-server, windows-client, docker-release, verify-public-container-release]
+    needs: [release-preflight, release-apk, release-windows-server, release-app-bundle, windows-client, docker-release, verify-public-container-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: release
@@ -450,18 +525,21 @@ jobs:
           test "$TAG" = "v$version"
           test -s "release-assets/triboon-${TAG}.apk"
           test -s release-assets/triboon.apk
+          test -s "release-assets/triboon-app-${TAG}.tar.gz"
+          test -s release-assets/triboon-app.tar.gz
           test -s "release-assets/Triboon-Windows-Server-${TAG}.exe"
           test -s release-assets/Triboon-Windows-Server.exe
           test -s "release-assets/Triboon-Windows-Client-${TAG}.exe"
           test -s release-assets/Triboon-Windows-Client.exe
           cmp -s "release-assets/triboon-${TAG}.apk" release-assets/triboon.apk
+          cmp -s "release-assets/triboon-app-${TAG}.tar.gz" release-assets/triboon-app.tar.gz
           cmp -s "release-assets/Triboon-Windows-Server-${TAG}.exe" release-assets/Triboon-Windows-Server.exe
           cmp -s "release-assets/Triboon-Windows-Client-${TAG}.exe" release-assets/Triboon-Windows-Client.exe
           mapfile -t actual < <(find release-assets -maxdepth 1 -type f -printf '%f\n' | sort)
-          expected=("Triboon-Windows-Client-${TAG}.exe" "Triboon-Windows-Client.exe" "Triboon-Windows-Server-${TAG}.exe" "Triboon-Windows-Server.exe" "triboon-${TAG}.apk" "triboon.apk")
+          expected=("Triboon-Windows-Client-${TAG}.exe" "Triboon-Windows-Client.exe" "Triboon-Windows-Server-${TAG}.exe" "Triboon-Windows-Server.exe" "triboon-${TAG}.apk" "triboon.apk" "triboon-app-${TAG}.tar.gz" "triboon-app.tar.gz")
           mapfile -t expected < <(printf '%s\n' "${expected[@]}" | sort)
           diff -u <(printf '%s\n' "${expected[@]}") <(printf '%s\n' "${actual[@]}")
-          (cd release-assets && sha256sum "Triboon-Windows-Client-${TAG}.exe" Triboon-Windows-Client.exe "Triboon-Windows-Server-${TAG}.exe" Triboon-Windows-Server.exe "triboon-${TAG}.apk" triboon.apk > SHA256SUMS.txt)
+          (cd release-assets && sha256sum "Triboon-Windows-Client-${TAG}.exe" Triboon-Windows-Client.exe "Triboon-Windows-Server-${TAG}.exe" Triboon-Windows-Server.exe "triboon-${TAG}.apk" triboon.apk "triboon-app-${TAG}.tar.gz" triboon-app.tar.gz > SHA256SUMS.txt)
       - name: Publish once, only after every required artifact passed
         env:
           GH_TOKEN: ${{ github.token }}
@@ -496,6 +574,9 @@ jobs:
     needs: test
     runs-on: windows-latest
     timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -532,6 +613,54 @@ jobs:
           path: dist/Triboon-Windows-Client.exe
           if-no-files-found: error
           retention-days: 7
+      - name: Check SignPath Foundation signing configuration
+        id: signpath-check
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+        run: |
+          if [ -n "$SIGNPATH_API_TOKEN" ] && [ -n "$SIGNPATH_ORGANIZATION_ID" ] && [ -n "$SIGNPATH_PROJECT_SLUG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SignPath Foundation secrets/vars not configured yet (SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG); staging unsigned Windows client installer."
+          fi
+      - name: Upload unsigned Windows client installer for SignPath
+        id: upload-unsigned-client
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.signpath-check.outputs.enabled == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-windows-client-${{ github.ref_name }}
+          path: dist/Triboon-Windows-Client-${{ github.ref_name }}.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign Windows client installer with SignPath Foundation
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.signpath-check.outputs.enabled == 'true' }}
+        uses: SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_CLIENT_ARTIFACT_CONFIG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-client.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-client
+      - name: Verify Authenticode signature and sync stable client alias
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && steps.signpath-check.outputs.enabled == 'true' }}
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $signed = Get-ChildItem -Path signed-client -Filter '*.exe' -Recurse -File | Select-Object -First 1
+          if (-not $signed) { throw 'SignPath did not produce a signed Windows client installer' }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "Signed client installer Authenticode status is $($sig.Status)" }
+          Copy-Item -LiteralPath $signed.FullName -Destination "dist/Triboon-Windows-Client-$($env:TAG).exe" -Force
+          Copy-Item -LiteralPath $signed.FullName -Destination 'dist/Triboon-Windows-Client.exe' -Force
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
         with:

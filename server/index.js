@@ -14,6 +14,7 @@ const { safeMediaType } = require('./media-type');
 const { configureNzbStore } = require('./nzb-store');
 const { configureMountMap } = require('./mount-map');
 const { Store, VerdictCache, scrubOrphanTempDirs } = require('./store');
+const selfUpdate = require('./self-update');
 const watchStats = require('./watch-stats');
 const { LibraryDb } = require('./library-db');
 const { resolveLibraryPath, existingMediaPath } = require('./library-path');
@@ -8223,6 +8224,32 @@ const H = {
     catch { send(ctx.res, 200, { latest: '', error: 'version check unavailable' }); }
   },
 
+  // In-place Windows Server self-update (admin-only): checks GitHub release checksums and updates
+  // pure JS/web files under the already-signed node.exe so Windows Smart App Control never blocks it.
+  serverUpdateStatus: async (ctx) => {
+    try {
+      const fresh = ctx.q.get('fresh') === '1';
+      send(ctx.res, 200, await selfUpdate.checkForServerUpdate({ fresh }));
+    } catch (e) {
+      send(ctx.res, 500, { error: e.message || 'server update check failed' });
+    }
+  },
+
+  serverUpdateApply: async (ctx) => {
+    try {
+      const result = await selfUpdate.applyServerUpdate({});
+      send(ctx.res, 200, result);
+      if (result && result.ok && result.restarting) {
+        setTimeout(async () => {
+          try { await shutdown(); } catch {}
+          process.exit(75); // non-zero exit triggers WinSW <onfailure action="restart"/> cleanly
+        }, 400).unref();
+      }
+    } catch (e) {
+      send(ctx.res, e.statusCode || 500, { error: e.message || 'server update failed' });
+    }
+  },
+
   password: async (ctx) => {
     const { oldPassword, newPassword } = await readJson(ctx.req);
     try { auth.changePassword(ctx.user.id, oldPassword, newPassword); send(ctx.res, 200, { ok: true }); }
@@ -15608,6 +15635,8 @@ const ROUTES = [
   { m: 'GET', re: /^\/api\/me$/, auth: 'user', h: H.me },
   { m: 'GET', re: /^\/api\/me\/security$/, auth: 'user', h: H.meSecurity },
   { m: 'GET', re: /^\/api\/app\/latest$/, auth: 'user', h: H.appLatest },
+  { m: 'GET', re: /^\/api\/server\/update$/, auth: 'admin', h: H.serverUpdateStatus },
+  { m: 'POST', re: /^\/api\/server\/update$/, auth: 'admin', h: H.serverUpdateApply },
   { m: 'POST', re: /^\/api\/me\/password$/, auth: 'user', h: H.password },
   { m: 'POST', re: /^\/api\/me\/totp\/setup$/, auth: 'admin', h: H.totpSetup },
   { m: 'POST', re: /^\/api\/me\/totp\/enable$/, auth: 'admin', h: H.totpEnable },

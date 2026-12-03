@@ -11,24 +11,34 @@ server installer, and Windows desktop client:
 
 ```text
 https://github.com/d1same/triboon/releases/latest/download/triboon.apk
+https://github.com/d1same/triboon/releases/latest/download/triboon-app.tar.gz
 https://github.com/d1same/triboon/releases/latest/download/Triboon-Windows-Server.exe
 https://github.com/d1same/triboon/releases/latest/download/Triboon-Windows-Client.exe
 ```
 
 Use the APK link in the Android in-app update button and Downloader shortcuts.
-The two Windows links intentionally distinguish the self-hosted server from the
-desktop viewing client. The client installer is unsigned until the owner adds a
-protected Windows code-signing identity; an unsigned build may trigger
-SmartScreen and must not be described as signed.
+The `triboon-app.tar.gz` bundle carries only the executable-free Node/web app
+payload (`package.json`, `server/*.js`, `web/`, notices, and the Windows
+dependency lock) so packaged Windows Server installs can self-update in place
+from **Settings → Status → Server update** under the already-signed `node.exe`
+runtime without running an unsigned `.exe` installer (avoiding Windows 11 Smart
+App Control blocks). The two Windows `.exe` links distinguish the self-hosted
+server from the desktop viewing client; both support automated SignPath
+Foundation Authenticode signing in CI once `SIGNPATH_API_TOKEN`,
+`SIGNPATH_ORGANIZATION_ID`, and `SIGNPATH_PROJECT_SLUG` are configured in
+repository settings, and must not be described as signed until those secrets are
+active.
 
 ## Release Asset Names
 
-Every GitHub release must include this exact binary asset set plus its checksum
+Every GitHub release must include this exact asset set plus its checksum
 manifest:
 
 ```text
 triboon-vX.Y.Z.apk
 triboon.apk
+triboon-app-vX.Y.Z.tar.gz
+triboon-app.tar.gz
 Triboon-Windows-Server-vX.Y.Z.exe
 Triboon-Windows-Server.exe
 Triboon-Windows-Client-vX.Y.Z.exe

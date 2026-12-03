@@ -6655,6 +6655,15 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   <div class="panel"><h2>Engine</h2><p>Live status from the Triboon server. The play-by-play is on Logs.</p><div id="engineStatus"><div class="kv"><span>Engine</span><span>Checking...</span></div></div>
     <div class="settingsActions" style="margin-top:14px"><button class="btn ghost focusable" id="openOnboardBtn" type="button">Setup checklist</button></div>
   </div>
+  <div class="panel" id="serverUpdatePanel"><h2>Server update</h2>
+    <p id="srvUpdateCopy">Check for Triboon server updates. Packaged Windows installs update in place under the signed Node runtime without launching an installer.</p>
+    <div class="settingsActions">
+      <button class="btn primary focusable" id="srvUpdateNowBtn" type="button" hidden>Update server now</button>
+      <button class="btn ghost focusable" id="srvUpdateCheckBtn" type="button">Check for updates</button>
+      <button class="btn ghost focusable" id="srvUpdateExeBtn" type="button" hidden>Download Windows installer</button>
+    </div>
+    <div class="hint" id="srvUpdateStatus" role="status" aria-live="polite">Checking for updates…</div>
+  </div>
   <div class="panel" id="backupPanel"><h2>Backup &amp; Restore</h2>
     <p>Export an encrypted copy of your Triboon server to migrate to another machine or keep a safe backup. Disposable caches (TMDB, EPG, thumbnails, local scan index) are excluded so backups stay small and portable.</p>
     <div class="provSubTabs" id="bkModeTabs" role="tablist" aria-label="Backup actions" style="margin-bottom:14px">
@@ -33551,6 +33560,110 @@ async function renderAppUpdateBox() {
     : ' Stable APK links always point to the newest release.';
   status.textContent = (updateAvailable ? `⬆ Update available: ${latestVer}. ` : '')
     + `${current ? 'Current: ' + current + '.' : 'Current version unknown.'}${latest}${stableHint}`;
+  const isAdmin = typeof isAdminShell === 'function' ? isAdminShell() : !!(S.user && S.user.role === 'admin');
+  if (isAdmin && typeof loadServerUpdateStatus === 'function') loadServerUpdateStatus(false);
+}
+async function loadServerUpdateStatus(fresh = false) {
+  const stEl = $('srvUpdateStatus');
+  const nowBtn = $('srvUpdateNowBtn');
+  const exeBtn = $('srvUpdateExeBtn');
+  const isAdmin = typeof isAdminShell === 'function' ? isAdminShell() : !!(S.user && S.user.role === 'admin');
+  if (!isAdmin) return null;
+  if (stEl && fresh) stEl.textContent = 'Checking GitHub releases…';
+  try {
+    const info = await api('/api/server/update' + (fresh ? '?fresh=1' : ''));
+    S._serverUpdateInfo = info;
+    if (!stEl) return info;
+    const cur = info.currentVersion ? `v${info.currentVersion}` : 'unknown';
+    const lat = info.latestVersion ? `v${info.latestVersion}` : '';
+    const canInPlace = !!(info.supported && info.updateAvailable && info.bundleAvailable);
+    if (nowBtn) {
+      nowBtn.hidden = !canInPlace;
+      nowBtn.disabled = !!info.inProgress;
+      nowBtn.textContent = lat ? `Update server to ${lat}` : 'Update server now';
+    }
+    if (exeBtn) {
+      const showExe = (info.supported && info.updateAvailable && !info.bundleAvailable)
+        || info.reason === 'read-only-install'
+        || (isWindowsHost() && info.reason === 'not-packaged-service' && info.updateAvailable);
+      exeBtn.hidden = !showExe;
+    }
+    stEl.classList.toggle('updateAvail', !!(info.updateAvailable && (info.supported || info.reason === 'container')));
+    if (info.inProgress) {
+      stEl.textContent = `Server update in progress (${info.stage || 'working'})…`;
+    } else if (info.checkError) {
+      stEl.textContent = `Current: ${cur}. Could not check GitHub (${info.checkError}).`;
+    } else if (info.supported) {
+      if (info.updateAvailable && info.bundleAvailable) {
+        stEl.textContent = `⬆ Update available: ${lat} (current ${cur}). Updates in place under Node without running an installer.`;
+      } else if (info.updateAvailable && !info.bundleAvailable) {
+        stEl.textContent = `⬆ Update available: ${lat} (current ${cur}). This release does not include an in-place bundle — download the Windows installer.`;
+      } else {
+        stEl.textContent = `Up to date — running Triboon ${cur}.${lat ? ` Latest release: ${lat}.` : ''}`;
+      }
+    } else if (info.reason === 'container') {
+      stEl.textContent = `Running in Docker (${cur}${lat ? `, latest ${lat}` : ''}). Pull ghcr.io/d1same/triboon:latest to update.`;
+    } else if (info.reason === 'git-checkout') {
+      stEl.textContent = `Running from a source checkout (${cur}${lat ? `, latest ${lat}` : ''}). Update with git pull.`;
+    } else if (info.reason === 'read-only-install') {
+      stEl.textContent = `Current: ${cur}${lat ? ` · Latest: ${lat}` : ''}. Install folder is read-only — run the Windows installer as administrator.`;
+    } else {
+      stEl.textContent = `Current: ${cur}${lat ? ` · Latest: ${lat}` : ''}.`;
+    }
+    return info;
+  } catch (e) {
+    if (stEl) stEl.textContent = `Could not check server updates: ${(e && e.message) || 'network error'}`;
+    return null;
+  }
+}
+async function runInPlaceServerUpdate() {
+  const stEl = $('srvUpdateStatus');
+  const nowBtn = $('srvUpdateNowBtn');
+  const checkBtn = $('srvUpdateCheckBtn');
+  const setMsg = (m) => { if (stEl) stEl.textContent = m; };
+  if (nowBtn) nowBtn.disabled = true;
+  if (checkBtn) checkBtn.disabled = true;
+  setMsg('Downloading and verifying SHA-256 checksum…');
+  toast('Updating Triboon server in place…');
+  try {
+    const res = await api('/api/server/update', { method: 'POST', body: {} });
+    const target = res && res.to ? `v${res.to}` : 'latest version';
+    const rtNote = res && res.runtimeUpdateAvailable
+      ? ' (Bundled runtimes also updated — run the full Windows installer later when convenient.)'
+      : '';
+    setMsg(`Updated to ${target} — restarting Triboon Server…${rtNote}`);
+    toast(`Updated to ${target} — restarting server…`);
+    let sawRestart = false;
+    const deadline = Date.now() + 45000;
+    const poll = async () => {
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const r = await fetch('/api/server', { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json();
+            if ((res && res.to && j.version === res.to) || sawRestart) {
+              setMsg(`Server restarted on v${j.version || res.to || ''} — reloading…`);
+              setTimeout(() => location.reload(), 600);
+              return;
+            }
+          }
+        } catch {
+          sawRestart = true;
+        }
+      }
+      setMsg(`Update applied (${target}). Refresh the page once the Triboon service finishes restarting.`);
+      if (nowBtn) nowBtn.disabled = false;
+      if (checkBtn) checkBtn.disabled = false;
+    };
+    poll();
+  } catch (e) {
+    const msg = (e && e.message) || 'Server update failed';
+    setMsg(`Update failed: ${msg}`);
+    toast(msg);
+    if (nowBtn) nowBtn.disabled = false;
+    if (checkBtn) checkBtn.disabled = false;
+  }
 }
 function openWindowsUpdate(url) {
   try {
@@ -36864,6 +36977,7 @@ async function refreshSettings(opts = {}) {
       <div class="kv"><span>yt-dlp (music)</span><span>${st.ytdlp ? esc(st.ytdlp) + ' — Music enabled' : 'not found — Music tab hidden'}</span></div>
       <div class="kv"><span>Subtitle sync</span><span>${(S.serverInfo && S.serverInfo.subSync) ? 'alass active — non-matched subtitles auto-sync' : 'alass not found — subtitles served unsynced (no auto-sync)'}</span></div>
       <div class="kv"><span>Active mounts</span><span>${st.mounts}</span></div>`;
+    if (opts.force || tab === 'server') loadServerUpdateStatus(false);
     if (opts.force || tab === 'activity') refreshActivity();
     if (opts.force || tab === 'security') refreshSecurity();
     paintSettingsUnreadable(s);
@@ -38638,7 +38752,17 @@ wireSectionRailDpad('settings', 'setTabs', 'data-stab');
 $('activityRefresh').addEventListener('click', () => refreshActivity({ force: true }));
 $('apkUpdate').addEventListener('click', () => openApkUpdate()); // one universal APK (triboon.apk)
 $('winClientUpdate').addEventListener('click', () => openWindowsUpdate(WIN_CLIENT_URL));
-$('winServerUpdate').addEventListener('click', () => openWindowsUpdate(WIN_SERVER_URL));
+$('winServerUpdate').addEventListener('click', () => {
+  const info = S._serverUpdateInfo;
+  if (info && info.supported && info.bundleAvailable && info.updateAvailable) {
+    runInPlaceServerUpdate();
+    return;
+  }
+  openWindowsUpdate(WIN_SERVER_URL);
+});
+if ($('srvUpdateCheckBtn')) $('srvUpdateCheckBtn').addEventListener('click', () => loadServerUpdateStatus(true));
+if ($('srvUpdateNowBtn')) $('srvUpdateNowBtn').addEventListener('click', () => runInPlaceServerUpdate());
+if ($('srvUpdateExeBtn')) $('srvUpdateExeBtn').addEventListener('click', () => openWindowsUpdate(WIN_SERVER_URL));
 $('secPwSave').addEventListener('click', async () => {
   const oldPassword = $('secPwCurrent').value;
   const newPassword = $('secPwNew').value;

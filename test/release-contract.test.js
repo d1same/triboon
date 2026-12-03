@@ -144,6 +144,10 @@ test('release contract: public install and security docs stay current', () => {
 
   assert.match(security, /security\/advisories\/new/);
   assert.match(security, /Do \*\*not\*\* open a public issue/);
+  assert.match(security, /SignPath Foundation/i,
+    'SECURITY.md documents the SignPath Foundation open-source code signing policy');
+  assert.match(updates, /triboon-app\.tar\.gz/,
+    'update docs publish the executable-free in-place Windows server app bundle link');
   assert.match(issueForm, /Do not paste API keys, passwords/);
   assert.match(issueConfig, /blank_issues_enabled:\s*false/,
     'public blank issues cannot bypass the private-reporting and redaction guidance');
@@ -391,8 +395,12 @@ test('release contract: tag artifacts publish only after provenance and native g
     'tag builds stage the immutable Windows client pair for the final publisher');
   assert.match(workflow, /publish-release:[\s\S]+needs: \[[^\]]*windows-client[^\]]*\]/,
     'the final release cannot publish before the native Windows client passes');
-  assert.match(workflow, /expected=\("Triboon-Windows-Client-\$\{TAG\}\.exe" "Triboon-Windows-Client\.exe"[\s\S]+Triboon-Windows-Server[\s\S]+triboon-/,
-    'the exact release whitelist includes client, server, and Android pairs');
+  assert.match(workflow, /expected=\("Triboon-Windows-Client-\$\{TAG\}\.exe" "Triboon-Windows-Client\.exe"[\s\S]+Triboon-Windows-Server[\s\S]+triboon-[\s\S]+triboon-app-\$\{TAG\}\.tar\.gz" "triboon-app\.tar\.gz"/,
+    'the exact release whitelist includes client, server, Android, and in-place app bundle pairs');
+  assert.match(workflow, /release-app-bundle:[\s\S]+node scripts\/build-app-bundle\.js --tag "\$TAG" --out-dir dist/,
+    'CI builds the deterministic executable-free app update bundle for tag releases');
+  assert.match(workflow, /SignPath\/github-action-submit-signing-request@[0-9a-f]{40}[\s\S]+Get-AuthenticodeSignature[\s\S]+Status -ne 'Valid'/,
+    'CI pins SignPath Foundation signing by full commit SHA and verifies Authenticode validity before syncing stable aliases');
   assert.doesNotMatch(workflow, /--clobber/);
 });
 

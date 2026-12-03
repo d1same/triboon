@@ -137,6 +137,25 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-03, v3.6.25 — In-Place Windows Server Self-Updater (Smart App Control Safe) & SignPath Foundation CI Signing Hook:
+- What changed:
+  - **In-Place Windows Server Self-Updater (`server/self-update.js`, `scripts/build-app-bundle.js`, `server/index.js`, `web/index.html`, `installer/windows/triboon-service.xml`):**
+    - Added a zero-dependency pure-Node app bundle builder and updater (`triboon-app-vX.Y.Z.tar.gz` + stable `triboon-app.tar.gz`, ~2.1 MB, executable-free `package.json`, `server/*.js`, `web/**`, notices, and `windows-dependencies.lock.json`).
+    - Added admin-only `GET /api/server/update` and `POST /api/server/update` routes (covered by deny-by-default `401`/`403` tests in `test/security.test.js`): resolves and pins `/releases/latest` on `github.com`, verifies SHA-256 against `SHA256SUMS.txt` before decompression, enforces strict POSIX ustar allowlist (no traversal, symlinks, hardlinks, or executables), validates `package.json` version and `engines.node`, runs `node --check` preflight on every staged `server/*.js` using the running OpenJS-signed `node.exe`, backs up current files to `.update-backup/`, swaps atomically with Windows retry + rollback on failure, and exits cleanly (`75`) so WinSW restarts the service onto the new version (`delay="3 sec"` first retry) with zero UAC prompt and zero Smart App Control block.
+    - Refuses self-update on `.git` checkouts, Docker containers, non-Windows hosts, unpackaged installs, and read-only install directories.
+    - Added **Settings → Status → Server update** panel (`#serverUpdatePanel`) with 1-click update, live status, and automatic reload poll, and routed admin **Preferences → App updates → Update Windows server** to the in-place updater whenever supported.
+  - **SignPath Foundation CI Code Signing & Policy (`.github/workflows/docker.yml`, `SECURITY.md`, `docs-app-updates.md`, `installer/windows/README.md`):**
+    - Added `release-app-bundle` CI job and added `triboon-app-${TAG}.tar.gz` / `triboon-app.tar.gz` to the immutable `publish-release` whitelist and `SHA256SUMS.txt`.
+    - Wired pinned `SignPath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627` (`v2`) into `release-windows-server` and `windows-client` (gated cleanly on `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`), verifying `Get-AuthenticodeSignature` status `Valid` before syncing the signed binary byte-identically to the stable alias.
+    - Documented SignPath Foundation's required public Code Signing Policy in `SECURITY.md` and updated `docs-app-updates.md` and `installer/windows/README.md`.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,572 / 1,572 pass, 0 fail** (including new `test/self-update.test.js` 5/5, `test/security.test.js` `/api/server/update` 401/403 route coverage, and `test/release-contract.test.js` 11/11).
+  - Android build (`lintDebug testDebugUnitTest assembleDebug`, local NTFS copy): **BUILD SUCCESSFUL** in `37 s` (`versionCode 485`, `versionName 3.6.25`).
+  - Windows Rust unit tests (`cargo test` with pinned `libmpv`): **51 / 51 pass, 0 fail** (`triboon-px8 3.6.25`).
+  - `web/index.html` inline `<script>` parse check: **3 / 3 OK**; deterministic bundle round-trip smoke (`scripts/build-app-bundle.js`): **89 files, 2.09 MB, deterministic SHA-256 verified**.
+  - Gaps noted honestly: built-in browser Hub tab was unavailable after an environment Hub restart during `#serverUpdatePanel` visual inspection; SignPath signing step remains safely gated off until repository secrets/vars (`SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`) are added after SignPath Foundation approval; playback engine/server streaming code is unchanged since `v3.6.23`'s full live VOD+CC/IPTV/Shield/Fire TV/Windows `libmpv` QA run earlier today.
+  - Version alignment: `package.json`, Android (`485` / `3.6.25`), Apple (`485` / `3.6.25`), Roku (`build_version=25`), Tizen (`3.6.25`), webOS (`3.6.25`), and Windows Tauri/Cargo (`3.6.25`) all aligned.
+
 2026-12-03, v3.6.24 — Consistent 3px Quiet Graphite Cover Focus Borders (Continue Watching, Discover Trailers, Music & Audiobooks) & Apple Swift Compilation Fix:
 - What changed:
   - **Quiet Graphite Focus Borders & Unclipped Container Padding (`web/index.html`, `test/phase4.test.js`):**

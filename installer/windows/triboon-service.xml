@@ -36,10 +36,10 @@
   <startmode>Automatic</startmode>
   <delayedAutoStart/>
 
-  <!-- Restart on crash. Windows SCM caps recovery at three distinct actions. -->
+  <!-- Restart on crash or in-place self-update exit. Windows SCM caps recovery at three distinct actions. -->
+  <onfailure action="restart" delay="3 sec" />
   <onfailure action="restart" delay="10 sec" />
   <onfailure action="restart" delay="30 sec" />
-  <onfailure action="restart" delay="60 sec" />
 
   <!-- Roll the captured stdout/stderr so the log never grows unbounded. %BASE%\logs is written
        by the LocalSystem service account and removed with the app on uninstall. -->
