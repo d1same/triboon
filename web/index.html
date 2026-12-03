@@ -3960,9 +3960,9 @@ body.tv #musicBrowse{padding-bottom:0}
 .musicShelf h2{font:800 24px "Sora";line-height:1.1}
 .musicShelfTop{display:flex;align-items:end;justify-content:space-between;gap:18px}
 .musicShelfTop .mNote{color:var(--muted);font:600 13px "Albert Sans";max-width:46ch}
-.musicTiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.76),1fr));gap:14px}
+.musicTiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.76),1fr));gap:14px;padding:6px}
 /* Compact artwork cards in a single horizontal row per shelf (was 254–304px — too big). */
-.musicRail{display:grid;grid-auto-flow:column;grid-auto-columns:calc(var(--poster) * 0.76);gap:14px;overflow-x:auto;padding:0 2px 10px;scroll-snap-type:x proximity}
+.musicRail{display:grid;grid-auto-flow:column;grid-auto-columns:calc(var(--poster) * 0.76);gap:14px;overflow-x:auto;padding:6px 6px 12px;scroll-padding-inline:6px;scroll-snap-type:x proximity}
 .mChip{position:relative;display:flex;text-align:left;border:1px solid rgba(255,255,255,.08);background:rgba(29,24,39,.72);color:var(--text);overflow:visible;transition:transform .16s ease,background .16s ease,border-color .16s ease}
 .mChip:hover,.mChip:focus,.mChip.focus{outline:none}
 .mChip:hover,.mChip.focus{transform:translateY(-1px)}
@@ -4002,7 +4002,7 @@ body.tv #musicBrowse{padding-bottom:0}
 .musicAction:hover,.musicAction.focus{outline:none;box-shadow:0 10px 28px rgba(0,0,0,.32);background:var(--btnHover);color:var(--btnFocusText)}
 .musicAction.primary:hover,.musicAction.primary.focus{background:var(--btnPrimaryHover);color:var(--onAccent);box-shadow:0 10px 28px rgba(0,0,0,.32)}
 .musicLoadMore{align-self:center;margin:18px auto 0}
-#musicList{flex:1;overflow-y:auto;padding-bottom:40px;display:flex;flex-direction:column;gap:4px}
+#musicList{flex:1;overflow-y:auto;padding:6px 6px 40px;display:flex;flex-direction:column;gap:4px}
 #musicList:empty{display:none}
 #musicList.searchResults{gap:12px;padding-bottom:54px}
 body.tv #musicList,body.tv #musicList.searchResults{padding-bottom:0}
@@ -4761,13 +4761,14 @@ body[data-theme="graphite"] .epCard.focusable.focus,body[data-theme="graphite"] 
 body[data-theme="graphite"] .castCard.focusable.focus,body[data-theme="graphite"] .castCard:hover,
 body[data-theme="graphite"] .calItem.focusable.focus,body[data-theme="graphite"] .calItem:hover,
 body[data-theme="graphite"] .card.focusable.focus,body[data-theme="graphite"] .card:hover{transform:translateZ(0)}
-body[data-theme="graphite"] .pcard.focus .art,body[data-theme="graphite"] .pcard:hover .art,
+body[data-theme="graphite"] .pcard.focus .art,body[data-theme="graphite"] .pcard:hover .art,body[data-theme="graphite"] .pcard:focus-visible .art,
 body[data-theme="graphite"] .calItem.focus .pp,body[data-theme="graphite"] .calItem:hover .pp,body[data-theme="graphite"] .calItem:focus-visible .pp,
-body[data-theme="graphite"] .seasonCard.focus .art,body[data-theme="graphite"] .seasonCard:hover .art{transform:none;box-shadow:0 0 0 3px var(--focus)!important}
-body[data-theme="graphite"] .card:hover,body[data-theme="graphite"] .card.focusable.focus{box-shadow:0 0 0 3px var(--focus)}
-/* Cast faces and episode cards on title pages: the same clear 3px white ring (was a faint 1px line). */
-body[data-theme="graphite"] .castCard:hover .ph,body[data-theme="graphite"] .castCard.focusable.focus .ph{box-shadow:0 0 0 3px var(--focus)!important}
-body[data-theme="graphite"] .epCard:hover,body[data-theme="graphite"] .epCard.focus{box-shadow:0 0 0 3px var(--focus)!important}
+body[data-theme="graphite"] .seasonCard.focus .art,body[data-theme="graphite"] .seasonCard:hover .art,body[data-theme="graphite"] .seasonCard:focus-visible .art{transform:none;box-shadow:0 0 0 3px var(--focus)!important}
+body[data-theme="graphite"] .card:hover,body[data-theme="graphite"] .card.focus,body[data-theme="graphite"] .card.focusable.focus,body[data-theme="graphite"] .card:focus-visible{box-shadow:0 0 0 3px var(--focus)!important}
+/* Cast faces, episode cards, and Live TV channel tiles: the same clear 3px white ring (was a faint 1px line). */
+body[data-theme="graphite"] .castCard:hover .ph,body[data-theme="graphite"] .castCard.focus .ph,body[data-theme="graphite"] .castCard.focusable.focus .ph,body[data-theme="graphite"] .castCard:focus-visible .ph{box-shadow:0 0 0 3px var(--focus)!important}
+body[data-theme="graphite"] .epCard:hover,body[data-theme="graphite"] .epCard.focus,body[data-theme="graphite"] .epCard:focus-visible{box-shadow:0 0 0 3px var(--focus)!important}
+body[data-theme="graphite"] .chCard:hover .chLogo,body[data-theme="graphite"] .chCard.focus .chLogo,body[data-theme="graphite"] .chCard:focus-visible .chLogo{box-shadow:0 0 0 3px var(--focus)!important}
 /* Cast cards line up: a button centres its content vertically, so a two-line name or role pushed
    that face up. Pin content to the top, and keep name and role to one line each. */
 /* Crisp 6px corners on every picture too (owner, 3.5.0): posters, wide cards, seasons, episodes,
@@ -4779,9 +4780,12 @@ body[data-theme="graphite"] :is(.pcard .art,.card,.seasonCard .art,.epCard,.epCa
 body[data-theme="graphite"] .abCard.focusable.focus,body[data-theme="graphite"] .abCard:hover,
 body[data-theme="graphite"] .mCard.focusable.focus,body[data-theme="graphite"] .mCard:hover{transform:translateZ(0)}
 body[data-theme="graphite"] .abCover,body[data-theme="graphite"] .mCover{border-radius:6px!important;transition:none} /* ring shows at once, like posters: no repaint each frame of a fade */
-body[data-theme="graphite"] .abCard:hover .abCover,body[data-theme="graphite"] .abCard.focus .abCover,body[data-theme="graphite"] .abCard:focus .abCover,
-body[data-theme="graphite"] .mCard:hover .mCover,body[data-theme="graphite"] .mCard.focus .mCover,body[data-theme="graphite"] .mCard:focus .mCover{
-  box-shadow:0 0 0 3px var(--focus)!important;filter:none}
+body[data-theme="graphite"] .abCard:hover .abCover,body[data-theme="graphite"] .abCard.focus .abCover,body[data-theme="graphite"] .abCard:focus .abCover,body[data-theme="graphite"] .abCard:focus-visible .abCover,
+body[data-theme="graphite"] .mCard:hover .mCover,body[data-theme="graphite"] .mCard.focus .mCover,body[data-theme="graphite"] .mCard:focus .mCover,body[data-theme="graphite"] .mCard:focus-visible .mCover{
+  border-color:transparent;box-shadow:0 0 0 3px var(--focus)!important;filter:none}
+body[data-theme="graphite"] .musicRow .mThumb{border-radius:6px!important}
+body[data-theme="graphite"] .musicRow:hover .mThumb,body[data-theme="graphite"] .musicRow.focus .mThumb,body[data-theme="graphite"] .musicRow:focus .mThumb,body[data-theme="graphite"] .musicRow:focus-visible .mThumb{
+  box-shadow:0 0 0 3px var(--focus)!important}
 /* Live TV: the guide had its own steel-blue channel side and teal category side. Graphite uses
    the same neutral whites and greys as everywhere else: white focus line, soft grey wash for the
    chosen category, no tinted panes. */
@@ -5931,7 +5935,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
 .abGenreChip.on { background:var(--btnPrimary); color:var(--onAccent); border-color:transparent; font-weight:700; }
 .abHint { color:var(--muted); font-size:13.5px; margin:0 2px 16px; flex:none; }
 .abHint:empty { display:none; margin:0; }
-.abGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.68),1fr)); gap:22px 18px; align-items:start; }
+.abGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.68),1fr)); gap:22px 18px; align-items:start; padding:6px 6px 16px; }
 /* Card = cover + labels; the HIGHLIGHT lives on the COVER only (like .mCard), never wrapping the
    text. The generic focus ::before is disabled so the whole button isn't ringed. */
 .abCard { display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start;
@@ -5954,7 +5958,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
 /* Discovery: horizontal cover rows, each lazy-loaded when it scrolls into view. */
 .abRow { margin:0 0 26px; contain:layout style; }
 .musicShelf,.row { contain:layout style; }
-.abRowScroll { display:flex; gap:16px; overflow-x:auto; padding:2px 2px 8px; }
+.abRowScroll { display:flex; gap:16px; overflow-x:auto; padding:6px 6px 10px; }
 /* Android TV: the first cover of each discovery row sat only ~2px from the row's left edge, so its
    focus glow (and a sliver of the cover) was clipped by the row's own overflow — "cut off a bit to the
    left". Give the first card left breathing room (and a matching scroll-padding so scrolled cards keep

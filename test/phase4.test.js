@@ -12030,6 +12030,10 @@ test('Quiet Graphite (3.5.0): flat Graphite look, labelled buttons, other themes
   // Flat: focused posters and tiles neither zoom nor lift; the ring is a zero-blur 3px line.
   assert.match(block, /\.pcard\.focusable\.focus[^{]*\{transform:translateZ\(0\)\}/);
   assert.match(block, /\.pcard\.focus \.art[^{]*\{transform:none;box-shadow:0 0 0 3px var\(--focus\)!important\}/);
+  assert.match(block, /\.card:hover,body\[data-theme="graphite"\] \.card\.focus,body\[data-theme="graphite"\] \.card\.focusable\.focus,body\[data-theme="graphite"\] \.card:focus-visible\{box-shadow:0 0 0 3px var\(--focus\)!important\}/);
+  assert.match(ui, /\.musicRail\{[^}]*padding:6px 6px 12px;scroll-padding-inline:6px/);
+  assert.match(ui, /\.abRowScroll \{[^}]*padding:6px 6px 10px/);
+  assert.match(ui, /#musicList\{[^}]*padding:6px 6px 40px/);
   assert.match(block, /\.btn\.focusable\.focus,[^{]*\.cbtn\.focusable\.focus\{box-shadow:none!important\}/);
   // Only `transition:none` (turning an old fade OFF) is allowed — never a new animated transition.
   assert.ok(!/transition(?!:none[;}])/.test(block), 'no new transitions (TV focus must snap)');

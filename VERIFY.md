@@ -137,6 +137,22 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-03, v3.6.24 — Consistent 3px Quiet Graphite Cover Focus Borders (Continue Watching, Discover Trailers, Music & Audiobooks) & Apple Swift Compilation Fix:
+- What changed:
+  - **Quiet Graphite Focus Borders & Unclipped Container Padding (`web/index.html`, `test/phase4.test.js`):**
+    - Fixed `body[data-theme="graphite"] .card` (Continue Watching, Discover Trailers, Live TV search cards) missing `!important` and `:focus-visible`, which allowed the base `1px` translucent `var(--focusSoft)` rule to override the crisp `3px` solid white ring; also added `:focus-visible` and `.chCard` / `.musicRow .mThumb` parity.
+    - Eliminated `3px` focus-ring clipping on **Music** (`.musicRail` `padding:6px 6px 12px; scroll-padding-inline:6px` so `scroll-snap-type:x proximity` preserves left clearance; `.musicTiles` `padding:6px`; `#musicList` `padding:6px 6px 40px` for Artist banner & song rows) and **Audiobooks** (`.abRowScroll` `padding:6px 6px 10px`, `.abGrid` `padding:6px 6px 16px`, and `border-color:transparent` on focused `.abCover`).
+  - **Apple iOS / tvOS (`clients/apple/`, `test/apple-client.test.js`, landed in `2de9472`):**
+    - Fixed `TriboonKeychain.defaultService` visibility (`public static let`), moved `PlaybackCoordinator.lastProgressEmit` onto the `@MainActor` coordinator, and extracted `SidecarSubtitleOverlay` (`@ObservedObject`) in `ApplePlayerView.swift` so iOS sidecar WebVTT captions re-render reactively.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,567 / 1,567 pass, 0 fail** (including new Quiet Graphite `.card` and Music/Audiobooks padding regression checks in `test/phase4.test.js`).
+  - Android build (`lintDebug testDebugUnitTest assembleDebug`, local NTFS copy): **BUILD SUCCESSFUL** in `38 s` (`versionCode 484`, `versionName 3.6.24`).
+  - Windows Rust unit tests (`cargo test` with pinned `libmpv`): **51 / 51 pass, 0 fail** (`triboon-px8 3.6.24`).
+  - Apple macOS CI (`apple.yml` on `main`, run `47195345277`): **PASS** (`TriboonCore` Swift unit tests + `TriboonIOS` Simulator/ARM64 + `TriboonTV` Simulator/ARM64).
+  - Live Web Browser visual QA (`http://127.0.0.1:7788/`, Quiet Graphite, `0` console errors): verified crisp, unclipped `3px` solid white borders on **Home Continue Watching** (`.card`), **Discover Trailers** (`.card.trailerCard`) + native trailer modal playback (`HTTP 206`, pause/mute/back), **Music** (`.musicRail` `leftOffset=6px, topOffset=6px`, `#musicList` Artist banner & song rows), and **Audiobooks** (`.abRowScroll` `leftOffset=6px, topOffset=6px`, `.abGrid`, and detail page).
+  - Playback engine/server code unchanged since `v3.6.23` household VOD+CC, IPTV retune, overlapping Play, Nvidia Shield TV, Fire TV, and Windows `libmpv` live verification run earlier today.
+  - Version alignment: `package.json`, Android (`484` / `3.6.24`), Apple (`484` / `3.6.24`), Roku (`build_version=24`), Tizen (`3.6.24`), webOS (`3.6.24`), and Windows Tauri/Cargo (`3.6.24`) all aligned.
+
 2026-12-03, v3.6.23 — Full-Stack Audit Hardening, Android TV 60fps Navigation, Local Library Autoplay, Server SQLite/IPTV/Keep-Alive Speedups, Windows libmpv Verification & Zero Native Prompts:
 - What changed:
   - **Server Speed, RAM & Reliability (`server/index.js`, `server/library-db.js`, `server/pipeline.js`, `server/debrid.js`, `server/http-vfs.js`, `server/archive.js`, `server/zip.js`, `server/mount-map.js`, `server/store.js`, `server/transcode.js`, `Dockerfile`):**
