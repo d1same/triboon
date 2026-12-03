@@ -273,7 +273,8 @@ public struct WatchRow: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var isResumable: Bool {
-        watched != true && position >= 15 && (duration <= 0 || progress < 0.94)
+        if key.lowercased().hasPrefix("audiobook:") { return false }
+        return watched != true && position >= 15 && (duration <= 0 || progress < 0.94)
     }
 }
 

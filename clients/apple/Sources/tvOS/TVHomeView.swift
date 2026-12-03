@@ -136,6 +136,10 @@ private struct TVHomeShelfTab: View {
 
     private func rowPosterURL(_ row: WatchRow) -> URL? {
         guard let p = row.meta?.poster, !p.isEmpty else { return nil }
+        if p.hasPrefix("/api/") {
+            guard let origin = appState.serverOrigin else { return nil }
+            return URL(string: "\(origin)\(p)")
+        }
         if p.hasPrefix("/") {
             return URL(string: "https://image.tmdb.org/t/p/w500\(p)")
         }
@@ -396,6 +400,7 @@ private struct TVSearchTab: View {
     @ObservedObject var appState: TVAppState
     @State private var query = ""
     @State private var results: [TMDBTitle] = []
+    @State private var searchTask: Task<Void, Never>?
 
     var body: some View {
         ScrollView {
@@ -408,7 +413,8 @@ private struct TVSearchTab: View {
                             title: item.displayTitle,
                             subtitle: item.year.map(String.init),
                             imageURL: item.posterURL(),
-                            progress: nil
+                            progress: nil,
+                            posterWidth: appState.posterWidth
                         )
                     }
                     .buttonStyle(.card)
@@ -418,16 +424,23 @@ private struct TVSearchTab: View {
         }
         .searchable(text: $query, prompt: "Search movies and shows")
         .onChange(of: query) { _, newValue in
+            searchTask?.cancel()
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.count >= 2 else {
                 results = []
                 return
             }
-            Task {
-                if let page = try? await appState.api?.searchTMDB(query: trimmed) {
+            searchTask = Task {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                if let page = try? await appState.api?.searchTMDB(query: trimmed), !Task.isCancelled {
                     results = page.results
                 }
             }
+        }
+        .onDisappear {
+            searchTask?.cancel()
+            searchTask = nil
         }
     }
 }

@@ -51,6 +51,12 @@
       }
     } catch {}
     try {
+      if (window.PalmSystem && typeof window.PalmSystem.platformBack === 'function') {
+        window.PalmSystem.platformBack();
+        return;
+      }
+    } catch {}
+    try {
       window.close();
     } catch {}
   }
@@ -70,26 +76,33 @@
         if (err) reject(err);
         else resolve(data);
       };
+      const verifyTriboonAsset = () => {
+        try {
+          const img = new Image();
+          img.onload = () => {
+            if ((img.naturalWidth || img.width || 0) > 0) finish(null, { app: 'triboon', version: '' });
+            else finish(new Error('This address did not respond as a Triboon server.'));
+          };
+          img.onerror = () => finish(new Error('This address did not respond as a Triboon server.'));
+          img.src = origin + '/T-Logo.svg?t=' + Date.now();
+        } catch (e) {
+          finish(new Error((e && e.message) || 'Could not reach server.'));
+        }
+      };
       if (typeof window.fetch === 'function') {
         window.fetch(origin + '/api/server', { mode: 'no-cors', cache: 'no-store' })
-          .then(() => finish(null, { app: 'triboon', version: '' }))
+          .then(() => verifyTriboonAsset())
           .catch(() => finish(new Error('Could not connect to ' + origin + '. Check the address and network connection.')));
         return;
       }
-      try {
-        const img = new Image();
-        img.onload = () => finish(null, { app: 'triboon', version: '' });
-        img.onerror = () => finish(new Error('Could not connect to ' + origin + '. Check the address and network connection.'));
-        img.src = origin + '/T-Logo.svg?t=' + Date.now();
-      } catch (e) {
-        finish(new Error((e && e.message) || 'Could not reach server.'));
-      }
+      verifyTriboonAsset();
     });
   }
 
   function probeServer(origin) {
     return new Promise((resolve, reject) => {
       let done = false;
+      let fallbackStarted = false;
       const timer = setTimeout(() => {
         if (done) return;
         done = true;
@@ -105,6 +118,8 @@
       };
 
       const tryCorsFallback = () => {
+        if (done || fallbackStarted) return;
+        fallbackStarted = true;
         probeReachableFallback(origin)
           .then((info) => finish(null, info))
           .catch((err) => finish(err));
@@ -201,6 +216,13 @@
       e.preventDefault();
       focusables[Math.max(0, idx < 0 ? 0 : idx - 1)].focus();
     }
+  });
+
+  document.addEventListener('webOSRelaunch', () => {
+    if (busy) return;
+    const savedNow = getSavedServer();
+    if (savedNow) connectTo(savedNow);
+    else input.focus();
   });
 
   const params = new URLSearchParams(window.location.search || '');

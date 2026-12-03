@@ -52,6 +52,12 @@ struct TriboonWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "triboonBridge")
+        uiView.navigationDelegate = nil
+        uiView.uiDelegate = nil
+    }
+
     private func makeBridgeInitScript(savedOrigin: String, versionName: String, versionCode: Int) -> String? {
         guard let bridgeURL = Bundle.main.url(forResource: "bridge", withExtension: "js"),
               let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8)
@@ -59,6 +65,7 @@ struct TriboonWebView: UIViewRepresentable {
             return nil
         }
         let isTablet = UIDevice.current.userInterfaceIdiom == .pad
+        let supportsHDR = UIScreen.main.potentialEDRHeadroom > 1.0
         let bootstrap: [String: Any] = [
             "chromeVersion": 4,
             "playbackCaps": [
@@ -73,7 +80,7 @@ struct TriboonWebView: UIViewRepresentable {
                 "vp9": false,
                 "mpeg2": false,
                 "av1": false,
-                "dovi": true,
+                "dovi": supportsHDR,
                 "aac": true,
                 "ac3": true,
                 "eac3": true,

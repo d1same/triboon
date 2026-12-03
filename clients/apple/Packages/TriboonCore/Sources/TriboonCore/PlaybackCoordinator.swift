@@ -58,8 +58,10 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private var statusObserver: NSKeyValueObservation?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failToEndObserver: NSObjectProtocol?
     private var didInitialSeek = false
     private var didReportReady = false
+    private var resumePositionOnFailover: Double = 0
 
     public var onReady: ((Double, Double, Int) -> Void)?
     public var onProgress: ((Double, Double, Int) -> Void)?
@@ -80,6 +82,9 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
+        if let failToEndObserver {
+            NotificationCenter.default.removeObserver(failToEndObserver)
+        }
     }
 
     public func load(_ request: TriboonPlaybackRequest) {
@@ -94,6 +99,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         candidateIndex = 0
         didInitialSeek = false
         didReportReady = false
+        resumePositionOnFailover = 0
         lastError = nil
         startCandidate(at: 0, for: request)
     }
@@ -109,6 +115,10 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil
+        }
+        if let failToEndObserver {
+            NotificationCenter.default.removeObserver(failToEndObserver)
+            self.failToEndObserver = nil
         }
         statusObserver?.invalidate()
         statusObserver = nil
@@ -130,8 +140,9 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
 
     public func currentDurationSeconds() -> Double {
         let itemDur = player.currentItem?.duration.seconds ?? 0
+        let offset = currentRequest?.startOffset ?? 0
         if itemDur.isFinite && itemDur > 1 {
-            return max(itemDur, currentRequest?.expectedDuration ?? 0)
+            return max(itemDur + offset, currentRequest?.expectedDuration ?? 0)
         }
         return currentRequest?.expectedDuration ?? 0
     }
@@ -157,6 +168,25 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         }
     }
 
+    private func handleCandidateFailure(reason: String, for active: TriboonPlaybackRequest) {
+        lastError = reason
+        let next = candidateIndex + 1
+        if next < active.candidateURLs.count {
+            if didReportReady && !active.isLive {
+                let played = currentTitleSeconds()
+                if played > 1 {
+                    resumePositionOnFailover = max(active.startSeconds, played)
+                    didInitialSeek = false
+                }
+            }
+            candidateIndex = next
+            startCandidate(at: next, for: active)
+        } else {
+            isPlaying = false
+            onError?(reason, currentTitleSeconds(), currentDurationSeconds(), active.playbackToken)
+        }
+    }
+
     private func startCandidate(at index: Int, for request: TriboonPlaybackRequest) {
         guard index < request.candidateURLs.count else {
             let msg = lastError ?? "Unable to play this stream."
@@ -173,9 +203,12 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 guard let self, let active = self.currentRequest, active.id == request.id else { return }
                 switch observed.status {
                 case .readyToPlay:
-                    if !self.didInitialSeek && active.startSeconds > 1 && !active.isLive {
+                    let seekTarget = self.resumePositionOnFailover > 1
+                        ? max(0, self.resumePositionOnFailover - active.startOffset)
+                        : active.startSeconds
+                    if !self.didInitialSeek && seekTarget > 1 && !active.isLive {
                         self.didInitialSeek = true
-                        let cm = CMTime(seconds: active.startSeconds, preferredTimescale: 600)
+                        let cm = CMTime(seconds: seekTarget, preferredTimescale: 600)
                         self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
                     }
                     if !self.didReportReady {
@@ -186,15 +219,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                     self.isPlaying = true
                 case .failed:
                     let reason = observed.error?.localizedDescription ?? "Stream failed to load"
-                    self.lastError = reason
-                    let next = self.candidateIndex + 1
-                    if next < active.candidateURLs.count {
-                        self.candidateIndex = next
-                        self.startCandidate(at: next, for: active)
-                    } else {
-                        self.isPlaying = false
-                        self.onError?(reason, self.currentTitleSeconds(), self.currentDurationSeconds(), active.playbackToken)
-                    }
+                    self.handleCandidateFailure(reason: reason, for: active)
                 case .unknown:
                     break
                 @unknown default:
@@ -215,6 +240,22 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 guard let self, let active = self.currentRequest, active.id == request.id else { return }
                 self.isPlaying = false
                 self.onEnded?(self.currentTitleSeconds(), self.currentDurationSeconds(), active.playbackToken)
+            }
+        }
+
+        if let failToEndObserver {
+            NotificationCenter.default.removeObserver(failToEndObserver)
+        }
+        failToEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] note in
+            let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError)?.localizedDescription
+                ?? "Stream failed during playback"
+            Task { @MainActor [weak self] in
+                guard let self, let active = self.currentRequest, active.id == request.id else { return }
+                self.handleCandidateFailure(reason: reason, for: active)
             }
         }
 

@@ -18,6 +18,9 @@ function pngSize(rel) {
 test('Samsung Tizen: server URL normalization and validation reject unsafe schemes and build tizen launch URL', () => {
   assert.strictEqual(urlHelper.normalizeServerUrl('http://192.168.1.50:7777/'), 'http://192.168.1.50:7777');
   assert.strictEqual(urlHelper.normalizeServerUrl('192.168.1.50:7777'), 'http://192.168.1.50:7777');
+  assert.strictEqual(urlHelper.normalizeServerUrl('192.168.1.50'), 'http://192.168.1.50:7777');
+  assert.strictEqual(urlHelper.normalizeServerUrl('media.local'), 'http://media.local:7777');
+  assert.strictEqual(urlHelper.normalizeServerUrl('media.local:7777'), 'http://media.local:7777');
   assert.strictEqual(urlHelper.normalizeServerUrl('https://tv.example.com/foo'), 'https://tv.example.com');
   assert.strictEqual(urlHelper.normalizeServerUrl('javascript:alert(1)'), '');
   assert.strictEqual(urlHelper.normalizeServerUrl('file:///etc/passwd'), '');
@@ -86,6 +89,9 @@ test('Samsung Tizen: connect shell and web/index.html wire Return (10009), remot
   assert.match(webHtml, /function setRootVarIfChanged\(name, val\)/);
   assert.match(webHtml, /const layers = \[\$\('colorBase'\), \$\('colorGlow'\)\]\.filter\(Boolean\);/);
   assert.match(connectJs, /function probeReachableFallback\(origin\)/);
+  assert.match(connectJs, /let fallbackStarted = false;/);
+  assert.match(connectJs, /verifyTriboonAsset/);
+  assert.match(read('clients/tizen/config.xml'), /context-menu="disable"/);
 });
 
 test('Samsung Tizen: store listing guide and pinned GitHub Actions workflow exist', () => {

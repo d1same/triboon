@@ -12,6 +12,7 @@ struct TVLoginView: View {
     @State private var totpCode = ""
     @State private var isBusy = false
     @State private var errorText: String?
+    @State private var qcTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 28) {
@@ -46,15 +47,22 @@ struct TVLoginView: View {
                         .foregroundStyle(.white.opacity(0.65))
 
                     HStack(spacing: 24) {
-                        Button("New Code") { Task { await startQuickConnect() } }
-                        Button("Sign in with Password") { usePassword = true }
-                        Button("Change Server") { appState.changeServer() }
+                        Button("New Code") { restartQuickConnect() }
+                        Button("Sign in with Password") {
+                            cancelQuickConnect()
+                            usePassword = true
+                        }
+                        Button("Change Server") {
+                            cancelQuickConnect()
+                            appState.changeServer()
+                        }
                     }
                 }
-                .task(id: usePassword) {
-                    if !usePassword {
-                        await startQuickConnect()
-                    }
+                .onAppear {
+                    if !usePassword { restartQuickConnect() }
+                }
+                .onDisappear {
+                    cancelQuickConnect()
                 }
             } else {
                 VStack(spacing: 20) {
@@ -81,8 +89,12 @@ struct TVLoginView: View {
                         Button("Use Quick Connect") {
                             totpChallenge = nil
                             usePassword = false
+                            restartQuickConnect()
                         }
-                        Button("Change Server") { appState.changeServer() }
+                        Button("Change Server") {
+                            cancelQuickConnect()
+                            appState.changeServer()
+                        }
                     }
                 }
             }
@@ -94,6 +106,19 @@ struct TVLoginView: View {
             }
         }
         .padding(60)
+        .onDisappear {
+            cancelQuickConnect()
+        }
+    }
+
+    private func cancelQuickConnect() {
+        qcTask?.cancel()
+        qcTask = nil
+    }
+
+    private func restartQuickConnect() {
+        cancelQuickConnect()
+        qcTask = Task { await startQuickConnect() }
     }
 
     private func startQuickConnect() async {

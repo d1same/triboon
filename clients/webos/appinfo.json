@@ -14,9 +14,5 @@
   "resolution": "1920x1080",
   "disableBackHistoryAPI": true,
   "handlesRelaunch": true,
-  "requiredACG": [],
-  "requiredPermissions": [
-    "time.query",
-    "application.operation"
-  ]
+  "requiredACG": []
 }

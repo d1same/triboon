@@ -478,8 +478,11 @@ function TriboonDeviceSupports4k() as Boolean
     if di = invalid then return false
     vm = LCase(di.GetVideoMode())
     if Instr(1, vm, "2160") > 0 or Instr(1, vm, "4k") > 0 or Instr(1, vm, "uhd") > 0 then return true
-    hevcInfo = di.CanDecodeVideo({ Codec: "hevc" })
-    if hevcInfo <> invalid and hevcInfo.result = true then return true
+    disp = di.GetDisplaySize()
+    if disp <> invalid and disp.h <> invalid and disp.h >= 2160
+        hevcInfo = di.CanDecodeVideo({ Codec: "hevc", Profile: "main10", Level: "5.1" })
+        if hevcInfo <> invalid and hevcInfo.result = true then return true
+    end if
     return false
 end function
 

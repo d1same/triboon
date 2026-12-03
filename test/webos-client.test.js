@@ -36,6 +36,9 @@ test('LG webOS client: appinfo.json matches package.json version and enforces TV
 
 test('LG webOS client: server-url helper validates origins, blocks unsafe schemes, and builds launch URLs', () => {
   assert.strictEqual(webosUrl.normalizeServerUrl('192.168.1.50:7777'), 'http://192.168.1.50:7777');
+  assert.strictEqual(webosUrl.normalizeServerUrl('192.168.1.50'), 'http://192.168.1.50:7777');
+  assert.strictEqual(webosUrl.normalizeServerUrl('media.local'), 'http://media.local:7777');
+  assert.strictEqual(webosUrl.normalizeServerUrl('media.local:7777'), 'http://media.local:7777');
   assert.strictEqual(webosUrl.normalizeServerUrl('https://tv.example.com/some/path?x=1'), 'https://tv.example.com');
   assert.strictEqual(webosUrl.normalizeServerUrl('javascript:alert(1)'), '');
   assert.strictEqual(webosUrl.normalizeServerUrl('file:///etc/passwd'), '');
@@ -59,6 +62,12 @@ test('LG webOS client: web/index.html wires TV mode, LG Back/media keys, DTS cap
   const connectJs = read('clients/webos/connect.js');
   assert.match(connectJs, /function probeReachableFallback\(/);
   assert.match(connectJs, /mode:\s*'no-cors'/);
+  assert.match(connectJs, /let fallbackStarted = false;/);
+  assert.match(connectJs, /verifyTriboonAsset/);
+  assert.match(connectJs, /PalmSystem\.platformBack/);
+  assert.match(connectJs, /webOSRelaunch/);
+  const appInfo = JSON.parse(read('clients/webos/appinfo.json'));
+  assert.strictEqual(appInfo.requiredPermissions, undefined, 'unused requiredPermissions should be omitted');
   const serverJs = read('server/index.js');
   assert.match(serverJs, /boot:\s*BOOT_ID,\s*\},\s*String\(ctx\.req\.headers\.origin \|\| ''\) === 'null' \? \{ 'access-control-allow-origin': 'null' \} : undefined\)/);
 

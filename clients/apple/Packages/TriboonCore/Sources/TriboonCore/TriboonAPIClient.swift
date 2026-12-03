@@ -78,15 +78,15 @@ public final class TriboonAPIClient: Sendable {
     }
 
     public func searchTMDB(query: String) async throws -> TMDBPage {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        return try await request("GET", "/api/tmdb/search/multi?query=\(encoded)")
+        let path = pathWithQuery("/api/tmdb/search/multi", items: [URLQueryItem(name: "query", value: query)])
+        return try await request("GET", path)
     }
 
     // MARK: - Watch State & Watchlist
 
     public func fetchWatchRows(profileId: String = "default") async throws -> [WatchRow] {
-        let enc = profileId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "default"
-        return try await request("GET", "/api/watch?profile=\(enc)")
+        let path = pathWithQuery("/api/watch", items: [URLQueryItem(name: "profile", value: profileId)])
+        return try await request("GET", path)
     }
 
     public func saveWatch(
@@ -113,14 +113,32 @@ public final class TriboonAPIClient: Sendable {
 
     // MARK: - Local Libraries
 
+    private struct LocalLibraryPayload: Decodable {
+        let libraries: [LocalLibrary]
+
+        init(from decoder: Decoder) throws {
+            if let direct = try? decoder.singleValueContainer().decode([LocalLibrary].self) {
+                self.libraries = direct
+                return
+            }
+            let wrapped = try LocalLibraryListResponse(from: decoder)
+            self.libraries = wrapped.libraries
+        }
+    }
+
     public func fetchLibraries() async throws -> [LocalLibrary] {
-        let res: LocalLibraryListResponse = try await request("GET", "/api/libraries")
+        let res: LocalLibraryPayload = try await request("GET", "/api/libraries")
         return res.libraries
     }
 
     public func fetchLibraryItems(libId: String, offset: Int = 0, limit: Int = 60, showIdx: Int? = nil) async throws -> LocalLibraryItemsResponse {
-        var path = "/api/libraries/\(libId)/items?offset=\(offset)&limit=\(limit)"
-        if let showIdx { path += "&showIdx=\(showIdx)" }
+        var items = [
+            URLQueryItem(name: "offset", value: String(offset)),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if let showIdx { items.append(URLQueryItem(name: "showIdx", value: String(showIdx))) }
+        let safeLib = libId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? libId
+        let path = pathWithQuery("/api/libraries/\(safeLib)/items", items: items)
         return try await request("GET", path)
     }
 
@@ -137,10 +155,11 @@ public final class TriboonAPIClient: Sendable {
         resumeFrac: Double = 0
     ) async throws -> PlayResponse {
         var body: [String: Any] = [
-            "title": title,
-            "type": type,
+            "q": title,
+            "mediaType": type,
             "tmdbId": tmdbId,
             "profileId": profileId,
+            "client": "appletv",
             "caps": [
                 "mkv": false,
                 "mp4": true,
@@ -154,7 +173,7 @@ public final class TriboonAPIClient: Sendable {
         ]
         if let year { body["year"] = year }
         if let season { body["season"] = season }
-        if let episode { body["episode"] = episode }
+        if let episode { body["ep"] = episode }
         if resumeFrac > 0 { body["resumeFrac"] = resumeFrac }
         return try await request("POST", "/api/play", body: body, timeout: 60)
     }
@@ -162,6 +181,7 @@ public final class TriboonAPIClient: Sendable {
     public func playLocal(libId: String, idx: Int, profileId: String = "default") async throws -> PlayResponse {
         let body: [String: Any] = [
             "profileId": profileId,
+            "client": "appletv",
             "caps": [
                 "mkv": false,
                 "mp4": true,
@@ -173,17 +193,25 @@ public final class TriboonAPIClient: Sendable {
                 "hls": true,
             ],
         ]
-        return try await request("POST", "/api/local/\(libId)/\(idx)/play", body: body, timeout: 30)
+        let safeLib = libId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? libId
+        return try await request("POST", "/api/local/\(safeLib)/\(idx)/play", body: body, timeout: 30)
     }
 
     public func fetchIPTVChannels() async throws -> [IPTVChannel] {
-        let res: IPTVChannelsResponse = try await request("GET", "/api/iptv/channels")
+        let res: IPTVChannelsResponse = try await request("GET", "/api/iptv/channels?lean=1")
         return res.channels
     }
 
     public func playIPTV(idx: Int, cid: String) async throws -> IPTVPlayResponse {
-        let enc = cid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cid
-        return try await request("GET", "/api/iptv/play/\(idx)?cid=\(enc)")
+        let path = pathWithQuery("/api/iptv/play/\(idx)", items: [URLQueryItem(name: "cid", value: cid)])
+        return try await request("GET", path)
+    }
+
+    private func pathWithQuery(_ basePath: String, items: [URLQueryItem]) -> String {
+        var comps = URLComponents()
+        comps.path = basePath
+        comps.queryItems = items
+        return comps.string ?? basePath
     }
 
     // MARK: - Internal Transport

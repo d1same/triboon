@@ -623,7 +623,7 @@
 
             <!-- Cinematic Playback Loading Overlay (rotating Triboon ring + dimmed backdrop) -->
             <Group id="playerLoading" visible="false">
-                <Poster id="playerLoadingBg" width="1920" height="1080" loadDisplayMode="scaleToZoom" opacity="0.28" />
+                <Poster id="playerLoadingBg" width="1920" height="1080" loadWidth="960" loadHeight="540" loadDisplayMode="scaleToZoom" opacity="0.28" />
                 <Rectangle id="playerLoadingScrim" width="1920" height="1080" color="0x090A0FD6" />
                 <Poster id="playerSpinner" uri="pkg:/images/ui/spinner-ring.png"
                         width="96" height="96" translation="[912, 430]"

@@ -164,3 +164,45 @@ test('Apple client: web/index.html wires AVPlayer HLS handoff, hides APK/EXE dow
   assert.match(tvTheme, /var posterWidth: CGFloat = 240/);
   assert.match(tvApp, /\.dynamicTypeSize\(appState\.dynamicTypeSize\)/);
 });
+
+test('Apple client audit regressions: API payload parity, AVPlayer fail-to-end, WebView dismantle, debounce, and task cancellation', () => {
+  const apiClient = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+  const models = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonModels.swift');
+  const coord = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/PlaybackCoordinator.swift');
+  const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const tvHome = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const tvLogin = read('clients/apple/Sources/tvOS/TVLoginView.swift');
+  const webView = read('clients/apple/Sources/iOS/TriboonWebView.swift');
+
+  // 1) /api/play uses q + mediaType + ep + client: appletv; /api/libraries accepts top-level array; /api/iptv/channels uses lean=1; URLComponents query encoding
+  assert.match(apiClient, /"q":\s*title/);
+  assert.match(apiClient, /"mediaType":\s*type/);
+  assert.match(apiClient, /"client":\s*"appletv"/);
+  assert.match(apiClient, /body\["ep"\]\s*=\s*episode/);
+  assert.match(apiClient, /struct LocalLibraryPayload:\s*Decodable/);
+  assert.match(apiClient, /\/api\/iptv\/channels\?lean=1/);
+  assert.match(apiClient, /URLQueryItem\(name:\s*"query",\s*value:\s*query\)/);
+
+  // 2) Audiobook keys excluded from video Continue Watching
+  assert.match(models, /key\.lowercased\(\)\.hasPrefix\("audiobook:"\)/);
+
+  // 3) AVPlayer observes mid-stream AVPlayerItemFailedToPlayToEndTime and removes observer on stop/deinit
+  assert.match(coord, /\.AVPlayerItemFailedToPlayToEndTime/);
+  assert.match(coord, /private func handleCandidateFailure\(/);
+  assert.match(coord, /itemDur \+ offset/);
+
+  // 4) tvOS periodic progress save does NOT storm refreshHome() every 10s, and live zap cancels prior task
+  assert.match(tvState, /saveWatchProgress\([^)]*refresh:\s*false\)/);
+  assert.match(tvState, /private var liveZapTask:\s*Task<Void,\s*Never>\?/);
+  assert.match(tvState, /liveZapTask\?\.cancel\(\)/);
+
+  // 5) tvOS Home resolves /api/ posters against serverOrigin, debounces search, and Login cancels QuickConnect polling
+  assert.match(tvHome, /if p\.hasPrefix\("\/api\/"\)/);
+  assert.match(tvHome, /searchTask\?\.cancel\(\)/);
+  assert.match(tvLogin, /private func cancelQuickConnect\(\)/);
+
+  // 6) iOS WKWebView removes script message handler in dismantleUIView and gates Dolby Vision on HDR display
+  assert.match(webView, /static func dismantleUIView\(_ uiView: WKWebView/);
+  assert.match(webView, /removeScriptMessageHandler\(forName:\s*"triboonBridge"\)/);
+  assert.match(webView, /potentialEDRHeadroom > 1\.0/);
+});

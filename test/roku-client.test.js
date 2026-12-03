@@ -528,3 +528,35 @@ test('Roku left-menu customization: reorder, hide/unhide, reset, sidebar * optio
   assert.match(brs, /function isGridTabKey\(/);
   assert.match(brs, /m\.navScrollOffset/);
 });
+
+test('Roku audit regressions: spinner deadlock fix, 4K check, VRAM cleanup, task cancellation, EPG TTL, and Kids genres', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+
+  // 1) 4K detection must check display resolution alongside HEVC Main10 L5.1 (not bare hevc on 1080p Express)
+  assert.match(utils, /disp = di\.GetDisplaySize\(\)/);
+  assert.match(utils, /Profile:\s*"main10",\s*Level:\s*"5\.1"/);
+  assert.doesNotMatch(utils, /hevcInfo = di\.CanDecodeVideo\(\{\s*Codec:\s*"hevc"\s*\}\)/);
+
+  // 2) playerLoadingBg bounded to 960x540 in XML and cleared on hidePlaybackSpinner()
+  assert.match(xml, /id="playerLoadingBg"[^>]*loadWidth="960"[^>]*loadHeight="540"/);
+  assert.match(brs, /sub hidePlaybackSpinner\(\)[\s\S]*?m\.playerLoadingBg\.uri = ""/);
+
+  // 3) startNativeVideo clears m.videoSwitching = false BEFORE assigning m.videoPlayer.content so instant errors are never dropped
+  assert.match(brs, /sub startNativeVideo\([\s\S]*?m\.videoPlayer\.control = "stop"\s*\r?\n\s*m\.videoSwitching = false/);
+
+  // 4) Task lifecycle hygiene, tab cancellation, session cache wipe, EPG TTL, and play_tracks seq guard
+  assert.match(brs, /sub cancelTabTasks\(\)/);
+  assert.match(brs, /sub clearUserSessionCaches\(\)/);
+  assert.match(brs, /oldTask\.unobserveField\("response"\)/);
+  assert.match(brs, /function isLiveGuideCacheFresh\(/);
+  assert.match(brs, /sub putLiveGuideCache\(/);
+  assert.match(brs, /"play_tracks_" \+ m\.activePlaySeq\.ToStr\(\)/);
+
+  // 5) Kids genre filter, rawNextTitle no double-shaping, profile Back guard, and URI-encoded profileId
+  assert.match(brs, /else if m\.activeTab = "kids"\s*\r?\n\s*kidsGenres = \[/);
+  assert.match(brs, /rawNextTitle:/);
+  assert.match(brs, /else if m\.activeView = "profiles"\s*\r?\n\s*if m\.pickedProfileThisSession/);
+  assert.doesNotMatch(brs, /"\/api\/watch\?profile=" \+ m\.profileId\s*,/);
+});

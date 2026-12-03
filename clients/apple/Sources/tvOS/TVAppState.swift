@@ -328,6 +328,7 @@ final class TVAppState: ObservableObject {
     @Published var activeLiveChannelIdx: Int?
     @Published var liveZapToast: String?
     private var liveZapToastTask: Task<Void, Never>?
+    private var liveZapTask: Task<Void, Never>?
     private var errorBannerTask: Task<Void, Never>?
 
     func dismissErrorBanner() {
@@ -367,6 +368,7 @@ final class TVAppState: ObservableObject {
         defer { isStartingPlayback = false }
         do {
             let resp = try await api.playIPTV(idx: channel.idx, cid: channel.id)
+            guard !Task.isCancelled, activeLiveChannelIdx == channel.idx else { return }
             let urls = resp.orderedAppleURLs(baseOrigin: origin)
             guard !urls.isEmpty else {
                 errorBanner = "Live TV stream is unavailable."
@@ -400,17 +402,22 @@ final class TVAppState: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.liveZapToast = nil
         }
-        Task { await playIPTVChannel(target) }
+        liveZapTask?.cancel()
+        liveZapTask = Task { @MainActor [weak self] in
+            await self?.playIPTVChannel(target)
+        }
     }
 
     func stopPlayback() {
+        liveZapTask?.cancel()
+        liveZapTask = nil
         let req = activePlayback
         let pos = playback.currentTitleSeconds()
         let dur = playback.currentDurationSeconds()
         playback.stop(notify: false)
         activePlayback = nil
         if let req, !req.isLive, let key = req.watchKey, pos >= 5 {
-            saveWatchProgress(key: key, pos: pos, dur: dur, watched: dur > 60 && pos / dur >= 0.92, meta: req.watchMeta)
+            saveWatchProgress(key: key, pos: pos, dur: dur, watched: dur > 60 && pos / dur >= 0.92, meta: req.watchMeta, refresh: true)
         }
     }
 
@@ -419,13 +426,13 @@ final class TVAppState: ObservableObject {
             guard let self, let req = self.activePlayback, !req.isLive, let key = req.watchKey else { return }
             if Date().timeIntervalSince(self.lastSavedAt) >= 10, pos >= 5 {
                 self.lastSavedAt = Date()
-                self.saveWatchProgress(key: key, pos: pos, dur: dur, watched: false, meta: req.watchMeta)
+                self.saveWatchProgress(key: key, pos: pos, dur: dur, watched: false, meta: req.watchMeta, refresh: false)
             }
         }
         playback.onEnded = { [weak self] pos, dur, _ in
             guard let self, let req = self.activePlayback else { return }
             if !req.isLive, let key = req.watchKey {
-                self.saveWatchProgress(key: key, pos: max(pos, dur), dur: dur, watched: true, meta: req.watchMeta)
+                self.saveWatchProgress(key: key, pos: max(pos, dur), dur: dur, watched: true, meta: req.watchMeta, refresh: true)
             }
             self.activePlayback = nil
             self.playback.stop(notify: false)
@@ -438,12 +445,14 @@ final class TVAppState: ObservableObject {
         }
     }
 
-    private func saveWatchProgress(key: String, pos: Double, dur: Double, watched: Bool, meta: WatchRowMeta?) {
+    private func saveWatchProgress(key: String, pos: Double, dur: Double, watched: Bool, meta: WatchRowMeta?, refresh: Bool = false) {
         guard let api else { return }
         let profile = activeProfileId
         Task {
             try? await api.saveWatch(key: key, profileId: profile, position: pos, duration: dur, watched: watched, meta: meta)
-            await refreshHome()
+            if refresh {
+                await refreshHome()
+            }
         }
     }
 }

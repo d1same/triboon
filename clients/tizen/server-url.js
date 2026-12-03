@@ -5,15 +5,20 @@
     const trimmed = String(raw || '').trim();
     if (!trimmed) return '';
     if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return '';
-    const candidate = /^https?:\/\//i.test(trimmed)
+    const hasScheme = /^https?:\/\//i.test(trimmed);
+    const isHostWithPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:\/|$)/i.test(trimmed);
+    const candidate = hasScheme
       ? trimmed
-      : (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? '' : 'http://' + trimmed);
+      : (isHostWithPort || !/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? 'http://' + trimmed : '');
     if (!candidate) return '';
     try {
       const parsed = new URL(candidate);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
       if (!parsed.hostname) return '';
       if (parsed.username || parsed.password) return '';
+      if (!hasScheme && !isHostWithPort && !parsed.port) {
+        parsed.port = '7777';
+      }
       return parsed.origin;
     } catch {
       return '';
