@@ -5,7 +5,7 @@ import Security
 
 /// Minimal Keychain wrapper for storing auth tokens securely on iOS and tvOS instead of plaintext UserDefaults.
 public enum TriboonKeychain {
-    private static let defaultService = "app.triboon.auth"
+    public static let defaultService = "app.triboon.auth"
 
     public static func save(_ value: String, forKey key: String, service: String = defaultService) {
         #if canImport(Security)

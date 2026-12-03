@@ -23,21 +23,7 @@ struct ApplePlayerView: View {
             )
             .ignoresSafeArea()
 
-            if let caption = session.playback.activeSubtitleText, !caption.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(caption)
-                        .font(.system(size: 18, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 54)
-                }
-                .allowsHitTesting(false)
-            }
+            SidecarSubtitleOverlay(playback: session.playback)
 
             if request.isLive {
                 HStack(spacing: 10) {
@@ -97,6 +83,28 @@ struct ApplePlayerView: View {
             if !isPiPActive && session.activePlayback?.id == request.id {
                 session.closeActivePlayback(ended: false, notifyWeb: true)
             }
+        }
+    }
+}
+
+private struct SidecarSubtitleOverlay: View {
+    @ObservedObject var playback: TriboonPlaybackCoordinator
+
+    var body: some View {
+        if let caption = playback.activeSubtitleText, !caption.isEmpty {
+            VStack {
+                Spacer()
+                Text(caption)
+                    .font(.system(size: 18, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 54)
+            }
+            .allowsHitTesting(false)
         }
     }
 }

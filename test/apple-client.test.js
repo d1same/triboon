@@ -215,6 +215,7 @@ test('Apple audit Round 2: Keychain token storage, tvOS profile PIN + x-triboon-
   const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
   const tvPicker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
 
+  assert.match(keychain, /public static let defaultService/);
   assert.match(keychain, /kSecClassGenericPassword/);
   assert.match(tvState, /TriboonKeychain\.load\(forKey:\s*Self\.tokenKey\)/);
   assert.match(tvState, /TriboonKeychain\.save\(token,\s*forKey:\s*Self\.tokenKey\)/);

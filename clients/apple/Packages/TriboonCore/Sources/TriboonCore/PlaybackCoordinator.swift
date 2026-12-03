@@ -74,6 +74,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private var resumePositionOnFailover: Double = 0
     private var subtitleCues: [SidecarSubtitleCue] = []
     private var subtitleTask: Task<Void, Never>?
+    private var lastProgressEmit = Date.distantPast
 
     public var onReady: ((Double, Double, Int) -> Void)?
     public var onProgress: ((Double, Double, Int) -> Void)?
@@ -148,6 +149,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         player.pause()
         player.replaceCurrentItem(with: nil)
         isPlaying = false
+        lastProgressEmit = .distantPast
         if notify && currentRequest != nil {
             onProgress?(pos, dur, token)
         }
@@ -286,7 +288,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
             player.removeTimeObserver(timeObserver)
         }
         let interval = CMTime(seconds: subtitleCues.isEmpty && request.subtitleURL == nil ? 2.0 : 0.35, preferredTimescale: 600)
-        var lastProgressEmit = Date.distantPast
+        lastProgressEmit = .distantPast
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let active = self.currentRequest, active.id == request.id else { return }
@@ -294,8 +296,8 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 self.updateActiveSubtitleCue(at: nowSec)
                 self.isPlaying = self.player.timeControlStatus == .playing
                 let now = Date()
-                if now.timeIntervalSince(lastProgressEmit) >= 1.9 {
-                    lastProgressEmit = now
+                if now.timeIntervalSince(self.lastProgressEmit) >= 1.9 {
+                    self.lastProgressEmit = now
                     self.onProgress?(nowSec, self.currentDurationSeconds(), active.playbackToken)
                 }
             }
