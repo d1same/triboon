@@ -64,8 +64,6 @@ class LibraryDb {
           payload TEXT NOT NULL,
           PRIMARY KEY (lib_id, idx)
         );
-        CREATE INDEX IF NOT EXISTS library_items_top_idx
-          ON library_items(lib_id, kind, added_at DESC);
         CREATE INDEX IF NOT EXISTS library_items_show_idx
           ON library_items(lib_id, show_idx, season, episode);
         CREATE INDEX IF NOT EXISTS library_items_show_recent_idx
@@ -74,13 +72,30 @@ class LibraryDb {
           ON library_items(tmdb_id, kind, season, episode);
         CREATE INDEX IF NOT EXISTS library_items_title_idx
           ON library_items(lib_id, title_key);
-        CREATE INDEX IF NOT EXISTS library_items_title_sort_idx
-          ON library_items(lib_id, kind, title COLLATE NOCASE, idx);
-        CREATE INDEX IF NOT EXISTS library_items_year_sort_idx
-          ON library_items(lib_id, kind, year DESC, title COLLATE NOCASE);
-        CREATE INDEX IF NOT EXISTS library_items_rating_sort_idx
-          ON library_items(lib_id, kind, rating DESC, title COLLATE NOCASE);
       `);
+      // Top-level library paging filters `WHERE lib_id = ? AND kind != 'episode'`. Putting `kind`
+      // as a leading key column prevented SQLite from using the sort columns (forcing a full scan
+      // of tens of thousands of episode rows + temp B-tree sort on every browse page). Partial
+      // indexes (`WHERE kind != 'episode'`) skip episode rows completely — faster scans, smaller
+      // DB, and pure index lookups for every top-level sort order and COUNT(*).
+      const topIdxDefs = [
+        ['library_items_top_idx', "CREATE INDEX IF NOT EXISTS library_items_top_idx ON library_items(lib_id, added_at DESC, idx ASC) WHERE kind != 'episode'"],
+        ['library_items_title_sort_idx', "CREATE INDEX IF NOT EXISTS library_items_title_sort_idx ON library_items(lib_id, title COLLATE NOCASE, idx) WHERE kind != 'episode'"],
+        ['library_items_year_sort_idx', "CREATE INDEX IF NOT EXISTS library_items_year_sort_idx ON library_items(lib_id, year DESC, title COLLATE NOCASE) WHERE kind != 'episode'"],
+        ['library_items_rating_sort_idx', "CREATE INDEX IF NOT EXISTS library_items_rating_sort_idx ON library_items(lib_id, rating DESC, title COLLATE NOCASE) WHERE kind != 'episode'"],
+      ];
+      const existingIdxSql = new Map(
+        this.db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'library_items'")
+          .all()
+          .map((r) => [r.name, String(r.sql || '')]),
+      );
+      for (const [name, createSql] of topIdxDefs) {
+        const prev = existingIdxSql.get(name);
+        if (prev && !/WHERE\s+kind\s*!=\s*'episode'/i.test(prev)) {
+          this.db.exec(`DROP INDEX IF EXISTS ${name}`);
+        }
+        this.db.exec(createSql);
+      }
       // The stable key (library-keys.js) in its own column. An index on json_extract(payload) made
       // SQLite parse every payload on each insert and delete: a changed pass over a 21,000-item
       // library rewrote its rows 0.45 s slower, on the thread that sends the video (brief 101).

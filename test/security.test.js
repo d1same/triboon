@@ -3549,18 +3549,18 @@ test('http server hardening: aborted request bodies and stale sockets are bounde
   const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
   assert.match(src, /function readBody\(req, limit = 50 \* 1024 \* 1024\) \{[\s\S]+setTimeout\(\(\) => \{[\s\S]+fail\('request body timeout', 408\);[\s\S]+\}, 10000\);[\s\S]+req\.once\('aborted', onAborted\);[\s\S]+req\.once\('close', onClose\);/,
     'request body reads should fail on abort/close and have a hard timeout');
-  assert.match(src, /res\.shouldKeepAlive = false;/,
-    'the local app server should not reuse sockets after player requests');
+  assert.match(src, /function isStreamingSocketPath\(p\)[\s\S]+if \(isStreamingSocketPath\(rawPathname\)\) res\.shouldKeepAlive = false;/,
+    'streaming and media routes must not reuse sockets after player requests');
   assert.match(src, /const server = http\.createServer\(async \(req, res\) => \{[\s\S]+const closeAbortedRequest = \(\) => \{[\s\S]+req\.socket[\s\S]+socket\.destroy\(\)[\s\S]+req\.destroy\(\);[\s\S]+res\.destroy\(\)[\s\S]+\};[\s\S]+req\.on\('aborted', closeAbortedRequest\);[\s\S]+req\.on\('close', \(\) => \{[\s\S]+closeAbortedRequest\(\);[\s\S]+\}\);[\s\S]+if \(e && e\.status === 499\) \{[\s\S]+req\.socket[\s\S]+socket\.destroy\(\)[\s\S]+req\.destroy\(\);[\s\S]+res\.destroy\(\)[\s\S]+return;[\s\S]+\}/,
     'outer request aborts should destroy both sides and avoid writing an error body to a dead socket');
   assert.match(src, /res\.on\('close', \(\) => \{[\s\S]+!res\.writableEnded[\s\S]+req\.socket[\s\S]+socket\.destroy\(\)[\s\S]+\}\);/,
     'stream responses closed before a clean end should not leave server sockets in CloseWait');
-  assert.match(src, /server\.requestTimeout = 30000;[\s\S]+server\.headersTimeout = 10000;[\s\S]+server\.keepAliveTimeout = 5000;[\s\S]+server\.maxRequestsPerSocket = 1;[\s\S]+server\.on\('clientError', \(err, socket\) => \{[\s\S]+socket\.destroy\(\)/,
-    'HTTP sockets should have explicit server-level timeouts and client-error cleanup');
+  assert.match(src, /server\.requestTimeout = 30000;[\s\S]+server\.headersTimeout = 20000;[\s\S]+server\.keepAliveTimeout = 15000;[\s\S]+server\.maxRequestsPerSocket = 100;[\s\S]+server\.on\('clientError', \(err, socket\) => \{[\s\S]+socket\.destroy\(\)/,
+    'HTTP sockets should have explicit bounded timeouts, bounded keep-alive reuse, and client-error cleanup');
   // A hard title walks up to MAX_ADVANCE_MS (45s) in silence; the 30s socket idle timeout used to
   // destroy the Play socket mid-walk ("socket hang up" in the browser, server mounts anyway).
-  assert.match(src, /const PLAY_ROUTE_TIMEOUT_MS = 75000;[\s\S]+function extendPlayRouteTimeout\(ctx\) \{[\s\S]+ctx\.req\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)[\s\S]+ctx\.res\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)[\s\S]+s\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)/,
-    'long source walks get a socket budget above MAX_ADVANCE_MS');
+  assert.match(src, /const PLAY_ROUTE_TIMEOUT_MS = 75000;[\s\S]+function extendPlayRouteTimeout\(ctx\) \{[\s\S]+ctx\.res\.shouldKeepAlive = false;[\s\S]+ctx\.req\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)[\s\S]+ctx\.res\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)[\s\S]+s\.setTimeout\(PLAY_ROUTE_TIMEOUT_MS\)/,
+    'long source walks get a socket budget above MAX_ADVANCE_MS and disable keep-alive on that socket');
   assert.match(src, /play: async \(ctx\) => \{[\s\S]{0,400}extendPlayRouteTimeout\(ctx\);/,
     '/api/play must outlive a 45s source walk');
   assert.match(src, /advance: async \(ctx\) => \{[\s\S]{0,200}extendPlayRouteTimeout\(ctx\);/,
@@ -3568,6 +3568,16 @@ test('http server hardening: aborted request bodies and stale sockets are bounde
   const pipelineSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'pipeline.js'), 'utf8');
   const maxAdvance = Number((/const MAX_ADVANCE_MS = (\d+);/.exec(pipelineSrc) || [])[1]);
   assert.ok(maxAdvance > 0 && maxAdvance < 75000, 'the route budget stays above the pipeline walk budget');
+});
+
+test('http keep-alive: API routes reuse keep-alive while streaming routes close the socket', async () => {
+  const apiRes = await httpRaw(srv.port, '/api/server', { headers: { connection: 'keep-alive' } });
+  assert.strictEqual(apiRes.status, 200);
+  assert.strictEqual(String(apiRes.headers.connection || '').toLowerCase(), 'keep-alive',
+    'fast API routes should keep HTTP/1.1 keep-alive enabled');
+  const streamRes = await httpRaw(srv.port, '/api/stream/nonexistent', { headers: { connection: 'keep-alive' } });
+  assert.strictEqual(String(streamRes.headers.connection || '').toLowerCase(), 'close',
+    'streaming routes must close their socket instead of keeping it alive');
 });
 
 test('login: trailing whitespace from Windows paste still authenticates', async () => {

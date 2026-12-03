@@ -4,6 +4,7 @@
         <field id="method" type="string" value="GET" />
         <field id="url" type="string" value="" />
         <field id="token" type="string" value="" />
+        <field id="profileProof" type="string" value="" />
         <field id="bodyJson" type="string" value="" />
         <field id="timeoutSec" type="integer" value="15" />
         <field id="requestTag" type="string" value="" />

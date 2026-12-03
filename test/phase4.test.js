@@ -2933,37 +2933,45 @@ test('preferences profile manager has TV-friendly profile icons and add action',
 // Review R4 (B01-03): the "Who's watching" add-profile flow asked for the account password through
 // prompt(), which shows it unmasked on the TV (Android onJsPrompt builds a plain EditText). The
 // child the check guards against could read it. It now uses an in-page masked field.
-test('B01-03 R4: the add-profile flow takes the account password through a masked in-page field', async () => {
+test('B01-03 R4: add-profile and password reset use masked in-page modals, never window.prompt()', async () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const a = ui.indexOf('async function addProfileFlow() {');
   const b = ui.indexOf('// In-page masked password field (review R4).', a);
   assert.ok(a >= 0 && b > a, 'addProfileFlow is extractable');
   const flow = ui.slice(a, b);
-  assert.doesNotMatch(flow, /prompt\([^)]*[Pp]assword/, 'no prompt() for the password');
+  assert.doesNotMatch(flow, /\bprompt\s*\(|\bconfirm\s*\(/, 'addProfileFlow uses no native prompt() or confirm()');
+  assert.match(flow, /await askNewProfile\(/, 'profile fields come from the inline #addProfileModal');
   assert.match(flow, /await askAccountPassword\(/, 'the password comes from the in-page field');
-  // The field is masked, and the dialog is wired into the ONE global key handler (TV keys reach
+  // No native window.prompt() calls left anywhere in web/index.html <script> (including admin user password reset).
+  const scriptSrc = ui.slice(ui.lastIndexOf('<script>')).replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(scriptSrc, /(?<![.\w])prompt\s*\(/, 'web/index.html should have zero native prompt() dialogs');
+  // Both dialogs have masked inputs, and are wired into the ONE global key handler (TV keys reach
   // `document`, not the field) and into hardware Back.
   assert.match(ui, /<div id="pwModal"[\s\S]{0,600}<input id="pwModalInput" type="password"/, 'a type="password" input');
+  assert.match(ui, /<div id="addProfileModal"[\s\S]{0,1200}<input id="apPin"[^>]*type="password"/, 'add-profile PIN input is masked');
   assert.match(ui, /const tvFormModal = \[\$\('libModal'\), \$\('matchModal'\), \$\('updateModal'\)\]\s+\.concat\(\$\('pwModal'\)\)[^\n]*\n\s+\.find\(/,
-    'TV D-pad and Escape reach the dialog');
-  assert.match(ui, /else if \(tvFormModal\.id === 'pwModal'\) closePwModal\(\);/, 'TV Escape cancels it');
+    'TV D-pad and Escape reach both modals');
+  assert.match(ui, /else if \(tvFormModal\.id === 'pwModal'\) closePwModal\(\);/, 'TV Escape cancels pwModal');
+  assert.match(ui, /else if \(tvFormModal\.id === 'addProfileModal'\) closeAddProfileModal\(\);/, 'TV Escape cancels addProfileModal');
   assert.match(ui, /if \(\$\('pwModal'\)\.classList\.contains\('open'\)\) \{[\s\S]{0,200}closePwModal\(\)[\s\S]{0,80}dpadCycle\(\$\('pwModal'\), k\)/,
-    'browser keys reach the dialog before the profile picker grid');
+    'browser keys reach pwModal before the profile picker grid');
+  assert.match(ui, /if \(\$\('addProfileModal'\)\.classList\.contains\('open'\)\) \{[\s\S]{0,200}closeAddProfileModal\(\)[\s\S]{0,80}dpadCycle\(\$\('addProfileModal'\), k\)/,
+    'browser keys reach addProfileModal before the profile picker grid');
   assert.ok(ui.indexOf("if ($('pwModal').classList.contains('open')) {") < ui.indexOf("if ($('gateProfiles').classList.contains('open')) {"),
-    'the dialog is handled before the picker grid takes the keys');
-  assert.match(ui, /'#libModal\.open, #matchModal\.open, #updateModal\.open, #pwModal\.open,/, 'hardware Back closes it');
+    'pwModal is handled before the picker grid takes the keys');
+  assert.ok(ui.indexOf("if ($('addProfileModal').classList.contains('open')) {") < ui.indexOf("if ($('gateProfiles').classList.contains('open')) {"),
+    'addProfileModal is handled before the picker grid takes the keys');
+  assert.match(ui, /'#libModal\.open, #matchModal\.open, #updateModal\.open, #pwModal\.open, #addProfileModal\.open,/, 'hardware Back closes both modals');
 
   // Behaviour: run the real addProfileFlow with stubs.
-  const run = async (password, { firstError = 'account password required' } = {}) => {
-    const prompts = [];
+  const run = async (password, { firstError = 'account password required', form = { name: 'Grown', level: 4, pin: '1234' } } = {}) => {
     const calls = [];
     const toasts = [];
     const selected = [];
     const S = { user: { profiles: [] } };
-    const fn = new Function('prompt', 'confirm', 'toast', 'api', 'selectProfile', 'AVATAR_IDS', 'S', 'askAccountPassword',
+    const fn = new Function('askNewProfile', 'toast', 'api', 'selectProfile', 'AVATAR_IDS', 'S', 'askAccountPassword',
       `${flow}\nreturn addProfileFlow;`)(
-      (q) => { prompts.push(q); return prompts.length === 1 ? 'Grown' : '4'; },
-      () => false, (m) => toasts.push(m),
+      async () => form, (m) => toasts.push(m),
       async (url, opts) => {
         calls.push(opts.body);
         if (calls.length === 1 && firstError) throw new Error(firstError);
@@ -2972,16 +2980,17 @@ test('B01-03 R4: the add-profile flow takes the account password through a maske
       },
       (pr) => selected.push(pr), ['a1'], S, async () => password);
     await fn();
-    return { prompts, calls, toasts, selected };
+    return { calls, toasts, selected };
   };
   const ok = await run('right');
-  assert.strictEqual(ok.prompts.length, 2, 'only the name and level use prompt(); the password does not');
-  assert.ok(ok.prompts.every((q) => !/password/i.test(q)));
   assert.strictEqual(ok.calls.length, 2);
+  assert.strictEqual(ok.calls[0].pin, '1234', 'valid 4-digit PIN is preserved');
   assert.strictEqual(ok.calls[1].password, 'right', 'the typed password is sent with the second try');
   assert.strictEqual(ok.selected.length, 1, 'the new profile is selected');
+  const formCancelled = await run('right', { form: null });
+  assert.strictEqual(formCancelled.calls.length, 0, 'cancelling add-profile modal submits nothing');
   const cancelled = await run(null);
-  assert.strictEqual(cancelled.calls.length, 1, 'Cancel sends nothing more');
+  assert.strictEqual(cancelled.calls.length, 1, 'Cancel on account password sends nothing more');
   assert.strictEqual(cancelled.selected.length, 0);
   assert.deepStrictEqual(cancelled.toasts, [], 'Cancel is quiet');
   const wrong = await run('nope');
@@ -5967,7 +5976,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'refreshing Preferences restores the same Catalog/Dashboard section from the hash, then other routes still refocus content');
   assert.match(ui, /function setRoute\(hash\) \{[\s\S]+history\.pushState\(\{ triboonRoute: true, triboonIndex: routeIndex \}, '', hash\)[\s\S]+function backOneRoute\(fallback\) \{[\s\S]+Number\(state\.triboonIndex\) > 0[\s\S]+history\.back\(\)/,
     'every visited app page is an indexed history entry and shared Back moves exactly one entry');
-  assert.match(ui, /function handleRouteTraversal\(\) \{[\s\S]+const parts = routeParts\(\);[\s\S]+if \(parts\[0\] === 'person' && parts\[1\]\) return openPerson\(parts\[1\], false\);[\s\S]+if \(\$\(\'person\'\)\.classList\.contains\('open'\)\) \{[\s\S]+closePerson\(\);[\s\S]+if \(routeIsTitle\(\)\) return;[\s\S]+\}[\s\S]+if \(\$\(\'detail\'\)\.classList\.contains\('open'\) && !routeIsTitle\(\)\) return closeDetail\(\);[\s\S]+applyRoute\(\);[\s\S]+window\.addEventListener\('popstate', handleRouteTraversal\)/,
+  assert.match(ui, /function handleRouteTraversal\(\) \{[\s\S]+const parts = routeParts\(\);[\s\S]+if \(parts\[0\] === 'person' && parts\[1\]\) \{[\s\S]+return restorePersonFromDetail\(parts\[1\]\);[\s\S]+\}[\s\S]+if \(\$\(\'person\'\)\.classList\.contains\('open'\)\) \{[\s\S]+closePerson\(\);[\s\S]+if \(routeIsTitle\(\)\) return;[\s\S]+\}[\s\S]+if \(\$\(\'detail\'\)\.classList\.contains\('open'\) && !routeIsTitle\(\)\) return closeDetail\(\);[\s\S]+applyRoute\(\);[\s\S]+window\.addEventListener\('popstate', handleRouteTraversal\)/,
     'browser Back/Forward restores the immediately targeted cast, detail, or browse route');
   assert.match(ui, /\$\('dBack'\)\.addEventListener\('click', \(\) => backOneRoute\(closeDetail\)\)[\s\S]+\$\('pBack'\)\.addEventListener\('click', \(\) => backOneRoute\(closePerson\)\)/,
     'visible Detail and Person Back buttons share the one-step history contract');
@@ -12130,8 +12139,8 @@ test('Boot splash waits for the logo build-up to finish (3.5.0, owner), capped a
   assert.match(ui, /#grid \.card\{overflow:clip\}\s*body\.tv #grid \.card\{min-height:calc\(var\(--poster\) \* 9 \/ 16\)\}/);
   assert.match(ui, /if \(v === 'search'\) clearBackdrop\(\);/);
   assert.match(ui, /if \(safe === bdCurrent\) \{ _bdPendingUrl = null; return; \}/);
-  // Owner: smooth build, then hold the finished logo 2 s before Home.
-  assert.match(ui, /const BOOT_LOGO_HOLD_MS = 2000;/, 'the finished logo is held 2 s');
+  // Smooth build animation completes, then dismisses into Home with no extra 2 s dead hold.
+  assert.match(ui, /const BOOT_LOGO_HOLD_MS = 0;/, 'no artificial 2 s hold after the logo finishes building');
   assert.match(ui, /\(async function boot\(\) \{\s*primeBootSound\(\);[^\n]*\s*requestAnimationFrame\(\(\) => requestAnimationFrame\(startBootLogo\)\);/,
     'the build starts only once the code has loaded, so the parse cannot freeze it');
   assert.match(ui, /#appLoader:not\(\.go\) \.tbMark\{visibility:hidden\}/, 'plain ink before the build starts');
@@ -13539,4 +13548,81 @@ test('Android shell audit fixes: episode strip safety, StreamPrecache cancel, we
   assert.match(android, /public boolean castAvailable\(\) \{\s*if \(!trustedBridgeOrigin\(\)\) return false;/, 'castAvailable checks trustedBridgeOrigin');
   assert.match(android, /if \(lowRam\) cap = Math\.min\(cap, heavyVod \? 48 : 32\);/, 'low-RAM Android devices cap ExoPlayer buffer memory');
   assert.match(android, /if \(!nativePlayer\.getPlayWhenReady\(\)\) \{[\s\S]{0,80}nativeLiveUnhealthySinceMs = 0L;/, 'live watchdog does not auto-unpause user-paused live streams');
+});
+
+test('Audit Round 2 (Batches A-C): Server/Docker, Web UI perf/UX, and Android memory/streaming-XMLTV contracts', () => {
+  const dockerfile = fs.readFileSync(path.join(__dirname, '..', 'Dockerfile'), 'utf8');
+  const transcode = fs.readFileSync(path.join(__dirname, '..', 'server', 'transcode.js'), 'utf8');
+  const pipeline = fs.readFileSync(path.join(__dirname, '..', 'server', 'pipeline.js'), 'utf8');
+  const store = fs.readFileSync(path.join(__dirname, '..', 'server', 'store.js'), 'utf8');
+  const srv = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const vfs = fs.readFileSync(path.join(__dirname, '..', 'server', 'vfs.js'), 'utf8');
+  const archive = fs.readFileSync(path.join(__dirname, '..', 'server', 'archive.js'), 'utf8');
+  const zip = fs.readFileSync(path.join(__dirname, '..', 'server', 'zip.js'), 'utf8');
+  const { MountMapStore } = require('../server/mount-map');
+  const os = require('os');
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const manifest = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+
+  // Batch A: Runtime LRU verification on MountMapStore
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-mm-lru-'));
+  try {
+    const mm = new MountMapStore(tmpDir);
+    for (let i = 0; i < 140; i++) mm.put(`nzb-${i}`, { v: 1, volumes: [] });
+    assert.ok(mm.mem.size <= 128, `MountMapStore mem cache must stay bounded (got ${mm.mem.size})`);
+    assert.strictEqual(mm.mem.has(mm.keyFor('nzb-0')), false, 'oldest MountMapStore entries evict first');
+    assert.strictEqual(mm.mem.has(mm.keyFor('nzb-139')), true, 'newest MountMapStore entries stay hot');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Batch A: Docker arm64 gate & build-dep cleanup; scale-before-HDR tonemap; 503 no-indexers; negative cache; Brotli; ZIP64; seam prewarm
+  assert.match(dockerfile, /ARG TARGETARCH[\s\S]+if \[ "\$\{TARGETARCH:-amd64\}" = "amd64" \][\s\S]+alass-linux64/);
+  assert.match(dockerfile, /apk del \.jf-deps/);
+  assert.match(transcode, /const filters = \[`scale=-2:'min\(\$\{lad\.h\},ih\)'`\];\s*\r?\n\s*if \(hdr\) filters\.push\('zscale=t=linear/);
+  assert.match(pipeline, /const err = new Error\('no indexers configured'\);\s*err\.status = 503;\s*throw err;/);
+  assert.match(store, /_unreadableMeta/);
+  assert.match(srv, /_acceptsBr[\s\S]+brotliCompress/);
+  assert.match(srv, /clearInterval\(loopHealthTimer\)/);
+  assert.match(srv, /liveLogoHttpAgent\.destroy\(\)/);
+  assert.match(zip, /0x07064b50/);
+  assert.match(zip, /LOCAL_HEADER_CONCURRENCY/);
+  assert.match(vfs, /if \(skip > 0 && reusedFull && dec\.data && skip < dec\.data\.length\) \{\s*const tail = Buffer\.from\(dec\.data\.subarray\(skip\)\);\s*this\._rememberSlice\(i, skip, tail\);/);
+  assert.match(archive, /lastPlaybackOffset = 0/);
+
+  // Batch B: Web UI compositor EQ, bounded caches, desktop Escape in modals, route overlay close, lyrics guard, idle remote poll, UX pill styling
+  assert.match(ui, /@keyframes eqp\{0%,100%\{transform:scaleY\(\.33\)\}50%\{transform:scaleY\(1\)\}\}/);
+  assert.match(ui, /body\.tv #musicNow\.open \.mnBg,body\.lowMemTv #musicNow\.open \.mnBg\{animation:none/);
+  assert.match(ui, /function lruPut\(map, key, val, max = 120\)/);
+  assert.match(ui, /S\._cwArtTried = new Set\(\);/);
+  assert.match(ui, /if \(bgLazy\.unobserveRoot\) bgLazy\.unobserveRoot\(root\);\s*\r?\n\s*root\.innerHTML = '';/);
+  assert.match(ui, /if \(S\._musicLyricActiveIdx === i && els\[i\] && els\[i\]\.classList\.contains\('on'\)\) return;/);
+  assert.match(ui, /if \(idle && \(now - \(S\._lastRemotePollAt \|\| 0\)\) < 10000\) return;/);
+  assert.match(ui, /if \(\$\('trailer'\) && \$\('trailer'\)\.classList\.contains\('open'\)\) return closeTrailer\(\);/);
+  assert.match(ui, /if \(inInput && k === 'Escape'\) \{\s*\r?\n\s*ae\.blur\(\); e\.preventDefault\(\);\s*\r?\n\s*if \(tvFormModal\)/);
+  assert.match(ui, /\.cards button\.gridMore\{/);
+  assert.match(ui, /#grid \.gridMore\.focusable\{/);
+
+  // Batch C: Android configChanges, file-backed encrypted IPTV caches, streaming XmlPullParser, background precache/verify, bitmap downsampling, fullscreen Back
+  assert.match(manifest, /fontScale\|locale\|layoutDirection/);
+  assert.match(android, /new java\.io\.File\(getFilesDir\(\), "personal_iptv_cache"\)/);
+  assert.match(android, /synchronized \(personalIptvKeyLock\)/);
+  assert.match(android, /streamParsePersonalXmltv\(/);
+  assert.match(android, /android\.util\.Xml\.newPullParser\(\)/);
+  assert.match(android, /TriboonPrecacheWarm/);
+  assert.match(android, /TriboonApkVerify/);
+  assert.match(android, /decodeSampledBitmap\(byte\[\] bytes, int maxWidth, int maxHeight\)/);
+  assert.match(android, /loadNativeEpisodeStill\(ph, photo, 180, 240\)/);
+  assert.match(android, /if \(fullscreenVideo != null\) \{\s*\r?\n\s*exitFullscreenVideo\(true\);\s*\r?\n\s*return;\s*\r?\n\s*\}/);
+
+  // Shield TV QA fixes: instant native channel zap preview + category fallback, live audio remux/silent-track rescue, Person DOM cleanup, CSP guard
+  assert.match(android, /public void previewLiveChannel\(String title, String subline\)/);
+  assert.match(android, /public void showNativeToast\(String message\)/);
+  assert.match(android, /private boolean tryNativeLiveAudioRemuxFallback\(\)/);
+  assert.match(android, /scheduleNativeLiveSilentTrackCheck\(listenerPlayer, listenerPlaybackToken, nativeUrl\);/);
+  assert.match(ui, /window\.TriboonTV\.previewLiveChannel\(/);
+  assert.match(ui, /window\.TriboonTV\.showNativeToast\(/);
+  assert.match(ui, /if \(!\(e && e\.status === 404\)\) return '';/);
+  assert.match(ui, /function closePerson\(\) \{[\s\S]{0,360}pg\.innerHTML = '';/);
 });

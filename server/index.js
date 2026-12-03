@@ -1869,9 +1869,23 @@ function makeIptvSourceFromBody(b = {}, existing = null) {
   }
   return src;
 }
+const IPTV_LEAN_CACHE_MAX = 8;
+const iptvLeanResponseCache = new Map(); // cacheKey -> { rawBuf, gzBuf, gzPromise }
+const iptvChannelArrayIds = new WeakMap();
+let iptvChannelArraySeq = 0;
+function iptvChannelsVersion(channels) {
+  if (!Array.isArray(channels)) return 0;
+  let id = iptvChannelArrayIds.get(channels);
+  if (!id) {
+    id = ++iptvChannelArraySeq;
+    iptvChannelArrayIds.set(channels, id);
+  }
+  return id;
+}
 function clearIptvAggregateCache() {
   iptvCache = { key: null, at: 0, channels: [], sourceErrors: [] };
   iptvAggregateCaches.clear();
+  iptvLeanResponseCache.clear();
 }
 function clearIptvSourceRuntime(sourceId) {
   const id = cleanIptvSourceId(sourceId);
@@ -3948,9 +3962,11 @@ function maybeB64(s) {
   const compact = raw.replace(/\s+/g, '');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) return raw;
   try {
-    const decoded = Buffer.from(compact, 'base64').toString('utf8').replace(/\0/g, '').trim();
-    if (!decoded || decoded.includes('\uFFFD') || !/[a-z0-9]/i.test(decoded)) return raw;
-    const printable = decoded.replace(/[^\x20-\x7e]/g, '').length / Math.max(1, decoded.length);
+    const buf = Buffer.from(compact, 'base64');
+    if (buf.toString('base64').replace(/=+$/, '') !== compact.replace(/=+$/, '')) return raw;
+    const decoded = buf.toString('utf8').replace(/\0/g, '').trim();
+    if (!decoded || decoded.includes('\uFFFD') || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(decoded) || !/[\p{L}\p{N}]/u.test(decoded)) return raw;
+    const printable = (decoded.match(/[\p{L}\p{N}\p{M}\p{P}\p{S}\p{Z}\t\r\n]/gu) || []).length / Math.max(1, [...decoded].length);
     return printable > 0.85 ? decoded : raw;
   } catch { return raw; }
 }
@@ -5274,14 +5290,24 @@ function throttleUserRoute(ctx, routeKey, opts) {
   const uid = (ctx.user && ctx.user.id) || (ctx.claims && ctx.claims.uid) || clientIp(ctx);
   return throttled(ctx, `route:${routeKey}:${uid}`, opts);
 }
+// Streaming/media/Range/live routes close their socket after each response so aborted player
+// streams never linger in CloseWait or share a socket with later API calls. Fast JSON API and
+// static/art routes keep HTTP/1.1 keep-alive (bounded by keepAliveTimeout + maxRequestsPerSocket)
+// so browsing, posters, and polling avoid a new TCP/TLS handshake on every request.
+const STREAMING_SOCKET_RE = /^\/(?:api\/(?:stream|remux|transcode|hls|local|iptv\/(?:stream|native|hls)|audio|music\/stream|audiobooks\/stream|trailer|jellyfin)\b|(?:Videos|Audio|Items)\/)/i;
+function isStreamingSocketPath(p) {
+  return STREAMING_SOCKET_RE.test(p) || isMediaCorsPath(p);
+}
+
 // A source walk is allowed MAX_ADVANCE_MS (45s) while nothing crosses the wire. server.timeout is
 // 30s of socket silence, so a hard title — many dead copies, a 30s mount deadline in the race —
 // had its Play socket destroyed at 30s: the browser saw "socket hang up" / "Failed to fetch" and
 // closed the player while the server finished mounting a second later. Give the long-walk routes
-// the room the pipeline already budgets for; the socket returns to the default when the response
-// ends (maxRequestsPerSocket=1 closes it anyway).
+// the room the pipeline already budgets for, and disable keep-alive on this socket so the raised
+// timeout never carries over to a subsequent request.
 const PLAY_ROUTE_TIMEOUT_MS = 75000;
 function extendPlayRouteTimeout(ctx) {
+  try { if (ctx.res) ctx.res.shouldKeepAlive = false; } catch {}
   try { if (ctx.req && typeof ctx.req.setTimeout === 'function') ctx.req.setTimeout(PLAY_ROUTE_TIMEOUT_MS); } catch {}
   try { if (ctx.res && typeof ctx.res.setTimeout === 'function') ctx.res.setTimeout(PLAY_ROUTE_TIMEOUT_MS); } catch {}
   try { const s = ctx.req && ctx.req.socket; if (s && typeof s.setTimeout === 'function') s.setTimeout(PLAY_ROUTE_TIMEOUT_MS); } catch {}
@@ -5637,8 +5663,8 @@ async function readLocalSubtitlesAhead(vf, tap, at) {
       // times), not the latest time any reader ever saw. With that running maximum, a seek back
       // stopped after one read and marked minutes it never read as covered, so their lines never came.
       let read = 0; let startOff = off; let back = 0; let span = null; let eof = false;
+      const b = Buffer.allocUnsafe(4 * 1048576);
       for (;;) {
-        const b = Buffer.alloc(4 * 1048576);
         const { bytesRead } = await fh.read(b, 0, b.length, off);
         if (!bytesRead) { eof = true; break; }
         tap.feed(off, b.subarray(0, bytesRead));
@@ -7111,7 +7137,15 @@ function clientIpForGeo(ctx) {
   if (!envFlag('TRIBOON_TRUST_PROXY')) {
     return ctx && ctx.req && ctx.req.socket ? (ctx.req.socket.remoteAddress || '') : '';
   }
-  if (xff) return String(xff).split(',')[0].trim(); // behind a reverse proxy → first hop is the real client
+  if (xff) {
+    // Walk right-to-left for the rightmost public hop so a client-spoofed left-most XFF entry
+    // cannot poison geoCache while still skipping internal private proxy hops.
+    const hops = String(xff).split(',').map((s) => normalizeIp(s)).filter(Boolean);
+    for (let i = hops.length - 1; i >= 0; i--) {
+      if (net.isIP(hops[i]) && !isPrivateIp(hops[i])) return hops[i];
+    }
+    if (hops.length) return hops[hops.length - 1];
+  }
   return ctx && ctx.req && ctx.req.socket ? (ctx.req.socket.remoteAddress || '') : '';
 }
 async function geoLocate(rawIp) {
@@ -7390,6 +7424,7 @@ function localItemPayload(ctx, libId, item) {
   const artVer = artFile ? `&v=${idHash(artFile)}` : '';
   const thumbVer = `&v=${idHash(file || dir || '')}`;
   return {
+    libId,
     ...rest,
     streamUrl: file ? `/api/local/${libId}/${rest.idx}${fileToken}` : null,
     playUrl: file ? `/api/local/${libId}/${rest.idx}/play` : null,
@@ -7700,7 +7735,12 @@ function nextLocalEpisodes(ctx, profile = 'default') {
       overview: next.overview || show.overview || '',
       backdrop: payload.thumbUrl || payload.artUrl || '', poster: payload.artUrl || payload.thumbUrl || undefined,
       type: 'episode', season: next.s, episode: next.e, progress: 0, resume: 0,
-      _local: payload.streamUrl ? { streamUrl: payload.streamUrl, playUrl: payload.playUrl, name: title } : null,
+      _idx: next.idx, _showIdx: show.idx, _showOpen: show.idx, _kind: 'episode',
+      _local: payload.streamUrl ? {
+        streamUrl: payload.streamUrl, playUrl: payload.playUrl, name: title,
+        libId: top.libId, idx: next.idx, showIdx: show.idx, s: next.s, e: next.e, kind: 'episode',
+        tmdbId: next.tmdbId || show.tmdbId || null, key: next.key || '', watchKey: payload.watchKey || '',
+      } : null,
       _libId: top.libId, _localNext: true, _nextEp: true, _newEp: (Number(next.addedAt) || 0) > (top.w.updatedAt || 0),
       updatedAt: top.w.updatedAt || 0,
     });
@@ -8026,6 +8066,7 @@ async function appLatestVersion() {
 const H = {
   server: async (ctx) => send(ctx.res, 200, {
     app: 'triboon', version: APP_VERSION, phase: 4, needsSetup: !auth.hasUsers() && !auth.usersUnreadable(),
+    hlsTs: true,
     setupTokenRequired: !!String(process.env.TRIBOON_SETUP_TOKEN || '').trim(),
     tmdb: !!settings.get().tmdbKey, ffmpeg: !!detectFfmpeg(),
     // Wyzie only needs the server-side API key; no account login is required.
@@ -8686,7 +8727,7 @@ const H = {
     if (prepAc.signal.aborted || guardUnreleasedPrepare(ctx, body)) return;
     const policy = playbackPolicyFor(ctx.user, body);
     try {
-      const { vf, candidate, attempts, prepared } = await pipeline.prepare(
+      const { vf, candidate, attempts, prepared, searchWarmed } = await pipeline.prepare(
         {
           ...playSearchParams(body),
           pick: body.pick, pickKey: body.pickKey,
@@ -8710,15 +8751,36 @@ const H = {
         trimUserMounts(ctx.user.id, vf.id);
         // Warm track metadata in the background once head+tail warmup lands, so Play with Auto-CC
         // or surround audio gets instant /api/tracks (5ms instead of a 1.4s pre-handoff stall).
+        // When resuming a title that will need remux (e.g. DTS-HD MA on a non-DTS TV), also
+        // pre-warm the resume keyframe so /api/keyframe?before=1 hits in 1ms instead of 1.5-3s.
+        const prepResumeSec = Number(body.resumeSeconds) > 0 ? Number(body.resumeSeconds) : 0;
+        const warmPrepKeyframe = (uid) => {
+          if (!(prepResumeSec > 0) || !vf.streamable || mounts.get(vf.id) !== vf) return;
+          if (pipeline._hasActiveForeignPlayback(vf)) return;
+          const aud0 = vf._tracks && vf._tracks.audio && vf._tracks.audio[0];
+          const needsRemux = decidePlayback(vf.name, vf._caps || {}).method !== 'direct'
+            || (aud0 && !audioCopyOk(aud0, vf._caps || {}));
+          if (!needsRemux) return;
+          vf._kfBefore = vf._kfBefore || new Map();
+          const kfKey = Math.round(prepResumeSec * 1000);
+          if (vf._kfBefore.has(kfKey)) return;
+          const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
+          const job = ffprobeKeyframeAtOrBefore(selfUrl, prepResumeSec).catch(() => null);
+          vf._kfBefore.set(kfKey, job);
+          job.then((k) => { if (!(Number.isFinite(k) && k >= 0)) vf._kfBefore.delete(kfKey); });
+        };
         if (prepared && detectFfprobe() && !vf._tracks && !vf._tracksProbe && !vf._prepTrackTimer) {
           const uid = ctx.user.id;
+          const probeDelayMs = vf.sourceKind === 'debrid' ? 150 : 600;
           vf._prepTrackTimer = setTimeout(() => {
             vf._prepTrackTimer = null;
             if (!vf.streamable || mounts.get(vf.id) !== vf || vf._tracks || vf._tracksProbe) return;
             if (pipeline._hasActiveForeignPlayback(vf)) return;
-            probeMountTracks(vf, uid).catch(() => {});
-          }, 600);
+            probeMountTracks(vf, uid).then(() => warmPrepKeyframe(uid)).catch(() => {});
+          }, probeDelayMs);
           if (typeof vf._prepTrackTimer.unref === 'function') vf._prepTrackTimer.unref();
+        } else if (prepared && detectFfprobe() && vf._tracks && prepResumeSec > 0) {
+          warmPrepKeyframe(ctx.user.id);
         }
       }
       // Native pre-cache: a prepared DIRECT-PLAY mount is offered to the client as a tokened
@@ -8738,13 +8800,15 @@ const H = {
       }
       send(ctx.res, 200, {
         prepared: !!prepared,
+        ...(searchWarmed ? { searchWarmed: true } : {}),
         mountMs: Date.now() - t0,
         candidate: candidate ? { name: candidate.name, pickKey: candidate.pickKey, score: candidate.score, indexer: candidate.indexer } : null,
         attempts,
         prefetch: prefetch || undefined,
       });
       const missWhy = !prepared && attempts && attempts.length ? ` why=${String(attempts[attempts.length - 1].fail || '').slice(0, 80)}` : '';
-      debug.log('prepare', `${prepared ? 'ready' : 'miss'} q=${body.q} ms=${Date.now() - t0} name=${(candidate && candidate.name) || '-'}${missWhy}`);
+      const prepState = prepared ? 'ready' : (searchWarmed ? 'search-warm' : 'miss');
+      debug.log('prepare', `${prepState} q=${body.q} ms=${Date.now() - t0} name=${(candidate && candidate.name) || '-'}${missWhy}`);
     } catch (e) {
       if (!e.cachedFail) {
         debug.fail('play', `prepare failed ${body.q || '-'} — ${playFailDetail(e)}`);
@@ -9213,38 +9277,59 @@ const H = {
     if (!sources.length) return send(ctx.res, 200, { configured: false, sources: [], channels: [] });
     try {
       const { channels, sourceErrors } = await loadIptvChannelState(sources);
-      const favs = new Set((store.read('iptvfavs', {})[ctx.user.id]) || []);
+      const favList = (store.read('iptvfavs', {})[ctx.user.id]) || [];
+      const favs = new Set(favList);
       const deviceClaim = iptvDeviceClaim(ctx);
       // Admin-enforced hidden categories are stripped server-side for regular users AND for
       // restricted profiles (even on an admin account). For any profile below No limit (G/PG/PG-13/R),
       // Adult/XXX/18+/Sex channels are also stripped automatically so kids/teens never see or search them.
       const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
       const isAdminUnrestricted = ctx.user.role === 'admin' && matLevel >= 4;
-      const globalHidden = new Set(s.iptvHiddenGroups || []);
-      let list = isAdminUnrestricted
-        ? channels
-        : channels.filter((c) => !(matLevel < 4 && isAdultIptvChannel(c)) && !iptvGroupHiddenGlobally(c, globalHidden));
-      // ?fav=1 → only the user's favorites (the home-row widget; keeps the payload tiny).
-      if (ctx.url.searchParams.get('fav')) list = list.filter((c) => favs.has(c.id));
+      const globalHiddenList = s.iptvHiddenGroups || [];
+      const globalHidden = new Set(globalHiddenList);
+      const favOnly = !!ctx.url.searchParams.get('fav');
       // ?limit=N → first N rows after filters. Android WebView cannot JSON.parse a 20k-row
       // playlist; Live TV start/zap only needs a short slice. Cap at 200.
       const rawLimit = parseInt(ctx.url.searchParams.get('limit'), 10);
       const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, rawLimit) : 0;
-      if (limit) list = list.slice(0, limit);
       const includeUrls = ctx.url.searchParams.get('lean') !== '1';
-      send(ctx.res, 200, {
-        configured: true,
-        sources: sources.map(redactIptvSource),
-        sourceErrors,
-        epg: sources.some((src) => !!(xmltvGuideUrl(src) || src.iptvMode === 'xtream')),
-        hiddenGroups: (store.read('iptvgroups', {})[ctx.user.id]) || [],
-        globalHidden: isAdminUnrestricted ? [...globalHidden] : undefined,
-        channels: list.map(({ url: _u, nativeUrl: _nu, nativeFallbackUrl: _nfu, _adult: _ad, ...c }) => {
-          const nativeMime = c.nativeMime || iptvNativeMime(_nu || _u);
-          const nativeFallbackMime = c.nativeFallbackMime || (_nfu ? iptvNativeMime(_nfu) : '');
-          const fav = favs.has(c.id);
-          if (!includeUrls) {
-            return {
+      const hiddenGroups = (store.read('iptvgroups', {})[ctx.user.id]) || [];
+      const redactedSources = sources.map(redactIptvSource);
+      const hasEpg = sources.some((src) => !!(xmltvGuideUrl(src) || src.iptvMode === 'xtream'));
+
+      // Pre-serialized + pre-gzipped bounded cache for lean channel lists (all modern clients use
+      // ?lean=1 and hydrate playback URLs per-channel via /api/iptv/play/:idx). On a 10k-channel
+      // lineup, re-mapping + JSON.stringify + gzip on every Live TV open costs ~40-490ms and tens
+      // of MB of V8 churn per request; serving the cached gzip Buffer drops it to ~1ms / 0 churn.
+      if (!includeUrls) {
+        const metaSig = idHash(JSON.stringify([
+          redactedSources,
+          sourceErrors,
+          hasEpg,
+          favList,
+          hiddenGroups,
+          globalHiddenList,
+        ]));
+        const cacheKey = `${iptvChannelsVersion(channels)}:${channels.length}:${ctx.user.id}:${matLevel}:${isAdminUnrestricted ? 1 : 0}:${favOnly ? 1 : 0}:${limit}:${metaSig}`;
+        let entry = iptvLeanResponseCache.get(cacheKey);
+        if (entry) {
+          // Refresh LRU position.
+          iptvLeanResponseCache.delete(cacheKey);
+          iptvLeanResponseCache.set(cacheKey, entry);
+        } else {
+          let list = isAdminUnrestricted
+            ? channels
+            : channels.filter((c) => !(matLevel < 4 && isAdultIptvChannel(c)) && !iptvGroupHiddenGlobally(c, globalHidden));
+          if (favOnly) list = list.filter((c) => favs.has(c.id));
+          if (limit) list = list.slice(0, limit);
+          const payloadObj = {
+            configured: true,
+            sources: redactedSources,
+            sourceErrors,
+            epg: hasEpg,
+            hiddenGroups,
+            globalHidden: isAdminUnrestricted ? [...globalHidden] : undefined,
+            channels: list.map((c) => ({
               idx: c.idx,
               id: c.id,
               name: c.name,
@@ -9252,25 +9337,104 @@ const H = {
               group: c.group || 'Other',
               sourceId: c.sourceId || '',
               sourceName: c.sourceName || '',
-              nativeMime,
-              nativeFallbackMime,
-              fav,
-            };
-          }
-          const channelScope = `iptv:${c.idx}:${c.id}`;
-          const token = auth.streamToken(ctx.user.id, channelScope, deviceClaim);
-          const cid = encodeURIComponent(c.id);
-          return {
-            ...c,
-            fav,
-            nativeMime,
-            nativeFallbackMime,
-            streamUrl: `/api/iptv/stream/${c.idx}?cid=${cid}&t=${token}`,
-            nativeUrl: `/api/iptv/native/${c.idx}?cid=${cid}&t=${token}`,
-            hlsUrl: `/api/iptv/hls/${c.idx}/index.m3u8?cid=${cid}&t=${token}`,
-            nativeFallbackUrl: _nfu ? `/api/iptv/native/${c.idx}?alt=1&cid=${cid}&t=${token}` : undefined,
+              nativeMime: c.nativeMime || iptvNativeMime(c.nativeUrl || c.url),
+              nativeFallbackMime: c.nativeFallbackMime || (c.nativeFallbackUrl ? iptvNativeMime(c.nativeFallbackUrl) : ''),
+              fav: favs.has(c.id),
+            })),
           };
-        }),
+          const rawBuf = Buffer.from(JSON.stringify(payloadObj), 'utf8');
+          entry = { rawBuf, rawLen: rawBuf.length, gzBuf: null, gzPromise: null };
+          iptvLeanResponseCache.set(cacheKey, entry);
+          while (iptvLeanResponseCache.size > IPTV_LEAN_CACHE_MAX) {
+            iptvLeanResponseCache.delete(iptvLeanResponseCache.keys().next().value);
+          }
+        }
+        const acceptsGzip = !!ctx.res._acceptsGzip && entry.rawLen >= 512;
+        if (acceptsGzip) {
+          let gz = entry.gzBuf;
+          if (!gz) {
+            if (!entry.gzPromise) {
+              const srcBuf = entry.rawBuf;
+              entry.gzPromise = new Promise((resolve) => {
+                if (!srcBuf) return resolve(entry.gzBuf || null);
+                zlib.gzip(srcBuf, { level: 1 }, (err, buf) => {
+                  entry.gzPromise = null;
+                  if (!err && buf) {
+                    entry.gzBuf = buf;
+                    // Drop multi-MB uncompressed copy once gzipped; only small payloads or non-gzip
+                    // callers need rawBuf (and non-gzip can gunzip if ever requested later).
+                    if (entry.rawLen >= 65536) entry.rawBuf = null;
+                  }
+                  resolve(err ? null : buf);
+                });
+              });
+            }
+            gz = await entry.gzPromise;
+          }
+          if (gz) {
+            if (ctx.res.writableEnded || ctx.res.destroyed) return;
+            ctx.res.writeHead(200, {
+              'content-type': 'application/json',
+              'x-content-type-options': 'nosniff',
+              'content-encoding': 'gzip',
+              vary: 'Accept-Encoding',
+              'content-length': String(gz.length),
+            });
+            ctx.res.end(gz);
+            return;
+          }
+        }
+        let raw = entry.rawBuf;
+        if (!raw && entry.gzBuf) {
+          raw = await new Promise((resolve, reject) => zlib.gunzip(entry.gzBuf, (err, buf) => (err ? reject(err) : resolve(buf))));
+        }
+        if (ctx.res.writableEnded || ctx.res.destroyed) return;
+        ctx.res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-content-type-options': 'nosniff',
+          'content-length': String(raw.length),
+        });
+        ctx.res.end(raw);
+        return;
+      }
+
+      let list = isAdminUnrestricted
+        ? channels
+        : channels.filter((c) => !(matLevel < 4 && isAdultIptvChannel(c)) && !iptvGroupHiddenGlobally(c, globalHidden));
+      // ?fav=1 → only the user's favorites (the home-row widget; keeps the payload tiny).
+      if (favOnly) list = list.filter((c) => favs.has(c.id));
+      if (limit) list = list.slice(0, limit);
+      // Legacy non-lean path signs a stream token per channel. Yield cooperatively every 500 rows
+      // on large lineups so HMAC signing never stalls active VOD/Live Range reads on the event loop.
+      const mapped = new Array(list.length);
+      for (let i = 0; i < list.length; i++) {
+        if (i > 0 && (i % 500) === 0) await new Promise((r) => setImmediate(r));
+        const { url: _u, nativeUrl: _nu, nativeFallbackUrl: _nfu, _adult: _ad, ...c } = list[i];
+        const nativeMime = c.nativeMime || iptvNativeMime(_nu || _u);
+        const nativeFallbackMime = c.nativeFallbackMime || (_nfu ? iptvNativeMime(_nfu) : '');
+        const fav = favs.has(c.id);
+        const channelScope = `iptv:${c.idx}:${c.id}`;
+        const token = auth.streamToken(ctx.user.id, channelScope, deviceClaim);
+        const cid = encodeURIComponent(c.id);
+        mapped[i] = {
+          ...c,
+          fav,
+          nativeMime,
+          nativeFallbackMime,
+          streamUrl: `/api/iptv/stream/${c.idx}?cid=${cid}&t=${token}`,
+          nativeUrl: `/api/iptv/native/${c.idx}?cid=${cid}&t=${token}`,
+          hlsUrl: `/api/iptv/hls/${c.idx}/index.m3u8?cid=${cid}&t=${token}`,
+          nativeFallbackUrl: _nfu ? `/api/iptv/native/${c.idx}?alt=1&cid=${cid}&t=${token}` : undefined,
+        };
+      }
+      send(ctx.res, 200, {
+        configured: true,
+        sources: redactedSources,
+        sourceErrors,
+        epg: hasEpg,
+        hiddenGroups,
+        globalHidden: isAdminUnrestricted ? [...globalHidden] : undefined,
+        channels: mapped,
       });
     } catch (e) {
       console.error('[iptv]', e.message);
@@ -9738,11 +9902,15 @@ const H = {
     }
 
     const key = String(ch.id || `idx:${idx}`);
+    // Scope viewer identity per user+device so two devices on the same account can tune different
+    // Live HLS channels concurrently without tearing down each other's ffmpeg process.
+    const uaTag = idHash(String((ctx.req.headers && ctx.req.headers['user-agent']) || '')).slice(0, 8);
+    const viewerKey = `${user.id}:${ctx.url.searchParams.get('client') || ''}:${uaTag}`;
     if (!isPlaylist) {
       const sess = liveHlsSessions.get(key);
       if (!sess || sess.closed) return send(ctx.res, 404, { error: 'live session expired' });
       sess.lastAccess = Date.now();
-    if (sess.viewers) sess.viewers.set(user.id, sess.lastAccess);
+      if (sess.viewers) sess.viewers.set(viewerKey, sess.lastAccess);
       const full = path.join(sess.dir, fileReq);
       if (!full.startsWith(sess.dir)) return send(ctx.res, 403, { error: 'forbidden' });
       let stat;
@@ -9756,6 +9924,7 @@ const H = {
       if (ctx.req.method === 'HEAD') return ctx.res.end();
       const rs = fs.createReadStream(full);
       rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
+      ctx.res.once('close', () => { if (!rs.destroyed) rs.destroy(); });
       return rs.pipe(ctx.res);
     }
 
@@ -9767,13 +9936,13 @@ const H = {
         fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
         sess = raced;
       } else {
-        // Release this viewer from any previous live HLS channel; only tear down the shared ffmpeg
-        // session if no other active viewer is still watching it.
+        // Release this viewer device from any previous live HLS channel; only tear down the shared
+        // ffmpeg session if no other active viewer/device is still watching it.
         const nowTs = Date.now();
         for (const prev of [...liveHlsSessions.values()]) {
           if (!prev || prev.key === key) continue;
           if (prev.viewers) {
-            prev.viewers.delete(user.id);
+            prev.viewers.delete(viewerKey);
             for (const [vUid, ts] of prev.viewers) if (nowTs - ts > 25000) prev.viewers.delete(vUid);
             if (prev.viewers.size === 0) closeLiveHlsSession(prev);
           } else if (prev.uid === user.id) {
@@ -9789,7 +9958,7 @@ const H = {
           fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
           return send(ctx.res, 503, { error: e.message });
         }
-        sess = { key, uid: user.id, viewers: new Map([[user.id, Date.now()]]), dir, ff, createdAt: Date.now(), lastAccess: Date.now(), closed: false, exitCode: null };
+        sess = { key, uid: user.id, viewers: new Map([[viewerKey, Date.now()]]), dir, ff, createdAt: Date.now(), lastAccess: Date.now(), closed: false, exitCode: null };
         let err = '';
         ff.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
         ff.on('error', () => { sess.exitCode = 1; closeLiveHlsSession(sess); });
@@ -9811,7 +9980,7 @@ const H = {
       }
     }
     sess.lastAccess = Date.now();
-    if (sess.viewers) sess.viewers.set(user.id, sess.lastAccess);
+    if (sess.viewers) sess.viewers.set(viewerKey, sess.lastAccess);
     const playlistPath = path.join(sess.dir, 'index.m3u8');
     let raw = '';
     for (let i = 0; i < 65; i += 1) {
@@ -10678,7 +10847,33 @@ async function performScan(lib, state, mode = 'scan') {
     // event loop a turn between disk calls so playback keeps flowing while the library scans.
     let scanOps = 0;
     const breathe = () => new Promise((resolve) => setImmediate(resolve));
-    const maybeBreathe = async () => { if ((++scanOps & 3) === 0) await breathe(); };
+    // Auto-scan deferral at start isn't enough when playback starts 5 seconds AFTER a 15-minute
+    // scan begins: a 20K-file share walk held the main loop at 100% CPU (readFileUtf8 63%,
+    // readdir 18%) right through 4K playback. Pause auto-scans gently mid-walk while any stream
+    // or Live TV viewer is active (up to AUTO_SCAN_DEFER_CAP_MS); manual "Scan now" never pauses.
+    let lastPlayCheckAt = 0;
+    let pausedForPlaySince = 0;
+    const pauseAutoScanIfPlaying = async () => {
+      if (!(state && state.auto && !state.autoNoPause)) return;
+      const now = Date.now();
+      if (now - lastPlayCheckAt < 250) return;
+      lastPlayCheckAt = now;
+      while (true) {
+        const cur = Date.now();
+        const busy = playbackActiveForAutoScan(cur);
+        if (!busy.vod && !busy.live) { pausedForPlaySince = 0; return; }
+        if (!pausedForPlaySince) pausedForPlaySince = cur;
+        if (cur - pausedForPlaySince >= AUTO_SCAN_DEFER_CAP_MS) return;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        lastPlayCheckAt = Date.now();
+      }
+    };
+    const maybeBreathe = async () => {
+      if ((++scanOps & 3) === 0) {
+        await breathe();
+        await pauseAutoScanIfPlaying();
+      }
+    };
     // Display titles: NFO titles often embed the year ("High Copy (2025)") — strip it.
     // Release and country tags ([1080p], (IR)) and a leading "IR - " / "|IR|" go first (result 88 T1).
     const cleanTitle = (t) => cleanNfoTitle(t).replace(/\s*\(\s*(?:19|20)\d{2}\s*\)\s*$/, '').trim();
@@ -10888,6 +11083,7 @@ async function performScan(lib, state, mode = 'scan') {
       for (const e of top.slice(0, MAX_TOP)) {
         if (items.length >= MAX_ITEMS) break;
         await breathe();
+        await pauseAutoScanIfPlaying();
         const full = path.join(scanRoot, e.name);
         if (e.isFile() && MEDIA.test(e.name)) {
           adoptMoved(full, 'movie', full);
@@ -11021,6 +11217,7 @@ function autoScanTick(now = Date.now()) {
   if (autoScanWaitLogged) {
     debug.log('library', `auto-scan runs after waiting ${Math.round(waited / 60000)} min${busy.vod || busy.live ? ' (2 h cap, still playing)' : ''}`);
   }
+  const forcedByCap = !!(busy.vod || busy.live);
   autoScanDueSince = 0;
   autoScanWaitLogged = false;
   lastAutoScanAt = now;
@@ -11028,7 +11225,7 @@ function autoScanTick(now = Date.now()) {
     if (!lib.path) continue;
     const st = scanStates.get(lib.id);
     if (st && st.running) continue;
-    const state = { running: true, startedAt: Date.now(), progress: 0, mode: 'scan', auto: true };
+    const state = { running: true, startedAt: Date.now(), progress: 0, mode: 'scan', auto: true, autoNoPause: forcedByCap };
     scanStates.set(lib.id, state);
     performScan(lib, state, 'scan')
       .then((sum) => {
@@ -13381,17 +13578,22 @@ Object.assign(H, {
     // A native player that could not play the copied audio asks for AAC outright. It stays 5.1.
     const forceAudioAac = ctx.url.searchParams.get('audioAac') === '1';
     const transcodeAudio = forceAudioSafe || forceAudioAac || !audioCopyOk(aud, vf._caps);
-    if (!vf._tracks && detectFfprobe() && !vf._probing) {
-      const remembered = recallProbe(probeCacheKey(vf.name, vf.size));
-      if (remembered) vf._tracks = { available: true, ...remembered };
-    }
-    if (!vf._tracks && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
-      vf._probing = true;
-      probeTracks(selfUrl).then((t) => {
-        vf._tracks = { available: true, ...t };
-        rememberProbe(probeCacheKey(vf.name, vf.size), t);
-        noteRuntimeCheck(vf);
-      }).catch(() => { vf._probeFailedAt = Date.now(); }).finally(() => { vf._probing = false; });
+    if (!vf._tracks && !vf._tracksProbe && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
+      let doneProbe;
+      vf._tracksProbe = new Promise((res, rej) => { doneProbe = { res, rej }; });
+      vf._tracksProbe.catch(() => {});
+      if (!vf._tracks && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
+        vf._probing = true;
+        probeTracks(selfUrl).then((t) => {
+          rememberProbe(probeCacheKey(vf.name, vf.size), t);
+          vf._tracks = { available: true, ...t, releaseSubs: publicReleaseSubs(vf) }; noteRuntimeCheck(vf);
+        }).catch(() => { vf._probeFailedAt = Date.now(); }).finally(() => {
+          vf._probing = false;
+          vf._tracksProbe = null;
+          if (vf._tracks) doneProbe.res(vf._tracks);
+          else doneProbe.rej(new Error('track probe failed'));
+        });
+      }
     }
     const ff = spawnRemux(selfUrl, { startSeconds, audioTrack, transcodeAudio, safeStereo: forceAudioSafe });
     attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
@@ -13429,7 +13631,11 @@ Object.assign(H, {
     ff.stdout.on('data', (c) => { sentBytes += c.length; lastSentAt = Date.now(); });
     ff.on('close', (codeNum) => {
       ffDone = true;
-      if (codeNum && !ctx.res.writableEnded) noteFfmpegDeath('remux', vf, codeNum, err, { startSeconds, audio: audioMode });
+      if (codeNum && !ctx.res.writableEnded) {
+        noteFfmpegDeath('remux', vf, codeNum, err, { startSeconds, audio: audioMode });
+        try { ctx.res.destroy(); } catch {}
+        return;
+      }
       ctx.res.end();
     });
     ctx.res.once('close', () => {
@@ -13614,6 +13820,7 @@ Object.assign(H, {
       if (ctx.req.method === 'HEAD') return ctx.res.end();
       const rs = fs.createReadStream(full, { start, end: end - 1 });
       rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
+      ctx.res.once('close', () => { if (!rs.destroyed) rs.destroy(); });
       return rs.pipe(ctx.res);
     }
 
@@ -16556,7 +16763,8 @@ function jellyfinWebDir() {
 }
 
 const server = http.createServer(async (req, res) => {
-  res.shouldKeepAlive = false;
+  const rawPathname = String(req.url || '').split('?')[0];
+  if (isStreamingSocketPath(rawPathname)) res.shouldKeepAlive = false;
   // Nothing under /api/ is a page to run, so even a reply that slips through as HTML gets no script,
   // no storage and no same-origin rights. The Cast receiver page sets its own policy.
   if (String(req.url || '').startsWith('/api/')) res.setHeader('content-security-policy', "sandbox allow-downloads; default-src 'none'");
@@ -16578,7 +16786,9 @@ const server = http.createServer(async (req, res) => {
     }
   });
   res.on('error', () => {});
-  res._acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+  const aeHdr = String(req.headers['accept-encoding'] || '');
+  res._acceptsGzip = /\bgzip\b/i.test(aeHdr);
+  res._acceptsBr = /\bbr\b/i.test(aeHdr);
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'x'}`); }
   catch { return send(res, 400, { error: 'bad request' }); }
@@ -16756,27 +16966,49 @@ const server = http.createServer(async (req, res) => {
       // Revalidation: an unchanged asset (same size+mtime) → 304 with no body, so the ~1.2MB UI costs
       // ~0 bytes on every reload after the first (on top of gzip). no-cache keeps it always-fresh.
       if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
-      // Gzip compressible text (html/css/js/svg/json): the 1.2MB UI is ~3.9x smaller — a real win for
-      // remote/TV clients whose download competes with NNTP. Cache the gzip buffer per file (keyed by
-      // size+mtime → auto-refresh on edit/redeploy). Binary assets (fonts/images) stream uncompressed.
-      if (res._acceptsGzip && /\.(html?|css|m?js|svg|json|xml|txt|map)$/i.test(full)) {
+      // Compress text assets (html/css/js/svg/json): Brotli (~515 KB) or Gzip (~675 KB) for the UI.
+      // Cache per file (bounded LRU of 64 entries, keyed by size+mtime → auto-refreshes on edit).
+      if ((res._acceptsBr || res._acceptsGzip) && /\.(html?|css|m?js|svg|json|xml|txt|map)$/i.test(full)) {
         let entry = _staticGzipCache.get(full);
+        let rawBuf = null;
         if (!entry || entry.size !== sst.size || entry.mtimeMs !== sst.mtimeMs) {
-          try { entry = { gz: zlib.gzipSync(fs.readFileSync(full)), size: sst.size, mtimeMs: sst.mtimeMs }; _staticGzipCache.set(full, entry); }
-          catch { entry = null; }
+          try {
+            rawBuf = fs.readFileSync(full);
+            entry = { gz: null, br: null, size: sst.size, mtimeMs: sst.mtimeMs };
+            if (_staticGzipCache.has(full)) _staticGzipCache.delete(full);
+            _staticGzipCache.set(full, entry);
+            while (_staticGzipCache.size > 64) {
+              const oldestKey = _staticGzipCache.keys().next().value;
+              if (oldestKey === undefined) break;
+              _staticGzipCache.delete(oldestKey);
+            }
+          } catch { entry = null; }
         }
-        if (entry) {
-          headers['content-encoding'] = 'gzip';
+        if (entry && res._acceptsBr && !entry.br) {
+          try {
+            entry.br = zlib.brotliCompressSync(rawBuf || fs.readFileSync(full), {
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 },
+            });
+          } catch { entry.br = null; }
+        } else if (entry && !res._acceptsBr && res._acceptsGzip && !entry.gz) {
+          try { entry.gz = zlib.gzipSync(rawBuf || fs.readFileSync(full)); }
+          catch { entry.gz = null; }
+        }
+        if (entry && ((res._acceptsBr && entry.br) || entry.gz)) {
+          const useBr = !!(res._acceptsBr && entry.br);
+          const payload = useBr ? entry.br : entry.gz;
+          headers['content-encoding'] = useBr ? 'br' : 'gzip';
           headers.vary = headers.vary ? `${headers.vary}, Accept-Encoding` : 'Accept-Encoding';
-          headers['content-length'] = String(entry.gz.length);
+          headers['content-length'] = String(payload.length);
           res.writeHead(200, headers);
-          return res.end(req.method === 'HEAD' ? undefined : entry.gz);
+          return res.end(req.method === 'HEAD' ? undefined : payload);
         }
       }
       res.writeHead(200, headers);
       if (req.method === 'HEAD') return res.end();
       const rs = fs.createReadStream(full);
       rs.on('error', () => { try { res.destroy(); } catch {} }); // file vanished mid-read → don't crash
+      res.once('close', () => { if (!rs.destroyed) rs.destroy(); });
       return rs.pipe(res);
     }
     return send(res, 404, 'not found');
@@ -16810,10 +17042,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.requestTimeout = 30000;
-server.headersTimeout = 10000;
-server.keepAliveTimeout = 5000;
+server.headersTimeout = 20000;
+server.keepAliveTimeout = 15000;
 server.timeout = 30000;
-server.maxRequestsPerSocket = 1;
+server.maxRequestsPerSocket = 100;
 server.on('clientError', (err, socket) => {
   try { socket.destroy(); } catch {}
 });
@@ -16974,6 +17206,9 @@ if (require.main === module) {
 
 async function shutdown() {
   clearInterval(sweepTimer);
+  try { clearInterval(loopHealthTimer); } catch {}
+  try { liveLogoHttpAgent.destroy(); } catch {}
+  try { liveLogoHttpsAgent.destroy(); } catch {}
   pipeline.disposePlaybackRuntime();
   clearPendingIptvWarmSoon();
   if (iptvWarmTimer) clearTimeout(iptvWarmTimer);
@@ -16993,7 +17228,11 @@ async function shutdown() {
   libraryDb.close();
   store.close();
   await store.settled();
-  return new Promise((r) => server.close(r));
+  return new Promise((r) => {
+    server.close(r);
+    // Drop idle keep-alive sockets immediately so graceful shutdown / restarts never stall for keepAliveTimeout.
+    if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+  });
 }
 
 module.exports = {

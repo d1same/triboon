@@ -18,7 +18,7 @@ const { getSegmentDisk } = require('./segment-cache');
 const { runByteCheck } = require('./byte-check');
 const episodeOrder = require('./episode-order');
 const { HttpRangeVfs } = require('./http-vfs');
-const { checkDebridCachedDetailed, searchTorBox, searchDebridCloud, resolveDebridCandidate } = require('./debrid');
+const { checkDebridCachedDetailed, searchTorBox, searchDebridCloud, resolveDebridCandidate, canWarmDebridWithoutCloudClutter } = require('./debrid');
 const { searchBuiltInTorrents, hasEnabledBuiltInSource, normalizeBuiltInTorrentConfig } = require('./torrents');
 
 // ---- title verification ----
@@ -3445,16 +3445,33 @@ class Pipeline {
     // ID-tagged Special.Ops.Lioness leftovers. Always pair an id episode search with a plain
     // t=search of the same q so Lioness.S01E01 WEB-DLs actually show up.
     const titleQ = aliasQ || (idSearch && episodeSearch ? params.q : '');
+    // Instant local memory lookup (0ms, zero network): remembered cached movies & season packs!
+    const memoryRows = (enabledDebrid.length && this.debridMemory)
+      ? this.debridMemory.lookup({ imdbId: params.imdbid, season: params.season, ep: params.ep })
+      : [];
+    const hasDebridSearch = !!(torznabIxs.length || useBuiltIn || torboxSearchProv || memoryRows.length);
+    // Symmetric fast paths:
+    // - usenet_first: race Usenet first; once Usenet hits, give Debrid one 150ms grace and abort the rest.
+    // - debrid_first: race Debrid + cache-check first; skip widened Newznab extras and give Usenet one
+    //   150ms grace once cached Debrid hits exist, aborting slow Usenet indexers (Sources drawer and
+    //   Usenet rescue still run full Usenet fanout).
+    const deferSlowTorznab = !!(usenetIxs.length && prio === 'usenet_first' && !opts.includeAllSources);
+    const deferSlowUsenet = !!(usenetIxs.length && prio === 'debrid_first' && !opts.includeAllSources && hasDebridSearch);
+    let debridDeferred = false;
+    let usenetDeferred = false;
+    const usenetT0 = Date.now();
+    const usenetCtrl = deferSlowUsenet ? new AbortController() : null;
     const mainP = usenetIxs.length
-      ? this._fanoutMeasured(usenetIxs, params, { timeoutMs })
+      ? (deferSlowUsenet
+        ? fanout(usenetIxs, params, { timeoutMs: Math.min(timeoutMs, 2000), signal: usenetCtrl.signal })
+          .catch(() => ({ results: [], errors: [] }))
+        : this._fanoutMeasured(usenetIxs, params, { timeoutMs }))
       : Promise.resolve({ results: [], errors: [] });
     // Torznab scrapers (Prowlarr/Jackett/Tweakio) often need 2.2-5s for multi-tracker fanout.
     // Give them a 6s budget in debrid_first / auto / Debrid-only modes, AND whenever the caller
     // explicitly asks for all sources (Sources drawer, manual pick, or pinned resume). In normal
     // usenet_first auto-play with Usenet indexers configured, run Torznab/built-in Debrid with a
     // cancellable controller so Usenet startup never waits on slow trackers.
-    const deferSlowTorznab = !!(usenetIxs.length && prio === 'usenet_first' && !opts.includeAllSources);
-    let debridDeferred = false;
     const torznabTimeout = deferSlowTorznab
       ? Math.min(timeoutMs, 2000)
       : Math.max(timeoutMs, 6000);
@@ -3487,11 +3504,7 @@ class Pipeline {
         httpFn: this.debridHttpFn,
       }).catch(() => [])
       : null;
-    // Instant local memory lookup (0ms, zero network): remembered cached movies & season packs!
-    const memoryRows = (enabledDebrid.length && this.debridMemory)
-      ? this.debridMemory.lookup({ imdbId: params.imdbid, season: params.season, ep: params.ep })
-      : [];
-    const torboxCtrl = (deferSlowTorznab && torboxSearchProv) ? new AbortController() : null;
+    const torboxCtrl = ((deferSlowTorznab || deferSlowUsenet) && torboxSearchProv) ? new AbortController() : null;
     let torboxSearchP = null;
     if (torboxSearchProv) {
       const tbTimeout = deferSlowTorznab
@@ -3511,46 +3524,54 @@ class Pipeline {
         return { results: [], errors: [{ indexer: torboxSearchProv.name || 'TorBox', error: e.message || 'search failed' }] };
       });
     }
-    let aliasP = null;
-    if (titleQ && usenetIxs.length) {
-      countSearch(usenetIxs);
-      const aliasParams = { q: titleQ };
-      aliasP = this._fanoutMeasured(usenetIxs, aliasParams, { timeoutMs, subFanout: true });
-    }
-    // Yearless + quality + aka run in parallel with the titled search (Newznab only — avoids
-    // hammering Torznab/Prowlarr with Newznab-specific size-desc/minsize extras).
-    const extraJobs = !usenetIxs.length ? [] : (opts.widenSearch === false
-      ? (opts.wantUhd && params.q && !/\b(2160p|4k|uhd)\b/i.test(params.q) ? [{ q: `${params.q} 2160p` }] : [])
-      : widenSearchJobs(params.q, wanted, { wantUhd: opts.wantUhd, aliases: params.aliases }));
-    // Remux + size-desc + yearless first (3 at a time). Firing every extra against every
-    // indexer at once froze the local Node process; three bounded workers keep Play moving.
-    const extraFns = extraJobs.map((job) => async () => {
-      countSearch(usenetIxs);
-      const extraParams = { q: job.q };
-      if (job.sort) extraParams.sort = job.sort;
-      if (job.order) extraParams.order = job.order;
-      if (job.minsize) extraParams.minsize = job.minsize;
-      if (episodeSearch && /\b(2160p|1080p)\b/i.test(job.q) && /\be\d{1,3}\b/i.test(job.q)) {
-        extraParams.season = season;
-        extraParams.ep = ep;
+    const launchUsenetExtras = () => {
+      let aP = null;
+      if (titleQ && usenetIxs.length) {
+        countSearch(usenetIxs);
+        const aliasParams = { q: titleQ };
+        aP = this._fanoutMeasured(usenetIxs, aliasParams, { timeoutMs, subFanout: true });
       }
-      const hit = await this._fanoutMeasured(usenetIxs, extraParams, { timeoutMs, subFanout: true });
-      return { ...hit, silentErrors: !!job.silentErrors };
-    });
-    const extras = [];
-    let extraP = null;
-    if (extraFns.length) {
-      let ei = 0;
-      const extraLimit = Math.min(3, extraFns.length);
-      const extraWorker = async () => {
-        while (ei < extraFns.length) {
-          const fn = extraFns[ei++];
-          extras.push(await fn());
+      // Yearless + quality + aka run in parallel with the titled search (Newznab only — avoids
+      // hammering Torznab/Prowlarr with Newznab-specific size-desc/minsize extras).
+      const eJobs = !usenetIxs.length ? [] : (opts.widenSearch === false
+        ? (opts.wantUhd && params.q && !/\b(2160p|4k|uhd)\b/i.test(params.q) ? [{ q: `${params.q} 2160p` }] : [])
+        : widenSearchJobs(params.q, wanted, { wantUhd: opts.wantUhd, aliases: params.aliases }));
+      // Remux + size-desc + yearless first (3 at a time). Firing every extra against every
+      // indexer at once froze the local Node process; three bounded workers keep Play moving.
+      const eFns = eJobs.map((job) => async () => {
+        countSearch(usenetIxs);
+        const extraParams = { q: job.q };
+        if (job.sort) extraParams.sort = job.sort;
+        if (job.order) extraParams.order = job.order;
+        if (job.minsize) extraParams.minsize = job.minsize;
+        if (episodeSearch && /\b(2160p|1080p)\b/i.test(job.q) && /\be\d{1,3}\b/i.test(job.q)) {
+          extraParams.season = season;
+          extraParams.ep = ep;
         }
-      };
-      extraP = Promise.all(Array.from({ length: extraLimit }, () => extraWorker()));
+        const hit = await this._fanoutMeasured(usenetIxs, extraParams, { timeoutMs, subFanout: true });
+        return { ...hit, silentErrors: !!job.silentErrors };
+      });
+      const eList = [];
+      let eP = null;
+      if (eFns.length) {
+        let ei = 0;
+        const extraLimit = Math.min(3, eFns.length);
+        const extraWorker = async () => {
+          while (ei < eFns.length) {
+            const fn = eFns[ei++];
+            eList.push(await fn());
+          }
+        };
+        eP = Promise.all(Array.from({ length: extraLimit }, () => extraWorker()));
+      }
+      return { aliasP: aP, extraP: eP, extras: eList };
+    };
+    let aliasP = null;
+    let extraP = null;
+    let extras = [];
+    if (!deferSlowUsenet) {
+      ({ aliasP, extraP, extras } = launchUsenetExtras());
     }
-    let { results, errors } = await mainP;
     const namedEpisodes = {};
     // Each release name counts once: the widened queries return the same rows again.
     const seenNamed = new Set();
@@ -3560,74 +3581,46 @@ class Pipeline {
       seenNamed.add(n);
       return true;
     }), wanted, params, namedEpisodes);
-    noteNamed(results);
     // TITLE VERIFICATION — indexers return loosely-related releases; a release only
     // qualifies if its name actually contains the wanted title (and episode/year) AND
     // any indexer IMDb/TVDB tag matches the catalog title. Wrong remake = trust-killer.
     const qualifies = (r) => releaseQualifies(r, wanted, params);
-    results = results.filter(qualifies);
-    if (aliasP) {
-      const retry = await aliasP;
-      noteNamed(retry.results);
-      results = mergeQualifiedResults(results, retry.results, qualifies);
-      if (retry.errors && retry.errors.length) errors = errors.concat(retry.errors);
-    }
-    if (extraP) {
-      await extraP;
-      for (const extra of extras) {
-        noteNamed(extra.results);
-        results = mergeQualifiedResults(results, extra.results, qualifies);
-        if (extra.errors && extra.errors.length && !extra.silentErrors) errors = errors.concat(extra.errors);
+    let results = [];
+    let errors = [];
+    let cacheCheckDone = false;
+    const runDebridCacheCheck = async () => {
+      if (cacheCheckDone || !cacheCheckProvs.length || !results.length) return;
+      cacheCheckDone = true;
+      // Prioritize highest-seeder releases first so the top 120 hashes cover the best copies.
+      const uncheckedRows = results
+        .filter((r) => r.sourceKind === 'debrid' && r.infoHash && !r.cached)
+        .sort((a, b) => (b.seeders || 0) - (a.seeders || 0))
+        .slice(0, 120);
+      const unchecked = uncheckedRows.map((r) => r.infoHash);
+      if (!unchecked.length) return;
+      const ccT0 = Date.now();
+      const detail = await checkDebridCachedDetailed(cacheCheckProvs, unchecked, {
+        timeoutMs: 1200,
+        httpFn: this.debridHttpFn,
+      });
+      debug.log('debrid', `cache-check hashes=${unchecked.length} cached=${detail.cached.size} ms=${Date.now() - ccT0}`);
+      const checkedHashes = new Set(unchecked.map((h) => String(h).toLowerCase()));
+      for (const r of results) {
+        if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
+        const h = String(r.infoHash).toLowerCase();
+        if (!checkedHashes.has(h)) continue;
+        r._cacheChecked = new Set(detail.checkedTypes);
+        const hitProvs = new Set();
+        for (const [ptype, pset] of detail.byProvider.entries()) {
+          if (pset.has(h)) hitProvs.add(ptype);
+        }
+        if (hitProvs.size) {
+          r.cached = true;
+          r._cachedOn = hitProvs;
+        }
       }
-    }
-    if (memoryRows.length) {
-      noteNamed(memoryRows);
-      results = mergeQualifiedResults(results, memoryRows, qualifies);
-    }
-    if (torznabIxs.length || builtInSearchP || cloudSearchP || torboxSearchP) {
-      const hasUsenetHits = results.some((r) => r.sourceKind !== 'debrid');
-      const tzP = torznabIxs.length ? torznabMainP : null;
-      let tz = null, bi = null, cl = null, tb = null;
-      if (deferSlowTorznab && hasUsenetHits) {
-        // Usenet already delivered healthy hits: collect any Debrid search (Torznab, built-in,
-        // cloud, TorBox) that finishes within ONE shared 150ms grace window, and abort the rest so
-        // usenet_first pays at most 150ms total instead of stacking timers or waiting 2s on TorBox.
-        let graceTimer = null;
-        const settled = { tz: null, bi: null, cl: null, tb: null };
-        const waiters = [];
-        if (tzP) waiters.push(tzP.then((v) => { settled.tz = v; }).catch(() => {}));
-        if (builtInSearchP) waiters.push(builtInSearchP.then((v) => { settled.bi = v; }).catch(() => {}));
-        if (cloudSearchP) waiters.push(cloudSearchP.then((v) => { settled.cl = v; }).catch(() => {}));
-        if (torboxSearchP) waiters.push(torboxSearchP.then((v) => { settled.tb = v; }).catch(() => {}));
-        await Promise.race([
-          Promise.all(waiters),
-          new Promise((resolve) => { graceTimer = setTimeout(resolve, 150); }),
-        ]);
-        clearTimeout(graceTimer);
-        tz = settled.tz; bi = settled.bi; cl = settled.cl; tb = settled.tb;
-        if (tzP && !tz && torznabCtrl) {
-          debridDeferred = true;
-          torznabCtrl.abort();
-          debug.log('debrid', `torznab deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length} ms=${Date.now() - torzT0}`);
-        }
-        if ((builtInSearchP && !bi) || (cloudSearchP && !cl)) {
-          debridDeferred = true;
-          if (builtInCtrl) builtInCtrl.abort();
-          debug.log('debrid', `built-in search deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length} ms=${Date.now() - builtInT0}`);
-        }
-        if (torboxSearchP && !tb) {
-          debridDeferred = true;
-          if (torboxCtrl) torboxCtrl.abort();
-          debug.log('debrid', `torbox search deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length}`);
-        }
-      } else {
-        [tz, bi, cl, tb] = await Promise.all([
-          tzP || Promise.resolve(null),
-          builtInSearchP || Promise.resolve(null),
-          cloudSearchP || Promise.resolve(null),
-          torboxSearchP || Promise.resolve(null),
-        ]);
-      }
+    };
+    const mergeDebridSources = (tz, bi, cl, tb) => {
       if (tz) {
         noteNamed(tz.results);
         const tzQualified = (tz.results || []).filter(qualifies);
@@ -3651,6 +3644,160 @@ class Pipeline {
         results = mergeQualifiedResults(results, tb.results, qualifies);
         if (tb.errors && tb.errors.length) errors = errors.concat(tb.errors);
       }
+    };
+
+    if (deferSlowUsenet) {
+      // debrid_first fast path: collect Debrid hits + run instant-cache check FIRST, without
+      // blocking 2-3.5s behind slow Newznab indexers and widened Usenet queries.
+      if (memoryRows.length) {
+        noteNamed(memoryRows);
+        results = mergeQualifiedResults(results, memoryRows, qualifies);
+      }
+      const tzP = torznabIxs.length ? torznabMainP : null;
+      let tz = null, bi = null, cl = null, tb = null;
+      if (torboxSearchP && (tzP || builtInSearchP)) {
+        [tz, bi, cl] = await Promise.all([
+          tzP || Promise.resolve(null),
+          builtInSearchP || Promise.resolve(null),
+          cloudSearchP || Promise.resolve(null),
+        ]);
+        mergeDebridSources(tz, bi, cl, null);
+        if (results.some((r) => r.sourceKind === 'debrid')) {
+          let tbTimer = null;
+          let tbVal = null;
+          await Promise.race([
+            torboxSearchP.then((v) => { tbVal = v; }).catch(() => {}),
+            new Promise((resolve) => { tbTimer = setTimeout(resolve, 600); }),
+          ]);
+          clearTimeout(tbTimer);
+          tb = tbVal;
+          if (!tb && torboxCtrl) torboxCtrl.abort();
+        } else {
+          tb = await torboxSearchP;
+        }
+        mergeDebridSources(null, null, null, tb);
+      } else {
+        [tz, bi, cl, tb] = await Promise.all([
+          tzP || Promise.resolve(null),
+          builtInSearchP || Promise.resolve(null),
+          cloudSearchP || Promise.resolve(null),
+          torboxSearchP || Promise.resolve(null),
+        ]);
+        mergeDebridSources(tz, bi, cl, tb);
+      }
+      await runDebridCacheCheck();
+      const hasUsableDebrid = cacheCheckProvs.length
+        ? results.some((r) => r.sourceKind === 'debrid' && r.cached)
+        : results.some((r) => r.sourceKind === 'debrid');
+      if (hasUsableDebrid) {
+        let usenetGraceTimer = null;
+        let mainHit = null;
+        await Promise.race([
+          mainP.then((v) => { mainHit = v; }).catch(() => {}),
+          new Promise((resolve) => { usenetGraceTimer = setTimeout(resolve, 150); }),
+        ]);
+        clearTimeout(usenetGraceTimer);
+        if (mainHit) {
+          noteNamed(mainHit.results);
+          results = mergeQualifiedResults(results, mainHit.results, qualifies);
+          if (mainHit.errors && mainHit.errors.length) errors = errors.concat(mainHit.errors);
+        } else {
+          usenetDeferred = true;
+          if (usenetCtrl) usenetCtrl.abort();
+          debug.log('debrid', `usenet deferred (debrid_first fast path) q="${params.q || ''}" debridHits=${results.length} ms=${Date.now() - usenetT0}`);
+        }
+      } else {
+        // Debrid had no cached/usable hits: fall back seamlessly to Usenet (including widened extras).
+        ({ aliasP, extraP, extras } = launchUsenetExtras());
+        const mainHit = await mainP;
+        noteNamed(mainHit.results);
+        results = mergeQualifiedResults(results, mainHit.results, qualifies);
+        if (mainHit.errors && mainHit.errors.length) errors = errors.concat(mainHit.errors);
+        if (aliasP) {
+          const retry = await aliasP;
+          noteNamed(retry.results);
+          results = mergeQualifiedResults(results, retry.results, qualifies);
+          if (retry.errors && retry.errors.length) errors = errors.concat(retry.errors);
+        }
+        if (extraP) {
+          await extraP;
+          for (const extra of extras) {
+            noteNamed(extra.results);
+            results = mergeQualifiedResults(results, extra.results, qualifies);
+            if (extra.errors && extra.errors.length && !extra.silentErrors) errors = errors.concat(extra.errors);
+          }
+        }
+      }
+    } else {
+      const mainHit = await mainP;
+      results = mainHit.results;
+      errors = mainHit.errors;
+      noteNamed(results);
+      results = results.filter(qualifies);
+      if (aliasP) {
+        const retry = await aliasP;
+        noteNamed(retry.results);
+        results = mergeQualifiedResults(results, retry.results, qualifies);
+        if (retry.errors && retry.errors.length) errors = errors.concat(retry.errors);
+      }
+      if (extraP) {
+        await extraP;
+        for (const extra of extras) {
+          noteNamed(extra.results);
+          results = mergeQualifiedResults(results, extra.results, qualifies);
+          if (extra.errors && extra.errors.length && !extra.silentErrors) errors = errors.concat(extra.errors);
+        }
+      }
+      if (memoryRows.length) {
+        noteNamed(memoryRows);
+        results = mergeQualifiedResults(results, memoryRows, qualifies);
+      }
+      if (torznabIxs.length || builtInSearchP || cloudSearchP || torboxSearchP) {
+        const hasUsenetHits = results.some((r) => r.sourceKind !== 'debrid');
+        const tzP = torznabIxs.length ? torznabMainP : null;
+        let tz = null, bi = null, cl = null, tb = null;
+        if (deferSlowTorznab && hasUsenetHits) {
+          // Usenet already delivered healthy hits: collect any Debrid search (Torznab, built-in,
+          // cloud, TorBox) that finishes within ONE shared 150ms grace window, and abort the rest so
+          // usenet_first pays at most 150ms total instead of stacking timers or waiting 2s on TorBox.
+          let graceTimer = null;
+          const settled = { tz: null, bi: null, cl: null, tb: null };
+          const waiters = [];
+          if (tzP) waiters.push(tzP.then((v) => { settled.tz = v; }).catch(() => {}));
+          if (builtInSearchP) waiters.push(builtInSearchP.then((v) => { settled.bi = v; }).catch(() => {}));
+          if (cloudSearchP) waiters.push(cloudSearchP.then((v) => { settled.cl = v; }).catch(() => {}));
+          if (torboxSearchP) waiters.push(torboxSearchP.then((v) => { settled.tb = v; }).catch(() => {}));
+          await Promise.race([
+            Promise.all(waiters),
+            new Promise((resolve) => { graceTimer = setTimeout(resolve, 150); }),
+          ]);
+          clearTimeout(graceTimer);
+          tz = settled.tz; bi = settled.bi; cl = settled.cl; tb = settled.tb;
+          if (tzP && !tz && torznabCtrl) {
+            debridDeferred = true;
+            torznabCtrl.abort();
+            debug.log('debrid', `torznab deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length} ms=${Date.now() - torzT0}`);
+          }
+          if ((builtInSearchP && !bi) || (cloudSearchP && !cl)) {
+            debridDeferred = true;
+            if (builtInCtrl) builtInCtrl.abort();
+            debug.log('debrid', `built-in search deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length} ms=${Date.now() - builtInT0}`);
+          }
+          if (torboxSearchP && !tb) {
+            debridDeferred = true;
+            if (torboxCtrl) torboxCtrl.abort();
+            debug.log('debrid', `torbox search deferred (usenet_first fast path) q="${params.q || ''}" usenetHits=${results.length}`);
+          }
+        } else {
+          [tz, bi, cl, tb] = await Promise.all([
+            tzP || Promise.resolve(null),
+            builtInSearchP || Promise.resolve(null),
+            cloudSearchP || Promise.resolve(null),
+            torboxSearchP || Promise.resolve(null),
+          ]);
+        }
+        mergeDebridSources(tz, bi, cl, tb);
+      }
     }
     // Skip indexers that already timed out during this search so empty-result fallbacks do not
     // pay another full timeoutMs waiting on an already-hung provider.
@@ -3658,7 +3805,7 @@ class Pipeline {
     for (const err of errors || []) {
       if (err && err.indexer && isIndexerTimeoutError(err.error)) timedOut.add(err.indexer);
     }
-    const retryIxs = activeIxs.filter((ix) => !timedOut.has(ix.name));
+    const retryIxs = usenetDeferred ? [] : activeIxs.filter((ix) => !timedOut.has(ix.name));
     // Fallback: long branded titles ("Brand Name Subtitle SxxEyy") often index under the
     // shorter brand — retry once with a trimmed QUERY, but verify hits against the FULL
     // original title so the shorter search can never surface a different film.
@@ -3702,43 +3849,13 @@ class Pipeline {
     const skipCacheCheck = this._currentSourcePriority() === 'usenet_first'
       && !opts.includeAllSources
       && results.some((r) => r.sourceKind !== 'debrid');
-    if (cacheCheckProvs.length && results.length && !skipCacheCheck) {
-      // Prioritize highest-seeder releases first so the top 120 hashes cover the best copies.
-      const uncheckedRows = results
-        .filter((r) => r.sourceKind === 'debrid' && r.infoHash && !r.cached)
-        .sort((a, b) => (b.seeders || 0) - (a.seeders || 0))
-        .slice(0, 120);
-      const unchecked = uncheckedRows.map((r) => r.infoHash);
-      if (unchecked.length) {
-        const ccT0 = Date.now();
-        const detail = await checkDebridCachedDetailed(cacheCheckProvs, unchecked, {
-          timeoutMs: 1200,
-          httpFn: this.debridHttpFn,
-        });
-        debug.log('debrid', `cache-check hashes=${unchecked.length} cached=${detail.cached.size} ms=${Date.now() - ccT0}`);
-        const checkedHashes = new Set(unchecked.map((h) => String(h).toLowerCase()));
-        for (const r of results) {
-          if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
-          const h = String(r.infoHash).toLowerCase();
-          if (!checkedHashes.has(h)) continue;
-          r._cacheChecked = new Set(detail.checkedTypes);
-          const hitProvs = new Set();
-          for (const [ptype, pset] of detail.byProvider.entries()) {
-            if (pset.has(h)) hitProvs.add(ptype);
-          }
-          if (hitProvs.size) {
-            r.cached = true;
-            r._cachedOn = hitProvs;
-          }
-        }
-      }
-    }
+    if (!skipCacheCheck) await runDebridCacheCheck();
     // A thin titled page plus failed remux/size-desc extras must not cache for 60s —
     // the next Play would replay "no sources" while the indexer is already healthy.
     const extraFailed = extras.length
       && extras.every((e) => !(e.results && e.results.length) && (e.errors && e.errors.length));
     const skipCache = extraFailed && results.length < 4;
-    return { at: Date.now(), results, errors, skipCache, namedEpisodes, debridDeferred, partial: !!(errors && errors.some(isTransientSearchError)) };
+    return { at: Date.now(), results, errors, skipCache, namedEpisodes, debridDeferred, usenetDeferred, partial: !!(errors && errors.some(isTransientSearchError)) };
   }
 
   // Search + rank only (powers the Sources drawer). Applies cached verdict adjustments.
@@ -3754,7 +3871,9 @@ class Pipeline {
       const mode = this._currentSourcePriority();
       if (mode === 'debrid_only') throw new Error('Debrid only mode is enabled, but no Debrid account or search source is active');
       if (mode === 'usenet_only') throw new Error('Usenet only mode is enabled, but no Usenet indexers are configured');
-      throw new Error('no indexers configured');
+      const err = new Error('no indexers configured');
+      err.status = 503;
+      throw err;
     }
     // Scene names never carry punctuation — "Tom Clancy's Jack Ryan: Ghost War" must reach
     // the indexer as "Tom Clancys Jack Ryan Ghost War" or it finds nothing. Hyphens split into
@@ -3861,31 +3980,49 @@ class Pipeline {
       hit = this._getFreshSearchHit(titleKey, maxAgeMs);
       if (hit) this._rememberSearchHit(key, hit);
     }
-    // Never reuse a Usenet-only fast-path cache hit when the caller needs all sources (Sources
-    // drawer or manual pick). For a pinned resume, reuse a Usenet-only hit in 0ms if the pinned
-    // Usenet release is ALREADY inside it; only fetch all sources when the pin (e.g. Debrid) is missing.
+    // Never reuse a Usenet-only or Debrid-only fast-path cache hit when the caller needs all
+    // sources (Sources drawer or manual pick), or when sourcePriority switched to the deferred side.
+    // For a pinned resume, reuse a fast-path hit in 0ms if the pinned release is ALREADY inside it;
+    // only fetch all sources when the pin is missing.
+    const prio = this._currentSourcePriority();
     let fetchAll = needAllSources;
-    if (hit && hit.debridDeferred) {
-      if (needAllSources) {
-        hit = null;
-      } else if (params.pinnedResume && hasPickTarget && !(hit.results || []).some(matchesPick)) {
-        hit = null;
-        fetchAll = true;
+    const hitNeedsRefetch = (h) => {
+      if (!h) return false;
+      if (h.debridDeferred) {
+        if (needAllSources || prio === 'debrid_first' || prio === 'debrid_only') return true;
+        if (params.pinnedResume && hasPickTarget && !(h.results || []).some(matchesPick)) {
+          fetchAll = true;
+          return true;
+        }
       }
+      if (h.usenetDeferred) {
+        if (needAllSources || prio === 'usenet_first' || prio === 'usenet_only') return true;
+        if (params.pinnedResume && hasPickTarget && !(h.results || []).some(matchesPick)) {
+          fetchAll = true;
+          return true;
+        }
+      }
+      return false;
+    };
+    if (hit && hitNeedsRefetch(hit)) hit = null;
+    // Cross-wantUhd keys: wantUhd=true runs a strict superset of wantUhd=false (adds only 2160p
+    // widening on Newznab). Coalescing wantUhd=false (e.g. checkAvailability) onto a fresh or
+    // in-flight wantUhd=true search eliminates duplicate concurrent fanouts on every Detail page.
+    const altExtra = widenSearch === false ? [] : widenSearchQueries(params.q, wanted, { wantUhd: !wantUhd, aliases: params.aliases });
+    const altAka = altExtra.length ? altExtra.concat(['size-desc']) : altExtra;
+    const altKey = this._searchCacheKey(params, { wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
+    const altTitleKey = this._searchCacheKey(params, { ignoreCatalogIds: true, wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
+    const lookupAltHit = (ageMs = Number.POSITIVE_INFINITY) => this._getFreshSearchHit(altKey, ageMs)
+      || ((params.imdbid || params.tvdbid) ? this._getFreshSearchHit(altTitleKey, ageMs) : null);
+    if (!hit && !wantUhd && !bypassCache) {
+      const uhdHit = lookupAltHit(maxAgeMs);
+      if (uhdHit && !hitNeedsRefetch(uhdHit)) hit = uhdHit;
     }
     // Cross-wantUhd 0ms fast path: if the user picked a 1080p release from a 4K Sources drawer (or
     // vice versa), check the opposite wantUhd cache BEFORE firing a 2-6s live search.
-    const lookupAltHit = () => {
-      const altExtra = widenSearch === false ? [] : widenSearchQueries(params.q, wanted, { wantUhd: !wantUhd, aliases: params.aliases });
-      const altAka = altExtra.length ? altExtra.concat(['size-desc']) : altExtra;
-      const altKey = this._searchCacheKey(params, { wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
-      const altTitleKey = this._searchCacheKey(params, { ignoreCatalogIds: true, wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
-      return this._getFreshSearchHit(altKey, Number.POSITIVE_INFINITY)
-        || ((params.imdbid || params.tvdbid) ? this._getFreshSearchHit(altTitleKey, Number.POSITIVE_INFINITY) : null);
-    };
     if (!hit && hasPickTarget && !bypassCache) {
       const altHit = lookupAltHit();
-      if (altHit && (!needAllSources || !altHit.debridDeferred) && (altHit.results || []).some(matchesPick)) {
+      if (altHit && (!needAllSources || (!altHit.debridDeferred && !altHit.usenetDeferred)) && (altHit.results || []).some(matchesPick)) {
         hit = altHit;
       }
     }
@@ -3895,13 +4032,23 @@ class Pipeline {
     } else {
       this.metrics.searchCacheMisses++;
       if (params.pinnedResume && hasPickTarget && !fetchAll) fetchAll = true;
-      const inflightKey = fetchAll ? `${key}|all` : key;
-      const inflightTitleKey = fetchAll ? `${titleKey}|all` : titleKey;
+      const canDeferEitherSide = (prio === 'usenet_first' || prio === 'debrid_first')
+        && hasNewznab && (hasTorznab || hasTorboxSearch || hasBuiltInDebrid);
+      const useAllBucket = fetchAll && canDeferEitherSide;
+      const inflightKey = useAllBucket ? `${key}|all` : key;
+      const inflightTitleKey = useAllBucket ? `${titleKey}|all` : titleKey;
       let pending = this.searchInflight.get(inflightKey);
       let pendingKey = inflightKey;
       if (!pending && (params.imdbid || params.tvdbid)) {
         pending = this.searchInflight.get(inflightTitleKey);
         pendingKey = inflightTitleKey;
+      }
+      if (!pending && !wantUhd) {
+        const uhdInflightKey = useAllBucket ? `${altKey}|all` : altKey;
+        const uhdInflightTitleKey = useAllBucket ? `${altTitleKey}|all` : altTitleKey;
+        pending = this.searchInflight.get(uhdInflightKey)
+          || ((params.imdbid || params.tvdbid) ? this.searchInflight.get(uhdInflightTitleKey) : null);
+        if (pending) pendingKey = uhdInflightKey;
       }
       if (pending) this.metrics.searchInflightJoins++;
       if (!pending) {
@@ -4044,7 +4191,9 @@ class Pipeline {
       const mode = this._currentSourcePriority();
       if (mode === 'debrid_only') throw new Error('Debrid only mode is enabled, but no Debrid account or search source is active');
       if (mode === 'usenet_only') throw new Error('Usenet only mode is enabled, but no Usenet indexers are configured');
-      throw new Error('no indexers configured');
+      const err = new Error('no indexers configured');
+      err.status = 503;
+      throw err;
     }
     const title = String(params.title || '').trim();
     if (!title) throw new Error('title required');
@@ -5046,6 +5195,27 @@ class Pipeline {
           }
         }
       }
+      // Debrid-first Usenet rescue: if Debrid fast-path skipped slow Usenet indexers and EVERY
+      // Debrid candidate failed or turned out uncached, run full Usenet search now so the title
+      // still plays seamlessly from Usenet.
+      if (!explicitPick && this._currentSourcePriority() === 'debrid_first'
+        && !playable.some((c) => c.sourceKind !== 'debrid')
+        && this._usenetIndexers(this.indexers()).length) {
+        const rzT0 = Date.now();
+        const full = await this.search(params, policy, { includeAllSources: true, bypassCache: true });
+        let fbUsenet = this._playableCandidates(full.candidates, params).filter((c) => c.sourceKind !== 'debrid');
+        if (fbUsenet.length) {
+          fbUsenet = this._orderForPipe(fbUsenet, policy);
+          fbUsenet = this._orderForPicture(fbUsenet, policy);
+          debug.log('debrid', `debrid_first Usenet rescue found ${fbUsenet.length} candidates in ${Date.now() - rzT0}ms`);
+          const sRescue = new PlaySession(params, fbUsenet);
+          sRescue.policy = policy;
+          this.sessions.set(sRescue.id, sRescue);
+          const r = await this._advance(sRescue, mountOpts, { width });
+          if (r && typeof r === 'object') r.searchMs = searchMs;
+          return r;
+        }
+      }
       if (policy.exactResolutionRank != null) {
         const relaxed = { ...policy };
         delete relaxed.exactResolutionRank;
@@ -5421,10 +5591,50 @@ class Pipeline {
       && ((params.pickKey && playable[0].pickKey === params.pickKey) || (params.pick && playable[0].name === params.pick)));
     if (!userChose) playable = this._orderForPipe(playable, policy, { preserveLead: hasPinnedLead });
     if (!userChose && !params.pinnedResume) playable = this._orderForPicture(playable, policy);
-    // Never fire speculative addMagnet/createtorrent calls against Debrid while merely browsing a
-    // Details page — searchCache is already warm, so Play will resolve the top Debrid link cleanly.
     if (playable[0] && playable[0].sourceKind === 'debrid') {
-      return { candidate: playable[0], attempts: [], prepared: false };
+      const topDebrid = playable[0];
+      const topOpts = topDebrid.releaseEpisode ? { ...mountOpts, wantedEpisode: topDebrid.releaseEpisode } : mountOpts;
+      // 1. Always reuse an ALREADY-LIVE Debrid mount (e.g. keepPrepared=true right after Stop)
+      //    at zero API cost instead of reporting a prepare miss.
+      const liveId = this.mountByUrl.get(mountIdentity(topDebrid, topOpts));
+      const live = liveId ? this.mounts.get(liveId) : null;
+      const deadLive = live && (live._closed || (live.health && live.health.verdict === 'blocked'));
+      if (live && live.streamable && !deadLive) {
+        live._touched = Date.now();
+        if (topDebrid.name) live._releaseName = topDebrid.name;
+        const remPolicy = this._rememberPolicyForCandidate(policy, topDebrid);
+        this._rememberTitlePrepared(params, remPolicy, live, topDebrid);
+        if (chosen.widened && this._prepareJobKey(params, remPolicy) !== this._prepareJobKey(params, policy)) {
+          this._rememberTitlePrepared(params, policy, live, topDebrid, { noHigherRank: true });
+        }
+        return { vf: live, candidate: topDebrid, attempts: [], prepared: true };
+      }
+      // 2. Never fire speculative addMagnet/createtorrent calls against Debrid while merely
+      //    browsing un-owned titles. ONLY pre-mount Debrid when it creates ZERO cloud clutter
+      //    (already in the user's Debrid cloud — e.g. Continue Watching / season packs — or a
+      //    stateless direct-dl provider like Premiumize/EasyDebrid), OR for imminent Up Next
+      //    autoplay of a confirmed-cached episode.
+      const zeroClutter = canWarmDebridWithoutCloudClutter(this._enabledDebridProviders(), topDebrid);
+      const allowNextUp = !!(mountOpts && mountOpts.nextUp && topDebrid.cached);
+      if (!zeroClutter && !allowNextUp) {
+        return { candidate: topDebrid, attempts: [], prepared: false, searchWarmed: true };
+      }
+      if (prepSignal && prepSignal.aborted) return { candidate: topDebrid, attempts: [], prepared: false, aborted: true };
+      const res = await this._tryCandidate(topDebrid, { ...mountOpts, startupPriority: 'prepare' });
+      if (res.vf && !res.fail) {
+        res.vf._touched = Date.now();
+        if (!mountHasActivePlayback(res.vf)) res.vf._preparedOnly = true;
+        if (topDebrid.name) res.vf._releaseName = topDebrid.name;
+        this.mounts.set(res.vf.id, res.vf);
+        this.mountByUrl.set(res.vf._mountIdentity || mountIdentity(topDebrid, topOpts), res.vf.id);
+        const remPolicy = this._rememberPolicyForCandidate(policy, topDebrid);
+        this._rememberTitlePrepared(params, remPolicy, res.vf, topDebrid);
+        if (chosen.widened && this._prepareJobKey(params, remPolicy) !== this._prepareJobKey(params, policy)) {
+          this._rememberTitlePrepared(params, policy, res.vf, topDebrid, { noHigherRank: true });
+        }
+        return { vf: res.vf, candidate: topDebrid, attempts: [], prepared: true };
+      }
+      return { candidate: topDebrid, attempts: [{ name: topDebrid.name, fail: res.fail || 'prepare failed' }], prepared: false, searchWarmed: true };
     }
     const attempts = [];
     const started = Date.now();

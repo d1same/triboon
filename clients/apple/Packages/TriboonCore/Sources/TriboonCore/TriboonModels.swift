@@ -10,6 +10,11 @@ public struct TriboonProfile: Codable, Identifiable, Equatable, Sendable {
     public let maturity: Int?
 }
 
+public struct ProfilePinVerifyResponse: Codable, Sendable {
+    public let ok: Bool
+    public let proof: String?
+}
+
 public struct TriboonUser: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String

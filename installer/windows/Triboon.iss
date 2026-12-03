@@ -97,9 +97,33 @@ const
   SERVICE_NAME = 'Triboon';
   SVC_EXE = 'triboon-service.exe';
 
+var
+  SavedCustomPort: String;
+
 function AppFile(const n: String): String;
 begin
   Result := ExpandConstant('{app}') + '\' + n;
+end;
+
+// Preserve any custom PORT from an existing triboon-service.xml across upgrades.
+procedure ReadExistingCustomPort();
+var xmlPath, s, tag, rest: String; raw: AnsiString; p, q, i: Integer; valid: Boolean;
+begin
+  SavedCustomPort := '';
+  xmlPath := AppFile('triboon-service.xml');
+  if not LoadStringFromFile(xmlPath, raw) then exit;
+  s := raw;
+  tag := 'name="PORT" value="';
+  p := Pos(tag, s);
+  if p <= 0 then exit;
+  rest := Copy(s, p + Length(tag), 16);
+  q := Pos('"', rest);
+  if q <= 1 then exit;
+  rest := Copy(rest, 1, q - 1);
+  valid := (Length(rest) >= 1) and (Length(rest) <= 5);
+  for i := 1 to Length(rest) do
+    if (rest[i] < '0') or (rest[i] > '9') then valid := False;
+  if valid and (rest <> '7777') then SavedCustomPort := rest;
 end;
 
 // sc query returns 1060 (ERROR_SERVICE_DOES_NOT_EXIST) only when the service is fully gone.
@@ -171,6 +195,8 @@ begin
   if not LoadStringFromFile(xmlPath, raw) then exit;
   content := raw;
   StringChangeEx(content, '%ProgramData%\Triboon\data', ExpandConstant('{commonappdata}\Triboon\data'), True);
+  if SavedCustomPort <> '' then
+    StringChangeEx(content, 'name="PORT" value="7777"', 'name="PORT" value="' + SavedCustomPort + '"', True);
   SaveStringToFile(xmlPath, content, False);
 end;
 
@@ -181,6 +207,7 @@ begin
   Result := '';
   if not ServiceExists() then exit;   // FRESH INSTALL: no prior service → nothing to stop/clean; [Files] just lays down the payload and [Dirs] creates the (empty) ProgramData data dir.
   // UPGRADE path from here down. User data lives in ProgramData and is NEVER touched by any of this.
+  ReadExistingCustomPort();            // remember custom PORT before files are replaced
   BackupData();                        // snapshot config to data-backup before anything else
   StopTray();                          // stop the per-user tray so it can't hold an app-dir handle
   // The running service locks node.exe + the wrapper exe, so [Files] would fail to overwrite them.

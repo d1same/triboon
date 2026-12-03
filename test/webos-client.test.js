@@ -80,3 +80,12 @@ test('LG webOS client: web/index.html wires TV mode, LG Back/media keys, DTS cap
     assert.ok(/@[0-9a-f]{40}$/.test(ref), `webos.yml action pinned by full SHA: ${ref}`);
   }
 });
+
+test('LG webOS Round 2: cancelable auto-connect splash and Triboon brand ink theme', () => {
+  const html = read('clients/webos/index.html');
+  const js = read('clients/webos/connect.js');
+  assert.match(html, /--bg:\s*#0B0812/);
+  assert.match(html, /id="cancelBtn"/);
+  assert.match(js, /function cancelConnect\(\)/);
+  assert.match(js, /if \(cancelConnect\(\)\) return;/);
+});

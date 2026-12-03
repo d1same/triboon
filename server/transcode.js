@@ -564,9 +564,9 @@ function spawnTranscode(streamUrl, { startSeconds = 0, audioTrack = 0, height = 
   if (!ff || !enc) throw new Error('no H.264 encoder available');
   const lad = LADDER[height] || LADDER[1080];
   const isVaapi = enc.name === 'h264_vaapi';
-  const filters = [];
+  const filters = [`scale=-2:'min(${lad.h},ih)'`];
   if (hdr) filters.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
-  filters.push(`scale=-2:'min(${lad.h},ih)'`, isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
+  filters.push(isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
   const encArgs = enc.name === 'libx264'
     ? ['-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-crf', '21', '-maxrate', lad.maxb, '-bufsize', '24M']
     : ['-c:v', enc.name, '-b:v', lad.vb, '-maxrate', lad.maxb];
@@ -710,9 +710,9 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     const lad = LADDER[height] || LADDER[1080];
     const isVaapi = enc.name === 'h264_vaapi';
     if (isVaapi) vaapiPre = ['-vaapi_device', '/dev/dri/renderD128'];
-    const filters = [];
+    const filters = [`scale=-2:'min(${lad.h},ih)'`];
     if (hdr) filters.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
-    filters.push(`scale=-2:'min(${lad.h},ih)'`, isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
+    filters.push(isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
     const encArgs = enc.name === 'libx264'
       ? ['-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-crf', '21', '-profile:v', 'high', '-level:v', '4.1', '-maxrate', lad.maxb, '-bufsize', '24M']
       : ['-c:v', enc.name, '-b:v', lad.vb, '-maxrate', lad.maxb];

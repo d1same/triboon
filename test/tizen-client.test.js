@@ -104,3 +104,12 @@ test('Samsung Tizen: store listing guide and pinned GitHub Actions workflow exis
     assert.ok(/@[0-9a-f]{40}$/.test(ref), `tizen.yml action pinned by full SHA: ${ref}`);
   }
 });
+
+test('Samsung Tizen Round 2: cancelable auto-connect splash and Triboon brand ink theme', () => {
+  const html = read('clients/tizen/index.html');
+  const js = read('clients/tizen/connect.js');
+  assert.match(html, /--bg:\s*#0B0812/);
+  assert.match(html, /id="cancelBtn"/);
+  assert.match(js, /function cancelConnect\(\)/);
+  assert.match(js, /if \(cancelConnect\(\)\) return;/);
+});

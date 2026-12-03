@@ -313,7 +313,74 @@ fn mdns_ptr_query(name: &str) -> Vec<u8> {
     mdns_query(name, 12, false)
 }
 
+#[cfg(target_os = "windows")]
+fn bind_reuse_udp_v4(addr: SocketAddrV4) -> Option<UdpSocket> {
+    use std::os::windows::io::FromRawSocket;
+
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const IPPROTO_UDP: i32 = 17;
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const INVALID_SOCKET: usize = !0usize;
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn socket(af: i32, kind: i32, protocol: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+    }
+
+    // Ensure Winsock is initialized before calling raw socket().
+    let _init = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).ok()?;
+    drop(_init);
+
+    // SAFETY: Standard Winsock2 FFI for a single AF_INET/SOCK_DGRAM socket; closed on any error,
+    // or transferred into std::net::UdpSocket::from_raw_socket on success.
+    unsafe {
+        let raw = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if raw == INVALID_SOCKET {
+            return None;
+        }
+        let reuse: i32 = 1;
+        let _ = setsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            (&reuse as *const i32).cast::<u8>(),
+            std::mem::size_of::<i32>() as i32,
+        );
+        let sa = SockAddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: addr.port().to_be(),
+            sin_addr: addr.ip().octets(),
+            sin_zero: [0; 8],
+        };
+        if bind(raw, &sa, std::mem::size_of::<SockAddrIn>() as i32) != 0 {
+            closesocket(raw);
+            return None;
+        }
+        Some(UdpSocket::from_raw_socket(raw as u64))
+    }
+}
+
 fn bind_mdns_socket(addr: SocketAddrV4, iface: Option<Ipv4Addr>) -> Option<UdpSocket> {
+    #[cfg(target_os = "windows")]
+    let socket = if addr.port() == MDNS_PORT {
+        bind_reuse_udp_v4(addr).or_else(|| UdpSocket::bind(addr).ok())?
+    } else {
+        UdpSocket::bind(addr).ok()?
+    };
+    #[cfg(not(target_os = "windows"))]
     let socket = UdpSocket::bind(addr).ok()?;
     let _ = socket.set_read_timeout(Some(Duration::from_millis(50)));
     let _ = socket.set_multicast_ttl_v4(255);

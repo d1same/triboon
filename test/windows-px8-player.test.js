@@ -793,3 +793,25 @@ test('Windows audit fixes: track reset, 0.0 resume guard, UAC ShellExecuteW, idl
     'Windows bridge exposes pauseVideo and toggleVideo aliases');
   assert.match(playerJs, /send\('mute', \{ muted: nextMuted \}\)/, 'mute toggles mute state without clobbering saved volume');
 });
+
+test('Windows audit Round 2: release binary sizing, mDNS SO_REUSEADDR, buffered mpv.log, hwdec fallback, off-actor Cast, growing side subs, remux audio, Escape fullscreen', () => {
+  const cargoToml = read('clients/windows-px8/src-tauri/Cargo.toml');
+  const playerRs = read('clients/windows-px8/src-tauri/src/player.rs');
+  const castRs = read('clients/windows-px8/src-tauri/src/cast.rs');
+  const bridgeJs = read('clients/windows-px8/ui/bridge.js');
+  const playerJs = read('clients/windows-px8/ui/player.js');
+
+  assert.match(cargoToml, /opt-level = "s"[\s\S]{0,80}codegen-units = 1/);
+  assert.match(castRs, /SO_REUSEADDR/);
+  assert.match(castRs, /bind_reuse_udp_v4/);
+  assert.match(playerRs, /static MPV_LOG_WRITER: Mutex<Option<\(std::io::BufWriter<std::fs::File>, u64\)>>/);
+  assert.match(playerRs, /\("direct3d", None, "no"\)/);
+  assert.match(playerRs, /sub-reload/);
+  assert.match(playerRs, /ControlAction::CastStop/);
+  assert.match(playerRs, /UpdateAction::AudioChoices/);
+  assert.match(playerRs, /__tvNativeVideoAudio/);
+  assert.match(playerRs, /\.name\("triboon-cast-session"\.into\(\)\)[\s\S]{0,200}cast::cast_server_hints\(&server\)/);
+  assert.match(bridgeJs, /updateAudioChoices\(raw\)/);
+  assert.match(bridgeJs, /castStop\(\)/);
+  assert.match(playerJs, /if \(exitFullscreenFirst && currentWindow && typeof currentWindow\.isFullscreen === 'function'\)/);
+});

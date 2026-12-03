@@ -30,10 +30,23 @@ function scopedMapKey(nzbXml, opts = {}) {
     .digest('hex');
 }
 
+const MAX_MEM_MAPS = 128;
+
 class MountMapStore {
-  constructor(dir) {
+  constructor(dir, maxMem = MAX_MEM_MAPS) {
     this.dir = dir;
+    this.maxMem = Math.max(8, Number(maxMem) || MAX_MEM_MAPS);
     this.mem = new Map();
+  }
+
+  _remember(key, val) {
+    if (this.mem.has(key)) this.mem.delete(key);
+    this.mem.set(key, val);
+    while (this.mem.size > this.maxMem) {
+      const oldest = this.mem.keys().next().value;
+      if (oldest === undefined) break;
+      this.mem.delete(oldest);
+    }
   }
 
   keyFor(nzbXml) {
@@ -43,13 +56,17 @@ class MountMapStore {
   get(nzbXmlOrKey) {
     const key = /^[a-f0-9]{64}$/.test(String(nzbXmlOrKey || '')) ? nzbXmlOrKey : mapKey(nzbXmlOrKey);
     if (!key || !this.dir) return null;
-    if (this.mem.has(key)) return this.mem.get(key);
+    if (this.mem.has(key)) {
+      const hit = this.mem.get(key);
+      this._remember(key, hit);
+      return hit;
+    }
     try {
       const raw = fs.readFileSync(path.join(this.dir, key), 'utf8');
       const parsed = JSON.parse(raw);
       if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.volumes)) return null;
       if (parsed.password) return null;
-      this.mem.set(key, parsed);
+      this._remember(key, parsed);
       return parsed;
     } catch {
       return null;
@@ -62,7 +79,7 @@ class MountMapStore {
     if (!key) return;
     const clean = { ...record };
     delete clean.password;
-    this.mem.set(key, clean);
+    this._remember(key, clean);
     fs.promises.mkdir(this.dir, { recursive: true }).then(() => {
       const dest = path.join(this.dir, key);
       const tmp = dest + '.tmp';

@@ -560,3 +560,47 @@ test('Roku audit regressions: spinner deadlock fix, 4K check, VRAM cleanup, task
   assert.match(brs, /else if m\.activeView = "profiles"\s*\r?\n\s*if m\.pickedProfileThisSession/);
   assert.doesNotMatch(brs, /"\/api\/watch\?profile=" \+ m\.profileId\s*,/);
 });
+
+test('Roku audit Round 2: PIN verification, x-triboon-profile & IPTV _pf, 3-way calendar queue, HD w780 backdrops, UA 3.6, local show watchlist key', () => {
+  const taskXml = read('clients/roku/components/TriboonApiTask.xml');
+  const taskBrs = read('clients/roku/components/TriboonApiTask.brs');
+  const brs = read('clients/roku/components/MainScene.brs');
+
+  assert.match(taskXml, /id="profileProof"/);
+  assert.match(taskBrs, /User-Agent", "TriboonRoku\/3\.6"/);
+  assert.match(taskBrs, /AddHeader\("x-triboon-profile", m\.top\.profileProof\)/);
+  assert.match(brs, /"\/api\/me\/profiles\/" \+ pid\.EncodeUriComponent\(\) \+ "\/verify"/);
+  assert.match(brs, /function iptvProfileParam\(\) as String/);
+  assert.match(brs, /sub pumpCalendarTvQueue\(\)[\s\S]{0,200}m\.calendarTvActive < 3/);
+  assert.match(brs, /function backdropImgSize\(\) as String[\s\S]{0,120}"w780"/);
+  assert.match(brs, /else if m\.detailContext\.kind = "local_show"[\s\S]{0,180}"tmdb:tv:"/);
+});
+
+test('Roku Issue #88 guard: server advertises hlsTs and Roku detects pre-v3.6.11 servers to avoid silent fMP4 HLS', () => {
+  const serverSrc = read('server/index.js');
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const brs = read('clients/roku/components/MainScene.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+
+  // Server advertises MPEG-TS HLS capability explicitly on /api/server
+  assert.match(serverSrc, /hlsTs:\s*true/);
+
+  // Roku parses hlsTs capability + >= 3.6.11 semver fallback
+  assert.match(utils, /function TriboonServerSupportsHlsTs\(/);
+  assert.match(utils, /if serverInfo\.hlsTs = true then return true/);
+  assert.match(utils, /return pat >= 11/);
+
+  // TriboonOrderedVodStreams accepts allowHlsTs and skips fMP4 HLS as candidate #1 when false
+  assert.match(utils, /function TriboonOrderedVodStreams\(baseOrigin as String, playRes as Object, startSec as Integer, allowHlsTs = true as Boolean\)/);
+  assert.match(utils, /if allowHlsTs and playRes\.hlsUrl <> invalid/);
+  assert.match(utils, /if not allowHlsTs and playRes\.streamUrl <> invalid/);
+
+  // MainScene queries /api/server on startup & connect, forwards allowHlsTs, and surfaces upgrade hint in Audio dialog
+  assert.match(brs, /apiRequest\("server_info", "GET", "\/api\/server"/);
+  assert.match(brs, /else if tag = "server_info"\s*\r?\n\s*handleServerInfo\(res\)/);
+  assert.match(brs, /TriboonOrderedVodStreams\(m\.serverUrl, res\.data, startSec, allowHlsTs\)/);
+  assert.match(brs, /predates Roku MPEG-TS audio HLS \(v3\.6\.11\+\)/);
+
+  // Account browseStatus positioned above browseRows so it does not overlap row titles
+  assert.match(xml, /id="browseStatus"[^>]*translation="\[144, 224\]"/);
+});

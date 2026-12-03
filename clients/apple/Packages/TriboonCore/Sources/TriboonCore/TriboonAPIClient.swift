@@ -20,16 +20,37 @@ public enum TriboonAPIError: Error, LocalizedError, Sendable {
 public final class TriboonAPIClient: Sendable {
     public let baseOrigin: String
     public let token: String?
+    public let profileProof: String?
+    public let profileId: String?
     private let session: URLSession
 
-    public init(baseOrigin: String, token: String? = nil, session: URLSession = .shared) {
+    public init(
+        baseOrigin: String,
+        token: String? = nil,
+        profileProof: String? = nil,
+        profileId: String? = nil,
+        session: URLSession = .shared
+    ) {
         self.baseOrigin = baseOrigin
         self.token = token
+        self.profileProof = profileProof
+        self.profileId = profileId
         self.session = session
     }
 
     public func withToken(_ token: String?) -> TriboonAPIClient {
-        TriboonAPIClient(baseOrigin: baseOrigin, token: token, session: session)
+        TriboonAPIClient(
+            baseOrigin: baseOrigin,
+            token: token,
+            profileProof: profileProof,
+            profileId: profileId,
+            session: session
+        )
+    }
+
+    public func verifyProfilePin(profileId: String, pin: String) async throws -> ProfilePinVerifyResponse {
+        let safeId = profileId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? profileId
+        return try await request("POST", "/api/me/profiles/\(safeId)/verify", body: ["pin": pin])
     }
 
     // MARK: - Server & Auth
@@ -198,12 +219,25 @@ public final class TriboonAPIClient: Sendable {
     }
 
     public func fetchIPTVChannels() async throws -> [IPTVChannel] {
-        let res: IPTVChannelsResponse = try await request("GET", "/api/iptv/channels?lean=1")
+        let path: String
+        if let profileId, !profileId.isEmpty {
+            path = pathWithQuery("/api/iptv/channels", items: [
+                URLQueryItem(name: "lean", value: "1"),
+                URLQueryItem(name: "_pf", value: profileId),
+            ])
+        } else {
+            path = "/api/iptv/channels?lean=1"
+        }
+        let res: IPTVChannelsResponse = try await request("GET", path)
         return res.channels
     }
 
     public func playIPTV(idx: Int, cid: String) async throws -> IPTVPlayResponse {
-        let path = pathWithQuery("/api/iptv/play/\(idx)", items: [URLQueryItem(name: "cid", value: cid)])
+        var items = [URLQueryItem(name: "cid", value: cid)]
+        if let profileId, !profileId.isEmpty {
+            items.append(URLQueryItem(name: "_pf", value: profileId))
+        }
+        let path = pathWithQuery("/api/iptv/play/\(idx)", items: items)
         return try await request("GET", path)
     }
 
@@ -233,6 +267,9 @@ public final class TriboonAPIClient: Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if authenticated, let token, !token.isEmpty {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if authenticated, let profileProof, !profileProof.isEmpty {
+            req.setValue(profileProof, forHTTPHeaderField: "x-triboon-profile")
         }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")

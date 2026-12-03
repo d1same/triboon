@@ -50,6 +50,27 @@ test('LibraryDb creates composite sort indexes and batches newEpisodeInfo per pa
     assert.equal(beta.newEpisodes, 1, 'Beta has 1 recent episode');
     assert.deepEqual(beta.latestEpisode, { s: 2, e: 4 });
     assert.equal(oldShow.newEpisodes, undefined, 'Old Show outside recentMs has no newEpisodes badge');
+
+    // Partial indexes (WHERE kind != 'episode') must avoid temp B-tree sorts on top-level paging.
+    const planAdded = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT payload FROM library_items WHERE lib_id = 'tv1' AND kind != 'episode' ORDER BY added_at DESC, idx ASC LIMIT 40 OFFSET 0",
+    ).all().map((r) => String(r.detail || '')).join(' | ');
+    assert.doesNotMatch(planAdded, /TEMP B-TREE/i, `added.desc should use partial index without temp sort: ${planAdded}`);
+    const planTitle = db.db.prepare(
+      "EXPLAIN QUERY PLAN SELECT payload FROM library_items WHERE lib_id = 'tv1' AND kind != 'episode' ORDER BY title COLLATE NOCASE ASC, idx ASC LIMIT 40 OFFSET 0",
+    ).all().map((r) => String(r.detail || '')).join(' | ');
+    assert.doesNotMatch(planTitle, /TEMP B-TREE/i, `title.asc should use partial index without temp sort: ${planTitle}`);
+
+    // Legacy non-partial indexes from older installs must auto-upgrade to partial indexes on reopen.
+    db.db.exec('DROP INDEX IF EXISTS library_items_top_idx; CREATE INDEX library_items_top_idx ON library_items(lib_id, kind, added_at DESC)');
+    db.close();
+    const reopened = new LibraryDb(dir);
+    try {
+      const upgradedSql = reopened.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'library_items_top_idx'").get();
+      assert.match(String(upgradedSql && upgradedSql.sql || ''), /WHERE\s+kind\s*!=\s*'episode'/i, 'legacy top index auto-upgraded to partial');
+    } finally {
+      reopened.close();
+    }
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });

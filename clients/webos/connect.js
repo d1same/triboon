@@ -9,12 +9,14 @@
   const input = document.getElementById('serverInput');
   const connectBtn = document.getElementById('connectBtn');
   const retryBtn = document.getElementById('retryBtn');
+  const cancelBtn = document.getElementById('cancelBtn');
   const statusEl = document.getElementById('status');
   const savedRow = document.getElementById('savedRow');
   const savedUrlEl = document.getElementById('savedUrl');
 
   let busy = false;
   let activeOrigin = '';
+  let connectSeq = 0;
 
   function setStatus(message, kind) {
     statusEl.textContent = message || '';
@@ -26,7 +28,18 @@
     connectBtn.disabled = busy;
     retryBtn.disabled = busy;
     input.disabled = busy;
+    if (cancelBtn) cancelBtn.hidden = !busy;
     connectBtn.textContent = busy ? 'Connecting…' : 'Connect';
+  }
+
+  function cancelConnect() {
+    if (!busy) return false;
+    connectSeq += 1;
+    setBusy(false);
+    retryBtn.hidden = !activeOrigin;
+    setStatus('Connection cancelled. Enter a server address or press Connect.', '');
+    input.focus();
+    return true;
   }
 
   function getSavedServer() {
@@ -173,16 +186,20 @@
       return;
     }
     activeOrigin = origin;
+    const seq = ++connectSeq;
     setBusy(true);
-    setStatus('Connecting to ' + origin + '…', '');
+    setStatus('Connecting to ' + origin + '… (Press Back or Change Server to edit)', '');
+    if (cancelBtn) cancelBtn.focus();
     probeServer(origin)
       .then((info) => {
+        if (seq !== connectSeq) return;
         saveServer(origin);
         const launch = helpers.buildServerLaunchUrl(origin);
         setStatus('Connected to Triboon ' + (info.version || '') + '. Opening…', 'ok');
         window.location.assign(launch);
       })
       .catch((err) => {
+        if (seq !== connectSeq) return;
         setBusy(false);
         retryBtn.hidden = false;
         setStatus((err && err.message) || 'Could not connect to server.', 'err');
@@ -199,15 +216,25 @@
     connectTo(activeOrigin || input.value);
   });
 
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => {
+      cancelConnect();
+    });
+  }
+
   // LG Magic Remote & IR D-pad navigation + Back button (keyCode 461) exit compliance.
   document.addEventListener('keydown', (e) => {
     const code = e.keyCode || e.which;
     if (code === 461 || e.key === 'GoBack' || e.key === 'Escape') {
       e.preventDefault();
+      if (cancelConnect()) return;
       exitWebOSApp();
       return;
     }
-    const focusables = [input, connectBtn].concat(retryBtn.hidden ? [] : [retryBtn]);
+    const focusables = [input, connectBtn]
+      .concat(cancelBtn && !cancelBtn.hidden ? [cancelBtn] : [])
+      .concat(retryBtn.hidden ? [] : [retryBtn])
+      .filter((el) => el && !el.disabled);
     const idx = focusables.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || code === 40) {
       e.preventDefault();

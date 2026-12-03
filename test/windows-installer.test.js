@@ -184,3 +184,13 @@ test('release CI installs and validates the locked Inno Setup compiler without C
   assert.match(ps1, /ISCC version mismatch/,
     'the packager refuses a compiler version different from the lock');
 });
+
+test('Windows installer & tray Round 2: custom PORT preserved across upgrades and single-UAC Restart with handle disposal', () => {
+  const trayPs1 = read('installer/windows/triboon-tray.ps1');
+  assert.match(iss, /procedure ReadExistingCustomPort\(\)/);
+  assert.match(iss, /SavedCustomPort/);
+  assert.match(iss, /ReadExistingCustomPort\(\);/);
+  assert.match(trayPs1, /Restart-Service -Name '\$SERVICE' -Force/);
+  assert.match(trayPs1, /\$s\.Dispose\(\)/);
+  assert.match(trayPs1, /\$timer\.Dispose\(\)/);
+});

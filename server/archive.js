@@ -434,12 +434,27 @@ class ArchiveVirtualFile {
       else { idx = mid; break; }
     }
     let offset = start;
+    const priority = opts.priority || 'playback';
+    const allowSeamWarm = priority !== 'background' && priority !== 'health';
     while (offset < end && idx < this.extents.length) {
       const e = this.extents[idx];
       const from = e.offset + (offset - e.innerStart);
       const take = Math.min(e.innerStart + e.length, end) - offset;
       const vol = this.vols[e.vol];
       const volOpts = vol.partSize ? { ...opts, aheadEnd: vol._segForOffset(e.offset + e.length - 1) + 1 } : opts;
+      // Pre-warm the next volume's leading segment when approaching a RAR boundary so sequential 4K
+      // streaming never stalls on a cold NNTP RTT at every 50 MB volume seam.
+      const nextExtent = allowSeamWarm && idx + 1 < this.extents.length ? this.extents[idx + 1] : null;
+      const seamRemain = (e.innerStart + e.length) - (offset + take);
+      if (nextExtent && seamRemain <= 4 * 1024 * 1024 && nextExtent.vol !== e.vol) {
+        const nextVol = this.vols[nextExtent.vol];
+        if (nextVol && typeof nextVol._fetchSegment === 'function' && nextVol.segments && nextVol.segments.length) {
+          const nextSeg = nextVol.partSize ? nextVol._segForOffset(nextExtent.offset) : 0;
+          if (!nextVol.cache.has(nextSeg) && !nextVol.inflight.has(nextSeg)) {
+            nextVol._fetchSegment(nextSeg, 'readAhead').catch(() => {});
+          }
+        }
+      }
       try {
         yield* vol.read(from, from + take, volOpts);
       } catch (err) {
@@ -447,6 +462,10 @@ class ArchiveVirtualFile {
         throw err;
       }
       offset += take;
+      if (offset >= e.innerStart + e.length && vol && nextExtent && nextExtent.vol !== e.vol) {
+        // Release played-through volume's playhead pin so SharedCacheBudget can recycle its RAM.
+        vol.lastPlaybackOffset = 0;
+      }
       idx++;
     }
   }

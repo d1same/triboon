@@ -595,13 +595,35 @@ function TriboonBuildSubtitleTracks(baseOrigin as String, playRes as Object, met
     return tracks
 end function
 
-function TriboonPreferredVodStream(baseOrigin as String, playRes as Object, startSec as Integer) as Object
-    list = TriboonOrderedVodStreams(baseOrigin, playRes, startSec)
+function TriboonServerSupportsHlsTs(serverInfo as Dynamic) as Boolean
+    if serverInfo = invalid or type(serverInfo) <> "roAssociativeArray" then return true
+    if serverInfo.hlsTs = true then return true
+    if serverInfo.version = invalid then return true
+    ver = serverInfo.version.ToStr().Trim()
+    if ver = "" then return true
+    if Left(LCase(ver), 1) = "v" then ver = Mid(ver, 2)
+    parts = ver.Split(".")
+    if parts.Count() < 2 then return true
+    maj = Int(Val(parts[0]))
+    min = Int(Val(parts[1]))
+    pat = 0
+    if parts.Count() >= 3 then pat = Int(Val(parts[2]))
+    ' Server MPEG-TS HLS (fmt=ts) landed in v3.6.11. Earlier servers ignore fmt=ts and serve
+    ' fMP4 HLS segments, which Roku's native HLS player plays with audio="none" (silent video).
+    if maj > 3 then return true
+    if maj < 3 then return false
+    if min > 6 then return true
+    if min < 6 then return false
+    return pat >= 11
+end function
+
+function TriboonPreferredVodStream(baseOrigin as String, playRes as Object, startSec as Integer, allowHlsTs = true as Boolean) as Object
+    list = TriboonOrderedVodStreams(baseOrigin, playRes, startSec, allowHlsTs)
     if list.Count() > 0 then return list[0]
     return { url: "", streamFormat: "hls" }
 end function
 
-function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, startSec as Integer) as Object
+function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, startSec as Integer, allowHlsTs = true as Boolean) as Object
     list = []
     if playRes = invalid then return list
 
@@ -623,10 +645,11 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         TriboonAppendLiveCandidate(list, baseOrigin, playRes.streamUrl, "mp4")
     end if
 
-    ' 2. Full-timeline MPEG-TS VOD HLS with forced stereo 48kHz AAC-LC (vod=1&noPad=1&audioSafe=1&fmt=ts).
-    '    Roku's native HLS player drops muxed audio inside fMP4 segments (audio="none"); MPEG-TS (.ts)
-    '    segments carry muxed H.264/HEVC + stereo AAC audio reliably across every Roku model & OS.
-    if playRes.hlsUrl <> invalid and playRes.hlsUrl <> ""
+    ' 2. When connected to a server >= v3.6.11 (fmt=ts supported), prefer full-timeline MPEG-TS VOD HLS
+    '    with forced stereo 48kHz AAC-LC (vod=1&noPad=1&audioSafe=1&fmt=ts).
+    '    When connected to an older server (< v3.6.11) that lacks fmt=ts, /api/hls serves fMP4 segments
+    '    which Roku drops audio on (audio="none") — so prefer stereo-AAC remux/transcode MP4 first.
+    if allowHlsTs and playRes.hlsUrl <> invalid and playRes.hlsUrl <> ""
         hlsBase = TriboonResolveUrl(baseOrigin, playRes.hlsUrl)
         sep = "?"
         if Instr(1, hlsBase, "?") > 0 then sep = "&"
@@ -637,7 +660,18 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + startQ, "hls")
     end if
 
-    ' 3. Remux MP4 fallback
+    ' 3. When connected to an older server (< v3.6.11, no fmt=ts MPEG-TS HLS), prefer direct streamUrl
+    '    (MKV/MP4) BEFORE non-Rangeable chunked fMP4 remux/transcode and BEFORE legacy fMP4 HLS:
+    '    Roku drops audio on fMP4 HLS (audio="none") and errors on non-Rangeable chunked fMP4 pipes,
+    '    whereas direct MKV/MP4 plays immediately with Dolby AC-3/E-AC-3 audio on Streambars/AVRs and
+    '    AAC/MP3 audio on stereo TVs.
+    if not allowHlsTs and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
+        fmt = "mkv"
+        if directMp4 then fmt = "mp4"
+        TriboonAppendLiveCandidate(list, baseOrigin, playRes.streamUrl, fmt)
+    end if
+
+    ' 3b. Stereo-AAC Remux MP4 fallback
     if playRes.remuxUrl <> invalid and playRes.remuxUrl <> ""
         remuxBase = TriboonResolveUrl(baseOrigin, playRes.remuxUrl)
         rSep = "?"
@@ -647,11 +681,31 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         TriboonAppendLiveCandidate(list, baseOrigin, remuxBase + rSep + "audioSafe=1" + rStartQ, "mp4")
     end if
 
-    ' 4. Direct streamUrl last-resort fallback
-    if playRes.streamUrl <> invalid and playRes.streamUrl <> ""
-        fmt = "hls"
+    ' 3c. Stereo-AAC Transcode MP4 fallback (older servers)
+    if not allowHlsTs and playRes.transcodeUrl <> invalid and playRes.transcodeUrl <> ""
+        tcBase = TriboonResolveUrl(baseOrigin, playRes.transcodeUrl)
+        tSep = "?"
+        if Instr(1, tcBase, "?") > 0 then tSep = "&"
+        tStartQ = ""
+        if startSec > 1 then tStartQ = "&start=" + startSec.ToStr()
+        TriboonAppendLiveCandidate(list, baseOrigin, tcBase + tSep + "height=1080&audioSafe=1" + tStartQ, "mp4")
+    end if
+
+    ' 4. Direct streamUrl fallback (when allowHlsTs = true)
+    if allowHlsTs and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
+        fmt = "mkv"
         if directMp4 then fmt = "mp4"
         TriboonAppendLiveCandidate(list, baseOrigin, playRes.streamUrl, fmt)
+    end if
+
+    ' 5. Legacy fMP4 HLS as absolute last resort when server < v3.6.11
+    if not allowHlsTs and playRes.hlsUrl <> invalid and playRes.hlsUrl <> ""
+        hlsBase = TriboonResolveUrl(baseOrigin, playRes.hlsUrl)
+        sep = "?"
+        if Instr(1, hlsBase, "?") > 0 then sep = "&"
+        startQ = ""
+        if startSec > 1 then startQ = "&start=" + startSec.ToStr()
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + startQ, "hls")
     end if
 
     return list

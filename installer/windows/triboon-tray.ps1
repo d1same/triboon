@@ -1,4 +1,4 @@
-# Triboon server tray helper — a small system-tray icon so you can see the Triboon Windows service is
+﻿# Triboon server tray helper — a small system-tray icon so you can see the Triboon Windows service is
 # running and reach it in one click. It does NOT run the server (the "Triboon" Windows service does);
 # it just watches that service and gives quick actions. Launched hidden at login by triboon-tray.vbs.
 #
@@ -28,12 +28,27 @@ $icon = if (Test-Path $icoPath) { New-Object System.Drawing.Icon $icoPath } else
 function Get-SvcState {
   $s = Get-Service -Name $SERVICE -ErrorAction SilentlyContinue
   if (-not $s) { return 'not-installed' }
-  return $s.Status.ToString()   # Running | Stopped | StartPending | ...
+  try {
+    return $s.Status.ToString()   # Running | Stopped | StartPending | ...
+  } finally {
+    $s.Dispose()
+  }
 }
 
-# Service control needs admin (LocalSystem service) — relaunch the sc action elevated (one UAC prompt).
+# Service control needs admin (LocalSystem service) — relaunch elevated (one UAC prompt).
 function Invoke-SvcAdmin([string]$scArgs) {
   try { Start-Process -FilePath 'sc.exe' -ArgumentList $scArgs -Verb RunAs -WindowStyle Hidden } catch {}
+}
+
+# Restart in a single elevated PowerShell invocation so the user only sees one UAC prompt and
+# Start waits cleanly until the service has finished stopping.
+function Invoke-SvcRestart {
+  try {
+    Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+      '-Command', "Restart-Service -Name '$SERVICE' -Force"
+    ) -Verb RunAs -WindowStyle Hidden
+  } catch {}
 }
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
@@ -52,9 +67,9 @@ function Add-Item([string]$text, [scriptblock]$onClick) {
 
 $openItem = Add-Item 'Open Triboon dashboard' { Start-Process $Url }
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
-Add-Item 'Start server'   { Invoke-SvcAdmin "start $SERVICE" }   | Out-Null
-Add-Item 'Restart server' { Invoke-SvcAdmin "stop $SERVICE"; Start-Sleep -Milliseconds 800; Invoke-SvcAdmin "start $SERVICE" } | Out-Null
-Add-Item 'Stop server'    { Invoke-SvcAdmin "stop $SERVICE" }    | Out-Null
+Add-Item 'Start server'   { Invoke-SvcAdmin "start $SERVICE" } | Out-Null
+Add-Item 'Restart server' { Invoke-SvcRestart } | Out-Null
+Add-Item 'Stop server'    { Invoke-SvcAdmin "stop $SERVICE" } | Out-Null
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 Add-Item 'Open logs folder' { Start-Process 'explorer.exe' (Join-Path $AppDir 'logs') } | Out-Null
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -78,5 +93,11 @@ $timer.Start()
 # Prime the tooltip immediately.
 $notify.Text = "Triboon - $(Get-SvcState) ($Url)".Substring(0, [Math]::Min(63, "Triboon - $(Get-SvcState) ($Url)".Length))
 
-[System.Windows.Forms.Application]::Run()
-$notify.Dispose()
+try {
+  [System.Windows.Forms.Application]::Run()
+} finally {
+  if ($timer) { $timer.Stop(); $timer.Dispose() }
+  if ($notify) { $notify.Visible = $false; $notify.Dispose() }
+  if ($menu) { $menu.Dispose() }
+  if ($icon -and (Test-Path $icoPath)) { $icon.Dispose() }
+}

@@ -1,5 +1,8 @@
 sub init()
     m.serverUrl = TriboonRegRead("serverUrl")
+    m.serverVersion = TriboonRegRead("serverVersion")
+    m.serverSupportsHlsTs = true
+    if m.serverVersion <> "" then m.serverSupportsHlsTs = TriboonServerSupportsHlsTs({ version: m.serverVersion })
     m.authToken = TriboonRegRead("authToken")
     m.profileId = TriboonRegRead("profileId")
     if m.profileId = "" then m.profileId = "default"
@@ -38,6 +41,8 @@ sub init()
     m.calendarTabSeq = 0
     m.calendarUpcoming = []
     m.calendarShowQueried = {}
+    m.calendarTvQueue = []
+    m.calendarTvActive = 0
     m.searchCache = {}
     m.homeLibsMeta = []
     m.librariesMeta = []
@@ -105,9 +110,11 @@ sub init()
     if m.serverUrl <> "" and m.authToken <> ""
         showView("browse")
         m.browseStatus.text = "Connecting to " + m.serverUrl + "..."
+        apiRequest("server_info", "GET", "/api/server", invalid, false, 10)
         fetchMe()
     else if m.serverUrl <> ""
         showView("login")
+        apiRequest("server_info", "GET", "/api/server", invalid, false, 10)
         startQuickConnect()
     else
         showView("connect")
@@ -218,6 +225,10 @@ sub bindNodes()
     m.detailActions = []
     m.detailHasExtras = false
     m.watchlistMap = {}
+    m.profileProof = ""
+    m.pendingPinProfile = invalid
+    m.calendarTvQueue = []
+    m.calendarTvActive = 0
     m.rokuSupports4k = TriboonDeviceSupports4k()
     savedQ = TriboonRegRead("quality_pref")
     if savedQ = "4" and m.rokuSupports4k
@@ -1210,6 +1221,7 @@ sub apiRequest(tag as String, method as String, path as String, body as Object, 
     task.url = m.serverUrl + path
     task.timeoutSec = timeoutSec
     if authenticated then task.token = m.authToken
+    if authenticated and m.profileProof <> invalid and m.profileProof <> "" then task.profileProof = m.profileProof
     if body <> invalid then task.bodyJson = FormatJson(body)
     task.observeField("response", "onApiResponse")
     m.pendingTasks[tag] = task
@@ -1261,6 +1273,16 @@ sub clearUserSessionCaches()
     m.lastLiveChannel = invalid
 end sub
 
+function backdropImgSize() as String
+    if m.rokuSupports4k = true then return "w1280"
+    return "w780"
+end function
+
+function iptvProfileParam() as String
+    if m.profileId = invalid or m.profileId = "" then return ""
+    return "&_pf=" + m.profileId.EncodeUriComponent()
+end function
+
 sub onApiResponse(event as Object)
     res = event.getData()
     if res = invalid then return
@@ -1276,6 +1298,7 @@ sub onApiResponse(event as Object)
 
     if res.status = 401 and tag <> "login" and tag <> "login_2fa" and tag <> "qc_poll"
         m.authToken = ""
+        m.profileProof = ""
         TriboonRegWrite("authToken", "")
         clearUserSessionCaches()
         showView("login")
@@ -1286,6 +1309,8 @@ sub onApiResponse(event as Object)
 
     if tag = "verify_server"
         handleVerifyServer(res)
+    else if tag = "server_info"
+        handleServerInfo(res)
     else if tag = "qc_create"
         handleQuickConnectCreate(res)
     else if tag = "qc_poll"
@@ -1294,6 +1319,8 @@ sub onApiResponse(event as Object)
         handleLoginResponse(res)
     else if tag = "me"
         handleMeResponse(res)
+    else if tag = "profile_pin_verify"
+        handleProfilePinVerify(res)
     else if tag = "profile_prefs"
         handleProfilePrefs(res)
     else if tag = "save_profile_prefs"
@@ -1391,6 +1418,21 @@ sub verifyAndConnect(rawUrl as String)
     apiRequest("verify_server", "GET", "/api/server", invalid, false, 10)
 end sub
 
+sub applyServerInfo(info as Dynamic)
+    if info = invalid or type(info) <> "roAssociativeArray" then return
+    if info.version <> invalid and info.version.ToStr().Trim() <> ""
+        m.serverVersion = info.version.ToStr().Trim()
+        TriboonRegWrite("serverVersion", m.serverVersion)
+    end if
+    m.serverSupportsHlsTs = TriboonServerSupportsHlsTs(info)
+end sub
+
+sub handleServerInfo(res as Object)
+    if res <> invalid and res.ok and TriboonIsValidServerInfo(res.data)
+        applyServerInfo(res.data)
+    end if
+end sub
+
 sub handleVerifyServer(res as Object)
     if not res.ok or not TriboonIsValidServerInfo(res.data)
         if res.error <> ""
@@ -1400,6 +1442,7 @@ sub handleVerifyServer(res as Object)
         end if
         return
     end if
+    applyServerInfo(res.data)
     TriboonRegWrite("serverUrl", m.serverUrl)
     m.connectStatus.text = ""
     showView("login")
@@ -1559,12 +1602,40 @@ sub openProfilePicker(profiles as Object)
 end sub
 
 sub onProfileSelectedIdx(idx as Integer)
+    p = invalid
     if m.profilesListData <> invalid and idx >= 0 and idx < m.profilesListData.Count()
         p = m.profilesListData[idx]
-        if p.id <> invalid
-            m.profileId = p.id.ToStr()
-            TriboonRegWrite("profileId", m.profileId)
-        end if
+    end if
+    if p <> invalid and (p.pinSet = true or p.hasPin = true or p.locked = true)
+        m.pendingPinProfile = p
+        pName = "Profile"
+        if p.name <> invalid and p.name.ToStr() <> "" then pName = p.name.ToStr()
+        openKeyboardDialog("profile_pin", "Profile PIN", "Enter PIN for " + pName, "", true)
+        return
+    end if
+    m.profileProof = ""
+    completeProfileSelect(p)
+end sub
+
+sub handleProfilePinVerify(res as Object)
+    p = m.pendingPinProfile
+    if res <> invalid and res.ok and res.data <> invalid and res.data.ok = true and p <> invalid
+        m.profileProof = ""
+        if res.data.proof <> invalid then m.profileProof = res.data.proof.ToStr()
+        m.pendingPinProfile = invalid
+        completeProfileSelect(p)
+        return
+    end if
+    errMsg = "Incorrect PIN. Try again."
+    if res <> invalid and res.error <> invalid and res.error <> "" then errMsg = res.error
+    showActionMenu("Profile Locked", errMsg, ["OK"], [{ act: "cancel" }])
+    if m.profileCards <> invalid then m.profileCards.setFocus(true)
+end sub
+
+sub completeProfileSelect(p as Object)
+    if p <> invalid and p.id <> invalid
+        m.profileId = p.id.ToStr()
+        TriboonRegWrite("profileId", m.profileId)
     end if
     clearUserSessionCaches()
     m.pickedProfileThisSession = true
@@ -1614,6 +1685,8 @@ sub loadTab(tabKey as String)
     m.calendarTabSeq = m.calendarTabSeq + 1
     m.calendarUpcoming = []
     m.calendarShowQueried = {}
+    m.calendarTvQueue = []
+    m.calendarTvActive = 0
     m.searchCache = {}
     m.discoverBaseQuery = ""
     m.discoverDone = true
@@ -1712,7 +1785,7 @@ sub loadTab(tabKey as String)
         if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "Loading Live TV Guide..."
         if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = ""
         if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Loading channels..."
-        apiRequest("iptv_channels", "GET", "/api/iptv/channels?lean=1", invalid, true, 15)
+        apiRequest("iptv_channels", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
     else if tabKey = "search"
         m.browseStatus.text = "Search movies, TV shows, local/Persian files & Live TV channels."
         openKeyboardDialog("search_query", "Search Triboon", "Movies, TV shows, local/Persian files, or Live TV channels", m.lastSearchQuery, false)
@@ -1747,7 +1820,11 @@ sub setBrowseContent(root as Object)
 end sub
 
 sub renderAccountTab()
-    m.browseStatus.text = "Server: " + m.serverUrl + "  •  Profile: " + m.profileId
+    verTag = ""
+    if m.serverVersion <> invalid and m.serverVersion <> "" then verTag = " (v" + m.serverVersion + ")"
+    upgradeNote = ""
+    if m.serverSupportsHlsTs = false then upgradeNote = "  •  Update server to v3.6.11+ for Roku audio"
+    m.browseStatus.text = "Server: " + m.serverUrl + verTag + "  •  Profile: " + m.profileId + upgradeNote
     root = CreateObject("roSGNode", "ContentNode")
     row = root.createChild("ContentNode")
     row.title = "Account & Server"
@@ -1887,7 +1964,7 @@ sub cacheLocalArtEntry(keyStr as String, it as Object)
     end if
     bgU = ""
     if it.backdrop <> invalid and it.backdrop.ToStr() <> ""
-        bgU = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, "w1280"))
+        bgU = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, backdropImgSize()))
     else if it.backdropUrl <> invalid and it.backdropUrl.ToStr() <> ""
         bgU = TriboonResolveUrl(m.serverUrl, it.backdropUrl)
     else if thumbU <> ""
@@ -1971,7 +2048,7 @@ function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
         if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
             wBg = TriboonResolveUrl(m.serverUrl, bRaw)
         else
-            wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
+            wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, backdropImgSize()))
         end if
     end if
     wYear = 0
@@ -2220,7 +2297,7 @@ sub appendLocalItemToParent(parent as Object, lib as Object, it as Object, rowNa
     end if
     bgStr = ""
     if it.backdrop <> invalid and it.backdrop.ToStr() <> ""
-        bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, "w1280"))
+        bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(it.backdrop, backdropImgSize()))
     else if it.backdropUrl <> invalid and it.backdropUrl.ToStr() <> ""
         bgStr = TriboonResolveUrl(m.serverUrl, it.backdropUrl)
     else if thumbStr <> ""
@@ -2342,7 +2419,6 @@ end sub
 
 sub queueCalendarShowChecks(rows as Dynamic)
     if type(rows) <> "roArray" then return
-    seqStr = m.calendarTabSeq.ToStr()
     for each r in rows
         if m.calendarShowQueried.Count() >= 12 then exit for
         if r = invalid or r.key = invalid then continue for
@@ -2363,10 +2439,24 @@ sub queueCalendarShowChecks(rows as Dynamic)
             sid = tmdbIdNum.ToStr()
             if not m.calendarShowQueried.DoesExist(sid)
                 m.calendarShowQueried[sid] = true
-                apiRequest("cal_tv_" + seqStr + "_" + sid, "GET", "/api/tmdb/tv/" + sid, invalid, true, 10)
+                m.calendarTvQueue.Push(sid)
             end if
         end if
     end for
+    pumpCalendarTvQueue()
+end sub
+
+sub pumpCalendarTvQueue()
+    if m.activeTab <> "calendar" then return
+    if m.calendarTvQueue = invalid then return
+    seqStr = m.calendarTabSeq.ToStr()
+    while m.calendarTvActive < 3 and m.calendarTvQueue.Count() > 0
+        sid = m.calendarTvQueue.Shift()
+        if sid <> invalid and sid <> ""
+            m.calendarTvActive = m.calendarTvActive + 1
+            apiRequest("cal_tv_" + seqStr + "_" + sid, "GET", "/api/tmdb/tv/" + sid, invalid, true, 10)
+        end if
+    end while
 end sub
 
 sub handleCalendarTabResponse(tag as String, res as Object)
@@ -2384,6 +2474,7 @@ sub handleCalendarTabResponse(tag as String, res as Object)
         end if
         rebuildCalendarRows()
     else if Left(tag, Len(tvPrefix)) = tvPrefix
+        if m.calendarTvActive > 0 then m.calendarTvActive = m.calendarTvActive - 1
         if res.ok and res.data <> invalid and res.data.next_episode_to_air <> invalid
             ne = res.data.next_episode_to_air
             if ne.air_date <> invalid and ne.air_date.ToStr() <> ""
@@ -2396,6 +2487,7 @@ sub handleCalendarTabResponse(tag as String, res as Object)
                 end if
             end if
         end if
+        pumpCalendarTvQueue()
     end if
 end sub
 
@@ -2439,7 +2531,7 @@ sub rebuildCalendarRows()
             if pPath <> "" then item.HDPosterUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(pPath, "w342"))
             bgUrl = ""
             if sh.backdrop_path <> invalid and sh.backdrop_path.ToStr() <> ""
-                bgUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop_path.ToStr(), "w1280"))
+                bgUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop_path.ToStr(), backdropImgSize()))
             end if
             item.addFields({
                 itemKind: "tmdb",
@@ -2733,7 +2825,7 @@ sub addWatchedCatalogGridItems(gridRoot as Object, mType as String, seenMap as O
         end if
         bgStr = ""
         if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
-            bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(meta.backdrop.ToStr(), "w1280"))
+            bgStr = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(meta.backdrop.ToStr(), backdropImgSize()))
         end if
         yrVal = 0
         if meta.year <> invalid then yrVal = Int(Val(meta.year.ToStr()))
@@ -3150,7 +3242,7 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
                     if Left(bRaw, 5) = "/api/" or Left(LCase(bRaw), 4) = "http"
                         wBg = TriboonResolveUrl(m.serverUrl, bRaw)
                     else
-                        wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, "w1280"))
+                        wBg = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(bRaw, backdropImgSize()))
                     end if
                 else if wFallbackThumb <> ""
                     wBg = wFallbackThumb
@@ -3236,7 +3328,7 @@ function appendTmdbItemToParent(parent as Object, it as Object, defaultType as S
         mediaType: mType,
         year: yearVal,
         overview: ovStr,
-        backdropUrl: TriboonTmdbImage(it.backdrop_path, "w1280"),
+        backdropUrl: TriboonTmdbImage(it.backdrop_path, backdropImgSize()),
         posterPath: it.poster_path,
         voteAverage: voteVal,
         isWatched: isW,
@@ -3640,7 +3732,7 @@ sub fetchLiveGuideBatch(startOffset as Integer)
 
     m.liveGuideBatchSeq = m.liveGuideBatchSeq + 1
     if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Loading guide..."
-    path = "/api/iptv/guide?chs=" + chs.Join(",") + "&cids=" + cids.Join(",")
+    path = "/api/iptv/guide?chs=" + chs.Join(",") + "&cids=" + cids.Join(",") + iptvProfileParam()
     apiRequest("iptv_guide_" + m.liveGuideBatchSeq.ToStr(), "GET", path, invalid, true, 15)
 end sub
 
@@ -4308,6 +4400,10 @@ function detailWatchlistKey() as String
         if m.detailContext.watchKey <> invalid and m.detailContext.watchKey <> "" then return m.detailContext.watchKey
         return "local:" + m.detailContext.libId + ":" + m.detailContext.localIdx.ToStr()
     else if m.detailContext.kind = "local_show"
+        if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0
+            return "tmdb:tv:" + m.detailContext.tmdbId.ToStr()
+        end if
+        if m.detailContext.watchKey <> invalid and m.detailContext.watchKey <> "" then return m.detailContext.watchKey
         return "local:" + m.detailContext.libId + ":" + m.detailContext.showIdx.ToStr()
     end if
     return ""
@@ -4471,7 +4567,7 @@ sub buildDetailExtraRows(d as Object)
             if r.poster_path <> invalid then pPath = r.poster_path.ToStr()
             if pPath <> "" then rn.HDPosterUrl = TriboonTmdbImage(pPath, "w342")
             bUrl = ""
-            if r.backdrop_path <> invalid and r.backdrop_path.ToStr() <> "" then bUrl = TriboonTmdbImage(r.backdrop_path, "w1280")
+            if r.backdrop_path <> invalid and r.backdrop_path.ToStr() <> "" then bUrl = TriboonTmdbImage(r.backdrop_path, backdropImgSize())
             yr = 0
             dt = ""
             if r.release_date <> invalid then dt = r.release_date.ToStr()
@@ -4612,7 +4708,7 @@ sub handleTmdbDetail(res as Object)
     if d.backdrop_path <> invalid and d.backdrop_path.ToStr() <> ""
         m.detailContext.backdropPath = d.backdrop_path.ToStr()
         if m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = ""
-            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, "w1280")
+            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, backdropImgSize())
             m.detailBackdrop.uri = m.detailContext.backdropUrl
         end if
     end if
@@ -4958,7 +5054,7 @@ sub handleLocalTmdbDetail(res as Object)
     end if
     if d.backdrop_path <> invalid and d.backdrop_path.ToStr() <> ""
         if m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = ""
-            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, "w1280")
+            m.detailContext.backdropUrl = TriboonTmdbImage(d.backdrop_path, backdropImgSize())
             m.detailBackdrop.uri = m.detailContext.backdropUrl
         end if
     end if
@@ -4979,7 +5075,7 @@ sub handleLocalShowEpisodes(res as Object)
             setFormattedDescription(m.detailOverview, m.detailContext.overview, 50, 4)
         end if
         if sh.backdrop <> invalid and sh.backdrop.ToStr() <> "" and (m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = "")
-            m.detailContext.backdropUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop, "w1280"))
+            m.detailContext.backdropUrl = TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(sh.backdrop, backdropImgSize()))
             m.detailBackdrop.uri = m.detailContext.backdropUrl
         end if
     end if
@@ -5347,7 +5443,7 @@ function resolveBackdropForPlayback(meta as Dynamic) as String
         if meta.backdrop <> invalid and meta.backdrop.ToStr() <> ""
             b = meta.backdrop.ToStr()
             if Left(b, 5) = "/api/" or Left(LCase(b), 4) = "http" then return TriboonResolveUrl(m.serverUrl, b)
-            return TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(b, "w1280"))
+            return TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(b, backdropImgSize()))
         end if
         if meta.backdropUrl <> invalid and meta.backdropUrl.ToStr() <> ""
             return TriboonResolveUrl(m.serverUrl, meta.backdropUrl.ToStr())
@@ -5517,7 +5613,9 @@ sub handlePlayVodResponse(res as Object)
     end if
     startSec = 0
     if m.playContext <> invalid then startSec = m.playContext.startSec
-    m.vodCandidates = TriboonOrderedVodStreams(m.serverUrl, res.data, startSec)
+    allowHlsTs = true
+    if m.serverSupportsHlsTs = false then allowHlsTs = false
+    m.vodCandidates = TriboonOrderedVodStreams(m.serverUrl, res.data, startSec, allowHlsTs)
     m.vodCandidateIdx = 0
     if m.vodCandidates.Count() = 0
         errMsg = friendlyRokuError("no playable", "This title isn't playable right now.")
@@ -5651,10 +5749,10 @@ sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
     showPlaybackLoadingScreen(title, "Tuning channel...", true)
     updateLivePlayerEpgLine()
     cid = channelId.EncodeUriComponent()
-    apiRequest("iptv_play", "GET", "/api/iptv/play/" + channelIdx.ToStr() + "?cid=" + cid, invalid, true, 15)
+    apiRequest("iptv_play", "GET", "/api/iptv/play/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 15)
     if not (m.liveGuideBatchCache.DoesExist(channelIdx.ToStr()) and isLiveGuideCacheFresh(m.liveGuideBatchCache[channelIdx.ToStr()]))
         m.epgReqKey = channelIdx.ToStr() + ":" + channelId
-        apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + channelIdx.ToStr() + "?cid=" + cid, invalid, true, 10)
+        apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 10)
     end if
 end sub
 
@@ -6010,7 +6108,13 @@ sub openPlayerTrackPicker(trackMode as String)
         else
             btns.Push("OK")
             ids.Push("__noop__")
-            dlg.message = ["Using default stereo audio track."]
+            if m.serverSupportsHlsTs = false
+                verLbl = "older than v3.6.11"
+                if m.serverVersion <> invalid and m.serverVersion <> "" then verLbl = "v" + m.serverVersion
+                dlg.message = ["Triboon Server (" + verLbl + ") predates Roku MPEG-TS audio HLS (v3.6.11+). Update your server for stereo AAC audio on all titles."]
+            else
+                dlg.message = ["Using default stereo audio track."]
+            end if
         end if
     end if
     m.hudTrackMode = trackMode
@@ -6236,7 +6340,11 @@ sub openKeyboardDialog(purpose as String, title as String, hint as String, initi
     if initialText <> invalid and initialText <> "" then dlg.text = initialText
     if secure
         dlg.textEditBox.secureMode = true
-        dlg.keyboardDomain = "password"
+        if purpose = "profile_pin"
+            dlg.keyboardDomain = "pin"
+        else
+            dlg.keyboardDomain = "password"
+        end if
     else if purpose = "login_user"
         dlg.keyboardDomain = "email"
     else if purpose = "login_2fa"
@@ -6253,6 +6361,11 @@ sub onKeyboardDialogButton()
     inputVal = dlg.text.Trim()
     m.top.dialog = invalid
     if idx <> 0
+        if m.keyboardPurpose = "profile_pin"
+            m.pendingPinProfile = invalid
+            if m.profileCards <> invalid then m.profileCards.setFocus(true)
+            return
+        end if
         if m.activeView = "browse"
             focusActiveBrowseContent()
         end if
@@ -6261,6 +6374,11 @@ sub onKeyboardDialogButton()
 
     if m.keyboardPurpose = "server_url"
         verifyAndConnect(inputVal)
+    else if m.keyboardPurpose = "profile_pin"
+        if m.pendingPinProfile <> invalid and m.pendingPinProfile.id <> invalid
+            pid = m.pendingPinProfile.id.ToStr()
+            apiRequest("profile_pin_verify", "POST", "/api/me/profiles/" + pid.EncodeUriComponent() + "/verify", { pin: inputVal }, true, 12)
+        end if
     else if m.keyboardPurpose = "login_user"
         m.pendingLoginName = inputVal
         openKeyboardDialog("login_pass", "Password", "Enter password for " + inputVal, "", true)
@@ -6281,7 +6399,7 @@ sub onKeyboardDialogButton()
             apiRequest("search_local", "GET", "/api/libraries/search?q=" + qEnc, invalid, true, 12)
             apiRequest("search_multi", "GET", "/api/tmdb/search/multi?query=" + qEnc, invalid, true, 12)
             if m.liveAllChannels = invalid or m.liveAllChannels.Count() = 0
-                apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1", invalid, true, 15)
+                apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
             end if
         end if
     end if

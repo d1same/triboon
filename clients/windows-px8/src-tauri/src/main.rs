@@ -495,8 +495,8 @@ fn bridge_init_script(saved_origin: Option<&str>) -> Option<String> {
     ))
 }
 
-fn create_catalog_window(app: &tauri::App) -> Result<(), String> {
-    let config = app
+fn create_catalog_window(app: &tauri::App, smoke_server: Option<&str>) -> Result<(), String> {
+    let mut config = app
         .config()
         .app
         .windows
@@ -504,9 +504,19 @@ fn create_catalog_window(app: &tauri::App) -> Result<(), String> {
         .find(|window| window.label == CONNECT_WINDOW_LABEL)
         .cloned()
         .ok_or_else(|| "main window config is missing".to_string())?;
+    let init_origin = smoke_server
+        .map(str::to_string)
+        .or_else(|| read_saved_server(app.handle()));
+    if let Some(server) = smoke_server {
+        config.url = tauri::WebviewUrl::External(
+            server
+                .parse()
+                .map_err(|_| "invalid debug smoke URL".to_string())?,
+        );
+    }
     let mut builder =
         tauri::WebviewWindowBuilder::from_config(app.handle(), &config).map_err(|e| e.to_string())?;
-    if let Some(script) = bridge_init_script(read_saved_server(app.handle()).as_deref()) {
+    if let Some(script) = bridge_init_script(init_origin.as_deref()) {
         builder = builder.initialization_script(&script);
     }
     builder.build().map(|_| ()).map_err(|e| e.to_string())
@@ -536,24 +546,18 @@ fn main() {
         .manage(AppState::default())
         .manage(player::PlayerController::default())
         .setup(|app| {
-            create_catalog_window(app).map_err(std::io::Error::other)?;
-            player::initialize_player_window(app.handle()).map_err(std::io::Error::other)?;
             #[cfg(debug_assertions)]
-            if let Some(server) = debug_smoke_server().map_err(std::io::Error::other)? {
-                validate_server_reachable(&server).map_err(std::io::Error::other)?;
+            let smoke_server = debug_smoke_server().map_err(std::io::Error::other)?;
+            #[cfg(not(debug_assertions))]
+            let smoke_server: Option<String> = None;
+            if let Some(ref server) = smoke_server {
+                validate_server_reachable(server).map_err(std::io::Error::other)?;
                 app.state::<AppState>()
                     .set_server(Some(server.clone()))
                     .map_err(std::io::Error::other)?;
-                let main = app
-                    .get_webview_window(CONNECT_WINDOW_LABEL)
-                    .ok_or_else(|| std::io::Error::other("main window is unavailable"))?;
-                main.navigate(
-                    server
-                        .parse()
-                        .map_err(|_| std::io::Error::other("invalid debug smoke URL"))?,
-                )
-                .map_err(std::io::Error::other)?;
             }
+            create_catalog_window(app, smoke_server.as_deref()).map_err(std::io::Error::other)?;
+            player::initialize_player_window(app.handle()).map_err(std::io::Error::other)?;
             if let Some(main) = app.get_webview_window(CONNECT_WINDOW_LABEL) {
                 let handle = app.handle().clone();
                 main.on_window_event(move |event| {

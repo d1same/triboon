@@ -239,3 +239,142 @@ test('a library kept in the JSON store moves into SQLite on the next scan, even 
     fs.rmSync(data, { recursive: true, force: true });
   }
 });
+
+test('local-library Continue Watching and Next-Up preserve folder show context for automatic next-episode playback', async () => {
+  const lib = makeLibrary();
+  const srv = await bootServer({ TMDB_BASE: null });
+  try {
+    const admin = await setupAdmin(srv.port);
+    const created = await httpJson(srv.port, 'POST', '/api/libraries', { name: 'Shows', kind: 'tv', path: lib }, admin);
+    assert.strictEqual(created.status, 200, created.raw);
+    const id = created.json.id;
+    await scanAndWait(srv.port, id, admin);
+
+    const all = await httpJson(srv.port, 'GET', `/api/libraries/${id}/items`, null, admin);
+    assert.strictEqual(all.status, 200);
+    const show = (all.json.items || []).find((x) => x.kind === 'show' && /Dune Harbor/i.test(x.title));
+    const ep1 = (all.json.items || []).find((x) => x.kind === 'episode' && x.showIdx === show.idx && x.s === 1 && x.e === 1);
+    const ep2 = (all.json.items || []).find((x) => x.kind === 'episode' && x.showIdx === show.idx && x.s === 1 && x.e === 2);
+    assert.ok(show && ep1 && ep2, 'Dune Harbor show + S01E01 + S01E02 scanned');
+
+    // 1. /api/libraries/local-lookup returns libId, idx, showIdx, s, e, kind on a cold client
+    const lookup = await httpJson(srv.port, 'GET', `/api/libraries/local-lookup?key=${encodeURIComponent(ep1.watchKey)}`, null, admin);
+    assert.strictEqual(lookup.status, 200);
+    const hit = lookup.json.items && lookup.json.items[ep1.watchKey];
+    assert.ok(hit, 'local-lookup found S01E01 by stable watch key');
+    assert.strictEqual(hit.libId, id, 'local-lookup includes libId');
+    assert.strictEqual(hit.showIdx, show.idx, 'local-lookup includes showIdx');
+    assert.strictEqual(hit.idx, ep1.idx, 'local-lookup includes idx');
+    assert.strictEqual(hit.kind, 'episode');
+
+    // 2. Finishing S01E01 produces a Home Next-Up card for S01E02 carrying full folder show context
+    const saved = await httpJson(srv.port, 'POST', '/api/watch', {
+      key: ep1.watchKey, position: 1500, duration: 1500, watched: true,
+      meta: { title: 'Dune Harbor — S01E01 · Pilot', type: 'episode', season: 1, episode: 1 },
+    }, admin);
+    assert.strictEqual(saved.status, 200);
+    const nextRes = await httpJson(srv.port, 'GET', '/api/watch/next', null, admin);
+    assert.strictEqual(nextRes.status, 200);
+    const nextCard = (nextRes.json || []).find((x) => x && x.key === ep2.watchKey);
+    assert.ok(nextCard, 'watch/next generated a local Next-Up card for S01E02');
+    assert.strictEqual(nextCard._libId, id);
+    assert.strictEqual(nextCard._showIdx, show.idx, 'Next-Up card carries _showIdx');
+    assert.strictEqual(nextCard._showOpen, show.idx, 'Next-Up card carries _showOpen');
+    assert.strictEqual(nextCard._idx, ep2.idx, 'Next-Up card carries _idx');
+    assert.strictEqual(nextCard._local.libId, id, 'Next-Up _local carries libId');
+    assert.strictEqual(nextCard._local.showIdx, show.idx, 'Next-Up _local carries showIdx');
+
+    // 3. Cold-boot web client (S.libCache = {}) hydrates S01E01 via localRecFromPayload +
+    //    enrichLibraryEpisodeContext -> playingFromLibraryFolder -> prepNextEpisodeJob -> S01E02!
+    const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+    const sliceFn = (name) => {
+      const m = new RegExp(`(?:async\\s+)?function ${name}\\(`).exec(ui);
+      assert.ok(m, `extract ${name}`);
+      let i = ui.indexOf('{', m.index);
+      let d = 0;
+      for (; i < ui.length; i++) {
+        if (ui[i] === '{') d++;
+        else if (ui[i] === '}' && --d === 0) return ui.slice(m.index, i + 1);
+      }
+      throw new Error(`unterminated ${name}`);
+    };
+    const S = {
+      libraries: [], // even before /api/libraries resolves
+      libCache: {},
+      libByTmdb: {},
+      localMap: {},
+      playing: null,
+      nextEp: null,
+    };
+    const helpers = new Function('S', 'localLibraryCover', 'attachLocalWatchContext', 'attachLibraryEpisodeFromShow',
+      'episodeKeyParts', 'localPlaybackForItem', 'ensureLocalPlaybackForItem', 'updateNextEpisodeButton',
+      'localShowEpisodeList', 'localShowItemForEpisode', 'localEpisodeItemOf', 'localEpisodeDisplayName',
+      'preferredQualityRankForItem', 'pad2', 'getPlayerEpisodeContext', 'api', 'epItemOf', 'img', 'STILL_W', 'todayStr',
+      [
+        sliceFn('localRecFromPayload'),
+        sliceFn('libraryShowIdx'),
+        sliceFn('enrichLibraryEpisodeContext'),
+        sliceFn('playingFromLibraryFolder'),
+        sliceFn('prepLocalLibraryNextEpisode'),
+        sliceFn('prepNextEpisodeJob'),
+        'return { localRecFromPayload, enrichLibraryEpisodeContext, playingFromLibraryFolder, prepNextEpisodeJob };',
+      ].join('\n'))(
+      S,
+      () => ({ poster: '', backdrop: '' }),
+      (item) => item, // simulates empty S.libCache
+      (_show, item) => item,
+      () => null, // unmatched local show has no TMDB episode key
+      (item) => (item && item._local) || (S.localMap && item && S.localMap[item.key]) || null,
+      async (item) => {
+        const rec = helpers.localRecFromPayload(hit);
+        S.localMap[item.key] = rec;
+        return rec;
+      },
+      () => {},
+      async (item) => ({
+        lib: item._lib,
+        showIdx: item._showIdx,
+        show: { title: 'Dune Harbor', idx: show.idx },
+        episodes: [
+          { idx: ep1.idx, showIdx: show.idx, s: 1, e: 1, key: ep1.key, watchKey: ep1.watchKey, epTitle: 'Pilot' },
+          { idx: ep2.idx, showIdx: show.idx, s: 1, e: 2, key: ep2.key, watchKey: ep2.watchKey, epTitle: 'Episode 2' },
+        ],
+      }),
+      (item, ctx) => ({ title: ctx.show.title, _lib: ctx.lib, _showOpen: ctx.showIdx, _idx: ctx.showIdx }),
+      (showObj, ep) => ({
+        key: ep.watchKey, type: 'episode', season: ep.s, episode: ep.e,
+        _lib: showObj._lib, _showIdx: showObj._showOpen, _idx: ep.idx,
+      }),
+      (ep) => ep.epTitle || `Episode ${ep.e}`,
+      () => null,
+      (n) => String(n).padStart(2, '0'),
+      async () => { throw new Error('must not call TMDB for local folder show'); },
+      async () => { throw new Error('must not call TMDB api'); },
+      () => { throw new Error('must not build TMDB ep'); },
+      () => '', 'w780', () => '2026-12-03',
+    );
+    const coldCwItem = { key: ep1.watchKey, title: 'Dune Harbor', type: 'episode', resume: 240 };
+    S.playing = { item: coldCwItem };
+    await helpers.prepNextEpisodeJob(coldCwItem);
+    assert.ok(S.nextEp && S.nextEp.item, 'cold-boot Home Continue Watching local episode populates S.nextEp');
+    assert.strictEqual(S.nextEp.item.key, ep2.watchKey, 'S.nextEp targets local S01E02 automatically');
+    assert.strictEqual(S.nextEp.tag, 'S01E02');
+
+    // 4. attachLibraryEpisodeFromShow must NEVER hijack an unrelated catalog episode when
+    //    S.detailItem still holds a local library title.
+    const attachFn = new Function('bindLibrarySource',
+      `${sliceFn('libraryShowIdx')}\n${sliceFn('attachLibraryEpisodeFromShow')}\nreturn attachLibraryEpisodeFromShow;`)(() => {});
+    const localMovieDetail = { key: `local:${id}:abcd1234`, _lib: { id, path: true }, _idx: 12, tmdbId: null };
+    const catalogEp = { key: 'tmdb:tv:95396:s1e1', type: 'episode', tmdbId: 95396, title: 'Severance' };
+    const guarded = attachFn(localMovieDetail, catalogEp);
+    assert.strictEqual(guarded._lib, undefined, 'unrelated catalog episode must not inherit local library _lib');
+    const localShowDetail = { key: `local:${id}:show1`, _lib: { id, path: true }, _showOpen: 5, tmdbId: null };
+    const ownEp = { key: `local:${id}:show1:s1e1`, type: 'episode', tmdbId: null };
+    const otherShowEp = { key: `local:${id}:show2:s1e1`, type: 'episode', tmdbId: null };
+    assert.strictEqual(attachFn(localShowDetail, ownEp)._showIdx, 5, 'own local episode inherits show context');
+    assert.strictEqual(attachFn(localShowDetail, otherShowEp)._lib, undefined, 'other local show episode is not hijacked');
+  } finally {
+    await srv.shutdown();
+    fs.rmSync(lib, { recursive: true, force: true });
+  }
+});

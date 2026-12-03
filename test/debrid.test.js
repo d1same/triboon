@@ -1418,3 +1418,295 @@ test('Debrid rescue: usenet_first live DMCA failure during _advance rescues via 
     await closeServer(nzbSrv);
   }
 });
+
+test('Pipeline: debrid_first fast path skips slow Usenet, coalesces wantUhd searches, and preserves Sources drawer + mode switches', async () => {
+  const { clearDebridCloudCache } = require('../server/debrid');
+  clearDebridCloudCache();
+  let usenetReqs = 0;
+  const slowUsenetSrv = http.createServer((req, res) => {
+    usenetReqs++;
+    setTimeout(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(`<?xml version="1.0"?><rss><channel>
+        <item>
+          <title>Blade.Runner.2099.S01E01.2160p.WEB-DL.H.265-USENET</title>
+          <enclosure url="http://127.0.0.1:${usenetPort}/br2099.nzb" length="6800000000" type="application/x-nzb"/>
+        </item>
+      </channel></rss>`);
+    }, 1200);
+  });
+  const usenetPort = await listen(slowUsenetSrv);
+
+  const hash = '1234567890abcdef1234567890abcdef12345678';
+  let torboxSearches = 0;
+  const fakeDebridHttp = async (url) => {
+    if (url.includes('/torrents/imdb:') || url.includes('/torrents/search/')) {
+      torboxSearches++;
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        status: 200,
+        json: {
+          success: true,
+          data: {
+            torrents: [{
+              raw_title: 'Blade.Runner.2099.S01E01.2160p.AMZN.WEB-DL.DDP5.1.H.265-DEBRID',
+              hash,
+              size: 6.8e9,
+              cached: true,
+              last_known_seeders: 120,
+            }],
+          },
+        },
+      };
+    }
+    if (url.includes('/torrents/checkcached')) {
+      return { status: 200, json: { success: true, data: { [hash]: { name: 'Blade.Runner.2099' } } } };
+    }
+    return { status: 404, json: null };
+  };
+
+  const pipeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-debrid-first-fast-'));
+  const pipeStore = new Store(pipeDir);
+  try {
+    let priority = 'debrid_first';
+    const pipe = new Pipeline({
+      pool: () => { throw new Error('unused'); },
+      verdicts: new VerdictCache(pipeStore),
+      mounts: new Map(),
+      indexers: () => [{ name: 'SlowUsenet', url: `http://127.0.0.1:${usenetPort}/api`, apikey: 'u', type: 'newznab' }],
+      debridProviders: () => [{ type: 'torbox', name: 'TorBox', apiKey: 'tb_fast_key', enabled: true, useSearch: true }],
+      sourcePriority: () => priority,
+      debridHttpFn: fakeDebridHttp,
+      enforceFeatureSize: false,
+    });
+
+    // 1. Concurrent wantUhd=true + wantUhd=false in debrid_first finishes fast (<700ms vs 1200ms Usenet)
+    //    AND coalesces into a single outbound search (no duplicate fanout).
+    const t0 = Date.now();
+    const [r4k, rAvail] = await Promise.all([
+      pipe.search({ q: 'Blade Runner 2099 S01E01', imdbid: 'tt18224594', season: 1, ep: 1 }, { preferResolutionRank: 4 }, { timeoutMs: 2500 }),
+      pipe.search({ q: 'Blade Runner 2099 S01E01', imdbid: 'tt18224594', season: 1, ep: 1 }, {}, { timeoutMs: 2500 }),
+    ]);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 800, `debrid_first fast path should not wait 1200ms on slow Usenet (took ${elapsed}ms)`);
+    assert.equal(r4k.candidates[0].sourceKind, 'debrid');
+    assert.equal(rAvail.candidates[0].sourceKind, 'debrid');
+    assert.equal(torboxSearches, 1, 'concurrent wantUhd=true and wantUhd=false searches must coalesce into 1 flight');
+    assert.equal(usenetReqs, 1, 'debrid_first fast path skips widened Usenet extras (only 1 cancellable main query)');
+
+    // 2. Switching to usenet_first invalidates the usenetDeferred cache and returns Usenet!
+    priority = 'usenet_first';
+    const uFirst = await pipe.search({ q: 'Blade Runner 2099 S01E01', imdbid: 'tt18224594', season: 1, ep: 1 }, { preferResolutionRank: 4 }, { timeoutMs: 2500, widenSearch: false });
+    assert.equal(uFirst.candidates[0].sourceKind, undefined, 'usenet_first bypasses usenetDeferred cache and returns Usenet first');
+
+    // 3. Back to debrid_first: Sources drawer (includeAllSources: true) MUST include BOTH Debrid and Usenet.
+    priority = 'debrid_first';
+    pipe.searchCache.clear();
+    await pipe.search({ q: 'Blade Runner 2099 S01E01', imdbid: 'tt18224594', season: 1, ep: 1 }, { preferResolutionRank: 4 }, { timeoutMs: 2500, widenSearch: false });
+    const drawer = await pipe.search({ q: 'Blade Runner 2099 S01E01', imdbid: 'tt18224594', season: 1, ep: 1 }, { preferResolutionRank: 4 }, { timeoutMs: 2500, widenSearch: false, includeAllSources: true });
+    assert.equal(drawer.candidates.some((c) => c.sourceKind === 'debrid'), true, 'Sources drawer keeps Debrid');
+    assert.equal(drawer.candidates.some((c) => c.sourceKind !== 'debrid'), true, 'Sources drawer bypasses usenetDeferred and includes Usenet');
+  } finally {
+    try { if (typeof pipeStore.flush === 'function') pipeStore.flush(); } catch {}
+    try { fs.rmSync(pipeDir, { recursive: true, force: true }); } catch {}
+    await closeServer(slowUsenetSrv);
+  }
+});
+
+test('Debrid prepare & TorBox cloud reuse: zero-clutter cloud warm, live mount reuse, and 404 fallback', async () => {
+  const { clearDebridCloudCache, searchDebridCloud } = require('../server/debrid');
+  clearDebridCloudCache();
+  const payload = Buffer.alloc(128 * 1024, 0x42);
+  const streamSrv = http.createServer((req, res) => {
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Math.min(payload.length - 1, Number(m[2])) : payload.length - 1;
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+      'Content-Length': String(end - start + 1),
+      'Accept-Ranges': 'bytes',
+    });
+    res.end(payload.subarray(start, end + 1));
+  });
+  const streamPort = await listen(streamSrv);
+
+  const cloudHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const freshHash = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  let createCalls = 0;
+  let requestDlCalls = 0;
+  let failCloudRequestDl = false;
+
+  const prov = { type: 'torbox', name: 'TorBox', apiKey: 'tb_cloud_reuse_key', enabled: true, useSearch: true };
+  const fakeHttp = async (url) => {
+    if (url.includes('/torrents/mylist?bypass_cache=false')) {
+      return {
+        status: 200,
+        json: {
+          success: true,
+          data: [{
+            id: 909,
+            hash: cloudHash,
+            name: 'Doomsday.2008.2160p.UHD.BluRay.x265-B0MBARDiERS',
+            size: 18e9,
+            download_present: true,
+            download_finished: true,
+            files: [{ id: 11, short_name: 'doomsday.2008.2160p.mkv', size: payload.length }],
+          }],
+        },
+      };
+    }
+    if (url.includes('/torrents/imdb:') || url.includes('/torrents/search/')) {
+      const isDoom = url.includes('tt0483607') || /doomsday/i.test(url);
+      return {
+        status: 200,
+        json: {
+          success: true,
+          data: {
+            torrents: [{
+              raw_title: isDoom
+                ? 'Doomsday.2008.2160p.UHD.BluRay.x265-B0MBARDiERS'
+                : 'Fresh.Movie.2024.1080p.WEB-DL.H.264-GROUP',
+              hash: isDoom ? cloudHash : freshHash,
+              size: isDoom ? 18e9 : 6.5e9,
+              cached: true,
+              last_known_seeders: 80,
+            }],
+          },
+        },
+      };
+    }
+    if (url.includes('/torrents/createtorrent')) {
+      createCalls++;
+      return { status: 200, json: { success: true, data: { torrent_id: 910 } } };
+    }
+    if (url.includes('/torrents/mylist?id=910')) {
+      return {
+        status: 200,
+        json: {
+          success: true,
+          data: { id: 910, download_finished: true, files: [{ id: 12, short_name: 'doomsday.2008.2160p.mkv', size: payload.length }] },
+        },
+      };
+    }
+    if (url.includes('/torrents/requestdl')) {
+      requestDlCalls++;
+      if (failCloudRequestDl && url.includes('torrent_id=909')) {
+        return { status: 404, json: { success: false, detail: 'deleted from cloud' } };
+      }
+      return { status: 200, json: { success: true, data: `http://127.0.0.1:${streamPort}/movie.mkv` } };
+    }
+    return { status: 404, json: null };
+  };
+
+  const pipeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-debrid-cloud-prep-'));
+  const pipeStore = new Store(pipeDir);
+  try {
+    // Seed cloud cache as built-in search does in production.
+    const cloudRows = await searchDebridCloud([prov], { httpFn: fakeHttp });
+    assert.equal(cloudRows.length, 1);
+
+    const pipe = new Pipeline({
+      pool: () => { throw new Error('unused'); },
+      verdicts: new VerdictCache(pipeStore),
+      mounts: new Map(),
+      indexers: () => [],
+      debridProviders: () => [prov],
+      sourcePriority: () => 'debrid_first',
+      debridHttpFn: fakeHttp,
+      enforceFeatureSize: false,
+    });
+
+    // 1. Cloud-owned title (Continue Watching!) pre-mounts during prepare() with ZERO createtorrent calls!
+    const prepCloud = await pipe.prepare({ q: 'Doomsday 2008', imdbid: 'tt0483607' });
+    assert.equal(prepCloud.prepared, true, 'cloud-owned Debrid title pre-mounts cleanly during prepare()');
+    assert.equal(createCalls, 0, 'TorBox cloud direct reuse skips createtorrent completely');
+    assert.equal(requestDlCalls, 1, 'only 1 requestdl call needed');
+
+    // 2. Subsequent prepare() reuses the already-live mount at 0 API calls!
+    const prepAgain = await pipe.prepare({ q: 'Doomsday 2008', imdbid: 'tt0483607' });
+    assert.equal(prepAgain.prepared, true);
+    assert.equal(prepAgain.vf.id, prepCloud.vf.id);
+    assert.equal(requestDlCalls, 1, 're-prepare reuses already-live mount with 0 API calls');
+
+    // 3. Play joins the prepared Debrid mount in 0ms (0 extra API calls)!
+    const played = await pipe.play({ q: 'Doomsday 2008', imdbid: 'tt0483607' });
+    assert.equal(played.vf.id, prepCloud.vf.id);
+    assert.equal(requestDlCalls, 1, 'play() joins prepared cloud Debrid mount with 0 extra API calls');
+    assert.equal(createCalls, 0);
+    played.vf.close();
+
+    // 4. Un-owned fresh movie does NOT call createtorrent during prepare(); marks searchWarmed: true
+    const prepFresh = await pipe.prepare({ q: 'Fresh Movie 2024', imdbid: 'tt1112223' });
+    assert.equal(prepFresh.prepared, false);
+    assert.equal(prepFresh.searchWarmed, true);
+    assert.equal(createCalls, 0, 'un-owned fresh title still never spams createtorrent in prepare()');
+
+    // 5. If a stale cloud torrent_id 404s on requestdl, resolveDebridCandidate falls back to createtorrent!
+    failCloudRequestDl = true;
+    const fb = await resolveDebridCandidate([prov], { name: 'Doomsday.2008.2160p', infoHash: cloudHash }, {}, { httpFn: fakeHttp });
+    assert.equal(createCalls, 1, 'stale cloud 404 falls back cleanly to createtorrent');
+    assert.equal(fb.provider, 'torbox');
+  } finally {
+    try { if (typeof pipeStore.flush === 'function') pipeStore.flush(); } catch {}
+    try { fs.rmSync(pipeDir, { recursive: true, force: true }); } catch {}
+    await closeServer(streamSrv);
+  }
+});
+
+test('HttpRangeVfs: bounded head/tail RAM cache serves repeat header/Cues reads with 0 CDN round-trips and frees on close', async () => {
+  const size = 3 * 1024 * 1024; // 3 MB (>= 2 MB auto-cache threshold)
+  const payload = Buffer.alloc(size);
+  for (let i = 0; i < size; i += 4) payload.writeUInt32BE((i * 2654435761) >>> 0, i);
+
+  const rangesRequested = [];
+  const srv = http.createServer((req, res) => {
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    const start = m ? Number(m[1]) : 0;
+    const end = m && m[2] ? Math.min(size - 1, Number(m[2])) : size - 1;
+    rangesRequested.push([start, end]);
+    res.writeHead(206, {
+      'Content-Range': `bytes ${start}-${end}/${size}`,
+      'Content-Length': String(end - start + 1),
+      'Accept-Ranges': 'bytes',
+    });
+    res.end(payload.subarray(start, end + 1));
+  });
+  const port = await listen(srv);
+  try {
+    const vf = new HttpRangeVfs({
+      url: `http://127.0.0.1:${port}/video.mkv`,
+      name: 'Big.Movie.2024.mkv',
+      size,
+      provider: 'torbox',
+    });
+    await vf.probe();
+    // Wait for background warmTail() to finish
+    await vf.warmTail();
+    const afterWarmReqs = rangesRequested.length;
+    assert.equal(afterWarmReqs, 2, 'probe (head 256KB) + warmTail (tail 256KB) should be exactly 2 upstream requests');
+
+    // Repeat head & tail reads (simulating ffprobe + ExoPlayer + ffmpeg remux) -> ZERO upstream requests!
+    const h1 = await readAll(vf.read(0, 65536));
+    const h2 = await readAll(vf.read(4096, 131072));
+    const t1 = await readAll(vf.read(size - 65536, size));
+    const t2 = await readAll(vf.read(size - 200000, size - 100000));
+    assert.equal(h1.equals(payload.subarray(0, 65536)), true);
+    assert.equal(h2.equals(payload.subarray(4096, 131072)), true);
+    assert.equal(t1.equals(payload.subarray(size - 65536, size)), true);
+    assert.equal(t2.equals(payload.subarray(size - 200000, size - 100000)), true);
+    assert.equal(rangesRequested.length, afterWarmReqs, 'repeat head and tail reads must hit RAM with 0 upstream requests');
+
+    // Spanning read (100KB..350KB) serves 100KB..256KB from RAM and fetches ONLY 256KB..350KB upstream!
+    const span = await readAll(vf.read(100000, 350000));
+    assert.equal(span.equals(payload.subarray(100000, 350000)), true);
+    assert.equal(rangesRequested.length, afterWarmReqs + 1);
+    assert.deepEqual(rangesRequested[rangesRequested.length - 1], [256 * 1024, 349999]);
+
+    vf.close();
+    assert.equal(vf._headBuf, null, 'close() must release head RAM buffer');
+    assert.equal(vf._tailBuf, null, 'close() must release tail RAM buffer');
+  } finally {
+    await closeServer(srv);
+  }
+});

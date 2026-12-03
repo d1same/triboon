@@ -6,15 +6,17 @@
   <title>Triboon for LG TV</title>
   <style>
     :root {
-      --bg: #0b0b0f;
-      --surface: #14141c;
-      --border: rgba(255, 255, 255, 0.14);
-      --text: #f5f5f7;
-      --muted: #9da0ae;
-      --accent: #e11d74;
-      --accent-hover: #f43f8e;
-      --ok: #3ddc84;
-      --err: #fb7185;
+      --bg: #0B0812;
+      --surface: #161020;
+      --border: rgba(243, 239, 247, 0.14);
+      --text: #F3EFF7;
+      --muted: #9B8FAD;
+      --accent: linear-gradient(135deg, #C13BD6, #FB8B3C);
+      --accent-solid: #C13BD6;
+      --accent-hover: linear-gradient(135deg, #D152E5, #FFA057);
+      --amber: #FFC65C;
+      --ok: #7CE6A0;
+      --err: #ff8d8d;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -33,7 +35,10 @@
       align-items: center;
       justify-content: center;
       padding: 64px;
-      background: radial-gradient(circle at 20% 20%, rgba(225, 29, 116, 0.14), transparent 55%), var(--bg);
+      background:
+        radial-gradient(circle at 20% 20%, rgba(193, 59, 214, 0.16), transparent 52%),
+        radial-gradient(circle at 80% 80%, rgba(251, 139, 60, 0.12), transparent 50%),
+        var(--bg);
     }
     .card {
       width: 820px;
@@ -41,7 +46,7 @@
       border: 1px solid var(--border);
       border-radius: 20px;
       padding: 52px 56px;
-      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62);
     }
     .brand {
       display: flex;
@@ -159,6 +164,7 @@
                placeholder="http://192.168.1.50:7777 or https://tv.example.com">
         <div class="actions">
           <button id="connectBtn" class="primary" type="submit">Connect</button>
+          <button id="cancelBtn" class="secondary" type="button" hidden>Change Server</button>
           <button id="retryBtn" class="secondary" type="button" hidden>Retry</button>
         </div>
       </form>

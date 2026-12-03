@@ -518,6 +518,62 @@ async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wanted
   if (!mag) throw new Error('missing magnet or infohash');
 
   const form = (obj) => new URLSearchParams(obj).toString();
+  const unrestrictHostLink = async (hostLink, sig = null) => {
+    const u = await httpFn(`${base}/unrestrict/link`, {
+      method: 'POST',
+      headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form({ link: hostLink }),
+      timeoutMs: 8000,
+      signal: sig,
+    });
+    if (u.status < 200 || u.status >= 300 || !u.json || !u.json.download) {
+      const msg = String((u.json && u.json.error) || `Real-Debrid unrestrict HTTP ${u.status}`);
+      const err = new Error(msg);
+      if (/infringing_file/i.test(msg) || u.status === 451) err.uncached = true;
+      throw err;
+    }
+    return u.json;
+  };
+
+  // Zero-clutter fast path: if this hash is already downloaded in the user's RD cloud list,
+  // reuse that existing torrent id directly (skips addMagnet + selectFiles and avoids duplicates).
+  const cloudId = infoHash ? lookupRealDebridCloudId(provider, infoHash) : '';
+  if (cloudId) {
+    try {
+      const r = await httpFn(`${base}/torrents/info/${encodeURIComponent(cloudId)}`, {
+        headers: authHdr,
+        timeoutMs: 6000,
+        signal,
+      });
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.status === 'downloaded' && Array.isArray(r.json.links) && r.json.links.length) {
+        const selectedFiles = (Array.isArray(r.json.files) ? r.json.files : []).filter((f) => Number(f.selected) === 1);
+        const picked = pickDebridFile(selectedFiles.length ? selectedFiles : (r.json.files || []), wantedEpisode, { audiobook, wantedFileName, wantedFileIdx, wantedTitle, wantedYear });
+        if (picked) {
+          const linkIdx = selectedFiles.length === r.json.links.length
+            ? selectedFiles.findIndex((f) => String(f.id) === String(picked.id))
+            : (r.json.links.length === 1 ? 0 : -1);
+          if (linkIdx >= 0 && r.json.links[linkIdx]) {
+            const hostLink = r.json.links[linkIdx];
+            const dl = await unrestrictHostLink(hostLink, signal);
+            return {
+              url: String(dl.download),
+              name: String(dl.filename || picked.name.split('/').pop() || name || 'video.mkv'),
+              size: Number(dl.filesize || picked.size || 0),
+              provider: 'realdebrid',
+              refreshUrl: async () => {
+                const fresh = await unrestrictHostLink(hostLink, null);
+                return fresh && fresh.download ? String(fresh.download) : '';
+              },
+            };
+          }
+        }
+      }
+    } catch (e) {
+      if (e && e.code === 'ABORT_ERR') throw e;
+      evictDebridCloudMemo(provider, infoHash);
+    }
+  }
+
   const add = await httpFn(`${base}/torrents/addMagnet`, {
     method: 'POST',
     headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -639,6 +695,7 @@ async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wanted
       return u.json;
     };
     const dl = await unrestrict(signal);
+    if (infoHash) rememberRealDebridCloudId(provider, infoHash, tid);
     return {
       url: String(dl.download),
       name: String(dl.filename || picked.name.split('/').pop() || name || 'video.mkv'),
@@ -780,6 +837,48 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
   const mag = magnet || buildMagnet(infoHash, name);
   if (!mag) throw new Error('missing magnet or infohash');
 
+  const requestDlFor = async (torrentId, fileId, sig = null) => {
+    const u = `${base}/torrents/requestdl?token=${encodeURIComponent(provider.apiKey)}&torrent_id=${encodeURIComponent(String(torrentId))}&file_id=${encodeURIComponent(String(fileId))}&zip_link=false`;
+    const dl = await httpFn(u, { timeoutMs: 8000, signal: sig });
+    if (dl.status < 200 || dl.status >= 300 || !dl.json || !dl.json.data) {
+      throw new Error((dl.json && dl.json.detail) || `TorBox requestdl HTTP ${dl.status}`);
+    }
+    return String(dl.json.data);
+  };
+  const buildTorBoxResult = (torrentId, files, picked, dlUrl) => {
+    const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
+    const releaseSubs = pickDebridSubtitles(files || [], pickedName, wantedEpisode);
+    const readReleaseSub = makeDirectSubReader(releaseSubs, async (sub) => {
+      return requestDlFor(torrentId, sub.fileId, null);
+    }, { httpFn, validateUrl });
+    return {
+      url: dlUrl,
+      name: pickedName,
+      size: Number(picked.size || 0),
+      provider: 'torbox',
+      refreshUrl: () => requestDlFor(torrentId, picked.id, null),
+      releaseSubs,
+      readReleaseSub,
+    };
+  };
+
+  // Zero-clutter fast path: if this hash is already ready in the user's TorBox cloud list
+  // (e.g. Continue Watching resume or previously played movie/season pack), call requestdl
+  // directly — 1 API call instead of 3 (skips createtorrent + mylist, saving ~500-700ms).
+  const cachedCloud = infoHash ? lookupTorBoxCloud(provider, infoHash) : null;
+  if (cachedCloud && cachedCloud.id && Array.isArray(cachedCloud.files) && cachedCloud.files.length) {
+    const pickedCloud = pickDebridFile(cachedCloud.files, wantedEpisode, { audiobook, wantedFileName, wantedFileIdx, wantedTitle, wantedYear });
+    if (pickedCloud) {
+      try {
+        const dlUrl = await requestDlFor(cachedCloud.id, pickedCloud.id, signal);
+        return buildTorBoxResult(cachedCloud.id, cachedCloud.files, pickedCloud, dlUrl);
+      } catch (e) {
+        if (e && e.code === 'ABORT_ERR') throw e;
+        evictDebridCloudMemo(provider, infoHash);
+      }
+    }
+  }
+
   const form = new URLSearchParams({ magnet: mag, seed: '1', allow_zip: 'false' }).toString();
   const add = await httpFn(`${base}/torrents/createtorrent`, {
     method: 'POST',
@@ -835,34 +934,11 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
     const picked = pickDebridFile(item.files || [], wantedEpisode, { audiobook, wantedFileName, wantedFileIdx, wantedTitle, wantedYear });
     if (!picked) throw new Error(wantedEpisode ? 'episode file not found in torrent' : 'no playable video file in torrent');
 
-    const requestDl = async (sig = null) => {
-      const u = `${base}/torrents/requestdl?token=${encodeURIComponent(provider.apiKey)}&torrent_id=${encodeURIComponent(String(tid))}&file_id=${encodeURIComponent(String(picked.id))}&zip_link=false`;
-      const dl = await httpFn(u, { timeoutMs: 8000, signal: sig });
-      if (dl.status < 200 || dl.status >= 300 || !dl.json || !dl.json.data) {
-        throw new Error((dl.json && dl.json.detail) || `TorBox requestdl HTTP ${dl.status}`);
-      }
-      return String(dl.json.data);
-    };
-    const dlUrl = await requestDl(signal);
-    const pickedName = String(picked.name.split('/').pop() || name || 'video.mkv');
-    const releaseSubs = pickDebridSubtitles(item.files || [], pickedName, wantedEpisode);
-    const readReleaseSub = makeDirectSubReader(releaseSubs, async (sub) => {
-      const u = `${base}/torrents/requestdl?token=${encodeURIComponent(provider.apiKey)}&torrent_id=${encodeURIComponent(String(tid))}&file_id=${encodeURIComponent(String(sub.fileId))}&zip_link=false`;
-      const dl = await httpFn(u, { timeoutMs: 8000 });
-      if (dl.status < 200 || dl.status >= 300 || !dl.json || !dl.json.data) {
-        throw new Error((dl.json && dl.json.detail) || `TorBox subtitle requestdl HTTP ${dl.status}`);
-      }
-      return String(dl.json.data);
-    }, { httpFn, validateUrl });
-    return {
-      url: dlUrl,
-      name: pickedName,
-      size: Number(picked.size || 0),
-      provider: 'torbox',
-      refreshUrl: () => requestDl(null),
-      releaseSubs,
-      readReleaseSub,
-    };
+    const dlUrl = await requestDlFor(tid, picked.id, signal);
+    if (infoHash && Array.isArray(item.files) && item.files.length) {
+      rememberTorBoxCloud(provider, infoHash, tid, item.files);
+    }
+    return buildTorBoxResult(tid, item.files || [], picked, dlUrl);
   } catch (e) {
     await cleanupTorrent();
     throw e;
@@ -1579,7 +1655,11 @@ async function resolveDebridCandidate(providers, candidate, { wantedEpisode = nu
 
 // ---- Lightweight, bounded Debrid cloud lookup (user's own already-ready cloud torrents) ----
 const CLOUD_CACHE_TTL_MS = 60 * 1000;
+const CLOUD_MEMO_TTL_MS = 5 * 60 * 1000;
+const CLOUD_MEMO_MAX_ENTRIES = 200;
 const cloudListCache = new Map();
+const torboxReadyCache = new Map();   // `${provKey}|${hash}` -> { id, files, at }
+const rdCloudIdCache = new Map();     // `${provKey}|${hash}` -> { id, at }
 const CACHE_CHECK_TTL_MS = 120 * 1000;
 const CACHE_CHECK_MISS_TTL_MS = 15 * 1000;
 const CACHE_CHECK_MAX_ENTRIES = 6000;
@@ -1588,6 +1668,8 @@ const cacheCheckInflight = new Map(); // `${provKey}|${sortedHashes}` -> Promise
 
 function clearDebridCloudCache() {
   cloudListCache.clear();
+  torboxReadyCache.clear();
+  rdCloudIdCache.clear();
   cacheCheckMemo.clear();
   cacheCheckInflight.clear();
 }
@@ -1596,6 +1678,85 @@ function cloudCacheKey(prov) {
   const crypto = require('crypto');
   const kh = crypto.createHash('sha256').update(String(prov.apiKey || '')).digest('hex').slice(0, 12);
   return `${prov.type}|${prov.apiBase || ''}|${kh}`;
+}
+
+function rememberTorBoxCloud(prov, hash, id, files) {
+  const h = extractInfoHash(hash);
+  if (!prov || !h || !id || !Array.isArray(files) || !files.length) return;
+  const k = `${cloudCacheKey(prov)}|${h}`;
+  torboxReadyCache.delete(k);
+  while (torboxReadyCache.size >= CLOUD_MEMO_MAX_ENTRIES) torboxReadyCache.delete(torboxReadyCache.keys().next().value);
+  torboxReadyCache.set(k, { id, files, at: Date.now() });
+}
+
+function lookupTorBoxCloud(prov, hash) {
+  const h = extractInfoHash(hash);
+  if (!prov || !h) return null;
+  const pk = cloudCacheKey(prov);
+  const now = Date.now();
+  const memo = torboxReadyCache.get(`${pk}|${h}`);
+  if (memo && (now - memo.at) < CLOUD_MEMO_TTL_MS && memo.id && Array.isArray(memo.files) && memo.files.length) {
+    return memo;
+  }
+  const listHit = cloudListCache.get(pk);
+  if (listHit && (now - listHit.at) < CLOUD_CACHE_TTL_MS) {
+    const row = listHit.rows.find((r) => r.hash === h && r.ready && r.cloudId && Array.isArray(r.files) && r.files.length);
+    if (row) return { id: row.cloudId, files: row.files, at: listHit.at };
+  }
+  return null;
+}
+
+function rememberRealDebridCloudId(prov, hash, id) {
+  const h = extractInfoHash(hash);
+  if (!prov || !h || !id) return;
+  const k = `${cloudCacheKey(prov)}|${h}`;
+  rdCloudIdCache.delete(k);
+  while (rdCloudIdCache.size >= CLOUD_MEMO_MAX_ENTRIES) rdCloudIdCache.delete(rdCloudIdCache.keys().next().value);
+  rdCloudIdCache.set(k, { id: String(id), at: Date.now() });
+}
+
+function lookupRealDebridCloudId(prov, hash) {
+  const h = extractInfoHash(hash);
+  if (!prov || !h) return '';
+  const pk = cloudCacheKey(prov);
+  const now = Date.now();
+  const memo = rdCloudIdCache.get(`${pk}|${h}`);
+  if (memo && (now - memo.at) < CLOUD_MEMO_TTL_MS && memo.id) return memo.id;
+  const listHit = cloudListCache.get(pk);
+  if (listHit && (now - listHit.at) < CLOUD_CACHE_TTL_MS) {
+    const row = listHit.rows.find((r) => r.hash === h && r.cloudId);
+    if (row) return String(row.cloudId);
+  }
+  return '';
+}
+
+function evictDebridCloudMemo(prov, hash) {
+  const h = extractInfoHash(hash);
+  if (!prov || !h) return;
+  const pk = cloudCacheKey(prov);
+  torboxReadyCache.delete(`${pk}|${h}`);
+  rdCloudIdCache.delete(`${pk}|${h}`);
+}
+
+// True when pre-mounting this Debrid candidate during /api/prepare will NOT add a new
+// speculative torrent to the user's Debrid cloud list (already owned in cloud, or resolved
+// via a stateless direct-dl provider like Premiumize / EasyDebrid).
+function canWarmDebridWithoutCloudClutter(providers, candidate) {
+  if (!candidate || candidate.sourceKind !== 'debrid') return false;
+  const enabled = (Array.isArray(providers) ? providers : []).filter((p) => p && p.enabled !== false && p.apiKey);
+  if (!enabled.length) return false;
+  const h = extractInfoHash(candidate.infoHash || candidate.magnetUrl || candidate.nzbUrl || '');
+  if (!h) return false;
+  const cachedOn = candidate._cachedOn instanceof Set ? candidate._cachedOn : null;
+  for (const prov of enabled) {
+    const type = String(prov.type || '').toLowerCase();
+    if (type === 'torbox' && lookupTorBoxCloud(prov, h)) return true;
+    if (type === 'realdebrid' && lookupRealDebridCloudId(prov, h)) return true;
+    if ((type === 'premiumize' || type === 'easydebrid') && (candidate.cached || (cachedOn && cachedOn.has(type)))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function listProviderCloudTorrents(prov, { timeoutMs = 1200, signal = null, httpFn = null } = {}) {
@@ -1624,7 +1785,7 @@ async function listProviderCloudTorrents(prov, { timeoutMs = 1200, signal = null
           const h = extractInfoHash(item.hash);
           const name = stripSubjectWrapper(String(item.filename || '').trim());
           if (!h || !name) continue;
-          rows.push({ hash: h, name, sizeBytes: Number(item.bytes) || 0, type, label });
+          rows.push({ hash: h, name, sizeBytes: Number(item.bytes) || 0, type, label, cloudId: item.id ? String(item.id) : '' });
         }
       }
     } else if (type === 'torbox') {
@@ -1640,7 +1801,9 @@ async function listProviderCloudTorrents(prov, { timeoutMs = 1200, signal = null
         const h = extractInfoHash(item.hash);
         const name = stripSubjectWrapper(String(item.name || '').trim());
         if (!h || !name) continue;
-        rows.push({ hash: h, name, sizeBytes: Number(item.size) || 0, type, label });
+        const ready = !!(item.download_present || item.download_finished || /cached|completed|seeding/i.test(String(item.download_state || '')));
+        const files = Array.isArray(item.files) && item.files.length ? item.files : null;
+        rows.push({ hash: h, name, sizeBytes: Number(item.size) || 0, type, label, cloudId: item.id || null, ready, files });
       }
     } else if (type === 'alldebrid') {
       const base = (prov.apiBase || DEFAULT_ENDPOINTS.alldebrid).replace(/\/+$/, '');
@@ -1738,6 +1901,7 @@ module.exports = {
   searchTorBox,
   searchDebridCloud,
   clearDebridCloudCache,
+  canWarmDebridWithoutCloudClutter,
   resolveDebridCandidate,
   httpJson,
   fetchDebridBuffer,

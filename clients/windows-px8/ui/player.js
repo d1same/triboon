@@ -1057,9 +1057,16 @@
     focusables[(index + direction + focusables.length) % focusables.length].focus({ preventScroll: true });
   }
 
-  function handleBack() {
+  function handleBack(exitFullscreenFirst = false) {
     if (upNextVisible()) { $('upNextDismiss').click(); return; }
     if (closePanels()) return;
+    if (exitFullscreenFirst && currentWindow && typeof currentWindow.isFullscreen === 'function') {
+      Promise.resolve(currentWindow.isFullscreen()).then((isFs) => {
+        if (isFs) toggleFullscreen();
+        else requestClose();
+      }).catch(() => requestClose());
+      return;
+    }
     requestClose();
   }
 
@@ -1084,7 +1091,7 @@
     showControls(false);
 
     if (event.key === 'Escape' || event.key === 'Backspace' || event.key === 'BrowserBack') {
-      event.preventDefault(); handleBack(); return;
+      event.preventDefault(); handleBack(event.key === 'Escape'); return;
     }
     if (handleUpNextKey(event)) return;
     if ($('aboutPanel') && $('aboutPanel').classList.contains('open')) {

@@ -183,6 +183,9 @@ public class MainActivity extends Activity {
     private String pendingInsecureServer = null;
     private FrameLayout root;
     private View fullscreenVideo;            // WebChromeClient custom view (HTML5 fullscreen)
+    private WebChromeClient.CustomViewCallback fullscreenVideoCallback;
+    private final Object personalIptvKeyLock = new Object();
+    private final Object personalIptvCacheLock = new Object();
     private FrameLayout nativePlayerLayer;   // Android-native player overlay
     private PlayerView nativePlayerView;
     private int phoneOrientationBeforePlayback = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -568,6 +571,13 @@ public class MainActivity extends Activity {
             showSetup(webViewUnavailableMessage());
             return;
         }
+        // Pre-warm SimpleCache SQLite index off the UI thread so first Play never stalls on disk I/O.
+        Thread precacheWarm = new Thread(() -> {
+            try { precache(); } catch (Throwable ignored) {}
+        }, "TriboonPrecacheWarm");
+        precacheWarm.setDaemon(true);
+        precacheWarm.setPriority(Thread.MIN_PRIORITY);
+        precacheWarm.start();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             backInvokedCallback = this::handleSystemBack;
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
@@ -1122,12 +1132,30 @@ public class MainActivity extends Activity {
     }
 
     private void launchApkInstall(java.io.File apk) {
-        if (!verifyDownloadedUpdate(apk)) {
-            if (apk != null && apk.isFile()) apk.delete();
+        if (apk == null || !apk.isFile()) {
             cachedUpdateApk = null;
             Toast.makeText(this, "Update verification failed", Toast.LENGTH_LONG).show();
             return;
         }
+        Thread t = new Thread(() -> {
+            boolean ok = verifyDownloadedUpdate(apk);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!ok) {
+                    if (apk.isFile()) apk.delete();
+                    cachedUpdateApk = null;
+                    Toast.makeText(this, "Update verification failed", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                launchVerifiedApkInstall(apk);
+            });
+        }, "TriboonApkVerify");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void launchVerifiedApkInstall(java.io.File apk) {
+        if (apk == null || !apk.isFile()) return;
         try {
             Uri apkUri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".updateprovider", apk);
             Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -1503,6 +1531,7 @@ public class MainActivity extends Activity {
             @Override public void onShowCustomView(View view, CustomViewCallback cb) {
                 if (fullscreenVideo != null) { cb.onCustomViewHidden(); return; }
                 fullscreenVideo = view;
+                fullscreenVideoCallback = cb;
                 web.setVisibility(View.GONE);
                 root.addView(view, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1511,13 +1540,7 @@ public class MainActivity extends Activity {
                 setPhonePlaybackOrientation(true);
             }
             @Override public void onHideCustomView() {
-                if (fullscreenVideo == null) return;
-                root.removeView(fullscreenVideo);
-                fullscreenVideo = null;
-                web.setVisibility(View.VISIBLE);
-                web.requestFocus();
-                // Exit fullscreen video → restore phone orientation + bring the bars back.
-                setPhonePlaybackOrientation(false);
+                exitFullscreenVideo(false);
             }
 
             @Override public boolean onJsAlert(WebView v, String url, String msg, android.webkit.JsResult r) {
@@ -1750,6 +1773,34 @@ public class MainActivity extends Activity {
                     return;
                 }
                 runOnUiThread(() -> startNativeLive(json));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void previewLiveChannel(String title, String subline) {
+                if (!trustedBridgeOrigin()) return;
+                final String safeTitle = title == null ? "" : title.trim();
+                final String safeSubline = subline == null ? "" : subline.trim();
+                runOnUiThread(() -> {
+                    if (!nativePlayerOpen() || !"live".equals(nativeMode)) return;
+                    if (!safeTitle.isEmpty() && nativePlayerTitle != null) {
+                        nativePlaybackTitle = safeTitle;
+                        nativePlayerTitle.setText(safeTitle);
+                        nativePlayerTitle.setVisibility(View.VISIBLE);
+                    }
+                    if (nativePlayerSubline != null) {
+                        nativePlayerSubline.setText(safeSubline);
+                        nativePlayerSubline.setVisibility(safeSubline.isEmpty() ? View.GONE : View.VISIBLE);
+                    }
+                    showNativeChrome(false);
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public void showNativeToast(String message) {
+                if (!trustedBridgeOrigin()) return;
+                final String msg = message == null ? "" : message.trim();
+                if (msg.isEmpty()) return;
+                runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
             }
 
             @android.webkit.JavascriptInterface
@@ -2010,19 +2061,78 @@ public class MainActivity extends Activity {
         prefs().edit().putString(key, encryptPersonalIptvJson(json == null ? "{}" : json)).apply();
     }
 
-    private org.json.JSONObject readPersonalCacheObject(String key) {
+    private java.io.File personalCacheFile(String key) {
+        java.io.File dir = new java.io.File(getFilesDir(), "personal_iptv_cache");
+        if (!dir.exists()) dir.mkdirs();
+        String safe = (key == null ? "cache" : key).replaceAll("[^A-Za-z0-9._-]", "_");
+        return new java.io.File(dir, safe + ".enc");
+    }
+
+    private String decryptPersonalIptvBlob(String stored, String fallback) {
+        if (stored == null || stored.isEmpty() || !stored.startsWith(PERSONAL_IPTV_ENC_PREFIX)) return fallback;
         try {
-            return new org.json.JSONObject(readPersonalEncryptedPref(key, "{}"));
-        } catch (Exception ignored) {
-            return new org.json.JSONObject();
+            String body = stored.substring(PERSONAL_IPTV_ENC_PREFIX.length());
+            int sep = body.indexOf(':');
+            if (sep <= 0) return fallback;
+            byte[] iv = Base64.decode(body.substring(0, sep), Base64.NO_WRAP);
+            byte[] cipherText = Base64.decode(body.substring(sep + 1), Base64.NO_WRAP);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, personalIptvSecretKey(), new GCMParameterSpec(128, iv));
+            return new String(cipher.doFinal(cipherText), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            Log.w(TAG, "Personal IPTV cache decrypt failed: " + e.getClass().getSimpleName());
+            return fallback;
+        }
+    }
+
+    private org.json.JSONObject readPersonalCacheObject(String key) {
+        synchronized (personalIptvCacheLock) {
+            try {
+                java.io.File f = personalCacheFile(key);
+                if (f.isFile()) {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                        byte[] raw = readLimitedBytes(in, 64 * 1024 * 1024);
+                        String dec = decryptPersonalIptvBlob(new String(raw, StandardCharsets.UTF_8), "{}");
+                        return new org.json.JSONObject(dec);
+                    }
+                }
+                // One-time transparent migration from legacy SharedPreferences blob → encrypted file,
+                // then drop the huge SharedPreferences key so XML prefs stay tiny and fast.
+                android.content.SharedPreferences p = prefs();
+                if (p.contains(key)) {
+                    String legacy = readPersonalEncryptedPref(key, "{}");
+                    org.json.JSONObject obj = new org.json.JSONObject(legacy);
+                    writePersonalCacheObject(key, obj);
+                    p.edit().remove(key).apply();
+                    return obj;
+                }
+                return new org.json.JSONObject();
+            } catch (Exception ignored) {
+                return new org.json.JSONObject();
+            }
         }
     }
 
     private void writePersonalCacheObject(String key, org.json.JSONObject obj) {
-        try {
-            writePersonalEncryptedPref(key, obj == null ? "{}" : obj.toString());
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Personal IPTV cache write skipped: " + e.getMessage());
+        synchronized (personalIptvCacheLock) {
+            try {
+                String enc = encryptPersonalIptvJson(obj == null ? "{}" : obj.toString());
+                java.io.File target = personalCacheFile(key);
+                java.io.File tmp = new java.io.File(target.getParentFile(), target.getName() + ".tmp");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                    out.write(enc.getBytes(StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                }
+                if (!tmp.renameTo(target)) {
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                        out.write(enc.getBytes(StandardCharsets.UTF_8));
+                    }
+                    tmp.delete();
+                }
+                if (prefs().contains(key)) prefs().edit().remove(key).apply();
+            } catch (Exception e) {
+                Log.w(TAG, "Personal IPTV cache write skipped: " + e.getMessage());
+            }
         }
     }
 
@@ -2043,20 +2153,22 @@ public class MainActivity extends Activity {
     }
 
     private SecretKey personalIptvSecretKey() throws Exception {
-        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
-        ks.load(null);
-        KeyStore.Entry entry = ks.getEntry(PERSONAL_IPTV_KEY_ALIAS, null);
-        if (entry instanceof KeyStore.SecretKeyEntry) {
-            return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+        synchronized (personalIptvKeyLock) {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            KeyStore.Entry entry = ks.getEntry(PERSONAL_IPTV_KEY_ALIAS, null);
+            if (entry instanceof KeyStore.SecretKeyEntry) {
+                return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            kg.init(new KeyGenParameterSpec.Builder(PERSONAL_IPTV_KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build());
+            return kg.generateKey();
         }
-        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        kg.init(new KeyGenParameterSpec.Builder(PERSONAL_IPTV_KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build());
-        return kg.generateKey();
     }
 
     private org.json.JSONArray personalIptvRedactedArray() {
@@ -2528,30 +2640,112 @@ public class MainActivity extends Activity {
         }, "TriboonPersonalIptvGuide").start();
     }
 
+    private static final class ParsedXmltv {
+        final java.util.HashMap<String, String> nameToId = new java.util.HashMap<>();
+        final java.util.HashMap<String, org.json.JSONArray> programmesById = new java.util.HashMap<>();
+    }
+
+    private static final class PersonalGuideBatch {
+        final org.json.JSONObject cacheRoot;
+        final java.util.HashSet<String> wantedIds;
+        final java.util.HashSet<String> wantedNames;
+        final java.util.HashMap<String, ParsedXmltv> parsedXmltv = new java.util.HashMap<>();
+        boolean cacheDirty = false;
+        PersonalGuideBatch(org.json.JSONObject cacheRoot,
+                           java.util.HashSet<String> wantedIds,
+                           java.util.HashSet<String> wantedNames) {
+            this.cacheRoot = cacheRoot;
+            this.wantedIds = wantedIds;
+            this.wantedNames = wantedNames;
+        }
+    }
+
+    private final ThreadLocal<PersonalGuideBatch> activePersonalGuideBatch = new ThreadLocal<>();
+
+    private org.json.JSONObject personalGuideCacheEntry(org.json.JSONObject src) {
+        PersonalGuideBatch batch = activePersonalGuideBatch.get();
+        if (batch == null) return personalCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, src);
+        try {
+            String id = src.optString("id", "");
+            org.json.JSONObject sources = batch.cacheRoot.optJSONObject("sources");
+            return sources == null ? null : sources.optJSONObject(id);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void putPersonalGuideCacheEntry(org.json.JSONObject src, org.json.JSONObject entry) {
+        PersonalGuideBatch batch = activePersonalGuideBatch.get();
+        if (batch == null) {
+            writePersonalSourceCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, src, entry);
+            return;
+        }
+        try {
+            String id = src.optString("id", "");
+            if (id.isEmpty()) return;
+            org.json.JSONObject sources = batch.cacheRoot.optJSONObject("sources");
+            if (sources == null) {
+                sources = new org.json.JSONObject();
+                batch.cacheRoot.put("sources", sources);
+            }
+            sources.put(id, entry);
+            batch.cacheDirty = true;
+        } catch (Exception ignored) {
+        }
+    }
+
     private org.json.JSONObject personalIptvGuideResult(String json) throws Exception {
         org.json.JSONArray requested = new org.json.JSONObject(json == null ? "{}" : json).optJSONArray("channels");
         org.json.JSONArray out = new org.json.JSONArray();
         if (requested == null || requested.length() == 0) {
             return new org.json.JSONObject().put("epg", false).put("channels", out);
         }
-        java.util.HashMap<String, String> xmltvBatchCache = new java.util.HashMap<>();
+        java.util.HashMap<String, org.json.JSONObject> sourcesById = new java.util.HashMap<>();
+        org.json.JSONArray storedSources = personalIptvStoredSources();
+        for (int i = 0; i < storedSources.length(); i++) {
+            org.json.JSONObject s = storedSources.optJSONObject(i);
+            if (s != null && !s.optString("id", "").isEmpty()) {
+                sourcesById.put(s.optString("id", ""), s);
+            }
+        }
+        java.util.HashSet<String> wantedIds = new java.util.HashSet<>();
+        java.util.HashSet<String> wantedNames = new java.util.HashSet<>();
         for (int i = 0; i < requested.length() && i < PERSONAL_IPTV_GUIDE_MAX_CHANNELS; i++) {
             org.json.JSONObject ch = requested.optJSONObject(i);
             if (ch == null) continue;
-            org.json.JSONObject src = personalSourceById(ch.optString("sourceId", ""));
-            org.json.JSONArray programmes = new org.json.JSONArray();
-            if (src != null) {
-                if ("xtream".equals(src.optString("mode", "xtream")) && !ch.optString("xtreamId", "").isEmpty()) {
-                    programmes = personalXtreamGuide(src, ch.optString("xtreamId", ""), ch);
+            String tid = ch.optString("tvgId", "").trim();
+            if (!tid.isEmpty()) wantedIds.add(tid);
+            String nm = normGuideName(ch.optString("name", ""));
+            if (!nm.isEmpty()) wantedNames.add(nm);
+        }
+        PersonalGuideBatch batch = new PersonalGuideBatch(
+                readPersonalCacheObject(KEY_PERSONAL_IPTV_GUIDE_CACHE), wantedIds, wantedNames);
+        activePersonalGuideBatch.set(batch);
+        java.util.HashMap<String, String> xmltvBatchCache = new java.util.HashMap<>();
+        try {
+            for (int i = 0; i < requested.length() && i < PERSONAL_IPTV_GUIDE_MAX_CHANNELS; i++) {
+                org.json.JSONObject ch = requested.optJSONObject(i);
+                if (ch == null) continue;
+                org.json.JSONObject src = sourcesById.get(ch.optString("sourceId", ""));
+                org.json.JSONArray programmes = new org.json.JSONArray();
+                if (src != null) {
+                    if ("xtream".equals(src.optString("mode", "xtream")) && !ch.optString("xtreamId", "").isEmpty()) {
+                        programmes = personalXtreamGuide(src, ch.optString("xtreamId", ""), ch);
+                    }
+                    if (programmes.length() == 0 && !src.optString("epgUrl", "").isEmpty()) {
+                        programmes = personalXmltvGuide(src, ch, xmltvBatchCache);
+                    }
                 }
-                if (programmes.length() == 0 && !src.optString("epgUrl", "").isEmpty()) {
-                    programmes = personalXmltvGuide(src, ch, xmltvBatchCache);
-                }
+                if (programmes.length() == 0) programmes.put(personalFallbackProgramme(ch));
+                out.put(new org.json.JSONObject()
+                        .put("idx", ch.optInt("idx", -1))
+                        .put("programmes", programmes));
             }
-            if (programmes.length() == 0) programmes.put(personalFallbackProgramme(ch));
-            out.put(new org.json.JSONObject()
-                    .put("idx", ch.optInt("idx", -1))
-                    .put("programmes", programmes));
+        } finally {
+            activePersonalGuideBatch.remove();
+            if (batch.cacheDirty) {
+                writePersonalCacheObject(KEY_PERSONAL_IPTV_GUIDE_CACHE, batch.cacheRoot);
+            }
         }
         return new org.json.JSONObject().put("epg", true).put("channels", out);
     }
@@ -2567,7 +2761,7 @@ public class MainActivity extends Activity {
     }
 
     private org.json.JSONArray personalXtreamGuide(org.json.JSONObject src, String streamId, org.json.JSONObject ch) {
-        org.json.JSONObject sourceEntry = personalCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, src);
+        org.json.JSONObject sourceEntry = personalGuideCacheEntry(src);
         String key = personalSourceKey(src);
         org.json.JSONObject streams = null;
         org.json.JSONObject hit = null;
@@ -2589,7 +2783,7 @@ public class MainActivity extends Activity {
             streams.put(streamId, new org.json.JSONObject()
                     .put("at", System.currentTimeMillis())
                     .put("list", list));
-            writePersonalSourceCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, src, new org.json.JSONObject()
+            putPersonalGuideCacheEntry(src, new org.json.JSONObject()
                     .put("key", key)
                     .put("at", System.currentTimeMillis())
                     .put("streams", streams));
@@ -2709,7 +2903,7 @@ public class MainActivity extends Activity {
         String guideKey = ch.optString("tvgId", "");
         if (guideKey.isEmpty()) guideKey = "name:" + normGuideName(ch.optString("name", ""));
         if (guideKey.isEmpty()) return new org.json.JSONArray();
-        org.json.JSONObject sourceEntry = personalCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, cacheSrc);
+        org.json.JSONObject sourceEntry = personalGuideCacheEntry(cacheSrc);
         String sourceKey = personalSourceKey(src) + "|xmltv";
         org.json.JSONObject streams = null;
         org.json.JSONObject hit = null;
@@ -2731,7 +2925,7 @@ public class MainActivity extends Activity {
             streams.put(guideKey, new org.json.JSONObject()
                     .put("at", System.currentTimeMillis())
                     .put("list", list));
-            writePersonalSourceCacheEntry(KEY_PERSONAL_IPTV_GUIDE_CACHE, cacheSrc, new org.json.JSONObject()
+            putPersonalGuideCacheEntry(cacheSrc, new org.json.JSONObject()
                     .put("key", sourceKey)
                     .put("at", System.currentTimeMillis())
                     .put("streams", streams));
@@ -2751,47 +2945,158 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static final class BoundedInputStream extends java.io.FilterInputStream {
+        private final long maxBytes;
+        private long count = 0L;
+        BoundedInputStream(InputStream in, long maxBytes) {
+            super(in);
+            this.maxBytes = maxBytes;
+        }
+        @Override public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0 && ++count > maxBytes) throw new IOException("provider response too large");
+            return b;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n > 0) {
+                count += n;
+                if (count > maxBytes) throw new IOException("provider response too large");
+            }
+            return n;
+        }
+    }
+
+    private ParsedXmltv streamParsePersonalXmltv(String epgUrl, int maxBytes,
+                                                 java.util.Set<String> wantedIds,
+                                                 java.util.Set<String> wantedNames) throws Exception {
+        ParsedXmltv parsed = new ParsedXmltv();
+        java.util.HashSet<String> activeIds = new java.util.HashSet<>();
+        if (wantedIds != null) activeIds.addAll(wantedIds);
+        long from = System.currentTimeMillis() - 90L * 60000L;
+        long to = System.currentTimeMillis() + 4L * 3600000L;
+        HttpURLConnection conn = openPersonalHttpFollowingRedirects(epgUrl);
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            InputStream raw = new java.io.BufferedInputStream(new BoundedInputStream(conn.getInputStream(), maxBytes), 16384);
+            raw.mark(4);
+            int b0 = raw.read();
+            int b1 = raw.read();
+            raw.reset();
+            boolean isGzip = (b0 == 0x1f && b1 == 0x8b)
+                    || "gzip".equalsIgnoreCase(conn.getContentEncoding());
+            InputStream stream = isGzip
+                    ? new BoundedInputStream(new java.util.zip.GZIPInputStream(raw, 16384), maxBytes)
+                    : raw;
+            try {
+                org.xmlpull.v1.XmlPullParser parser = android.util.Xml.newPullParser();
+                parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES, false);
+                parser.setInput(stream, "UTF-8");
+                int event = parser.getEventType();
+                String currentChannelId = null;
+                String currentProgChannel = null;
+                long currentProgStart = 0L;
+                long currentProgStop = 0L;
+                boolean currentProgMatched = false;
+                while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (event == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                        String tag = parser.getName();
+                        if ("channel".equals(tag)) {
+                            currentChannelId = parser.getAttributeValue(null, "id");
+                        } else if ("display-name".equals(tag) && currentChannelId != null && !currentChannelId.isEmpty()) {
+                            String dn = normGuideName(parser.nextText());
+                            if (!dn.isEmpty() && (wantedNames == null || wantedNames.isEmpty() || wantedNames.contains(dn))) {
+                                if (!parsed.nameToId.containsKey(dn)) parsed.nameToId.put(dn, currentChannelId);
+                                activeIds.add(currentChannelId);
+                            }
+                        } else if ("programme".equals(tag)) {
+                            currentProgChannel = parser.getAttributeValue(null, "channel");
+                            currentProgMatched = false;
+                            if (currentProgChannel != null && (activeIds.isEmpty() || activeIds.contains(currentProgChannel))) {
+                                org.json.JSONArray existing = parsed.programmesById.get(currentProgChannel);
+                                if (existing == null || existing.length() < 24) {
+                                    currentProgStart = parseXmltvDate(parser.getAttributeValue(null, "start"));
+                                    currentProgStop = parseXmltvDate(parser.getAttributeValue(null, "stop"));
+                                    if (currentProgStart > 0L && currentProgStop > currentProgStart
+                                            && currentProgStop >= from && currentProgStart <= to) {
+                                        currentProgMatched = true;
+                                    }
+                                }
+                            }
+                        } else if ("title".equals(tag) && currentProgMatched) {
+                            String title = parser.nextText();
+                            if (title != null) title = title.trim();
+                            if (title != null && !title.isEmpty()) {
+                                org.json.JSONArray list = parsed.programmesById.get(currentProgChannel);
+                                if (list == null) {
+                                    list = new org.json.JSONArray();
+                                    parsed.programmesById.put(currentProgChannel, list);
+                                }
+                                if (list.length() < 24) {
+                                    list.put(new org.json.JSONObject()
+                                            .put("title", title)
+                                            .put("start", currentProgStart)
+                                            .put("stop", currentProgStop));
+                                }
+                                currentProgMatched = false;
+                            }
+                        }
+                    } else if (event == org.xmlpull.v1.XmlPullParser.END_TAG) {
+                        String tag = parser.getName();
+                        if ("channel".equals(tag)) currentChannelId = null;
+                        else if ("programme".equals(tag)) {
+                            currentProgChannel = null;
+                            currentProgMatched = false;
+                        }
+                    }
+                    event = parser.next();
+                }
+            } finally {
+                try { stream.close(); } catch (Exception ignored) {}
+            }
+        } finally {
+            conn.disconnect();
+        }
+        return parsed;
+    }
+
     private org.json.JSONArray fetchPersonalXmltvGuide(org.json.JSONObject src, org.json.JSONObject ch,
                                                        java.util.HashMap<String, String> xmltvBatchCache) throws Exception {
         String epgUrl = src.optString("epgUrl", "");
+        if (epgUrl.isEmpty()) return new org.json.JSONArray();
+        PersonalGuideBatch batch = activePersonalGuideBatch.get();
         String xml = xmltvBatchCache == null ? null : xmltvBatchCache.get(epgUrl);
-        if (xml == null) {
+        ParsedXmltv parsed = batch == null ? null : batch.parsedXmltv.get(epgUrl);
+        if (xml == null || parsed == null) {
             int maxGuideBytes = nativeConservativePlaybackDevice() ? 32 * 1024 * 1024 : 96 * 1024 * 1024;
-            xml = personalHttpGetText(epgUrl, maxGuideBytes);
+            java.util.Set<String> wantIds;
+            java.util.Set<String> wantNames;
+            if (batch != null) {
+                wantIds = batch.wantedIds;
+                wantNames = batch.wantedNames;
+            } else {
+                wantIds = new java.util.HashSet<>();
+                wantNames = new java.util.HashSet<>();
+                String tid = ch.optString("tvgId", "").trim();
+                if (!tid.isEmpty()) wantIds.add(tid);
+                String nm = normGuideName(ch.optString("name", ""));
+                if (!nm.isEmpty()) wantNames.add(nm);
+            }
+            parsed = streamParsePersonalXmltv(epgUrl, maxGuideBytes, wantIds, wantNames);
+            if (batch != null) batch.parsedXmltv.put(epgUrl, parsed);
+            xml = "streamed";
             if (xmltvBatchCache != null) xmltvBatchCache.put(epgUrl, xml);
         }
-        String wantedId = ch.optString("tvgId", "");
+        String wantedId = ch.optString("tvgId", "").trim();
         String wantedName = normGuideName(ch.optString("name", ""));
         if (wantedId.isEmpty() && !wantedName.isEmpty()) {
-            java.util.regex.Matcher cm = java.util.regex.Pattern.compile("<channel[^>]*id=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</channel>").matcher(xml);
-            while (cm.find()) {
-                java.util.regex.Matcher dm = java.util.regex.Pattern.compile("<display-name[^>]*>([\\s\\S]*?)</display-name>").matcher(cm.group(2));
-                while (dm.find()) {
-                    if (wantedName.equals(normGuideName(xmlText(dm.group(1))))) {
-                        wantedId = cm.group(1);
-                        break;
-                    }
-                }
-                if (!wantedId.isEmpty()) break;
-            }
+            String mapped = parsed.nameToId.get(wantedName);
+            if (mapped != null) wantedId = mapped;
         }
         if (wantedId.isEmpty()) return new org.json.JSONArray();
-        long from = System.currentTimeMillis() - 90L * 60000L;
-        long to = System.currentTimeMillis() + 4L * 3600000L;
-        org.json.JSONArray out = new org.json.JSONArray();
-        java.util.regex.Matcher pm = java.util.regex.Pattern.compile("<programme[^>]*start=\"([^\"]+)\"[^>]*stop=\"([^\"]+)\"[^>]*channel=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</programme>").matcher(xml);
-        while (pm.find() && out.length() < 24) {
-            if (!wantedId.equals(pm.group(3))) continue;
-            long start = parseXmltvDate(pm.group(1));
-            long stop = parseXmltvDate(pm.group(2));
-            if (stop < from || start > to) continue;
-            java.util.regex.Matcher tm = java.util.regex.Pattern.compile("<title[^>]*>([\\s\\S]*?)</title>").matcher(pm.group(4));
-            if (!tm.find()) continue;
-            String title = xmlText(tm.group(1)).trim();
-            if (title.isEmpty() || start <= 0L || stop <= start) continue;
-            out.put(new org.json.JSONObject().put("title", title).put("start", start).put("stop", stop));
-        }
-        return sortProgrammes(out);
+        org.json.JSONArray list = parsed.programmesById.get(wantedId);
+        return list == null ? new org.json.JSONArray() : sortProgrammes(list);
     }
 
     private long parseXmltvDate(String s) {
@@ -3037,6 +3342,7 @@ public class MainActivity extends Activity {
         if (fullscreenVideo != null) {
             try { root.removeView(fullscreenVideo); } catch (Exception ignored) {}
             fullscreenVideo = null;
+            fullscreenVideoCallback = null;
         }
         trimAndroidMemoryCaches(true);
         disposeWebView(crashedWeb, true);
@@ -4020,14 +4326,18 @@ public class MainActivity extends Activity {
     }
 
     private Bitmap decodeNativeBackdrop(byte[] bytes) {
+        return decodeSampledBitmap(bytes, NATIVE_BACKDROP_MAX_WIDTH, NATIVE_BACKDROP_MAX_HEIGHT);
+    }
+
+    private Bitmap decodeSampledBitmap(byte[] bytes, int maxWidth, int maxHeight) {
         if (bytes == null || bytes.length == 0) return null;
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = 1;
-        while ((bounds.outWidth / opts.inSampleSize) > NATIVE_BACKDROP_MAX_WIDTH
-                || (bounds.outHeight / opts.inSampleSize) > NATIVE_BACKDROP_MAX_HEIGHT) {
+        while ((bounds.outWidth / opts.inSampleSize) > maxWidth
+                || (bounds.outHeight / opts.inSampleSize) > maxHeight) {
             opts.inSampleSize *= 2;
         }
         opts.inPreferredConfig = Bitmap.Config.RGB_565;
@@ -4299,7 +4609,7 @@ public class MainActivity extends Activity {
         if (nativeAboutPoster != null) {
             nativeAboutPoster.setImageDrawable(null);
             String poster = d.optString("poster", "");
-            if (!poster.isEmpty()) loadNativeEpisodeStill(nativeAboutPoster, poster);
+            if (!poster.isEmpty()) loadNativeEpisodeStill(nativeAboutPoster, poster, 320, 480);
         }
         if (nativeAboutCast != null) {
             nativeAboutCast.removeAllViews();
@@ -4323,7 +4633,7 @@ public class MainActivity extends Activity {
                 clipRoundRect(ph, dp(6));
                 item.addView(ph, new LinearLayout.LayoutParams(dp(face), Math.round(dp(face) * 4f / 3f)));
                 String photo = c.optString("photo", "");
-                if (!photo.isEmpty()) loadNativeEpisodeStill(ph, photo);
+                if (!photo.isEmpty()) loadNativeEpisodeStill(ph, photo, 180, 240);
                 TextView nm = new TextView(this);
                 nm.setText(formatNativeAboutCastName(c.optString("name", "")));
                 nm.setTextColor(0xC8F3EFF7);
@@ -5275,6 +5585,7 @@ public class MainActivity extends Activity {
                         nativeLiveUnhealthySinceMs = 0L;
                         nativeLiveRecoveryCount = 0;
                         nativeLiveStarted = true;
+                        scheduleNativeLiveSilentTrackCheck(listenerPlayer, listenerPlaybackToken, nativeUrl);
                     }
                     if ("video".equals(nativeMode) && isPlaying) {
                         if (nativeIssuePauseAtMs > 0L) {
@@ -5352,6 +5663,9 @@ public class MainActivity extends Activity {
                 }
                 nativePlayer.stop();
                 nativePlayer.clearMediaItems();
+            }
+            if (isLiveMode && nativePlayer != null) {
+                try { nativePlayer.setVolume(1f); } catch (Throwable ignored) {}
             }
             applyNativeHttpHostHeader();
             if (startMs > 0) nativePlayer.setMediaItem(buildNativeMediaItem(), startMs);
@@ -6574,7 +6888,8 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
             if (nativeIgnoreNextPlayClick) {
                 if (e.getAction() == KeyEvent.ACTION_UP) nativeIgnoreNextPlayClick = false;
                 return true;
@@ -6592,7 +6907,8 @@ public class MainActivity extends Activity {
         if (e.getAction() != KeyEvent.ACTION_DOWN) {
             return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
                     || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER;
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
         }
         if (code == KeyEvent.KEYCODE_DPAD_UP) return focusNativeSeekControl();
         if ((code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -6612,7 +6928,8 @@ public class MainActivity extends Activity {
             showNativeChrome(true);
             return true;
         }
-        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
             showNativeChrome(true);
             nativeIgnoreNextPlayClick = true;
             return true;
@@ -7296,6 +7613,19 @@ public class MainActivity extends Activity {
         if (web != null) web.evaluateJavascript("window.__tvAudioOutputChanged && __tvAudioOutputChanged()", null);
     }
 
+    private boolean tryNativeLiveAudioRemuxFallback() {
+        if (!"live".equals(nativeMode) || nativePlayer == null) return false;
+        for (int i = nativeFallbackIndex; i < nativeFallbackUrls.size(); i++) {
+            String candUrl = nativeFallbackUrls.get(i);
+            String candMime = i < nativeFallbackMimes.size() ? nativeFallbackMimes.get(i) : "";
+            if ((candUrl != null && candUrl.contains("/api/iptv/stream/")) || "video/mp4".equals(candMime)) {
+                nativeFallbackIndex = i;
+                return tryNativeLiveFallback();
+            }
+        }
+        return false;
+    }
+
     // Picture with no sound is not a player error, so nothing else recovers it. Runs after the
     // listener callback: both recoveries below stop this player.
     private void onNativeNoPlayableAudio(ExoPlayer player, long playbackToken, String names) {
@@ -7307,9 +7637,26 @@ public class MainActivity extends Activity {
             } else if ("live".equals(nativeMode) && !nativeUrl.equals(nativeAudioRescueUrl)) {
                 nativeAudioRescueUrl = nativeUrl;
                 reportNativePlaybackIssue("audio", detail, 0L);
-                tryNativeLiveFallback(); // the last fallback is the server stream, always AAC
+                if (!tryNativeLiveAudioRemuxFallback()) tryNativeLiveFallback();
             }
         });
+    }
+
+    private void scheduleNativeLiveSilentTrackCheck(final ExoPlayer player, final long playbackToken, final String checkedUrl) {
+        if (player == null || !"live".equals(nativeMode) || checkedUrl == null || checkedUrl.isEmpty()) return;
+        nativeProgress.postDelayed(() -> {
+            if (player != nativePlayer || playbackToken != nativePlaybackToken || !"live".equals(nativeMode)) return;
+            if (!checkedUrl.equals(nativeUrl) || checkedUrl.equals(nativeAudioRescueUrl)) return;
+            if (!player.isPlaying()) return;
+            try {
+                Tracks tracks = player.getCurrentTracks();
+                if (tracks != null && tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.containsType(C.TRACK_TYPE_AUDIO)) {
+                    nativeAudioRescueUrl = checkedUrl;
+                    reportNativePlaybackIssue("audio", "live stream has no audio track — trying alternate stream", 0L);
+                    tryNativeLiveFallback();
+                }
+            } catch (Throwable ignored) {}
+        }, 3000L);
     }
 
     // No answer counts as no: a plain HDR copy looks right on every screen, Dolby Vision only on some.
@@ -8193,14 +8540,19 @@ public class MainActivity extends Activity {
     private final java.util.WeakHashMap<ImageView, String> nativeStillWant = new java.util.WeakHashMap<>();
 
     private void loadNativeEpisodeStill(ImageView view, String url) {
+        loadNativeEpisodeStill(view, url, 480, 270);
+    }
+
+    private void loadNativeEpisodeStill(ImageView view, String url, int maxWidth, int maxHeight) {
         if (view == null || url == null || url.isEmpty()) return;
         if (nativeStillCache == null) {
             nativeStillCache = new android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
                 @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
             };
         }
+        final String cacheKey = url + "#" + maxWidth + "x" + maxHeight;
         nativeStillWant.put(view, url);
-        Bitmap hit = nativeStillCache.get(url);
+        Bitmap hit = nativeStillCache.get(cacheKey);
         if (hit != null) { view.setImageBitmap(hit); return; }
         if (nativeStillPool == null) nativeStillPool = java.util.concurrent.Executors.newFixedThreadPool(3, r -> {
             Thread t = new Thread(r, "TriboonNativeStill");
@@ -8208,7 +8560,7 @@ public class MainActivity extends Activity {
             return t;
         });
         nativeStillPool.execute(() -> {
-            Bitmap cached = nativeStillCache.get(url);
+            Bitmap cached = nativeStillCache.get(cacheKey);
             Bitmap bm = cached;
             if (bm == null) {
                 HttpURLConnection c = null;
@@ -8218,13 +8570,13 @@ public class MainActivity extends Activity {
                     c.setReadTimeout(6000);
                     c.setInstanceFollowRedirects(true);
                     c.setRequestProperty("Accept", "image/*,*/*");
-                    // Downsample to RGB_565 + cap bytes (mirrors the backdrop loader).
-                    bm = decodeNativeBackdrop(readLimitedBytes(c.getInputStream(), NATIVE_BACKDROP_MAX_BYTES));
+                    // Downsample to slot dimensions + RGB_565 + cap bytes.
+                    bm = decodeSampledBitmap(readLimitedBytes(c.getInputStream(), NATIVE_BACKDROP_MAX_BYTES), maxWidth, maxHeight);
                 } catch (Exception ignored) {
                 } finally {
                     if (c != null) try { c.disconnect(); } catch (Exception ignored2) {}
                 }
-                if (bm != null) nativeStillCache.put(url, bm);
+                if (bm != null) nativeStillCache.put(cacheKey, bm);
             }
             final Bitmap finalBm = bm;
             if (finalBm != null) runOnUiThread(() -> {
@@ -9827,6 +10179,8 @@ public class MainActivity extends Activity {
         boolean waitForLiveClose = notifyClosed && "live".equals(nativeMode);
         clearNativePipAutoEnter();
         releaseNativePlayer(notifyClosed);
+        if (nativeAboutPoster != null) nativeAboutPoster.setImageDrawable(null);
+        if (nativeAboutCast != null) nativeAboutCast.removeAllViews();
         setPhonePlaybackOrientation(false);
         if (nativePlayerLayer != null) nativePlayerLayer.setVisibility(View.GONE);
         if (waitForLiveClose) {
@@ -10626,6 +10980,25 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    private void exitFullscreenVideo(boolean notifyCallback) {
+        View view = fullscreenVideo;
+        WebChromeClient.CustomViewCallback cb = fullscreenVideoCallback;
+        fullscreenVideo = null;
+        fullscreenVideoCallback = null;
+        if (view != null && root != null) {
+            try { root.removeView(view); } catch (Exception ignored) {}
+        }
+        if (notifyCallback && cb != null) {
+            try { cb.onCustomViewHidden(); } catch (Exception ignored) {}
+        }
+        if (web != null) {
+            web.setVisibility(View.VISIBLE);
+            web.requestFocus();
+        }
+        // Exit fullscreen video → restore phone orientation + bring the bars back.
+        setPhonePlaybackOrientation(false);
+    }
+
     // BACK walks up through the web app (player → detail → home). The page's __tvBack()
     // answers 'exit' only at the home root; then BACK-twice within 2s leaves the app.
     private void handleSystemBack() {
@@ -10638,6 +11011,11 @@ public class MainActivity extends Activity {
                 setSetupVisible(false);
                 web.requestFocus();
             } else finish();
+            return;
+        }
+
+        if (fullscreenVideo != null) {
+            exitFullscreenVideo(true);
             return;
         }
 

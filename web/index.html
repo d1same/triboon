@@ -132,7 +132,7 @@ body.tv .pcard,body.tv .pcard .art,body.tv .seasonCard,body.tv .epCard,body.tv .
    mix-blend-mode readback, modal backdrop-filter blurs, and heavy Person double-blurs. */
 body.tv #colorBase,body.tv #colorGlow{contain:strict;mix-blend-mode:normal}
 body.tv #filterMenu,body.tv #libModal,body.tv #matchModal,body.tv #plotModal,body.tv #updateModal,
-body.tv #pwModal,body.tv #catModal,body.tv #prefModal,body.tv #gateOnboard,body.tv .gateCard,
+body.tv #pwModal,body.tv #addProfileModal,body.tv #catModal,body.tv #prefModal,body.tv #gateOnboard,body.tv .gateCard,
 body.tv #toast,body.tv #cwMenu,body.tv #tvConnectMenu{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 body.tv .personWash::before{filter:blur(18px) saturate(1.2)}
 body.tv.personOpen #backdrop .layer{filter:brightness(.42);transform:none}
@@ -144,10 +144,10 @@ body.webosApp #backdrop,body.webosApp #backdrop .layer,body.webosApp #rail,body.
 body.lowMemTv #backdrop,body.lowMemTv #backdrop .layer{transition:none!important}
 body.tizenApp #trackMenu,body.tizenApp #playerStats,body.tizenApp .panel,body.tizenApp #detail .back,body.tizenApp #person .back,
 body.tizenApp #tvConnectMenu,body.tizenApp #libModal,body.tizenApp #matchModal,body.tizenApp #plotModal,body.tizenApp #updateModal,
-body.tizenApp #pwModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,body.tizenApp .gateCard,
+body.tizenApp #pwModal,body.tizenApp #addProfileModal,body.tizenApp #catModal,body.tizenApp #prefModal,body.tizenApp #gateOnboard,body.tizenApp .gateCard,
 body.webosApp #trackMenu,body.webosApp #playerStats,body.webosApp .panel,body.webosApp #detail .back,body.webosApp #person .back,
 body.webosApp #tvConnectMenu,body.webosApp #libModal,body.webosApp #matchModal,body.webosApp #plotModal,body.webosApp #updateModal,
-body.webosApp #pwModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard,body.webosApp .gateCard{
+body.webosApp #pwModal,body.webosApp #addProfileModal,body.webosApp #catModal,body.webosApp #prefModal,body.webosApp #gateOnboard,body.webosApp .gateCard{
   -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
 body.tizenApp .pcard:not(.focus),body.tizenApp .card:not(.focus),
 body.webosApp .pcard:not(.focus),body.webosApp .card:not(.focus),
@@ -1047,17 +1047,19 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 #libModal .modalBtns{display:flex;gap:10px;margin-top:22px}
 #updateModal .modalBtns{display:flex;gap:12px;margin-top:24px;align-items:stretch}
 #updateModal .modalBtns .btn{min-height:48px}
-/* Account password for an add-profile above the current level (review R4): masked, in the page,
-   above the profile picker gate (z-index 50). Same plain box as the update prompt. */
-#pwModal{position:fixed;inset:0;z-index:52;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
-#pwModal.open{display:grid}
-#pwModal .box{width:min(420px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
-#pwModal h2{font:800 22px "Sora";margin-bottom:4px}
-#pwModal .sub{color:var(--muted);font-size:13px;margin-bottom:18px}
-#pwModal input{width:100%;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 13px;color:var(--text);font:500 14px "Albert Sans";outline:none}
-#pwModal input:focus{border-color:var(--magenta)}
-#pwModal .modalBtns{display:flex;gap:12px;margin-top:24px;align-items:stretch}
-#pwModal .modalBtns .btn{min-height:48px}
+/* Account password & Add-profile dialogs: masked, in-page, above the profile picker gate (z-index 50). */
+#pwModal,#addProfileModal{position:fixed;inset:0;z-index:52;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#pwModal.open,#addProfileModal.open{display:grid}
+#pwModal .box,#addProfileModal .box{width:min(420px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
+#pwModal h2,#addProfileModal h2{font:800 22px "Sora";margin-bottom:4px}
+#pwModal .sub,#addProfileModal .sub{color:var(--muted);font-size:13px;margin-bottom:18px}
+#pwModal input,#addProfileModal input,#addProfileModal select{width:100%;background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 13px;color:var(--text);font:500 14px "Albert Sans";outline:none}
+#pwModal input:focus,#addProfileModal input:focus,#addProfileModal select:focus,#addProfileModal .focus{border-color:var(--magenta)}
+#addProfileModal .apField{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+#addProfileModal .apField label{font:600 12px "Albert Sans";color:var(--muted);letter-spacing:.02em}
+#addProfileModal .apErr{min-height:18px;font:500 12px "Albert Sans";color:#ff7b8a;margin-top:2px}
+#pwModal .modalBtns,#addProfileModal .modalBtns{display:flex;gap:12px;margin-top:20px;align-items:stretch}
+#pwModal .modalBtns .btn,#addProfileModal .modalBtns .btn{min-height:48px}
 #plotModal .box{width:min(720px,90vw);max-height:min(78vh,680px);background:var(--panel);border:1px solid var(--line);
   border-radius:20px;padding:26px 28px 22px;display:flex;flex-direction:column;min-height:0}
 #plotModal h2{font:800 22px "Sora";margin-bottom:12px;flex:none}
@@ -1168,6 +1170,19 @@ body .calItem.focus .pp,body .calItem:focus-visible .pp{
      the accent is just enough to say "this one". */
   box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45) !important;
   transition:box-shadow .14s ease}
+/* Android TV / Shield / Fire TV: drop unfocused card shadows, disable per-frame focus box-shadow
+   transitions, skip allocating masked ::before focus rings on 200+ unfocused cards, and keep
+   backdrop crossfade layers GPU-promoted so D-pad scrolling stays locked at 60fps. */
+body.tv .pcard:not(.focus),body.tv .card:not(.focus){box-shadow:none!important}
+body.tv .pcard,body.tv .pcard .art,body.tv .pcard .cap,body.tv .pcard .sub,body.tv .card,
+body.tv .pcard.focus .art,body.tv .card.focus,body.tv .seasonCard.focus .art,
+body.tv .epCard.focus .still,body.tv .castCard.focus .ph,body.tv .chCard.focus .chLogo,
+body.tv .playerEpCard.focus .peStill,body.tv .abCard.focus .art,body.tv .mCard.focus .art,
+body.tv .calItem.focus .pp{transition:none!important}
+body.tv .focusable:not(.focus):not(:focus-visible)::before{display:none}
+body.tv #backdrop .layer{will-change:opacity}
+body.tv #rows .cards,body.tv #discoverRows .cards{will-change:scroll-position;contain:layout style}
+body.tv #hero{contain:layout style}
 /* ---- Android TV performance profile (2026-08-06) ----
    Real-time backdrop blur is the single most expensive effect on a Shield-class GPU: the rail and
    the settings panels are LARGE surfaces composited over scrolling artwork, so every frame pays
@@ -1969,8 +1984,11 @@ body[data-spotlight] .userNameBtn.focusable.focus,body[data-spotlight] .userName
 #grid .pcard,#personGrid .pcard{width:var(--poster);max-width:var(--poster)}
 .filterBar select{cursor:pointer}
 
-/* Infinite-scroll sentinel spinner */
-.gridMore{grid-column:1/-1;text-align:center;color:var(--muted);font:600 12px "JetBrains Mono";padding:18px}
+/* Infinite-scroll sentinel spinner + empty-state cards/actions */
+.gridMore{grid-column:1/-1;text-align:center;color:var(--muted);font:600 12px "JetBrains Mono";padding:16px 20px;margin:4px 8px;border-radius:12px}
+#grid .gridMore.focusable{text-align:left;justify-self:start;background:rgba(var(--fg),.05);border:1px solid var(--line);color:var(--text);font:500 14px "Albert Sans",sans-serif;max-width:min(680px,calc(100% - 24px))}
+.cards button.gridMore{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:auto;min-height:42px;margin:6px 4px;padding:11px 22px;border-radius:999px;border:0;background:var(--btnPrimary);color:var(--onAccent);font:700 13.5px "Albert Sans",sans-serif;letter-spacing:.01em;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.28);transition:transform .14s ease,background .14s ease,box-shadow .14s ease}
+.cards button.gridMore:hover,.cards button.gridMore.focus{background:var(--btnPrimaryHover);color:var(--onAccent);transform:translateY(-1px);box-shadow:0 10px 26px rgba(0,0,0,.38)}
 .gridSpacer{grid-column:1/-1;height:var(--gridSpacerH,0px);min-height:0;pointer-events:none}
 /* Zero-height spacers must leave the grid. A 0px full-row track still gets row-gap
    (30px), which shoved Movies/TV posters down and clipped title+year until click. */
@@ -4057,8 +4075,8 @@ body.tv .mSearchSongs .musicRow .mA{font-size:var(--ctMusicSearchMeta)}
 .mbBar.focus{box-shadow:0 0 0 3px var(--coral)}
 .mbFill{height:100%;border-radius:3px;background:var(--grad);width:0}
 .mbClose{width:34px;height:34px;font-size:15px;color:var(--muted)}
-@keyframes eqp{0%,100%{height:5px}50%{height:15px}}
-.mEq i{display:inline-block;width:3px;margin:0 1px;background:var(--amber);border-radius:2px;animation:eqp .9s ease-in-out infinite}
+@keyframes eqp{0%,100%{transform:scaleY(.33)}50%{transform:scaleY(1)}}
+.mEq i{display:inline-block;width:3px;height:15px;margin:0 1px;background:var(--amber);border-radius:2px;transform-origin:bottom;animation:eqp .9s ease-in-out infinite}
 .mEq i:nth-child(2){animation-delay:.3s}.mEq i:nth-child(3){animation-delay:.6s}
 body.musicPaused .mEq i{animation-play-state:paused}
 
@@ -4088,6 +4106,8 @@ body:has(:is(#filterMenu,#catModal,#libModal,#matchModal,#plotModal,#updateModal
 #musicNow.open .mnCover{animation:mnFloat 7.5s ease-in-out infinite,mnGlow 6s ease-in-out infinite}
 #musicNow.open .mnCover.mnPop{animation:mnPop .42s cubic-bezier(.2,.8,.2,1),mnFloat 7.5s ease-in-out infinite,mnGlow 6s ease-in-out infinite}
 body.musicPaused #musicNow .mnCover,body.musicPaused #musicNow .mnBg{animation-play-state:paused}
+body.tv #musicNow.open .mnBg,body.lowMemTv #musicNow.open .mnBg{animation:none;filter:blur(20px) brightness(.4)}
+body.tv #musicNow.open .mnCover,body.tv #musicNow.open .mnCover.mnPop,body.lowMemTv #musicNow.open .mnCover,body.lowMemTv #musicNow.open .mnCover.mnPop{animation:none}
 .mnInfo{flex:none;width:min(420px,100%);min-width:0}
 .mnEyebrow{font:700 11px "JetBrains Mono";letter-spacing:.22em;text-transform:uppercase;color:var(--muted);margin-bottom:10px}
 .mnTitle{font:800 clamp(26px,3vw,42px)/1.06 "Sora";letter-spacing:0;margin-bottom:9px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -5818,6 +5838,37 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
     <div class="modalBtns">
       <button type="button" class="btn ghost focusable" id="pwModalCancel" style="min-width:108px;justify-content:center">Cancel</button>
       <button type="submit" class="btn primary focusable" id="pwModalGo" style="flex:1;justify-content:center">Continue</button>
+    </div>
+  </form>
+</div>
+
+<!-- Inline Add Profile modal (replaces 4 native prompt()/confirm() dialogs; PIN is masked). -->
+<div id="addProfileModal" role="dialog" aria-modal="true" aria-labelledby="apModalTitle">
+  <form class="box" id="addProfileForm" autocomplete="off">
+    <h2 id="apModalTitle">Add profile</h2>
+    <div class="sub">Pick a name, maturity limit, and optional 4-digit PIN.</div>
+    <div class="apField">
+      <label for="apName">Profile name</label>
+      <input id="apName" class="focusable" type="text" maxlength="40" placeholder="e.g. Kids, Guest, Alex" autocomplete="off" enterkeyhint="next" required>
+    </div>
+    <div class="apField">
+      <label for="apLevel">Maturity rating cap</label>
+      <select id="apLevel" class="focusable">
+        <option value="4" selected>No limit</option>
+        <option value="3">R / TV-MA</option>
+        <option value="2">PG-13 / TV-14</option>
+        <option value="1">PG</option>
+        <option value="0">G / Kids</option>
+      </select>
+    </div>
+    <div class="apField">
+      <label for="apPin">Parental PIN (optional)</label>
+      <input id="apPin" class="focusable" type="password" inputmode="numeric" maxlength="4" placeholder="4-digit PIN (leave blank for none)" autocomplete="new-password" enterkeyhint="done" spellcheck="false">
+    </div>
+    <div class="apErr" id="apErr" role="alert"></div>
+    <div class="modalBtns">
+      <button type="button" class="btn ghost focusable" id="apCancel" style="min-width:108px;justify-content:center">Cancel</button>
+      <button type="submit" class="btn primary focusable" id="apGo" style="flex:1;justify-content:center">Create profile</button>
     </div>
   </form>
 </div>
@@ -7831,6 +7882,14 @@ const bgLazy = (() => {
   };
   return api;
 })();
+function lruPut(map, key, val, max = 120) {
+  if (!map || key == null) return val;
+  if (Object.prototype.hasOwnProperty.call(map, key)) delete map[key];
+  map[key] = val;
+  const keys = Object.keys(map);
+  while (keys.length > max) { delete map[keys.shift()]; }
+  return val;
+}
 const S = {
   user: null, serverInfo: null, rows: [], focusedItem: null,
   view: 'home', zone: 'rows', rowIdx: 0, colIdx: {}, heroIdx: 0, railIdx: 0, drawerIdx: 0, drawerSortIdx: 0, ctlIdx: 1,
@@ -8067,8 +8126,11 @@ function syncLowMemTvClass() {
 }
 syncLowMemTvClass();
 function setBackdrop(url) {
-  const safe = safeArtUrl(url);
+  let safe = safeArtUrl(url);
   if (!safe) return;
+  if (isLowMemTv() && safe.includes('image.tmdb.org/t/p/w1280/')) {
+    safe = safe.replace('image.tmdb.org/t/p/w1280/', 'image.tmdb.org/t/p/w780/');
+  }
   // Back on the title already shown: drop any queued art, or the title you passed over in the last
   // 150ms would land on screen behind the one you are on.
   if (safe === bdCurrent) { _bdPendingUrl = null; return; }
@@ -8077,6 +8139,7 @@ function setBackdrop(url) {
   // focus settles on — the .7s crossfade makes the small delay invisible. (Credits/prefetch/prepare
   // on focus are already debounced; the backdrop was the odd one out.)
   _bdPendingUrl = safe;
+  if (_ambTimer) { clearTimeout(_ambTimer); _ambTimer = null; } // backdrop timer drives applyAmbientArt once settled
   if (_bdTimer) return;
   _bdTimer = setTimeout(() => {
     _bdTimer = null;
@@ -8271,9 +8334,13 @@ function tvHomeCoverCapPx() {
   // Home keeps a locked hero (~349px). Large width-fit grew posters to 207px on 720p.
   // so the 2:3 art hit the bezel and "Outer Banks / 2020" sat off-screen. Cap the
   // Home/Discover width so art + title + year fit under the hero.
+  // Remember the measured visible hero height so leaving Home (to Details/Movies) never
+  // flip-flops --homePoster back to the 350px fallback and forces a 5,000-node style recalc.
   const home = $('home');
   const hero = $('hero');
-  const heroH = (home && home.classList.contains('show') && hero && hero.offsetHeight) || 350;
+  const liveHeroH = (home && home.classList.contains('show') && hero && hero.offsetHeight) || 0;
+  if (liveHeroH > 0) S._lastHeroH = liveHeroH;
+  const heroH = liveHeroH || S._lastHeroH || 350;
   const padBot = home ? (parseFloat(getComputedStyle(home).paddingBottom) || 0) : 0;
   const chrome = 96; // section heading + title + year + row air
   return Math.max(158, Math.floor((innerHeight - heroH - padBot - chrome) / 1.5));
@@ -8372,11 +8439,15 @@ function applyCoverSize() {
   changed = setRootVarIfChanged('--poster', posterPx) || changed;
   try { if (window.TriboonTV && window.TriboonTV.coverSize) window.TriboonTV.coverSize(s); } catch {}
   const grid = $('grid');
-  if (changed && grid) void grid.offsetWidth; // flush --poster only when it actually changed
-  adaptRowWindows();
-  refreshVirtualGridGeometry();
-  scheduleVirtualGridGeometryRefresh();
-  maybeFillBrowseWindow();
+  if (changed && grid) { grid._cachedPadTop = undefined; void grid.offsetWidth; } // flush --poster only when it actually changed
+  const firstRun = !S._coverSizedOnce;
+  S._coverSizedOnce = true;
+  if (changed || firstRun) {
+    adaptRowWindows();
+    refreshVirtualGridGeometry();
+    scheduleVirtualGridGeometryRefresh();
+    maybeFillBrowseWindow();
+  }
   return s;
 }
 // Row windows sized from REAL geometry (viewport × poster size × header/hero space) instead
@@ -8385,9 +8456,11 @@ function applyCoverSize() {
 // Works for every resolution and cover-size setting: phone, tablet, 1080p, 2K, 4K.
 function syncTvBackdropInfoBand() {
   const knownEl = arguments[0], knownH = arguments[1];
+  const bdInfo = typeof $ === 'function' ? $('bdInfo') : null;
   if (!document.body.classList.contains('tv')) {
     if (S._lastTvRowWin !== null) {
       S._lastTvRowWin = null;
+      if (bdInfo && bdInfo.style) bdInfo.style.removeProperty('--tvRowWin');
       document.documentElement.style.removeProperty('--tvRowWin');
     }
     return;
@@ -8403,7 +8476,9 @@ function syncTvBackdropInfoBand() {
     : Math.round(el.getBoundingClientRect().height);
   if (h > 40 && h < innerHeight * 0.72 && h !== S._lastTvRowWin) {
     S._lastTvRowWin = h;
-    document.documentElement.style.setProperty('--tvRowWin', h + 'px');
+    // Only #bdInfo reads --tvRowWin; scoping the write there avoids a 5,000-node :root style recalc.
+    if (bdInfo && bdInfo.style) bdInfo.style.setProperty('--tvRowWin', h + 'px');
+    else document.documentElement.style.setProperty('--tvRowWin', h + 'px');
   }
 }
 function adaptRowWindows() {
@@ -8713,21 +8788,17 @@ function selectProfile(pr) {
   }
   enterAppShell();
 }
-// Inline add-profile editor (name + maturity level + optional PIN) via a small prompt flow.
+// Inline add-profile editor (name + maturity level + optional masked PIN) via #addProfileModal.
 async function addProfileFlow() {
-  const name = prompt('Profile name?'); if (!name || !name.trim()) return;
-  const lvlStr = prompt('Maturity rating cap - 0 G, 1 PG, 2 PG-13, 3 R, 4 No limit', '4');
-  const lvlN = parseInt(lvlStr, 10);
-  const level = Number.isInteger(lvlN) ? Math.max(0, Math.min(4, lvlN)) : 4;
-  let pin;
-  if (confirm('Lock this profile with a 4-digit PIN (parental lock)?')) {
-    const p = prompt('Choose a 4-digit PIN'); if (p && /^\d{4}$/.test(p)) pin = p; else toast('PIN must be 4 digits — skipped');
-  }
+  const form = await askNewProfile();
+  if (!form || !form.name || !form.name.trim()) return;
+  const level = Number.isInteger(form.level) ? Math.max(0, Math.min(4, form.level)) : 4;
+  const pin = (form.pin && /^\d{4}$/.test(form.pin)) ? form.pin : undefined;
   try {
     // New profiles start with a random built-in face — a fresh tile never looks bare, and the
     // owner can swap it any time in Preferences → Profiles.
     const avatar = AVATAR_IDS[Math.floor(Math.random() * AVATAR_IDS.length)];
-    const body = { name: name.trim(), level, pin, avatar };
+    const body = { name: form.name.trim(), level, pin, avatar };
     let pr;
     try { pr = await api('/api/me/profiles', { method: 'POST', body }); }
     catch (e) {
@@ -8745,10 +8816,15 @@ async function addProfileFlow() {
 // Escape or Back. Keys: the global keydown handler routes D-pad/Escape here (TV keys reach
 // `document`); a browser also gets Enter = Continue from the form and Escape from the box.
 let pwModalDone = null;
-function askAccountPassword() {
+function askAccountPassword(opts = {}) {
   if (pwModalDone) pwModalDone(null);
   return new Promise((resolve) => {
     const input = $('pwModalInput');
+    $('pwModalTitle').textContent = opts.title || 'Account password';
+    $('pwModalSub').textContent = opts.sub || 'Needed for a profile above your current level.';
+    $('pwModalGo').textContent = opts.goLabel || 'Continue';
+    input.autocomplete = opts.autoComplete || 'current-password';
+    input.setAttribute('aria-label', opts.title || 'Account password');
     input.value = '';
     captureOverlayReturn('pwModal');
     pwModalDone = (value) => {
@@ -8781,6 +8857,70 @@ $('pwModal').addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   e.preventDefault(); e.stopPropagation();
   closePwModal(null);
+});
+let addProfileDone = null;
+function askNewProfile() {
+  if (addProfileDone) addProfileDone(null);
+  return new Promise((resolve) => {
+    const nameEl = $('apName');
+    const levelEl = $('apLevel');
+    const pinEl = $('apPin');
+    const errEl = $('apErr');
+    nameEl.value = '';
+    const cap = typeof accountMaturityCap === 'function' ? accountMaturityCap() : 4;
+    levelEl.value = String(Math.max(0, Math.min(4, Number.isFinite(cap) ? cap : 4)));
+    pinEl.value = '';
+    errEl.textContent = '';
+    captureOverlayReturn('addProfileModal');
+    addProfileDone = (value) => {
+      addProfileDone = null;
+      nameEl.value = '';
+      pinEl.value = '';
+      errEl.textContent = '';
+      closeFocusOverlay('addProfileModal', 'addProfileModal');
+      resolve(value || null);
+    };
+    $('addProfileModal').classList.add('open');
+    const focusField = () => {
+      if (!$('addProfileModal').classList.contains('open')) return;
+      clearFocus();
+      try { nameEl.focus({ preventScroll: true }); } catch { nameEl.focus(); }
+    };
+    requestAnimationFrame(focusField); setTimeout(focusField, 80);
+  });
+}
+function closeAddProfileModal(value = null) {
+  if (addProfileDone) addProfileDone(value);
+  else closeFocusOverlay('addProfileModal', 'addProfileModal');
+}
+$('addProfileForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = $('apName').value.trim();
+  const level = parseInt($('apLevel').value, 10);
+  const pin = $('apPin').value.trim();
+  const errEl = $('apErr');
+  if (!name) {
+    errEl.textContent = 'Enter a profile name.';
+    try { $('apName').focus(); } catch {}
+    return;
+  }
+  if (pin && !/^\d{4}$/.test(pin)) {
+    errEl.textContent = 'PIN must be exactly 4 digits, or leave it blank.';
+    try { $('apPin').focus(); } catch {}
+    return;
+  }
+  errEl.textContent = '';
+  closeAddProfileModal({
+    name,
+    level: Number.isInteger(level) ? Math.max(0, Math.min(4, level)) : 4,
+    pin: pin || undefined,
+  });
+});
+$('apCancel').addEventListener('click', () => closeAddProfileModal(null));
+$('addProfileModal').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  e.preventDefault(); e.stopPropagation();
+  closeAddProfileModal(null);
 });
 function setLogin2faMode(challenge) {
   S.loginChallenge = challenge || null;
@@ -9972,7 +10112,7 @@ function resetProfileScopedState() {
   S.watchlist = []; S.watchlistMap = {};
   S._homeTvNext = undefined; S._homeTvNextFp = ''; S._homeTvNextAt = 0; S._homeTvNextJob = null;
   S._pendingHomeNext = null; S._homeRowsSig = ''; S.rows = [];
-  S._homePersonalRows = null; S._homeCatalogGood = null; S._cwArtTried = {};
+  S._homePersonalRows = null; S._homeCatalogGood = null; S._cwArtTried = new Set();
   S.focusedItem = null; S.detailItem = null; S.detailStack = []; S.returnVod = null;
   S.settingsCache = null; S.detailRelatedCache = {}; S._localShowEpsCache = {}; S._prepareSent = {};
   S.libCache = {}; S._localPageCache = {}; S.localMap = null; S.libByTmdb = {}; S.localDetailEpisodes = null; S.localGridAll = null;
@@ -10522,12 +10662,17 @@ function buildCwItems(cw) {
     const art = freshLocalArtForKey(w.key);
     const poster = art.poster || repairWatchArtUrl(w.meta.poster) || repairWatchArtUrl(w.meta.backdrop);
     const backdrop = art.backdrop || repairWatchArtUrl(w.meta.backdrop) || repairWatchArtUrl(w.meta.poster);
+    const keyStr = String(w.key || '');
+    const keyEp = /:(?:s(\d+)e(\d+))$/i.exec(keyStr);
+    const inferredType = w.meta.type || (w.meta._kind === 'movie' ? 'movie' : ((w.meta._kind === 'episode' || keyEp) ? 'episode' : w.meta.type));
     let item = {
     // Continue Watching shows the SHOW title only — the "— S02E01 · Episode Name" tail
     // overflowed every card and hero (resume position already encodes where you are).
     key: w.key, title: continueWatchingTitleFor(w), year: w.meta.year || '', genre: w.meta.genre || '',
     rating: w.meta.rating || '—', overview: w.meta.overview || '',
-    tmdbId: w.meta.tmdbId, type: w.meta.type || (w.meta._kind === 'movie' ? 'movie' : w.meta.type),
+    tmdbId: w.meta.tmdbId, type: inferredType,
+    season: w.meta.season != null ? w.meta.season : (keyEp ? +keyEp[1] : undefined),
+    episode: w.meta.episode != null ? w.meta.episode : (keyEp ? +keyEp[2] : undefined),
     _kind: w.meta._kind, q: w.meta.q, qualityRank: normalizeQualityRank(w.meta.qualityRank),
     poster: poster || procBackdrop(280, 320, 5),
     backdrop: backdrop || procBackdrop(280, 320, 5),
@@ -10539,6 +10684,9 @@ function buildCwItems(cw) {
     const loc = localPlaybackForItem(item);
     if (loc && loc.streamUrl && !hasPinnedNonLocalResume(item, qualityRankForItem(item), w)) {
       item._local = { streamUrl: loc.streamUrl, playUrl: loc.playUrl, name: loc.name };
+      Object.assign(item._local, loc);
+      if (!item.type && loc.kind === 'episode') item.type = 'episode';
+      item = enrichLibraryEpisodeContext(item);
     }
     return item;
   });
@@ -11158,13 +11306,14 @@ function paintHomeWatchNow(opts = {}) {
 // cache or the Live TV favorites are pending, so those cards stayed on the plain gradient (result 98
 // F-4). After Home paints its watch rows, look up once the card keys the map does not have yet.
 function warmContinueWatchingArt(cw) {
-  const tried = S._cwArtTried || (S._cwArtTried = new Set());
+  const tried = (S._cwArtTried instanceof Set) ? S._cwArtTried : (S._cwArtTried = new Set());
   const keys = [];
   for (const w of cw || []) {
     const key = String((w && w.key) || '');
     if (!key || w.watched || /^(live|audiobook):/i.test(key)) continue;
     for (const k of [key, w.meta && w.meta.localKey]) {
       if (!k || tried.has(k) || (S.localMap && S.localMap[k])) continue;
+      if (tried.size >= 500) tried.delete(tried.values().next().value);
       tried.add(k);
       keys.push(k);
     }
@@ -11488,13 +11637,50 @@ function attachLibraryEpisodeFromShow(show, item) {
   if (!show._lib || !show._lib.path) return item;
   const showIdx = libraryShowIdx(show);
   if (showIdx == null) return item;
+  // Verify the episode actually belongs to this show so a lingering local-library S.detailItem
+  // can never hijack an unrelated catalog episode (and fail play with "library file not available").
+  const key = String(item.key || '');
+  const tmdbEp = /^tmdb:tv:(\d+):/i.exec(key);
+  const epTmdbId = (tmdbEp && +tmdbEp[1]) || (+item.tmdbId || 0);
+  const showTmdbId = +show.tmdbId || 0;
+  if (epTmdbId) {
+    if (!showTmdbId || showTmdbId !== epTmdbId) return item;
+  } else if (/^local:/i.test(key)) {
+    if (!key.startsWith(`local:${show._lib.id}:`)) return item;
+    const showKey = String(show._localKey || show.key || '');
+    if (/^local:[^:]+:[^:]+$/i.test(showKey) && !key.startsWith(`${showKey}:`)) return item;
+  }
   return { ...item, _lib: show._lib, _showOpen: showIdx, _showIdx: showIdx };
 }
 function enrichLibraryEpisodeContext(it) {
-  if (!it || it.type !== 'episode') return it;
+  if (!it) return it;
+  const loc = it._local || (typeof localPlaybackForItem === 'function' ? localPlaybackForItem(it) : null);
+  const isEp = it.type === 'episode' || (loc && loc.kind === 'episode') || /^local:[^:]+:[^:]+:s\d+e\d+$/i.test(String(it.key || ''));
+  if (!isEp) return it;
+  if (it.type !== 'episode') it = { ...it, type: 'episode' };
   if (it._lib && it._lib.path && libraryShowIdx(it) != null) return it;
   const fromKey = attachLocalWatchContext(it, it.key);
   if (fromKey._lib && fromKey._lib.path && libraryShowIdx(fromKey) != null) return fromKey;
+  // Hydrate directly from _local / S.localMap / _libId (e.g. Home Continue Watching or
+  // Next-Up cards loaded before the library grid page was ever visited).
+  const locLibId = (loc && loc.libId) || it._libId || (it._lib && it._lib.id) || '';
+  const locShowIdx = libraryShowIdx(it) != null ? libraryShowIdx(it) : (loc && loc.showIdx != null ? loc.showIdx : null);
+  if (locLibId && locShowIdx != null) {
+    const lib = (S.libraries || []).find((l) => l && l.id === locLibId) || { id: locLibId, path: true };
+    if (lib && lib.path) {
+      return {
+        ...it,
+        type: 'episode',
+        _lib: lib,
+        _idx: it._idx != null ? it._idx : (loc && loc.idx != null ? loc.idx : it._idx),
+        _showOpen: locShowIdx,
+        _showIdx: locShowIdx,
+        _kind: it._kind || (loc && loc.kind) || 'episode',
+        season: it.season != null ? it.season : (loc && loc.s != null ? loc.s : it.season),
+        episode: it.episode != null ? it.episode : (loc && loc.e != null ? loc.e : it.episode),
+      };
+    }
+  }
   if (S.detailItem) {
     const fromDetail = attachLibraryEpisodeFromShow(S.detailItem, it);
     if (fromDetail._lib && libraryShowIdx(fromDetail) != null) return fromDetail;
@@ -11925,6 +12111,7 @@ function renderRowsInto(root, rowsData, opts = {}) {
     sizeRowsWindow(root);
     return true;
   }
+  if (bgLazy.unobserveRoot) bgLazy.unobserveRoot(root);
   root.innerHTML = ''; root.style.setProperty('--tf', '0px');
   rowsData.forEach((row, ri) => {
     const sec = document.createElement('div'); sec.className = 'row';
@@ -12018,6 +12205,10 @@ window.addEventListener('resize', () => {
   if (_resizeRaf) return;
   _resizeRaf = requestAnimationFrame(() => {
     _resizeRaf = 0;
+    S._lastHeroH = 0;
+    S._railRightCache = null;
+    S._gridAlignedRow = -1;
+    if ($('grid')) $('grid')._cachedPadTop = undefined;
     sizeRowsWindow($('rows')); sizeRowsWindow($('discoverRows')); fitLiveGuide(); fitRailToFullIcons(); fitRailWidth();
     if (S.nativeGuideMode) scheduleNativeGuidePipSync();
   });
@@ -12068,12 +12259,17 @@ function bindHomeRowLazy(cards, root, ri) {
 function maybeLoadMoreHomeRow(root, ri) {
   const row = rowDataFor(root, ri);
   if (!row || !row.lazy || row.lazy.loading || row.lazy.done) return;
+  const focusNearEnd = S.zone === 'rows' && S.rowIdx === ri
+    && (S.colIdx[ri] || 0) >= (row.items || []).length - 4;
+  if (focusNearEnd) { loadMoreHomeRow(root, ri); return; }
+  // focusCard() calls this right after mutating .focus + hero DOM. Reading clientWidth/scrollWidth
+  // synchronously on TV D-pad forced a layout reflow on every Left/Right tap; focusNearEnd already
+  // covers D-pad 4 cards ahead of the end without touching layout.
+  if (!S.pointer && document.body.classList.contains('tv')) return;
   const cards = rowCardsAt(root, ri);
   if (!cards) return;
   const nearEnd = cards.scrollLeft + cards.clientWidth >= cards.scrollWidth - Math.max(260, cards.clientWidth * 0.45);
-  const focusNearEnd = S.zone === 'rows' && S.rowIdx === ri
-    && (S.colIdx[ri] || 0) >= (row.items || []).length - 4;
-  if (nearEnd || focusNearEnd) loadMoreHomeRow(root, ri);
+  if (nearEnd) loadMoreHomeRow(root, ri);
 }
 async function loadMoreHomeRow(root, ri) {
   const view = rowsViewForRoot(root);
@@ -12213,12 +12409,13 @@ const DETAIL_WARM_DELAY_MS = 350;
 const DETAIL_EPISODE_FOCUS_WARM_MS = 1500;
 let detailEpisodeFocusWarm = false;
 function prefetchSources(it, delay = 700) {
-  if (!it || it.type === 'live') return;
+  if (!it || it.type === 'live' || it._channel !== undefined) return;
   if (it.type === 'tv' && !episodeKeyParts(it)) return;
   if (!queryFor(it)) return;
   const qRank = qualityRankForItem(it);
   if (!(typeof hasPinnedNonLocalResume === 'function' && hasPinnedNonLocalResume(it, qRank)) && localTitleHasPlayback(it) && localPlaybackFitsQuality(it, qRank)) return;
   if (detailEpisodeFocusWarm) delay = Math.max(delay, DETAIL_EPISODE_FOCUS_WARM_MS);
+  if (/^local:/i.test(String(it.key || '')) || it._localNext || (typeof isAttachedLibraryItem === 'function' && isAttachedLibraryItem(it))) return;
   // The Stremio trick: search/triage warms server-side while the user reads the title,
   // so pressing Play skips the indexer fan-out entirely (~1s perceived start).
   clearTimeout(prefetchTimer);
@@ -12337,9 +12534,26 @@ function markPlaybackPrepared(it, qRank) {
   if (!it) return;
   it._preparedAt = Date.now();
   const key = playbackWarmKey(it, qRank);
-  if (!key) return;
-  S._preparedWarm = S._preparedWarm || {};
-  S._preparedWarm[key] = it._preparedAt;
+  if (key) {
+    S._preparedWarm = S._preparedWarm || {};
+    S._preparedWarm[key] = it._preparedAt;
+    const ks = Object.keys(S._preparedWarm);
+    while (ks.length > 120) delete S._preparedWarm[ks.shift()];
+  }
+  const tkey = typeof prepareTargetKey === 'function' ? prepareTargetKey(it, qRank) : '';
+  if (tkey && S._prepareSearchWarmed) delete S._prepareSearchWarmed[tkey];
+}
+function markPlaybackSearchWarmed(it, qRank) {
+  if (!it) return;
+  it._preparedAt = 0;
+  const key = playbackWarmKey(it, qRank);
+  if (key && S._preparedWarm) delete S._preparedWarm[key];
+  const tkey = typeof prepareTargetKey === 'function' ? prepareTargetKey(it, qRank) : '';
+  if (!tkey) return;
+  S._prepareSearchWarmed = S._prepareSearchWarmed || {};
+  S._prepareSearchWarmed[tkey] = Date.now() + 45000;
+  const ks = Object.keys(S._prepareSearchWarmed);
+  while (ks.length > 120) delete S._prepareSearchWarmed[ks.shift()];
 }
 function playbackIsWarmed(it, qRank) {
   if (!it) return false;
@@ -12362,7 +12576,7 @@ function startLocalPlaybackLookup(it) {
 function preparePlaybackSource(it, delay = 900) {
   if (S._booting) return;
   if (S.view === 'player') return;
-  if (!it || it.type === 'live') return;
+  if (!it || it.type === 'live' || it._channel !== undefined) return;
   it = resolvePlaybackResume(it);
   if (it.type === 'tv' && !episodeKeyParts(it)) return;
   if (!queryFor(it)) return; // title not known yet — /api/prepare would 400 and waste a connection slot
@@ -12372,17 +12586,23 @@ function preparePlaybackSource(it, delay = 900) {
   // A folder title with no TMDB match has nothing an indexer could find; searching it only
   // logged "no releases found on 4 indexers" for every Persian episode someone focused.
   if (/^local:/i.test(String(it.key || '')) && !it.tmdbId) return;
+  if (/^local:/i.test(String(it.key || '')) || it._localNext || (typeof isAttachedLibraryItem === 'function' && isAttachedLibraryItem(it))) return;
   // An earlier prepare for this exact target that went out without year + imdb/tvdb gets ONE
   // stronger re-fire once those ids land; otherwise a warm or in-flight target is left alone.
   const key = playbackWarmKey(it, qRank);
+  const tkey = prepareTargetKey(it, qRank);
   const strong = prepareIdentityIsStrong(it);
-  const sent = S._prepareSent && S._prepareSent[prepareTargetKey(it, qRank)];
+  const sent = S._prepareSent && S._prepareSent[tkey];
   const upgrade = !!(sent && !sent.strong && strong);
   if (detailEpisodeFocusWarm) delay = Math.max(delay, DETAIL_EPISODE_FOCUS_WARM_MS);
   if (S._pointerHoverFocus) delay = Math.max(delay, 220);
   clearTimeout(prepareTimer);
   prepareTimer = null;
   if (!upgrade && playbackIsWarmed(it, qRank)) return;
+  // An intentional search-only Debrid warm (not a failure) avoids repeating /api/prepare on every
+  // Home/Detail refocus for 45s while keeping playbackIsWarmed false. Real misses still retry.
+  const searchWarmedUntil = S._prepareSearchWarmed && tkey && S._prepareSearchWarmed[tkey];
+  if (!upgrade && searchWarmedUntil && Date.now() < searchWarmedUntil) return;
   if (!upgrade && prepareInflight && prepareInflight.key === key) return;
   prepareTimer = setTimeout(() => {
     prepareTimer = null;
@@ -12391,12 +12611,14 @@ function preparePlaybackSource(it, delay = 900) {
     const ctrl = new AbortController();
     const job = prepareInflight = { key, ctrl };
     S._prepareSent = S._prepareSent || {};
-    S._prepareSent[prepareTargetKey(it, qRank)] = { strong, at: Date.now() };
+    S._prepareSent[tkey] = { strong, at: Date.now() };
+    { const ks = Object.keys(S._prepareSent); while (ks.length > 120) delete S._prepareSent[ks.shift()]; }
     api('/api/prepare', { method: 'POST', body: playbackRequestBody(it, null, qRank), signal: ctrl.signal }).then((r) => {
       if (ctrl.signal.aborted || prepareInflight !== job) return;
       prepareInflight = null;
       // Warm only on a real prepared mount; a miss leaves the target cold so the next focus retries.
       if (r && r.prepared) markPlaybackPrepared(it, qRank);
+      else if (r && r.searchWarmed) markPlaybackSearchWarmed(it, qRank);
       else clearPlaybackPrepared(it, qRank);
       maybeNativePrefetch(r);
     }).catch(() => {
@@ -12423,6 +12645,7 @@ function clearPlaybackPrepared(it, qRank) {
   if (key && S._preparedWarm) delete S._preparedWarm[key];
   const tkey = prepareTargetKey(it, qRank);
   if (tkey && S._prepareSent) delete S._prepareSent[tkey];
+  if (tkey && S._prepareSearchWarmed) delete S._prepareSearchWarmed[tkey];
 }
 // Detail close / view change: pending warm-ups and the in-flight prepare belong to the page
 // that is going away; abort them so a late result cannot mark the wrong target warm.
@@ -12675,10 +12898,17 @@ function wireBackdropScrollFade(el) {
 // height, bottom-aligned SLOT — logo and text modes occupy identical space and nothing shifts.
 function setTitleText(el, text) {
   el.classList.remove('hasLogo');
+  const next = text || '';
+  const only = el.childNodes.length === 1 && el.firstChild.nodeType === 1 && el.firstChild.classList.contains('tt')
+    ? el.firstChild : null;
+  if (only) {
+    if (only.textContent !== next) only.textContent = next;
+    return;
+  }
   el.textContent = '';
   const span = document.createElement('span');
   span.className = 'tt';
-  span.textContent = text || '';
+  span.textContent = next;
   el.appendChild(span);
 }
 function applyTitleLogo(el, it) {
@@ -13404,7 +13634,7 @@ async function playStart(it, pick, opts, playIntent) {
           ? Promise.race([it._localLookupPromise, new Promise((resolve) => setTimeout(() => resolve(null), 50))])
           : (it._localLookupPromise || ensureLocalPlaybackForItem(it)));
       if (S._playTicket !== playTicket || S.view !== 'player') return;
-      if (loc) it = { ...it, _local: loc };
+      if (loc) it = enrichLibraryEpisodeContext({ ...it, _local: loc });
     }
     localExact = !picked && localPlaybackForItem(it) ? { ...it, _local: localPlaybackForItem(it) } : null;
     if (localExact && (isAttachedLibraryItem(it) || localPlaybackFitsQuality(localExact, qRank))) {
@@ -14066,7 +14296,7 @@ async function loadDetailTmdbPage(it, reqId) {
     }
   }
   S.detailPageCache = S.detailPageCache || {};
-  S.detailPageCache[detailCacheKey] = { at: Date.now(), data: d };
+  lruPut(S.detailPageCache, detailCacheKey, { at: Date.now(), data: d }, 40);
   return d;
 }
 function fillDetailRelated(it, recs) {
@@ -14114,7 +14344,10 @@ function loadDetailRelated(it, d, reqId) {
     const recs = [...((rec && rec.results) || []), ...((sim && sim.results) || [])];
     if (rec || sim) {
       S.detailRelatedCache = S.detailRelatedCache || {};
+      if (Object.prototype.hasOwnProperty.call(S.detailRelatedCache, key)) delete S.detailRelatedCache[key];
       S.detailRelatedCache[key] = { at: Date.now(), recs };
+      const ks = Object.keys(S.detailRelatedCache);
+      while (ks.length > 60) delete S.detailRelatedCache[ks.shift()];
     }
     if (reqId !== S.detailReq || S.view !== 'detail') return;
     fillDetailRelated(it, recs);
@@ -14140,6 +14373,7 @@ async function openDetail(it, push = true, opts = {}) {
   captureDetailReturn(); // remember the exact card/list/search result that opened Details
   // Opened from a cast page? Remember which one so hardware Back / Escape (which run closeDetail,
   // NOT browser history) return to the cast page instead of restoreDetailReturn's stale home.
+  if (S.view === 'person') S._personOpeningItem = it;
   if (S.view === 'person') capturePersonReturnForDetail();
   S.detailFromPerson = (S.view === 'person') ? (S.personId || null) : null;
   $('person').classList.remove('open'); document.body.classList.remove('personOpen');
@@ -15121,7 +15355,7 @@ function updateDetailPlayLabel({ label, target }) {
 function cacheLocalShowEpisodes(lib, showIdx, show, episodes) {
   if (!lib || showIdx == null) return;
   S._localShowEpsCache = S._localShowEpsCache || {};
-  S._localShowEpsCache[`${lib.id}:${showIdx}`] = { show: show || null, episodes: episodes || [] };
+  lruPut(S._localShowEpsCache, `${lib.id}:${showIdx}`, { show: show || null, episodes: episodes || [] }, 60);
 }
 function localEpisodesFromFolderCache(show) {
   if (!show || !show._lib) return [];
@@ -15508,37 +15742,56 @@ function capturePersonOriginDetail() {
     colMem: { ...(S.detailColMem || {}) },
   };
 }
-function capturePersonReturnForDetail() {
+function capturePersonReturnForDetail(openedItem = S._personOpeningItem) {
+  S._personOpeningItem = null;
+  const pg = $('personGrid');
+  const shown = S.personWorksShown || 0;
+  const works = S.personWorksAll || [];
+  let idx = activeGridIdx();
+  if (openedItem && works.length) {
+    const byItem = works.slice(0, shown || works.length).findIndex((x) => sameDetailIdentity(x, openedItem));
+    if (byItem >= 0) idx = byItem;
+  }
   S.personReturn = {
     id: S.personId,
-    gridIdx: activeGridIdx(),
+    gridIdx: Math.max(0, idx || 0),
     gridTopRow: S.gridTopRow || 0,
     scrollTop: $('person').scrollTop || 0,
+    gridScrollTop: pg ? pg.scrollTop || 0 : 0,
+    gridColMem: { ...(S.gridColMem || {}) },
     zone: S.zone,
-    works: S.personWorksAll || [],
-    shown: S.personWorksShown || 0,
+    works,
+    shown,
   };
 }
 function restorePersonFromDetail(id) {
   const ret = S.personReturn;
   S.personReturn = null;
-  if (!ret || String(ret.id) !== String(id) || !$('personGrid').querySelector('.pcard')) {
+  const pg = $('personGrid');
+  if (!ret || String(ret.id) !== String(id) || !pg || !pg.querySelector('.pcard')) {
     openPerson(id, false);
     return;
   }
   S.view = 'person'; S.personId = id;
   S.personWorksAll = ret.works; S.personWorksShown = ret.shown;
-  S.gridRoot = $('personGrid'); S.gridItems = ret.works.slice(0, ret.shown);
+  S.gridRoot = pg; S.gridItems = ret.works.slice(0, ret.shown);
   S.gridIdx = Math.max(0, Math.min(S.gridItems.length - 1, ret.gridIdx || 0));
-  S.gridTopRow = ret.gridTopRow || 0; S.zone = ret.zone || 'grid';
+  S.gridTopRow = ret.gridTopRow || 0;
+  S.gridColMem = { ...(ret.gridColMem || {}) };
+  S.zone = ret.zone || 'grid';
   $('detail').style.visibility = 'hidden';
   $('person').classList.add('open');
+  document.body.classList.add('personOpen');
   requestAnimationFrame(() => {
     if (S.view !== 'person' || String(S.personId) !== String(id)) return;
     $('person').scrollTop = ret.scrollTop || 0;
+    if (pg) pg.scrollTop = ret.gridScrollTop || 0;
+    clearFocus();
     focusGrid(S.gridIdx);
     requestAnimationFrame(() => {
-      if (S.view === 'person' && String(S.personId) === String(id)) $('person').scrollTop = ret.scrollTop || 0;
+      if (S.view !== 'person' || String(S.personId) !== String(id)) return;
+      $('person').scrollTop = ret.scrollTop || 0;
+      if (pg && !document.body.classList.contains('tv')) pg.scrollTop = ret.gridScrollTop || 0;
     });
   });
 }
@@ -15788,6 +16041,11 @@ function closePerson() {
   $('person').classList.remove('open');
   document.body.classList.remove('personOpen');
   S.personWorksAll = null; S.personWorksShown = 0;
+  const pg = $('personGrid');
+  if (pg) {
+    if (bgLazy && bgLazy.unobserveRoot) bgLazy.unobserveRoot(pg);
+    pg.innerHTML = '';
+  }
   const origin = S.personOriginDetail;
   S.personOriginDetail = null;
   // Normally the cast page sits OVER its still-open origin detail. After browser Back from a cast
@@ -21319,6 +21577,14 @@ async function prepPlayerSeasonEpisodes(it) {
   S.playerSeasonStrip = null;
   closePlayerEpisodes();
   updateNativeEpisodeChoices();
+  if (!it) return;
+  it = enrichLibraryEpisodeContext(it);
+  if (!playingFromLibraryFolder(it) && /^local:/i.test(String(it.key || ''))) {
+    try {
+      const loc = await ensureLocalPlaybackForItem(it);
+      if (loc) it = enrichLibraryEpisodeContext({ ...it, _local: loc });
+    } catch {}
+  }
   if (!it || it.type !== 'episode') return;
   if (playingFromLibraryFolder(it)) {
     await prepLocalPlayerSeasonEpisodes(it);
@@ -21679,8 +21945,15 @@ async function prepNextEpisodeJob(it) {
   const token = (S._nextEpisodeToken = (S._nextEpisodeToken || 0) + 1);
   S.nextEp = null; S.nextEpUnaired = null; S.upNextShown = false; S.upNextDismissed = false; S.nextEpPrepared = false;
   updateNextEpisodeButton();
-  if (!it || it.type !== 'episode' || !it.key) return;
+  if (!it || !it.key) return;
   it = enrichLibraryEpisodeContext(it);
+  if (!playingFromLibraryFolder(it) && /^local:/i.test(String(it.key || ''))) {
+    try {
+      const loc = await ensureLocalPlaybackForItem(it);
+      if (loc) it = enrichLibraryEpisodeContext({ ...it, _local: loc });
+    } catch {}
+  }
+  if (!it || it.type !== 'episode' || !it.key) return;
   if (S.playing && S.playing.item && S.playing.item.key === it.key) S.playing.item = it;
   const current = () => token === S._nextEpisodeToken
     && !!(S.playing && S.playing.item && S.playing.item.key === it.key);
@@ -25916,15 +26189,15 @@ async function handleRemoteCommand(cmd) {
     try {
       let list = S.iptvChannels || S.liveList || [];
       if (!list.length) {
-        const r = await api('/api/iptv/channels');
+        const r = await api('/api/iptv/channels?lean=1');
         list = (r && r.channels) || [];
         S.iptvChannels = list;
       }
-      const ch = list.find((c) => (cmd.chid && (c.chid === cmd.chid || c._chid === cmd.chid))
+      const ch = list.find((c) => (cmd.chid && (c.id === cmd.chid || c.chid === cmd.chid || c._chid === cmd.chid))
         || (cmd.channel !== undefined && (c.idx === cmd.channel || c._channel === cmd.channel)));
       if (!ch) { toast('Live channel not found on this device'); return; }
       const item = ch._channel !== undefined ? ch : {
-        type: 'live', _channel: ch.idx, _chid: ch.chid || String(ch.idx),
+        type: 'live', _channel: ch.idx, _chid: ch.id || ch.chid || String(ch.idx),
         title: ch.name || cmd.title || 'Live TV', name: ch.name || cmd.title || 'Live TV',
         poster: ch.logo || '', group: ch.group || '',
       };
@@ -25955,15 +26228,27 @@ function isPlayerPausedState() {
   const v = activePlayerVideo();
   return !v || v.paused;
 }
+if (typeof window !== 'undefined' && !window.__triboonIdleInputWired) {
+  window.__triboonIdleInputWired = true;
+  const markActive = () => { S._lastInputAt = Date.now(); };
+  window.addEventListener('pointerdown', markActive, { passive: true });
+  window.addEventListener('keydown', markActive, { passive: true });
+}
 async function pollRemoteCommands() {
   const tok = tokenStore.get();
   if (!tok || S._remotePollBusy) return;
-  if (!document.body.classList.contains('tv') && !document.body.classList.contains('windowsDesktop')
+  const isTv = document.body.classList.contains('tv');
+  if (!isTv && !document.body.classList.contains('windowsDesktop')
       && document.visibilityState === 'hidden') return;
+  const now = Date.now();
+  const idle = !isTv && !S.playing && (now - (S._lastInputAt || 0)) > 60000;
+  if (idle && (now - (S._lastRemotePollAt || 0)) < 10000) return;
+  S._lastRemotePollAt = now;
   S._remotePollBusy = true;
   try {
     const r = await api('/api/remote/poll?deviceId=' + encodeURIComponent(triboonDeviceId()));
     const cmds = Array.isArray(r && r.commands) ? r.commands : [];
+    if (cmds.length) S._lastInputAt = Date.now();
     for (const c of cmds) await handleRemoteCommand(c);
   } catch {}
   finally { S._remotePollBusy = false; }
@@ -26372,9 +26657,19 @@ async function discoverTrailerList(type, id, titleOrItem) {
     const v = await api(`/api/tmdb/${type}/${id}/videos`);
     const x = typeof titleOrItem === 'object' && titleOrItem ? titleOrItem : { title: titleOrItem };
     const list = listPlayableTrailers(v.results, x.title || x.name);
+    while (memo.size >= 120) {
+      const oldest = memo.keys().next().value;
+      if (oldest === undefined) break;
+      memo.delete(oldest);
+    }
     memo.set(key, list);
     return list;
   } catch {
+    while (memo.size >= 120) {
+      const oldest = memo.keys().next().value;
+      if (oldest === undefined) break;
+      memo.delete(oldest);
+    }
     memo.set(key, []);
     return [];
   }
@@ -27013,13 +27308,23 @@ function shouldVirtualizeGrid(root = S.gridRoot || $('grid')) {
 function clearGridDom(root) {
   if (root === $('grid') && root.querySelector('#chBar')) parkLiveTvDom();
   if (bgLazy.unobserveRoot) bgLazy.unobserveRoot(root);
+  if (root) {
+    root._gridElMap = null;
+    root._cachedPadTop = undefined;
+  }
+  S._gridAlignedRow = -1;
+  S._gridAlignedRoot = null;
   root.replaceChildren();
 }
 function resetGridVirtual(root = S.gridRoot || $('grid')) {
   if (root) {
     root.dataset.virtualized = '';
     root.style.removeProperty('--gridSpacerH');
+    root._gridElMap = null;
+    root._cachedPadTop = undefined;
   }
+  S._gridAlignedRow = -1;
+  S._gridAlignedRoot = null;
   S.gridVirt = null;
 }
 function measureBrowseGridCols(root = $('grid')) {
@@ -27120,9 +27425,11 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   const end = Math.min(count, lastRow * cols);
   const visStart = Math.max(0, (topRow - 1) * cols);
   const visEnd = Math.min(count, (topRow + visibleRows + 2) * cols);
+  const gridMap = new Map();
   const makeGridCard = (i) => {
     const c = makeCard(items[i], true, () => focusGrid(i));
     c.dataset.grid = i;
+    gridMap.set(i, c);
     if (i >= visStart && i < visEnd && bgLazy.loadNow) bgLazy.loadNow(c.querySelector('.art'));
     return c;
   };
@@ -27141,6 +27448,7 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
         el.remove();
       } else {
         existing.set(idx, el);
+        gridMap.set(idx, el);
       }
     }
     if (!existing.size) {
@@ -27167,6 +27475,7 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
         root.insertBefore(tailFrag, botEl);
       }
     }
+    root._gridElMap = gridMap;
     pitch = measureVirtualGridPitch(root, pitch);
     setSpacerHeight(topEl, spacerPx(firstRow, pitch));
     setSpacerHeight(botEl, spacerPx(Math.max(0, totalRows - lastRow), pitch));
@@ -27189,6 +27498,7 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   setSpacerHeight(bottom, spacerPx(Math.max(0, totalRows - lastRow), pitch));
   frag.appendChild(bottom);
   root.appendChild(frag);
+  root._gridElMap = gridMap;
   pitch = measureVirtualGridPitch(root, pitch);
   setSpacerHeight(root.querySelector('.gridSpacerTop'), spacerPx(firstRow, pitch));
   setSpacerHeight(root.querySelector('.gridSpacerBottom'), spacerPx(Math.max(0, totalRows - lastRow), pitch));
@@ -27255,7 +27565,6 @@ function renderGrid(items, root = $('grid')) {
   S.gridIdx = 0; S.gridTopRow = 0; S.gridColMem = {}; resetGridVirtual(root);
   if (root === $('grid')) root.scrollTop = 0;
   if (!S.gridItems.length) return;
-  if (shouldVirtualizeGrid(root)) adaptRowWindows();
   if (shouldVirtualizeGrid(root)) {
     renderVirtualGridWindow(0, { topRow: 0 });
   } else {
@@ -28042,7 +28351,16 @@ function mergeLocalItemsInto(map, lib, items) {
     const backdrop = cover.backdrop || poster || '';
     const rec = {
       streamUrl: x.streamUrl, playUrl: x.playUrl, name: x.title, addedAt: x.addedAt || 0,
-      libId: lib && lib.id, artUrl: x.artUrl || '', thumbUrl: x.thumbUrl || '', poster, backdrop,
+      libId: (lib && lib.id) || x.libId || x.libraryId || '',
+      idx: x.idx != null ? x.idx : undefined,
+      showIdx: x.showIdx != null ? x.showIdx : undefined,
+      s: x.s != null ? x.s : undefined,
+      e: x.e != null ? x.e : undefined,
+      kind: x.kind || undefined,
+      tmdbId: x.tmdbId || undefined,
+      key: x.key || undefined,
+      watchKey: x.watchKey || undefined,
+      artUrl: x.artUrl || '', thumbUrl: x.thumbUrl || '', poster, backdrop,
     };
     const localKey = lib && lib.id ? `local:${lib.id}:${x.idx}` : '';
     if (localKey) map[localKey] = rec;
@@ -28066,8 +28384,19 @@ function localRecFromPayload(x) {
   const cover = localLibraryCover(x);
   const poster = cover.poster || '';
   const backdrop = cover.backdrop || poster || '';
+  const urlMatch = /^\/api\/local\/([^/]+)\/(\d+)/i.exec(String(x.playUrl || x.streamUrl || ''));
+  const libId = x.libId || x.libraryId || (urlMatch ? urlMatch[1] : '');
+  const idx = x.idx != null ? x.idx : (urlMatch ? parseInt(urlMatch[2], 10) : undefined);
   return {
     streamUrl: x.streamUrl, playUrl: x.playUrl, name: x.title, addedAt: x.addedAt || 0,
+    libId, idx,
+    showIdx: x.showIdx != null ? x.showIdx : undefined,
+    s: x.s != null ? x.s : undefined,
+    e: x.e != null ? x.e : undefined,
+    kind: x.kind || undefined,
+    tmdbId: x.tmdbId || undefined,
+    key: x.key || undefined,
+    watchKey: x.watchKey || undefined,
     artUrl: x.artUrl || '', thumbUrl: x.thumbUrl || '', poster, backdrop,
   };
 }
@@ -30320,9 +30649,32 @@ function updateLiveZapButtons(anchorIdx = null) {
   prevBtn.title = `Previous: ${liveChannelShortName(prev)} ([, PageDown)`;
   nextBtn.title = `Next: ${liveChannelShortName(next)} (], PageUp)`;
 }
-function zapChannel(dir) {
-  const list = S.liveList || [];
-  if (list.length < 2) return toast('No other channels in this list');
+function zapChannel(dir, opts = {}) {
+  let list = S.liveList || [];
+  if (list.length < 2 && Array.isArray(S.liveChannels) && S.liveChannels.length >= 2) {
+    const curCh = liveChannelByIdx(liveSplitEnabled() ? activeLiveChannelIdx() : S.liveCur);
+    const curGrp = curCh && curCh.group ? String(curCh.group) : '';
+    const sameGrp = curGrp ? S.liveChannels.filter((c) => c && String(c.group || '') === curGrp) : [];
+    const pool = sameGrp.length >= 2 ? sameGrp : S.liveChannels;
+    list = S.liveList = pool.map(liveItemForPlayerGuide).filter(Boolean);
+  }
+  if (list.length < 2 && !opts._loaded && typeof ensurePlayerGuideChannels === 'function') {
+    ensurePlayerGuideChannels().then((loaded) => {
+      if (loaded && loaded.length >= 2) zapChannel(dir, { _loaded: true });
+      else zapChannel(dir, { _loaded: true });
+    }).catch(() => {});
+    return;
+  }
+  if (list.length < 2) {
+    const msg = 'No other channels in this list';
+    try {
+      if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.showNativeToast === 'function') {
+        window.TriboonTV.showNativeToast(msg);
+        return;
+      }
+    } catch {}
+    return toast(msg);
+  }
   const step = dir >= 0 ? 1 : -1;
   const cur = liveSplitEnabled() ? activeLiveChannelIdx() : S.liveCur;
   const baseIdx = (S._zapList === list && Number.isInteger(S._zapTargetIdx))
@@ -30333,6 +30685,11 @@ function zapChannel(dir) {
   S._zapList = list;
   S._zapTargetIdx = targetIdx;
   updateLiveZapButtons(targetIdx);
+  if (target && S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.previewLiveChannel === 'function') {
+    try {
+      window.TriboonTV.previewLiveChannel(liveChannelShortName(target), `Channel ${targetIdx + 1} / ${list.length} · Switching…`);
+    } catch {}
+  }
   if (S._zapTimer) clearTimeout(S._zapTimer);
   S._zapTimer = setTimeout(() => {
     const pickList = S._zapList || list;
@@ -30744,9 +31101,15 @@ async function renderPlayerGuideTimeline(pg, list) {
     return blocks || '<div class="gProg empty" style="left:0;width:100%"><span class="gpT">No guide info</span></div>';
   };
   const fillPlayerGuideRow = (row, ch, loading = false) => {
+    const tlHtml = `<div class="gNow" style="left:${pct(now)}%"></div>${blocksFor(ch, loading)}`;
+    const existingTl = row.querySelector && row.querySelector('.gTl');
+    if (existingTl) {
+      existingTl.innerHTML = tlHtml;
+      return;
+    }
     const logo = safeUrl(ch._logo);
     row.innerHTML = `<div class="gCh">${logo ? `<img src="${logo}" loading="lazy">` : `<span class="pgInit">${esc((liveNameParts(ch.title).name || '?')[0])}</span>`}${liveChannelLabelHtml(ch.title)}</div>
-      <div class="gTl"><div class="gNow" style="left:${pct(now)}%"></div>${blocksFor(ch, loading)}</div>`;
+      <div class="gTl">${tlHtml}</div>`;
   };
   // Progressive channel loading. The in-player guide used to hard-slice the category to
   // LIVE_GUIDE_BATCH (24) with no way to load more, so D-pad/scroll could never reach channel 25+.
@@ -31826,7 +32189,7 @@ function pumpMusicCoverQueue() {
     if (cached) { setMusicCardCover(card, cached); continue; }
     _musicCoverActive++;
     coverForMusicCard(card).then((thumb) => {
-      if (thumb) { S.musicCoverCache[key] = thumb; setMusicCardCover(card, thumb); }
+      if (thumb) { lruPut(S.musicCoverCache, key, thumb, 200); setMusicCardCover(card, thumb); }
     }).catch(() => {}).finally(() => { _musicCoverActive--; pumpMusicCoverQueue(); });
   }
 }
@@ -31853,15 +32216,21 @@ async function coverForMusicCard(card) {
     const feed = card.dataset.coverFeed;
     if (!S.musicCoverFeedCache[feed]) {
       // Match startMusicFeed's limit=24 so clicking any weekly mix tile hits the server search cache.
-      S.musicCoverFeedCache[feed] = api('/api/music/search?q=' + encodeURIComponent(feed) + '&limit=24')
+      const pending = api('/api/music/search?q=' + encodeURIComponent(feed) + '&limit=24')
         .then((r) => {
           const seen = new Set();
-          return (r.results || []).filter((t) => {
+          const list = (r.results || []).filter((t) => {
             const key = t && (t.thumb || t.id);
             if (!key || seen.has(key)) return false;
             seen.add(key); return true;
           });
-        }).catch(() => []);
+          if (!list.length && S.musicCoverFeedCache[feed] === pending) delete S.musicCoverFeedCache[feed];
+          return list;
+        }).catch(() => {
+          if (S.musicCoverFeedCache && S.musicCoverFeedCache[feed] === pending) delete S.musicCoverFeedCache[feed];
+          return [];
+        });
+      lruPut(S.musicCoverFeedCache, feed, pending, 40);
     }
     const rows = await S.musicCoverFeedCache[feed];
     const idx = Math.max(0, +(card.dataset.coverIdx || 0));
@@ -32197,6 +32566,7 @@ async function loadMusicLyrics(t, opts = {}) {
 }
 function renderMusicLyrics(note) {
   const box = $('mnLyricsBody'); if (!box) return;
+  S._musicLyricActiveIdx = -1;
   if (note) { box.innerHTML = `<div class="mnLyricEmpty">${esc(note)}</div>`; return; }
   const timed = S._musicLyricsTimed;
   const text = S._musicLyricsText;
@@ -32218,6 +32588,8 @@ function syncMusicLyrics() {
   let i = 0;
   for (let n = 0; n < timed.length; n++) if (sec >= (Number(timed[n].start) || 0)) i = n;
   const els = $('mnLyricsBody').querySelectorAll('.mnLyric');
+  if (S._musicLyricActiveIdx === i && els[i] && els[i].classList.contains('on')) return;
+  S._musicLyricActiveIdx = i;
   els.forEach((el, n) => el.classList.toggle('on', n === i));
   if (els[i] && S.zone !== 'musicNowLyrics') els[i].scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
@@ -33221,7 +33593,12 @@ let _lastUpdateCheck = 0;
 // unauthenticated API — the silent rate-limiting was why the prompt often never appeared. Falls back
 // to a direct GitHub fetch for older servers without the endpoint.
 async function fetchLatestAppVersion() {
-  try { const j = await api('/api/app/latest'); if (j && j.latest) return j.latest; } catch {}
+  try {
+    const j = await api('/api/app/latest');
+    return (j && j.latest) || '';
+  } catch (e) {
+    if (!(e && e.status === 404)) return '';
+  }
   try { const r = await fetch('https://api.github.com/repos/d1same/triboon/releases/latest', { cache: 'no-store' }); return ((await r.json()) || {}).tag_name || ''; } catch {}
   return '';
 }
@@ -36371,8 +36748,13 @@ function paintAdminUsers(users, s = {}) {
     } catch (e) { cb.checked = !cb.checked; toast('Update failed: ' + e.message); }
   }));
   document.querySelectorAll('[data-upw]').forEach((b) => b.addEventListener('click', async () => {
-    const pw = prompt(`New password for ${b.dataset.uname} (min 4 characters):`);
-    if (pw === null) return;
+    const pw = await askAccountPassword({
+      title: `Reset password`,
+      sub: `New password for ${b.dataset.uname} (min 4 characters).`,
+      goLabel: 'Save password',
+      autoComplete: 'new-password',
+    });
+    if (!pw) return;
     try {
       await api(`/api/users/${b.dataset.upw}`, { method: 'PATCH', body: { password: pw } });
       toast(`Password reset for ${b.dataset.uname} — tell them the new one`);
@@ -38510,10 +38892,10 @@ function switchView(v, push = true, opts = {}) {
   document.body.classList.toggle('fullBd', (isBrowse && v !== 'livetv') || v === 'discover');
   document.body.classList.toggle('shortBrowseBd', !!shortBrowseBd);
   document.body.classList.toggle('libGrid', v === 'library' && !!(S.currentLib && S.currentLib.path));
-  applyCoverSize();
   $('home').classList.toggle('show', v === 'home');
   $('discover').classList.toggle('open', onDiscover);
   $('browse').classList.toggle('open', isBrowse);
+  applyCoverSize();
   $('browse').classList.toggle('searchMode', v === 'search');
   // LOCAL libraries get the genre+sort bar (recently added / A–Z / year / rating, genres
   // from their own scan); smart views and watchlist/live keep the clean head.
@@ -38793,11 +39175,27 @@ function handleRouteTraversal() {
   }
   // Browser Back/Forward: close overlays first, then route inside the app.
   if (S.view === 'player') return closePlayer();
+  if ($('trailer') && $('trailer').classList.contains('open')) return closeTrailer();
+  if ($('abPlayer') && $('abPlayer').classList.contains('open') && typeof closeAbPlayer === 'function') return closeAbPlayer();
+  if ($('musicNow') && $('musicNow').classList.contains('open')) return closeMusicNow();
   // The person/cast page is a real history entry now (#/person/<id>). Back landing on it restores
   // the cast page (even from a cast-member's detail sitting on top). Handle it FIRST so the
   // detail-close branch below can't swallow it.
   const parts = routeParts();
-  if (parts[0] === 'person' && parts[1]) return openPerson(parts[1], false);
+  if (parts[0] === 'person' && parts[1]) {
+    if ($('detail').classList.contains('open')) {
+      S.detailReq = (S.detailReq || 0) + 1;
+      S.seasonReq = (S.seasonReq || 0) + 1;
+      cancelDetailWarmups();
+      if (S.view !== 'player') S._playIntent = (S._playIntent || 0) + 1;
+      $('detail').classList.remove('open');
+      document.body.classList.remove('detailOpen');
+      S.detailItem = null;
+      S.qualityPref = null;
+      S.detailFromPerson = null;
+    }
+    return restorePersonFromDetail(parts[1]);
+  }
   // Leaving a person page backward to a non-person hash → close it, then route the target hash
   // (which re-opens the detail it was launched from).
   if ($('person').classList.contains('open')) {
@@ -39030,6 +39428,11 @@ function rowScrollTo(row, left) {
   const to = Math.max(0, Math.min(left, row.scrollWidth - row.clientWidth));
   if (Math.abs(to - from) < 2) { row.scrollLeft = to; return; }
   const t0 = performance.now();
+  const rapid = row._slideAt && (t0 - row._slideAt) < 150;
+  row._slideAt = t0;
+  // Held D-pad / rapid taps: jump straight to target instead of queuing a 200ms rAF slide
+  // that will be cancelled on the next repeat tick and cause stutter on Android TV.
+  if (rapid) { row.scrollLeft = to; return; }
   const sl = { to, raf: 0 };
   const step = (now) => {
     const p = Math.min(1, (now - t0) / ROW_SLIDE_MS);
@@ -39065,7 +39468,15 @@ function scrollHorizontalRowIntoView(el) {
   // on screen (owner, Shield: waiting for the last thumbnail hid the highlight).
   const peek = Math.max(48, Math.round(el.offsetWidth + gap));
   const rail = $('rail');
-  const railRight = rail ? rail.getBoundingClientRect().right : 64;
+  const railKey = `${innerWidth}:${document.body.classList.contains('railOpen') ? 1 : 0}`;
+  let railRight = 64;
+  if (rail) {
+    if (S._railRightCache && S._railRightCache.key === railKey) railRight = S._railRightCache.right;
+    else {
+      railRight = rail.getBoundingClientRect().right;
+      S._railRightCache = { key: railKey, right: railRight };
+    }
+  }
   const rowBox = row.getBoundingClientRect();
   const card = el.getBoundingClientRect();
   const leftSafe = Math.max(rowBox.left, railRight) + peek - 8;
@@ -39105,6 +39516,18 @@ function applyFocus(el, scroll = true) {
   if (el && el.id === 'micBtn' && searchInputBusy()) return;
   const ae = document.activeElement;
   if (ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName) && ae !== el) ae.blur();
+  // Read-before-write: measure scroll rects while the layout tree is still clean (BEFORE
+  // mutating .focus / .tvWideFocus) so Android TV WebView avoids a ~25ms forced sync reflow
+  // on every single D-pad tap.
+  if (el) {
+    // 'nearest' on both axes: rows advance one card at a time instead of jump-centering
+    // (scroll-margin/scroll-padding in CSS keep the focused card clear of edges).
+    // Settings tabs must not scrollIntoView the page — that bounced the left list on TV
+    // when Dashboard (tall) swapped to Profile (short). Scroll only the tab column.
+    if (scroll && !scrollSectionTabIntoView(el) && !scrollHorizontalRowIntoView(el)) {
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: focusScrollBehavior() });
+    } else if (scroll) scrollShelfPageIntoView(el);
+  }
   clearFocus(true);
   if (!el) return;
   el.classList.add('focus');
@@ -39130,13 +39553,6 @@ function applyFocus(el, scroll = true) {
     try { el.focus({ preventScroll: true }); } catch {}
   }
   signalTvReadyOnce('focus');
-  // 'nearest' on both axes: rows advance one card at a time instead of jump-centering
-  // (scroll-margin/scroll-padding in CSS keep the focused card clear of edges).
-  // Settings tabs must not scrollIntoView the page — that bounced the left list on TV
-  // when Dashboard (tall) swapped to Profile (short). Scroll only the tab column.
-  if (scroll && !scrollSectionTabIntoView(el) && !scrollHorizontalRowIntoView(el)) {
-    el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: focusScrollBehavior() });
-  } else if (scroll) scrollShelfPageIntoView(el);
 }
 // Music and Audiobooks shelves: the row helper above only slides the shelf sideways, and these
 // pages have no row window of their own (Home and Detail do), so Down walked the highlight off
@@ -39160,15 +39576,22 @@ function focusCard(ri, ci, opts = {}) {
   if (cwMenuOwnsFocus(null)) { S._cwFocusBlocked = (S._cwFocusBlocked || 0) + 1; return; } // keep row/col for the return
   leaveRail();
   S.zone = 'rows'; S.rowIdx = ri; S.colIdx[ri] = ci;
-  const el = view.root.querySelector(`[data-row="${ri}"][data-col="${ci}"]`);
-  applyFocus(el, opts.scroll !== false && !S.pointer); // hover highlights; only keys/D-pad may move the viewport
-  // TV: deterministic vertical alignment — the focused ROW top-aligns in its 1-row window
-  // ('nearest' + CSS snap never actually settled, leaving the row above cut mid-card).
+  const rowSec = view.root && view.root.children && view.root.children[ri];
+  const rowCards = rowSec && rowSec.lastElementChild;
+  const fastEl = rowCards && rowCards.children && rowCards.children[ci];
+  const el = (fastEl && fastEl.dataset && +fastEl.dataset.row === ri && +fastEl.dataset.col === ci)
+    ? fastEl
+    : view.root.querySelector(`[data-row="${ri}"][data-col="${ci}"]`);
+  // TV: deterministic vertical alignment — measure row offset & size the 1-row window BEFORE
+  // applyFocus mutates .focus / .tvWideFocus so Blink doesn't run a second forced sync layout.
   // offsetTop is relative to the POSITIONED ancestor (the fixed page), not the scroll
   // container — subtract the first row's offset or every target lands one row low.
+  let pendingRowScroll = null;
   if (el && opts.align !== false && document.body.classList.contains('tv')) {
-    const rowEl = el.closest('.row');
-    const first = view.root.querySelector('.row');
+    const rowEl = (rowSec && rowSec.classList && rowSec.classList.contains('row') && rowSec.contains(el))
+      ? rowSec : el.closest('.row');
+    const first = (view.root.firstElementChild && view.root.firstElementChild.classList && view.root.firstElementChild.classList.contains('row'))
+      ? view.root.firstElementChild : view.root.querySelector('.row');
     if (rowEl && first) {
       // Fit the window to THIS row so a short Live TV / Continue Watching shelf
       // cannot leave the next posters peeking (chopped thumbs on the bezel).
@@ -39176,13 +39599,16 @@ function focusCard(ri, ci, opts = {}) {
       // Left/Right inside the same row must not remeasure or scroll the window — that
       // made the other posters flicker on Shield.
       if (S._tvAlignRoot !== view.root || S._tvAlignRow !== rowEl) {
-        const targetTop = Math.max(0, rowEl.offsetTop - first.offsetTop);
+        pendingRowScroll = Math.max(0, rowEl.offsetTop - first.offsetTop);
         S._tvAlignRoot = view.root;
         S._tvAlignRow = rowEl;
         sizeRowsWindow(view.root);
-        view.root.scrollTo({ top: targetTop, behavior: focusScrollBehavior() });
       }
     }
+  }
+  applyFocus(el, opts.scroll !== false && !S.pointer); // hover highlights; only keys/D-pad may move the viewport
+  if (pendingRowScroll !== null) {
+    view.root.scrollTo({ top: pendingRowScroll, behavior: focusScrollBehavior() });
   }
   const it = view.data[ri] && view.data[ri].items[ci];
   if (it) {
@@ -39199,7 +39625,11 @@ function focusCard(ri, ci, opts = {}) {
 function gridEls() { return [...(S.gridRoot || $('grid')).querySelectorAll('.pcard, .card, .chCard, .chGroupHead, .gRow.focusable, .lcat, .gridMore.focusable')]; }
 function gridElForIndex(i) {
   const root = S.gridRoot || $('grid');
-  return root ? root.querySelector(`[data-grid="${parseInt(i, 10) || 0}"]`) : null;
+  if (!root) return null;
+  const idx = parseInt(i, 10) || 0;
+  const hit = root._gridElMap && root._gridElMap.get(idx);
+  if (hit && hit.isConnected && hit.parentNode === root) return hit;
+  return root.querySelector(`[data-grid="${idx}"]`);
 }
 function gridLogicalCount() {
   const n = (S.gridItems || []).length;
@@ -39546,11 +39976,12 @@ function focusGrid(i) {
     leaveRail();
     S.zone = 'grid'; S.gridIdx = Math.max(0, Math.min(count - 1, Number.isFinite(i) ? i : 0));
     const root = S.gridRoot || $('grid');
-    const cols = virtualGridCols(root);
     const v = S.gridVirt || {};
-    const pitch = v.pitch || estimatedVirtualGridPitch();
+    const sameVirt = v.root === root;
+    const cols = (sameVirt && v.cols > 0) ? v.cols : virtualGridCols(root);
+    const pitch = (sameVirt && v.pitch > 0) ? v.pitch : estimatedVirtualGridPitch();
     const row = Math.floor(S.gridIdx / Math.max(1, cols));
-    const visibleRows = virtualGridVisibleRows(root, pitch);
+    const visibleRows = (sameVirt && v.visibleRows > 0) ? v.visibleRows : virtualGridVisibleRows(root, pitch);
     let topRow = S.pointer ? Math.floor((root.scrollTop || 0) / Math.max(1, pitch)) : (S.gridTopRow || 0);
     if (row < topRow) topRow = row;
     else if (row > topRow + visibleRows - 1) topRow = Math.max(0, row - visibleRows + 1);
@@ -39560,15 +39991,25 @@ function focusGrid(i) {
     else S.gridTopRow = topRow;
     const el = gridElForIndex(S.gridIdx) || gridEls().find((x) => x.classList.contains('pcard') || x.classList.contains('card')) || gridEls()[0];
     if (!el) return;
+    // Measure target vertical scroll BEFORE applyFocus mutates .focus (eliminates forced sync
+    // reflow on every Browse D-pad tap) and skip scrollTo completely for Left/Right in same row.
+    const needsVertScroll = !S.pointer && (needsWindow || S._gridAlignedRoot !== root || S._gridAlignedRow !== row);
+    let scrollTopTarget = null;
+    if (needsVertScroll) {
+      const padTop = document.body.classList.contains('tv')
+        ? (root._cachedPadTop !== undefined ? root._cachedPadTop : (root._cachedPadTop = parseFloat(getComputedStyle(root).paddingTop) || 0)) : 8;
+      const target = root.scrollTop + (el.getBoundingClientRect().top - root.getBoundingClientRect().top) - padTop;
+      scrollTopTarget = target;
+      S._gridAlignedRoot = root;
+      S._gridAlignedRow = row;
+    }
     applyFocus(el, false);
     if (S.pointer) {
       S.gridTopRow = Math.max(0, Math.round((root.scrollTop || 0) / Math.max(1, (S.gridVirt && S.gridVirt.pitch) || pitch)));
-    } else {
+    } else if (scrollTopTarget !== null && Math.abs(Math.max(0, Math.round(scrollTopTarget)) - root.scrollTop) > 1) {
       // Align the focused card to the window top (under the padding). The old -8px
       // pull revealed the next row's artwork once you left the first Movies/TV row.
-      const padTop = document.body.classList.contains('tv')
-        ? (parseFloat(getComputedStyle(root).paddingTop) || 0) : 8;
-      const target = root.scrollTop + (el.getBoundingClientRect().top - root.getBoundingClientRect().top) - padTop;
+      const target = scrollTopTarget;
       root.scrollTo({ top: Math.max(0, Math.round(target)), behavior: focusScrollBehavior() });
     }
     const it = (S.gridItems || [])[S.gridIdx];
@@ -39739,16 +40180,17 @@ function leaveRail() {
   const wasOpen = document.body.classList.contains('railOpen') || rail.classList.contains('expanded');
   const snap = !!S._snapRailClose;
   S._snapRailClose = false;
-  if (snap && wasOpen) rail.classList.add('railSnap');
+  if (S.zone === 'rail') S.zone = '';
+  if (!wasOpen) return; // D-pad on Home/Browse calls this every card — skip DOM writes when already closed
+  if (snap) rail.classList.add('railSnap');
   rail.classList.remove('expanded');
   document.body.classList.remove('railOpen');
+  S._railRightCache = null;
   syncTvRailBox();
-  if (snap && wasOpen) {
+  if (snap) {
     void rail.offsetWidth;
     requestAnimationFrame(() => rail.classList.remove('railSnap'));
   }
-  if (S.zone === 'rail') S.zone = '';
-  if (!wasOpen) return; // D-pad on Home calls this every card — don't relayout a closed rail
   // Focusing a bottom rail item (Preferences/Settings) scrolls the rail list — never leave
   // it stuck scrolled, or the logo sits half off the top of the screen afterwards.
   rail.scrollTop = 0;
@@ -40227,7 +40669,7 @@ document.addEventListener('keydown', (e) => {
   // Native TV sends synthetic arrows even while a real modal input owns focus. Route those before
   // the generic text-input bailout, but leave phone/web caret keys and Backspace entirely native.
   const tvFormModal = [$('libModal'), $('matchModal'), $('updateModal')]
-    .concat($('pwModal')) // the add-profile account password (review R4)
+    .concat($('pwModal')).concat($('addProfileModal')) // add-profile + masked password modals
     .find((m) => m && m.classList.contains('open'));
   if (tvFormModal && document.body.classList.contains('tv')) {
     if (k === 'Escape') {
@@ -40235,6 +40677,7 @@ document.addEventListener('keydown', (e) => {
       if (tvFormModal.id === 'libModal') closeLibModal();
       else if (tvFormModal.id === 'matchModal') closeMatchModal();
       else if (tvFormModal.id === 'pwModal') closePwModal();
+      else if (tvFormModal.id === 'addProfileModal') closeAddProfileModal();
       else closeUpdateModal();
       return;
     }
@@ -40338,6 +40781,18 @@ document.addEventListener('keydown', (e) => {
   }
   if (inInput && k === 'Escape') {
     ae.blur(); e.preventDefault();
+    if (tvFormModal) {
+      if (tvFormModal.id === 'libModal') closeLibModal();
+      else if (tvFormModal.id === 'matchModal') closeMatchModal();
+      else if (tvFormModal.id === 'pwModal') closePwModal();
+      else if (tvFormModal.id === 'addProfileModal') closeAddProfileModal();
+      else closeUpdateModal();
+      return;
+    }
+    if ($('catModal') && $('catModal').classList.contains('open')) {
+      $('catModal').classList.remove('open');
+      return;
+    }
     if ((S.view === 'settings' || S.view === 'prefs') && leaveSettingsPanelToTabs()) return;
     return;
   }
@@ -40367,6 +40822,12 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (k === 'Escape' || k === 'Backspace') closePwModal(); // Back / Esc = Cancel
     else dpadCycle($('pwModal'), k);
+    return;
+  }
+  if ($('addProfileModal').classList.contains('open')) {
+    e.preventDefault();
+    if (k === 'Escape' || k === 'Backspace') closeAddProfileModal(); // Back / Esc = Cancel
+    else dpadCycle($('addProfileModal'), k);
     return;
   }
   if ($('gateProfiles').classList.contains('open')) {
@@ -41458,7 +41919,7 @@ window.__tvBack = () => {
   }
   const overlay = document.querySelector(
     '.gate.open, #detail.open, #player.open, #abDetail.open, #abPlayer.open, #drawer.open, #trailer.open, ' +
-    '#libModal.open, #matchModal.open, #updateModal.open, #pwModal.open, #catModal.open, #filterMenu.open, #cwMenu.open, #trackMenu.open, #musicNow.open, #tvConnectMenu.open');
+    '#libModal.open, #matchModal.open, #updateModal.open, #pwModal.open, #addProfileModal.open, #catModal.open, #filterMenu.open, #cwMenu.open, #trackMenu.open, #musicNow.open, #tvConnectMenu.open');
   if (overlay) {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     return 'ok';
@@ -41636,8 +42097,9 @@ function bootReady() {
 // wordmark build-up has finished, whichever is LATER — so the new logo is always seen whole.
 // No extra time is added on top: a slow boot is not delayed at all, and the wait is capped at
 // 1.8 s after the page started. Reduced motion shows the finished mark, so no wait.
-// 3.5.0 (owner): the finished logo stays on screen 2 s before Home appears.
-const BOOT_LOGO_HOLD_MS = 2000;
+// 3.6.23: dismiss immediately once both Home is ready and the smooth logo build animation finishes
+// (no extra 2 s dead hold on top of the build animation).
+const BOOT_LOGO_HOLD_MS = 0;
 function hideAppLoaderAfterLogo() {
   const loader = $('appLoader');
   if (loader.classList.contains('hide') || loader._logoWait) return;

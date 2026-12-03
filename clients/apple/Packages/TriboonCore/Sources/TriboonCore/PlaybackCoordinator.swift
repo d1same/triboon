@@ -14,6 +14,7 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
     public let playbackToken: Int
     public let watchKey: String?
     public let watchMeta: WatchRowMeta?
+    public let subtitleURL: URL?
 
     public init(
         title: String,
@@ -25,7 +26,8 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
         isLive: Bool = false,
         playbackToken: Int = 0,
         watchKey: String? = nil,
-        watchMeta: WatchRowMeta? = nil
+        watchMeta: WatchRowMeta? = nil,
+        subtitleURL: URL? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -37,7 +39,14 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
         self.playbackToken = playbackToken
         self.watchKey = watchKey
         self.watchMeta = watchMeta
+        self.subtitleURL = subtitleURL
     }
+}
+
+private struct SidecarSubtitleCue: Sendable {
+    let start: Double
+    let end: Double
+    let text: String
 }
 
 /// Pluggable player engine identifier so VLCKit Direct Play can be enabled alongside Apple's AVPlayer.
@@ -53,6 +62,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     @Published public private(set) var currentRequest: TriboonPlaybackRequest?
     @Published public private(set) var isPlaying = false
     @Published public private(set) var lastError: String?
+    @Published public private(set) var activeSubtitleText: String?
 
     private var candidateIndex = 0
     private var statusObserver: NSKeyValueObservation?
@@ -62,6 +72,8 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private var didInitialSeek = false
     private var didReportReady = false
     private var resumePositionOnFailover: Double = 0
+    private var subtitleCues: [SidecarSubtitleCue] = []
+    private var subtitleTask: Task<Void, Never>?
 
     public var onReady: ((Double, Double, Int) -> Void)?
     public var onProgress: ((Double, Double, Int) -> Void)?
@@ -101,6 +113,13 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         didReportReady = false
         resumePositionOnFailover = 0
         lastError = nil
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        subtitleCues = []
+        activeSubtitleText = nil
+        if let subURL = request.subtitleURL {
+            loadSidecarSubtitles(from: subURL)
+        }
         startCandidate(at: 0, for: request)
     }
 
@@ -108,6 +127,10 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         let pos = currentTitleSeconds()
         let dur = currentDurationSeconds()
         let token = currentRequest?.playbackToken ?? 0
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        subtitleCues = []
+        activeSubtitleText = nil
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
@@ -262,17 +285,92 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
-        let interval = CMTime(seconds: 2.0, preferredTimescale: 600)
+        let interval = CMTime(seconds: subtitleCues.isEmpty && request.subtitleURL == nil ? 2.0 : 0.35, preferredTimescale: 600)
+        var lastProgressEmit = Date.distantPast
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let active = self.currentRequest, active.id == request.id else { return }
+                let nowSec = self.currentTitleSeconds()
+                self.updateActiveSubtitleCue(at: nowSec)
                 self.isPlaying = self.player.timeControlStatus == .playing
-                self.onProgress?(self.currentTitleSeconds(), self.currentDurationSeconds(), active.playbackToken)
+                let now = Date()
+                if now.timeIntervalSince(lastProgressEmit) >= 1.9 {
+                    lastProgressEmit = now
+                    self.onProgress?(nowSec, self.currentDurationSeconds(), active.playbackToken)
+                }
             }
         }
 
         player.replaceCurrentItem(with: item)
         player.play()
+    }
+
+    public func loadSidecarSubtitles(from url: URL) {
+        subtitleTask?.cancel()
+        subtitleCues = []
+        activeSubtitleText = nil
+        subtitleTask = Task { [weak self] in
+            do {
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                req.setValue("text/vtt, text/plain, */*", forHTTPHeaderField: "Accept")
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard !Task.isCancelled,
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let text = String(data: data, encoding: .utf8) else { return }
+                let parsed = Self.parseWebVTT(text)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.subtitleCues = parsed
+                    self.updateActiveSubtitleCue(at: self.currentTitleSeconds())
+                }
+            } catch {
+                // Best-effort sidecar subtitle loading.
+            }
+        }
+    }
+
+    private func updateActiveSubtitleCue(at seconds: Double) {
+        guard !subtitleCues.isEmpty else {
+            if activeSubtitleText != nil { activeSubtitleText = nil }
+            return
+        }
+        let matching = subtitleCues.filter { seconds >= $0.start && seconds <= $0.end }
+        let next = matching.isEmpty ? nil : matching.map(\.text).joined(separator: "\n")
+        if next != activeSubtitleText {
+            activeSubtitleText = next
+        }
+    }
+
+    private static func parseWebVTT(_ raw: String) -> [SidecarSubtitleCue] {
+        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let blocks = normalized.components(separatedBy: "\n\n")
+        var cues: [SidecarSubtitleCue] = []
+        for block in blocks {
+            let lines = block.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            guard let tsIndex = lines.firstIndex(where: { $0.contains("-->") }) else { continue }
+            let parts = lines[tsIndex].components(separatedBy: "-->")
+            guard parts.count >= 2,
+                  let start = parseVTTTimestamp(parts[0]),
+                  let end = parseVTTTimestamp(parts[1]) else { continue }
+            let body = lines[(tsIndex + 1)...]
+                .joined(separator: "\n")
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !body.isEmpty && end > start {
+                cues.append(SidecarSubtitleCue(start: start, end: end, text: body))
+            }
+        }
+        return cues
+    }
+
+    private static func parseVTTTimestamp(_ raw: String) -> Double? {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").first.map(String.init) ?? ""
+        let clean = token.replacingOccurrences(of: ",", with: ".")
+        let comps = clean.split(separator: ":").compactMap { Double($0) }
+        if comps.count == 3 { return comps[0] * 3600 + comps[1] * 60 + comps[2] }
+        if comps.count == 2 { return comps[0] * 60 + comps[1] }
+        return nil
     }
 
     private func configureAudioSession() {

@@ -229,8 +229,8 @@
                    wrap="true" maxLines="2" color="0xC6BDCEFF" ellipsizeOnBoundary="true">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="21" />
             </Label>
-            <Label id="browseStatus" text="" translation="[144, 244]" width="920" color="0xEDEFF3FF">
-                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+            <Label id="browseStatus" text="" translation="[144, 224]" width="920" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="19" />
             </Label>
 
             <!-- Movies & TV Shows Filter + Sort + Watched Status Bar (Quiet Graphite) -->

@@ -5,14 +5,39 @@ import TriboonCore
 struct ApplePlayerView: View {
     @ObservedObject var session: IOSSessionController
     let request: TriboonPlaybackRequest
+    @State private var isPiPActive = false
 
     var body: some View {
         ZStack(alignment: .top) {
             Color.black.ignoresSafeArea()
-            AVPlayerControllerRepresentable(player: session.playback.player) {
-                session.closeActivePlayback(ended: false, notifyWeb: true)
-            }
+            AVPlayerControllerRepresentable(
+                player: session.playback.player,
+                onPiPStateChange: { active in
+                    isPiPActive = active
+                },
+                onDismiss: {
+                    if !isPiPActive {
+                        session.closeActivePlayback(ended: false, notifyWeb: true)
+                    }
+                }
+            )
             .ignoresSafeArea()
+
+            if let caption = session.playback.activeSubtitleText, !caption.isEmpty {
+                VStack {
+                    Spacer()
+                    Text(caption)
+                        .font(.system(size: 18, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 54)
+                }
+                .allowsHitTesting(false)
+            }
 
             if request.isLive {
                 HStack(spacing: 10) {
@@ -68,7 +93,8 @@ struct ApplePlayerView: View {
         }
         .statusBarHidden(true)
         .onDisappear {
-            if session.activePlayback?.id == request.id {
+            // Do not kill playback when SwiftUI hides the view because Picture-in-Picture took over.
+            if !isPiPActive && session.activePlayback?.id == request.id {
                 session.closeActivePlayback(ended: false, notifyWeb: true)
             }
         }
@@ -77,10 +103,11 @@ struct ApplePlayerView: View {
 
 private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
     let player: AVPlayer
+    let onPiPStateChange: (Bool) -> Void
     let onDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onDismiss: onDismiss)
+        Coordinator(onPiPStateChange: onPiPStateChange, onDismiss: onDismiss)
     }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
@@ -102,10 +129,28 @@ private struct AVPlayerControllerRepresentable: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        let onPiPStateChange: (Bool) -> Void
         let onDismiss: () -> Void
 
-        init(onDismiss: @escaping () -> Void) {
+        init(onPiPStateChange: @escaping (Bool) -> Void, onDismiss: @escaping () -> Void) {
+            self.onPiPStateChange = onPiPStateChange
             self.onDismiss = onDismiss
+        }
+
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            onPiPStateChange(true)
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            onPiPStateChange(false)
+        }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        ) {
+            onPiPStateChange(false)
+            completionHandler(true)
         }
 
         func playerViewController(

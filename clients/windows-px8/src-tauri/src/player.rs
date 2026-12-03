@@ -30,9 +30,11 @@ const VOD_REBUFFER_TIMEOUT: Duration = Duration::from_secs(32);
 const LIVE_STARTUP_TIMEOUT: Duration = Duration::from_secs(9);
 const LIVE_REBUFFER_TIMEOUT: Duration = Duration::from_secs(14);
 // Live must start on first frames. The VOD clamp (8–300s) made mpv prefetch a
-// movie-sized buffer before showing a channel.
+// movie-sized buffer before showing a channel. Keep Live back-buffer tiny too so
+// watching a live channel never retains mpv's 50 MiB default rewind history.
 const LIVE_READAHEAD_SECS: i64 = 2;
 const LIVE_CACHE_MAX_BYTES: i64 = 8 * 1024 * 1024;
+const LIVE_CACHE_BACK_BYTES: i64 = 4 * 1024 * 1024;
 
 pub(crate) fn native_chrome_version() -> u32 {
     if cfg!(all(feature = "player", target_os = "windows")) {
@@ -363,6 +365,8 @@ fn scrub_log_line(line: &str) -> String {
 
 #[cfg_attr(not(all(feature = "player", target_os = "windows")), allow(dead_code))]
 static MPV_LOG_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+#[cfg_attr(not(all(feature = "player", target_os = "windows")), allow(dead_code))]
+static MPV_LOG_WRITER: Mutex<Option<(std::io::BufWriter<std::fs::File>, u64)>> = Mutex::new(None);
 
 /// `<app local data>/logs/mpv.log`: mpv warnings and errors plus Triboon's health notes, so a
 /// "no sound" report has evidence. Rotates to mpv.log.1 past MPV_LOG_MAX_BYTES. Best effort.
@@ -378,8 +382,41 @@ fn init_mpv_log(app: &tauri::AppHandle) {
 
 #[cfg_attr(not(all(feature = "player", target_os = "windows")), allow(dead_code))]
 fn mpv_log_line(line: &str) {
+    use std::io::Write;
     let Some(path) = MPV_LOG_PATH.get() else { return };
-    write_rotating_log(path, &scrub_log_line(line), MPV_LOG_MAX_BYTES);
+    let clean = scrub_log_line(line);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = format!("{stamp} {}\n", clean.trim_end());
+    let Ok(mut guard) = MPV_LOG_WRITER.lock() else { return };
+    let need_rotate = guard
+        .as_ref()
+        .map(|(_, size)| *size >= MPV_LOG_MAX_BYTES)
+        .unwrap_or_else(|| std::fs::metadata(path).map(|m| m.len() >= MPV_LOG_MAX_BYTES).unwrap_or(false));
+    if need_rotate {
+        if let Some((mut w, _)) = guard.take() {
+            let _ = w.flush();
+        }
+        let old = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(path, &old);
+    }
+    if guard.is_none() {
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            *guard = Some((std::io::BufWriter::with_capacity(8192, file), len));
+        }
+    }
+    if let Some((writer, size)) = guard.as_mut() {
+        if writer.write_all(entry.as_bytes()).is_ok() {
+            let _ = writer.flush();
+            *size = size.saturating_add(entry.len() as u64);
+        } else {
+            *guard = None;
+        }
+    }
 }
 
 #[cfg_attr(not(all(feature = "player", target_os = "windows")), allow(dead_code))]
@@ -933,6 +970,7 @@ enum ControlAction {
     OpenGuide,
     CloseGuide,
     Cast,
+    CastStop,
     CastTo {
         host: String,
         port: u16,
@@ -1115,6 +1153,7 @@ fn parse_control(
         "open_guide" => Ok(ControlAction::OpenGuide),
         "close_guide" => Ok(ControlAction::CloseGuide),
         "cast" | "start_cast" => Ok(ControlAction::Cast),
+        "cast_stop" | "stop_cast" => Ok(ControlAction::CastStop),
         "cast_to" | "cast_device" => {
             let host = string_from_payload(&payload, &["host", "ip"])
                 .unwrap_or_default()
@@ -1156,6 +1195,11 @@ fn parse_control(
 #[derive(Debug, Clone)]
 enum UpdateAction {
     SubtitleChoices(Vec<Value>),
+    AudioChoices {
+        tracks: Vec<Value>,
+        active_id: String,
+        other_versions: Option<Vec<Value>>,
+    },
     OtherVersions(Vec<Value>),
     ActiveSubtitle(SubtitleRequest),
     Duration(f64),
@@ -1282,6 +1326,41 @@ fn parse_update(kind: &str, payload: Value, server: &str) -> Result<UpdateAction
         "subtitle_choices" => Ok(UpdateAction::SubtitleChoices(value_choices(
             payload, "choices",
         )?)),
+        "audio_choices" => {
+            let mut tracks = Vec::new();
+            let mut active_id = String::new();
+            if let Some(choices) = payload.get("choices").and_then(Value::as_array) {
+                for row in choices.iter().take(MAX_CHOICES) {
+                    let Some(obj) = row.as_object() else { continue };
+                    let Some(idx) = obj.get("index").and_then(Value::as_i64) else { continue };
+                    let label = obj
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(180)
+                        .collect::<String>();
+                    if label.is_empty() {
+                        continue;
+                    }
+                    let id = format!("web:{idx}");
+                    if obj.get("selected").and_then(Value::as_bool) == Some(true) {
+                        active_id = id.clone();
+                    }
+                    tracks.push(json!({ "id": id, "label": label }));
+                }
+            }
+            let other_versions = payload
+                .get("otherVersions")
+                .and_then(Value::as_array)
+                .map(|rows| other_version_rows(rows.clone()));
+            Ok(UpdateAction::AudioChoices {
+                tracks,
+                active_id,
+                other_versions,
+            })
+        }
         "other_versions" => Ok(UpdateAction::OtherVersions(other_version_rows(value_choices(
             payload, "choices",
         )?))),
@@ -2262,6 +2341,8 @@ struct NativeSession {
     health_checked: bool,
     // A fresh VOD play (not a seek restart or source swap) starts with a known sound state (F6).
     reset_audio_state: bool,
+    side_sub_reloads: u8,
+    last_side_sub_reload: Option<Instant>,
     buffering_since: Option<Instant>,
     last_progress: Instant,
     last_stats: Instant,
@@ -2347,6 +2428,8 @@ impl NativeSession {
             ready_at: None,
             health_checked: false,
             reset_audio_state: fresh_play,
+            side_sub_reloads: 0,
+            last_side_sub_reload: None,
             buffering_since: None,
             last_progress: Instant::now(),
             last_stats: Instant::now(),
@@ -2399,6 +2482,8 @@ impl NativeSession {
             ready_at: None,
             health_checked: false,
             reset_audio_state: false,
+            side_sub_reloads: 0,
+            last_side_sub_reload: None,
             buffering_since: None,
             last_progress: Instant::now(),
             last_stats: Instant::now(),
@@ -2595,21 +2680,23 @@ fn actor_loop(
 
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn create_mpv(surface: i64) -> Result<libmpv2::Mpv, String> {
-    let attempts: &[(&str, Option<&str>)] = &[
-        ("gpu-next", Some("d3d11")),
-        ("gpu", Some("d3d11")),
-        ("gpu", Some("auto")),
-        ("direct3d", None),
+    let attempts: &[(&str, Option<&str>, &str)] = &[
+        ("gpu-next", Some("d3d11"), "auto-safe"),
+        ("gpu", Some("d3d11"), "auto-safe"),
+        ("gpu", Some("auto"), "auto-safe"),
+        ("direct3d", None, "auto-safe"),
+        ("gpu", None, "no"),
+        ("direct3d", None, "no"),
     ];
     let mut last_err = String::new();
-    for (vo, gpu_api) in attempts {
+    for (vo, gpu_api, hwdec) in attempts {
         let res = libmpv2::Mpv::with_initializer(|init| {
             init.set_option("wid", surface)?;
             init.set_option("vo", *vo)?;
             if let Some(api) = gpu_api {
                 init.set_option("gpu-api", *api)?;
             }
-            init.set_option("hwdec", "auto-safe")?;
+            init.set_option("hwdec", *hwdec)?;
             init.set_option("hwdec-codecs", "all")?;
             init.set_option("target-colorspace-hint", "auto")?;
             init.set_option("keep-open", "yes")?;
@@ -2714,32 +2801,39 @@ fn cache_bytes(
     target.ceil().clamp(MIN_BYTES, MAX_BYTES) as i64
 }
 
+fn back_cache_bytes(forward_bytes: i64) -> i64 {
+    const MIB: i64 = 1024 * 1024;
+    (forward_bytes / 6).clamp(16 * MIB, 64 * MIB)
+}
+
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn apply_session_buffer(mpv: &libmpv2::Mpv, session: &NativeSession) -> Result<(), String> {
     if session.mode == SessionMode::Live {
-        // Only the two demuxer caps. Other cache knobs stay on the shared mpv
+        // Only the demuxer caps. Other cache knobs stay on the shared mpv
         // and would follow a later movie (black or stutter).
         mpv.set_property("demuxer-max-bytes", LIVE_CACHE_MAX_BYTES)
             .map_err(|e| e.to_string())?;
+        mpv.set_property("demuxer-max-back-bytes", LIVE_CACHE_BACK_BYTES)
+            .map_err(|e| e.to_string())?;
         mpv.set_property("demuxer-readahead-secs", LIVE_READAHEAD_SECS)
             .map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-    mpv.set_property(
-        "demuxer-max-bytes",
-        cache_bytes(
+    } else {
+        let forward = cache_bytes(
             session.buffer_goal_sec,
             session.ui.source_size,
             session.duration_hint,
             &session.ui.quality_label,
-        ),
-    )
-    .map_err(|e| e.to_string())?;
-    mpv.set_property(
-        "demuxer-readahead-secs",
-        session.buffer_goal_sec.clamp(8, 300) as i64,
-    )
-    .map_err(|e| e.to_string())?;
+        );
+        mpv.set_property("demuxer-max-bytes", forward)
+            .map_err(|e| e.to_string())?;
+        mpv.set_property("demuxer-max-back-bytes", back_cache_bytes(forward))
+            .map_err(|e| e.to_string())?;
+        mpv.set_property(
+            "demuxer-readahead-secs",
+            session.buffer_goal_sec.clamp(8, 300) as i64,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -2782,6 +2876,8 @@ fn load_session(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> Result<(), S
     session.playback_restarted = false;
     session.video_reconfigured = false;
     session.subtitle_attached = session.subtitle.is_off() && !session.file_subtitles_active;
+    session.side_sub_reloads = 0;
+    session.last_side_sub_reload = None;
     session.audio_description_checked = false;
     // Reset sticky track/timing properties on the shared libmpv instance so picking audio/subtitles
     // or a subtitle delay on a previous movie never silences or corrupts the next title / Live TV.
@@ -3201,6 +3297,8 @@ fn tick_session(
     // fetch inside mpv's synchronous `sub-add` command can never hold up dismissing the loader.
     if session.ready && session.file_loaded && !session.subtitle_attached {
         session.subtitle_attached = true;
+        session.side_sub_reloads = 0;
+        session.last_side_sub_reload = Some(now);
         if apply_subtitle(mpv, &session.subtitle, session.subtitle_stream_offset()).is_err() {
             if session.subtitle.file.is_some() {
                 eval_callback(
@@ -3213,6 +3311,24 @@ fn tick_session(
             session.ui.subtitle_label.clear();
             publish_ui(app, shared, session.ui.clone());
         }
+    }
+
+    // Periodically reload growing `/api/filesub/` side-file subtitles (remux/transcode live demux)
+    // so newly extracted cues appear during playback without stalling the actor thread.
+    if session.ready
+        && session.file_loaded
+        && session.subtitle_attached
+        && !paused
+        && session.subtitle.file.is_none()
+        && session.subtitle.url.contains("/api/filesub/")
+        && session.side_sub_reloads < 15
+        && session
+            .last_side_sub_reload
+            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(8))
+    {
+        session.last_side_sub_reload = Some(now);
+        session.side_sub_reloads += 1;
+        let _ = mpv.command("sub-reload", &[]);
     }
 
     if session.ready
@@ -3747,27 +3863,15 @@ fn start_cast_to_device(
         eval_player_toast(app, "No Triboon server is configured");
         return;
     }
-    let hints = cast::cast_server_hints(&server);
     let (source_url, current_time) = cast::preferred_cast_source(
         &candidate.url,
         &session.remux_url,
         &session.transcode_url,
         session.last_position,
     );
-    let url = match cast::media_url_for_receiver(&source_url, &server, &hints.lan_origin) {
-        Ok(url) => url,
-        Err(error) => {
-            eval_player_toast(app, &error);
-            return;
-        }
-    };
-    let media = cast::CastMedia {
-        url,
-        title: session.ui.title.clone(),
-        subtitle: session.ui.episode_label.clone(),
-        current_time,
-        duration: session.last_duration.max(0.0),
-    };
+    let title = session.ui.title.clone();
+    let subtitle = session.ui.episode_label.clone();
+    let duration = session.last_duration.max(0.0);
     session.requested_playing = false;
     let _ = mpv.set_property("pause", true);
     flush_progress(app, Some(session));
@@ -3778,6 +3882,25 @@ fn start_cast_to_device(
     thread::Builder::new()
         .name("triboon-cast-session".into())
         .spawn(move || {
+            let hints = cast::cast_server_hints(&server);
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            let url = match cast::media_url_for_receiver(&source_url, &server, &hints.lan_origin) {
+                Ok(url) => url,
+                Err(error) => {
+                    eval_player_toast(&app, &error);
+                    let _ = cmd_tx.send(PlayerCommand::Control(ControlAction::Play));
+                    return;
+                }
+            };
+            let media = cast::CastMedia {
+                url,
+                title,
+                subtitle,
+                current_time,
+                duration,
+            };
             let result = cast::run_session(
                 &host,
                 port,
@@ -3981,7 +4104,19 @@ fn handle_control(
         }
         ControlAction::Audio(id) => {
             active.user_picked_audio = true;
-            if let Ok(track_id) = id.parse::<i64>() {
+            if let Some(web_idx) = id.strip_prefix("web:").and_then(|s| s.parse::<i64>().ok()) {
+                active.ui.audio_id = id;
+                eval_callback(
+                    app,
+                    "__tvNativeVideoAudio",
+                    vec![
+                        json!(web_idx),
+                        json!(active.last_position),
+                        json!(active.last_duration),
+                        json!(active.token),
+                    ],
+                );
+            } else if let Ok(track_id) = id.parse::<i64>() {
                 match mpv.set_property("aid", track_id) {
                     Ok(()) => {
                         active.ui.audio_id = id;
@@ -4069,6 +4204,10 @@ fn handle_control(
                 cmd_tx,
             );
         }
+        ControlAction::CastStop => {
+            clear_cast_stop(cast_stop);
+            eval_callback(app, "__tvCast", vec![json!({ "connected": false })]);
+        }
         ControlAction::Close
         | ControlAction::RequestState
         | ControlAction::Cast
@@ -4119,6 +4258,21 @@ fn handle_update(
     let Some(active) = session else { return };
     match update {
         UpdateAction::SubtitleChoices(choices) => active.ui.subtitle_choices = choices,
+        UpdateAction::AudioChoices {
+            tracks,
+            active_id,
+            other_versions,
+        } => {
+            if active.server_seek() && tracks.len() > 1 {
+                active.ui.audio_tracks = tracks;
+                if !active_id.is_empty() {
+                    active.ui.audio_id = active_id;
+                }
+            }
+            if let Some(rows) = other_versions {
+                active.ui.other_versions = rows;
+            }
+        }
         UpdateAction::OtherVersions(rows) => active.ui.other_versions = rows,
         UpdateAction::ActiveSubtitle(mut subtitle) => {
             // Page updates carry no size. Keep the viewer's size instead of falling back to default.
@@ -4798,5 +4952,14 @@ mod tests {
         let clamped = scale_guide_rect(&runaway, 40.0, 20.0, 800.0, 600.0).unwrap();
         assert_eq!(clamped, (680.0, 420.0, 160.0, 90.0));
         assert!(scale_guide_rect(&slot, 0.0, 0.0, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn back_cache_budget_is_bounded_for_vod_and_live() {
+        const MIB: i64 = 1024 * 1024;
+        assert_eq!(LIVE_CACHE_BACK_BYTES, 4 * MIB);
+        assert_eq!(back_cache_bytes(64 * MIB), 16 * MIB);
+        assert_eq!(back_cache_bytes(192 * MIB), 32 * MIB);
+        assert_eq!(back_cache_bytes(768 * MIB), 64 * MIB);
     }
 }

@@ -31,10 +31,13 @@ sub executeRequest()
     xfer.EnableEncodings(true)
     xfer.RetainBodyOnError(true)
     xfer.AddHeader("Accept", "application/json")
-    xfer.AddHeader("User-Agent", "TriboonRoku/3.5")
+    xfer.AddHeader("User-Agent", "TriboonRoku/3.6")
 
     if m.top.token <> invalid and m.top.token <> ""
         xfer.AddHeader("Authorization", "Bearer " + m.top.token)
+    end if
+    if m.top.profileProof <> invalid and m.top.profileProof <> ""
+        xfer.AddHeader("x-triboon-profile", m.top.profileProof)
     end if
 
     started = false

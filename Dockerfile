@@ -1,6 +1,7 @@
 FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53
 WORKDIR /app
 
+ARG TARGETARCH
 ARG YTDLP_VERSION=2026.07.04
 ARG YTDLP_SHA256=495be29ff4d9d4e9be7eabdfef225221e5d5282e77f2f505abc6dca80349f3fd
 ARG ALASS_VERSION=v2.0.0
@@ -10,30 +11,34 @@ ARG ALASS_SHA256=7bd0b9ae7e035d3ba940eacffb21243614df36231d47f21f0b4ce42001ab7fc
 # yt-dlp for Music playback + ytmusicapi for faster YouTube Music catalog/search metadata.
 # yt-dlp is the official zipapp (needs python3). The downloaded binaries are pinned and
 # SHA-256 verified so a rebuild cannot silently consume a changed upstream artifact.
-# gcompat lets the prebuilt (glibc) alass binary run on Alpine/musl — verified it executes.
-# alass ("Automatic Language-Agnostic Subtitle Synchronization") is one small static binary that
-# corrects subtitle offset AND framerate drift, using ffmpeg for the audio (no Python/numpy).
-RUN apk add --no-cache ffmpeg su-exec python3 py3-pip gcompat dpkg xz \
+# gcompat lets the prebuilt (glibc x86_64) alass binary run on Alpine/musl (amd64 only;
+# arm64 skips the x86_64 ELF cleanly so it never fails with ENOEXEC at runtime).
+RUN apk add --no-cache ffmpeg su-exec python3 py3-pip \
  && python3 -m pip install --no-cache-dir --break-system-packages ytmusicapi==1.12.1 \
  && wget -qO /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" \
  && echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
  && chmod +x /usr/local/bin/yt-dlp \
  && /usr/local/bin/yt-dlp --version \
- && wget -qO /usr/local/bin/alass "https://github.com/kaegi/alass/releases/download/${ALASS_VERSION}/alass-linux64" \
- && echo "${ALASS_SHA256}  /usr/local/bin/alass" | sha256sum -c - \
- && chmod +x /usr/local/bin/alass
+ && if [ "${TARGETARCH:-amd64}" = "amd64" ]; then \
+      apk add --no-cache gcompat \
+      && wget -qO /usr/local/bin/alass "https://github.com/kaegi/alass/releases/download/${ALASS_VERSION}/alass-linux64" \
+      && echo "${ALASS_SHA256}  /usr/local/bin/alass" | sha256sum -c - \
+      && chmod +x /usr/local/bin/alass; \
+    fi
 
 # The official phone app opens the server website. Ship Jellyfin's own page
 # (the same 10.11.11 the door claims to be) so that window is not Triboon.
 ARG JELLYFIN_WEB_URL=https://repo.jellyfin.org/files/server/debian/stable/v10.11.11/amd64/jellyfin-web_10.11.11+deb12_all.deb
 ARG JELLYFIN_WEB_SHA256=f289b91e47cb44e52630c6a4262f3bdfe67a53c05db8f560edf479300ed0a37a
-RUN wget -qO /tmp/jellyfin-web.deb "${JELLYFIN_WEB_URL}" \
+RUN apk add --no-cache --virtual .jf-deps dpkg xz \
+ && wget -qO /tmp/jellyfin-web.deb "${JELLYFIN_WEB_URL}" \
  && echo "${JELLYFIN_WEB_SHA256}  /tmp/jellyfin-web.deb" | sha256sum -c - \
  && mkdir -p /tmp/jfweb \
  && dpkg-deb -x /tmp/jellyfin-web.deb /tmp/jfweb \
  && mkdir -p /usr/share/jellyfin-web \
  && cp -a /tmp/jfweb/usr/share/jellyfin/web/. /usr/share/jellyfin-web/ \
- && rm -rf /tmp/jfweb /tmp/jellyfin-web.deb
+ && rm -rf /tmp/jfweb /tmp/jellyfin-web.deb \
+ && apk del .jf-deps
 ENV TRIBOON_JELLYFIN_WEB=/usr/share/jellyfin-web
 
 COPY package.json ./

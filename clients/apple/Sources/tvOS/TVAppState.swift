@@ -14,6 +14,9 @@ final class TVAppState: ObservableObject {
     @Published var token: String?
     @Published var user: TriboonUser?
     @Published var activeProfileId: String = "default"
+    @Published var profileProof: String?
+    @Published var pinPromptProfile: TriboonProfile?
+    @Published var pinError: String?
     @Published var skipProfilePicker: Bool = false
     @Published var coverSize: String = "M"
     @Published var textSize: String = "M"
@@ -39,7 +42,12 @@ final class TVAppState: ObservableObject {
 
     var api: TriboonAPIClient? {
         guard let origin = serverOrigin else { return nil }
-        return TriboonAPIClient(baseOrigin: origin, token: token)
+        return TriboonAPIClient(
+            baseOrigin: origin,
+            token: token,
+            profileProof: profileProof,
+            profileId: activeProfileId
+        )
     }
 
     init() {
@@ -47,7 +55,13 @@ final class TVAppState: ObservableObject {
            let normalized = try? TriboonServerURL.normalizeServer(saved) {
             self.serverOrigin = normalized
         }
-        self.token = UserDefaults.standard.string(forKey: Self.tokenKey)
+        if let kcToken = TriboonKeychain.load(forKey: Self.tokenKey), !kcToken.isEmpty {
+            self.token = kcToken
+        } else if let legacyToken = UserDefaults.standard.string(forKey: Self.tokenKey), !legacyToken.isEmpty {
+            TriboonKeychain.save(legacyToken, forKey: Self.tokenKey)
+            UserDefaults.standard.removeObject(forKey: Self.tokenKey)
+            self.token = legacyToken
+        }
         self.activeProfileId = UserDefaults.standard.string(forKey: Self.profileKey) ?? "default"
         self.skipProfilePicker = UserDefaults.standard.bool(forKey: Self.skipPickerKey)
         let savedCover = UserDefaults.standard.string(forKey: Self.coverSizeKey) ?? "M"
@@ -70,24 +84,63 @@ final class TVAppState: ObservableObject {
     }
 
     func completeSignIn(token: String, user: TriboonUser?) async {
-        UserDefaults.standard.set(token, forKey: Self.tokenKey)
+        TriboonKeychain.save(token, forKey: Self.tokenKey)
+        UserDefaults.standard.removeObject(forKey: Self.tokenKey)
         self.token = token
+        self.profileProof = nil
         pickedThisSession = false
         if let user {
             self.user = user
-            if let profiles = user.profiles, profiles.count == 1, let only = profiles.first?.id {
-                selectProfile(only)
+            if let profiles = user.profiles, profiles.count == 1, let only = profiles.first {
+                if only.pinSet != true {
+                    selectProfile(only.id)
+                }
             }
         }
         await restoreSession()
     }
 
     func selectProfile(_ id: String) {
+        if let profile = user?.profiles?.first(where: { $0.id == id }), profile.pinSet == true {
+            pinError = nil
+            pinPromptProfile = profile
+            return
+        }
+        profileProof = nil
+        finishSelectProfile(id)
+    }
+
+    private func finishSelectProfile(_ id: String) {
         activeProfileId = id
         pickedThisSession = true
         needsProfilePick = false
+        pinPromptProfile = nil
+        pinError = nil
         UserDefaults.standard.set(id, forKey: Self.profileKey)
         Task { await refreshHome() }
+    }
+
+    func cancelProfilePin() {
+        pinPromptProfile = nil
+        pinError = nil
+    }
+
+    func submitProfilePin(_ pin: String) async -> Bool {
+        guard let api, let locked = pinPromptProfile else { return false }
+        pinError = nil
+        do {
+            let res = try await api.verifyProfilePin(profileId: locked.id, pin: pin)
+            if res.ok {
+                profileProof = res.proof
+                finishSelectProfile(locked.id)
+                return true
+            }
+            pinError = "Incorrect PIN. Try again."
+            return false
+        } catch {
+            pinError = error.localizedDescription
+            return false
+        }
     }
 
     func setSkipProfilePicker(_ skip: Bool) {
@@ -125,8 +178,12 @@ final class TVAppState: ObservableObject {
 
     func signOut() {
         stopPlayback()
+        TriboonKeychain.delete(forKey: Self.tokenKey)
         UserDefaults.standard.removeObject(forKey: Self.tokenKey)
         token = nil
+        profileProof = nil
+        pinPromptProfile = nil
+        pinError = nil
         user = nil
         pickedThisSession = false
         needsProfilePick = false

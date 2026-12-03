@@ -72,6 +72,26 @@ class Store {
   read(table, fallback = {}) {
     if (this.cache.has(table)) return this.cache.get(table);
     const file = this._file(table);
+    // Short negative-cache cooldown so an unreadable/corrupt JSON table does not freeze the event
+    // loop for 600ms (Atomics.wait) on every incoming request; still re-checks immediately if the
+    // file's mtime or size changed on disk or after 1.5s.
+    this._unreadableMeta = this._unreadableMeta || new Map();
+    const neg = this._unreadableMeta.get(table);
+    if (neg && Date.now() < neg.until) {
+      try {
+        const st = fs.statSync(file);
+        if (st.mtimeMs === neg.mtimeMs && st.size === neg.size) return fallback;
+      } catch (e) {
+        if (e && e.code !== 'ENOENT') return fallback;
+      }
+      this._unreadableMeta.delete(table);
+    }
+    const markUnreadable = () => {
+      this.unreadable.add(table);
+      let mtimeMs = -1, size = -1;
+      try { const st = fs.statSync(file); mtimeMs = st.mtimeMs; size = st.size; } catch {}
+      this._unreadableMeta.set(table, { until: Date.now() + 1500, mtimeMs, size });
+    };
     // A genuinely MISSING file → fallback (normal). But a file that EXISTS yet can't be read/parsed
     // right now (an AV lock or an ACL change immediately after a Windows installer runs, or a
     // half-written file mid-flush) must NOT be treated as "absent" — callers like the secret, users,
@@ -82,13 +102,13 @@ class Store {
       let raw;
       try { raw = fs.readFileSync(file, 'utf8'); }
       catch (e) {
-        if (e && e.code === 'ENOENT') { this.unreadable.delete(table); this.cache.set(table, fallback); return fallback; } // truly absent
+        if (e && e.code === 'ENOENT') { this.unreadable.delete(table); this._unreadableMeta.delete(table); this.cache.set(table, fallback); return fallback; } // truly absent
         if (attempt < 5) { sleepMs(120); continue; }                                          // exists but locked
-        this.unreadable.add(table);
+        markUnreadable();
         return fallback;                                                                       // give up (uncached)
       }
-      try { const val = JSON.parse(raw); this.unreadable.delete(table); this.cache.set(table, val); return val; }
-      catch { if (attempt < 5) { sleepMs(120); continue; } this.unreadable.add(table); return fallback; }                 // corrupt/partial (uncached)
+      try { const val = JSON.parse(raw); this.unreadable.delete(table); this._unreadableMeta.delete(table); this.cache.set(table, val); return val; }
+      catch { if (attempt < 5) { sleepMs(120); continue; } markUnreadable(); return fallback; }                 // corrupt/partial (uncached)
     }
   }
 

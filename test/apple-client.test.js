@@ -206,3 +206,24 @@ test('Apple client audit regressions: API payload parity, AVPlayer fail-to-end, 
   assert.match(webView, /removeScriptMessageHandler\(forName:\s*"triboonBridge"\)/);
   assert.match(webView, /potentialEDRHeadroom > 1\.0/);
 });
+
+test('Apple audit Round 2: Keychain token storage, tvOS profile PIN + x-triboon-profile + _pf, sidecar WebVTT subs, and iOS PiP onDisappear guard', () => {
+  const keychain = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonKeychain.swift');
+  const apiClient = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+  const coord = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/PlaybackCoordinator.swift');
+  const iosPlayer = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+  const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const tvPicker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
+
+  assert.match(keychain, /kSecClassGenericPassword/);
+  assert.match(tvState, /TriboonKeychain\.load\(forKey:\s*Self\.tokenKey\)/);
+  assert.match(tvState, /TriboonKeychain\.save\(token,\s*forKey:\s*Self\.tokenKey\)/);
+  assert.match(apiClient, /func verifyProfilePin\(profileId:\s*String,\s*pin:\s*String\)/);
+  assert.match(apiClient, /forHTTPHeaderField:\s*"x-triboon-profile"/);
+  assert.match(apiClient, /URLQueryItem\(name:\s*"_pf"/);
+  assert.match(tvPicker, /SecureField\("PIN"/);
+  assert.match(coord, /func loadSidecarSubtitles\(from url:\s*URL\)/);
+  assert.match(coord, /private static func parseWebVTT\(/);
+  assert.match(iosPlayer, /playerViewControllerWillStartPictureInPicture/);
+  assert.match(iosPlayer, /if !isPiPActive && session\.activePlayback\?\.id == request\.id/);
+});

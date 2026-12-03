@@ -92,6 +92,7 @@ final class IOSSessionController: ObservableObject {
             ])
             return
         }
+        let subtitleURL = TriboonServerURL.sanitizeMediaURL(payload.subtitleUrl, baseOrigin: origin, requireSameOrigin: true)
         let req = TriboonPlaybackRequest(
             title: payload.title ?? "Triboon",
             subtitle: payload.episodeLabel ?? payload.source ?? "",
@@ -100,7 +101,8 @@ final class IOSSessionController: ObservableObject {
             startOffset: payload.startOffset ?? 0,
             expectedDuration: payload.duration ?? 0,
             isLive: false,
-            playbackToken: payload.playbackToken ?? 0
+            playbackToken: payload.playbackToken ?? 0,
+            subtitleURL: subtitleURL
         )
         activePlayback = req
         playback.load(req)

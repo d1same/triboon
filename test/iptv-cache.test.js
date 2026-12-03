@@ -3880,3 +3880,80 @@ test('store: a rename blocked by a lock (EPERM/EBUSY/EACCES) still falls back to
     assert.deepStrictEqual(storeTmpLeft(dir), [], `${code}: no background temp file left`);
   }
 });
+
+test('iptv: lean channel cache serves pre-gzipped >64KB lineup, falls back to plain JSON, and invalidates on fav/hidden edits', async () => {
+  const lines = ['#EXTM3U'];
+  for (let i = 0; i < 450; i++) {
+    lines.push(`#EXTINF:-1 tvg-id="ch.${i}" tvg-logo="http://example.invalid/logo/${i}.png" group-title="Group ${i % 10}",Channel Number ${i} HD Entertainment Stream`);
+    lines.push(`http://127.0.0.1:9/live/${i}.ts`);
+  }
+  const m3u = lines.join('\n') + '\n';
+  const upstream = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'audio/x-mpegurl' });
+    res.end(m3u);
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upPort = upstream.address().port;
+  let srv;
+  try {
+    srv = await bootServer({ NNTP_HOST: null, TMDB_BASE: null, TRIBOON_ALLOW_PRIVATE_IPTV: '1' });
+    const admin = await setupAdmin(srv.port);
+    const added = await httpJson(srv.port, 'POST', '/api/iptv/sources', {
+      name: 'BigList',
+      iptvMode: 'm3u',
+      iptvUrl: `http://127.0.0.1:${upPort}/list.m3u`,
+    }, admin);
+    assert.strictEqual(added.status, 200);
+
+    // 1. Concurrent gzipped lean requests coalesce cleanly and serve valid gzipped JSON (>64KB raw).
+    const [r1, r2] = await Promise.all([
+      httpRaw(srv.port, '/api/iptv/channels?lean=1', { token: admin, headers: { 'accept-encoding': 'gzip' } }),
+      httpRaw(srv.port, '/api/iptv/channels?lean=1', { token: admin, headers: { 'accept-encoding': 'gzip' } }),
+    ]);
+    assert.strictEqual(r1.status, 200);
+    assert.strictEqual(r1.headers['content-encoding'], 'gzip');
+    assert.strictEqual(r2.status, 200);
+    assert.strictEqual(r2.headers['content-encoding'], 'gzip');
+    const parsed1 = JSON.parse(zlib.gunzipSync(r1.body).toString('utf8'));
+    assert.strictEqual(parsed1.channels.length, 450);
+    assert.strictEqual(parsed1.channels[0].fav, false);
+    assert.strictEqual(parsed1.channels[0].streamUrl, undefined, 'lean omits per-channel signed URLs');
+
+    // 2. Subsequent cached gzip hit AND non-gzip fallback (gunzipping after rawBuf eviction) both work.
+    const r3 = await httpRaw(srv.port, '/api/iptv/channels?lean=1', { token: admin, headers: { 'accept-encoding': 'gzip' } });
+    assert.strictEqual(r3.status, 200);
+    assert.strictEqual(r3.headers['content-encoding'], 'gzip');
+    assert.deepStrictEqual(r3.body, r1.body, 'cached gzip bytes reused identically');
+
+    const rPlain = await httpRaw(srv.port, '/api/iptv/channels?lean=1', { token: admin });
+    assert.strictEqual(rPlain.status, 200);
+    assert.strictEqual(rPlain.headers['content-encoding'], undefined);
+    const parsedPlain = JSON.parse(rPlain.body.toString('utf8'));
+    assert.strictEqual(parsedPlain.channels.length, 450);
+
+    // 3. Toggling a favorite immediately updates the cached lean response.
+    const chId = parsed1.channels[0].id;
+    const favSet = await httpJson(srv.port, 'POST', '/api/iptv/fav', { id: chId, fav: true }, admin);
+    assert.strictEqual(favSet.status, 200);
+    const rAfterFav = await httpRaw(srv.port, '/api/iptv/channels?lean=1', { token: admin, headers: { 'accept-encoding': 'gzip' } });
+    const parsedAfterFav = JSON.parse(zlib.gunzipSync(rAfterFav.body).toString('utf8'));
+    assert.strictEqual(parsedAfterFav.channels[0].fav, true, 'favorite change immediately reflected');
+  } finally {
+    if (srv) await srv.shutdown();
+    upstream.close();
+  }
+});
+
+test('iptv: Xtream base64 EPG decoder handles Unicode superscripts (New) and Persian while keeping plain words intact', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const start = src.indexOf('function maybeB64(');
+  const end = src.indexOf('function parseXtreamTime(', start);
+  assert.ok(start >= 0 && end > start, 'maybeB64 is extractable');
+  const maybeB64 = new Function(`${src.slice(start, end)}\nreturn maybeB64;`)();
+  assert.strictEqual(maybeB64('VGFtcm9uIEhhbGwg4bS64bWJyrc='), 'Tamron Hall ᴺᵉʷ');
+  assert.strictEqual(maybeB64('R2VuZXJhbCBIb3NwaXRhbCDhtLrhtYnKtw=='), 'General Hospital ᴺᵉʷ');
+  assert.strictEqual(maybeB64(Buffer.from('اخبار شبانگاهی', 'utf8').toString('base64')), 'اخبار شبانگاهی');
+  assert.strictEqual(maybeB64('News'), 'News');
+  assert.strictEqual(maybeB64('ESPN'), 'ESPN');
+  assert.strictEqual(maybeB64('Breaking Bad'), 'Breaking Bad');
+});
