@@ -378,3 +378,120 @@ test('Roku full parity: IPTV favorites, channel search, live EPG HUD, unified se
   assert.match(brs, /sub showPlaybackSpinner\(/);
   assert.match(brs, /sub hidePlaybackSpinner\(/);
 });
+
+test('Roku 1-command local packager: builds POSIX zip and signs .pkg over HTTP Digest Auth', async () => {
+  const http = require('node:http');
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  const packager = require('../clients/roku/scripts/package-roku');
+  const pkgJson = JSON.parse(read('package.json'));
+  assert.strictEqual(pkgJson.scripts['release:roku'], 'node clients/roku/scripts/package-roku.js');
+
+  // 1. POSIX zip verification (forward slashes only, excludes store poster, includes core files)
+  const { buffer: zipBuf, entries } = packager.buildRokuZipBuffer();
+  assert.ok(zipBuf.length > 10000, 'zip buffer should be populated');
+  assert.strictEqual(zipBuf.readUInt32LE(0), 0x04034b50, 'valid ZIP local file header magic');
+  const rels = entries.map((e) => e.rel);
+  assert.ok(rels.every((r) => !r.includes('\\')), 'all ZIP paths use POSIX forward slashes');
+  assert.ok(rels.includes('manifest') && rels.includes('source/main.brs') && rels.includes('components/MainScene.xml'));
+  assert.ok(rels.includes('images/ui/spinner-ring.png'));
+  assert.ok(!rels.includes('images/icon-store-540x405.png'), 'store-only 540x405 icon excluded from channel zip');
+
+  // 2. Digest challenge parser & RFC 2617 response calculation
+  const ch = packager.parseDigestChallenge('Digest realm="rokudev", nonce="abc123", qop="auth", algorithm=MD5');
+  assert.deepStrictEqual(ch, { realm: 'rokudev', nonce: 'abc123', qop: 'auth', algorithm: 'MD5' });
+  const hdr = packager.buildDigestAuthHeader({
+    challenge: ch, username: 'rokudev', password: 'secret', method: 'POST', uri: '/plugin_install', cnonce: 'deadbeef',
+  });
+  assert.match(hdr, /^Digest username="rokudev", realm="rokudev", nonce="abc123", uri="\/plugin_install", response="[0-9a-f]{32}", algorithm=MD5, qop=auth, nc=00000001, cnonce="deadbeef"$/);
+
+  // 3. End-to-end mock Roku device with HTTP Digest Auth
+  const nonce = 'testnonce42';
+  const expectedDevPass = 'dev-pass-99';
+  const expectedSignPass = 'sign-key-77';
+  const fakePkgBytes = Buffer.from('ROKU_SIGNED_PKG_TEST_PAYLOAD_0123456789');
+  const verifyDigest = (req) => {
+    const auth = String(req.headers.authorization || '');
+    if (!auth.startsWith('Digest ')) return false;
+    const cnonceM = /cnonce="([^"]+)"/.exec(auth);
+    const respM = /response="([^"]+)"/.exec(auth);
+    if (!cnonceM || !respM) return false;
+    const want = packager.buildDigestAuthHeader({
+      challenge: { realm: 'rokudev', nonce, qop: 'auth' },
+      username: 'rokudev', password: expectedDevPass, method: req.method, uri: req.url, cnonce: cnonceM[1],
+    });
+    const wantResp = /response="([^"]+)"/.exec(want)[1];
+    return crypto.timingSafeEqual(Buffer.from(respM[1]), Buffer.from(wantResp));
+  };
+
+  let installedArchiveSeen = false;
+  const srv = http.createServer((req, res) => {
+    if (!verifyDigest(req)) {
+      res.writeHead(401, { 'WWW-Authenticate': `Digest realm="rokudev", nonce="${nonce}", qop="auth"` });
+      return res.end('Unauthorized');
+    }
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      if (req.method === 'POST' && req.url === '/plugin_install') {
+        installedArchiveSeen = body.includes(Buffer.from('name="archive"')) && body.includes(Buffer.from('PK\x03\x04'));
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        return res.end('<html><body>Install Success</body></html>');
+      }
+      if (req.method === 'POST' && req.url === '/plugin_package') {
+        const text = body.toString('utf8');
+        if (!text.includes(expectedSignPass)) {
+          res.writeHead(200, { 'Content-Type': 'text/html' });
+          return res.end('<html><body><font color="red">Invalid signing password</font></body></html>');
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        return res.end('<html><body><a href="pkgs/12345.pkg">12345.pkg</a></body></html>');
+      }
+      if (req.method === 'GET' && req.url === '/pkgs/12345.pkg') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        return res.end(fakePkgBytes);
+      }
+      res.writeHead(404);
+      res.end('Not Found');
+    });
+  });
+
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-roku-pkg-'));
+  try {
+    const out = await packager.packageRoku({
+      host: `127.0.0.1:${port}`,
+      user: 'rokudev',
+      devPass: expectedDevPass,
+      signingPass: expectedSignPass,
+      outDir: tmpOut,
+      open: false,
+      ecpPort: 0,
+    });
+    assert.strictEqual(installedArchiveSeen, true, 'sideloaded multipart zip reached /plugin_install');
+    assert.strictEqual(out.version, pkgJson.version);
+    assert.ok(fs.existsSync(out.zipPath) && fs.existsSync(`${out.zipPath}.sha256`));
+    assert.ok(fs.existsSync(out.pkgPath) && fs.existsSync(`${out.pkgPath}.sha256`));
+    assert.deepStrictEqual(fs.readFileSync(out.pkgPath), fakePkgBytes, 'downloaded signed .pkg bytes match');
+
+    await assert.rejects(
+      () => packager.packageRoku({
+        host: `127.0.0.1:${port}`, user: 'rokudev', devPass: 'wrong', signingPass: expectedSignPass,
+        outDir: tmpOut, open: false, ecpPort: 0,
+      }),
+      /HTTP 401/,
+    );
+    await assert.rejects(
+      () => packager.packageRoku({
+        host: `127.0.0.1:${port}`, user: 'rokudev', devPass: expectedDevPass, signingPass: 'bad-sign',
+        outDir: tmpOut, open: false, ecpPort: 0,
+      }),
+      /Invalid signing password/,
+    );
+  } finally {
+    srv.close();
+    fs.rmSync(tmpOut, { recursive: true, force: true });
+  }
+});

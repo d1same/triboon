@@ -48,10 +48,17 @@ Triboon for Roku (`clients/roku/`) is a **100% native BrightScript + SceneGraph*
 2. Download `Triboon-Roku-vX.Y.Z.zip` from the `Roku Channel Package` GitHub Actions workflow.
 3. Open `http://<roku-ip>` in your browser, log in with `rokudev`, and upload the `.zip`.
 
-### Option B — Roku Channel Store & Beta Channel Link (Free)
-1. Register a free developer account at **https://developer.roku.com**.
-2. Sign the `.zip` into a `.pkg` using your Roku device's Packager utility (or `roku-deploy` with your signing password).
-3. Upload the `.pkg` to **Developer Dashboard → Manage My Channels → Add Channel**:
+### Option B — Roku Channel Store & Beta Channel Link (Free, 1-Command Signer)
+1. Register a free developer account at **https://developer.roku.com** and enable Developer Mode + `genkey` on your Roku device once.
+2. Run the zero-dependency packager script from the repo root (secrets stay in local env vars, never committed):
+   ```powershell
+   $env:ROKU_HOST = "192.168.1.50"
+   $env:ROKU_DEV_PASSWORD = "<your-roku-dev-password>"
+   $env:ROKU_SIGNING_PASSWORD = "<your-roku-signing-password>"
+   npm run release:roku
+   ```
+   This builds a POSIX-clean `dist/roku/Triboon-Roku-vX.Y.Z.zip`, sideloads it to your Roku over HTTP Digest Auth, signs and downloads `dist/roku/Triboon-Roku-vX.Y.Z.pkg` (+ `.sha256`), opens the Roku Developer Dashboard, and highlights the `.pkg` in Explorer/Finder.
+3. Drag and drop `Triboon-Roku-vX.Y.Z.pkg` into **Developer Dashboard → Manage My Channels → Package Upload**:
    - **Beta Channel (Instant, up to 20 testers, no store review):** Share the install link immediately with friends & family.
    - **Public Channel (Roku Channel Store):** Provide Roku certification reviewers a temporary read-only HTTPS demo Triboon server URL + test login with 2–3 open-source videos (*Big Buck Bunny*, *Sintel*).
-   - **Automated CI Push:** Roku's official **Developer API** supports automated uploads of signed `.pkg` builds straight from GitHub Actions once your Channel ID and API key are configured.
+   - *(Note: Roku does not provide a public REST API for submitting `.pkg` files to the Streaming Store, so the final drag-and-drop in the Roku Developer Dashboard is manual; GitHub Actions `roku.yml` validates and archives the unsigned `.zip` on every `v*` tag.)*

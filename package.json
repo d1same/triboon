@@ -9,7 +9,8 @@
     "soak:4k": "node bench/soak-4k.mjs",
     "verify:full": "powershell -NoProfile -ExecutionPolicy Bypass -File bench/verify-before-update.ps1",
     "verify:live": "node bench/verify-live.js",
-    "release:apk": "powershell -NoProfile -ExecutionPolicy Bypass -File bench/cut-apk-release.ps1"
+    "release:apk": "powershell -NoProfile -ExecutionPolicy Bypass -File bench/cut-apk-release.ps1",
+    "release:roku": "node clients/roku/scripts/package-roku.js"
   },
   "engines": { "node": ">=24" },
   "license": "MIT"
