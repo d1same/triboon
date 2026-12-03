@@ -86,16 +86,19 @@ function ensureResumePad() {
       '-f', 'hls', '-hls_time', '2', '-hls_list_size', '0', '-hls_playlist_type', 'vod',
       '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'padinit.mp4',
       '-hls_segment_filename', 'pad%01d.m4s', 'pad.m3u8',
-    ], { cwd: dir, windowsHide: true });
-    const fail = () => { resumePadReady = null; resolve(null); };
-    p.on('error', fail);
+    ], { cwd: dir, stdio: 'ignore', windowsHide: true });
+    let settled = false;
+    const done = (v) => { if (settled) return; settled = true; clearTimeout(killer); if (!v) resumePadReady = null; resolve(v); };
+    const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} done(null); }, 15000);
+    if (killer.unref) killer.unref();
+    p.on('error', () => done(null));
     p.on('close', (code) => {
       const numbered = path.join(dir, 'pad0.m4s');
       try { if (!fs.existsSync(seg) && fs.existsSync(numbered)) fs.renameSync(numbered, seg); } catch {}
       if (code === 0 && fs.existsSync(seg) && fs.existsSync(init) && fs.statSync(seg).size > 0 && fs.statSync(init).size > 0) {
         try { fs.writeFileSync(stamp, 'loading'); } catch {}
-        resolve(dir);
-      } else fail();
+        done(dir);
+      } else done(null);
     });
   });
   return resumePadReady;
@@ -2474,7 +2477,9 @@ function forgetIptvSourceLimitState(sourceId) {
   for (const k of [...iptvLimitStops.keys()]) if (k.endsWith(suffix)) iptvLimitStops.delete(k);
 }
 function iptvShareKey(meta, cid, alt) {
-  return `${Number.isInteger(meta.idx) ? meta.idx : 'x'}:${cid || ''}:${alt ? 1 : 0}`;
+  const srcPart = meta && meta.sourceId ? `${meta.sourceId}:` : '';
+  const chPart = (meta && meta.id) || cid || (Number.isInteger(meta && meta.idx) ? meta.idx : 'x');
+  return `${srcPart}${chPart}:${alt ? 1 : 0}`;
 }
 function createIptvLiveHub(shareKey, label, opts = {}) {
   const hub = {
@@ -2620,9 +2625,14 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
               continue;
             }
             if (sub.res.destroyed) { this.unsubscribe(sub, 'client closed'); continue; }
+            if ((sub.res.writableLength || 0) > 8 * 1024 * 1024) {
+              this.unsubscribe(sub, 'subscriber buffer overflow');
+              try { sub.res.destroy(); } catch {}
+              continue;
+            }
             try {
               // Never pause the shared upstream for one slow client: its socket buffers (bounded
-              // by the stall watchdog dropping it) while everyone else stays real-time.
+              // by both the 8 MB cap and the stall watchdog) while everyone else stays real-time.
               if (sub.res.write(chunk)) this._armStall(sub);
             } catch { this.unsubscribe(sub, 'write failed'); }
           }
@@ -2873,7 +2883,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
     if (cachedFailure && cachedFailure.until > Date.now()) {
       if (!refreshedForStaleChannel && [401, 403, 429].includes(cachedFailure.status)) {
         refreshedForStaleChannel = true;
-        const staleCh = iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null;
+        const staleCh = meta.ch || (iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null);
         refreshXtreamChannelForPlayback(staleCh, `cached native HTTP ${cachedFailure.status}`)
           .then((nextCh) => {
             const nextTarget = nextCh
@@ -2954,7 +2964,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
           const reason = iptvNativeFailureReason(status, body);
           if (!refreshedForStaleChannel && (status === 401 || status === 403)) {
             refreshedForStaleChannel = true;
-            const staleCh = iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null;
+            const staleCh = meta.ch || (iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null);
             const nextCh = await refreshXtreamChannelForPlayback(staleCh, `native HTTP ${status}`);
             const nextTarget = nextCh
               ? (meta.alt && nextCh.nativeFallbackUrl ? nextCh.nativeFallbackUrl : (nextCh.nativeUrl || nextCh.url))
@@ -4891,7 +4901,7 @@ async function localItemMaturityAllowed(level, libId, item) {
   let tmdbId = parseInt(item.tmdbId, 10) || 0;
   if (!tmdbId && item.kind === 'episode' && item.showIdx !== undefined && item.showIdx !== null) {
     try {
-      const show = libraryDb.available ? libraryDb.getItem(libId, item.showIdx) : null;
+      const show = libraryDb.available ? libraryDb.item(libId, item.showIdx) : null;
       if (show && show.tmdbId) tmdbId = parseInt(show.tmdbId, 10) || 0;
       else {
         const rec = libraryRecord(libId);
@@ -5411,15 +5421,30 @@ function requestedAudioTrack(ctx, vf) {
 // Start the encoder at that minute instead, and keep the pieces already saved.
 function repositionHls(sess, index) {
   return new Promise((resolve) => {
+    if (!sess || sess.closed) return resolve();
     try { if (sess.ff) sess.ff.kill('SIGKILL'); } catch {}
     const step = sess.segmentTime || 2;
     const start = (sess.sessionStart || 0) + index * step;
+    const allowVideoEncode = sess.allowVideoEncode !== false;
+    const willEncodeVideo = !!sess.transcodeVideo || (!sess.tsSegments && allowVideoEncode);
+    let acquiredSlot = false;
+    if (willEncodeVideo) {
+      if (!tryAcquireVideoTranscodeSlot()) {
+        debug.fail('hls', `${(sess.vf && sess.vf.id) || '-'} seek skipped: server transcode limit reached`);
+        return resolve();
+      }
+      acquiredSlot = true;
+    }
     let ff;
     try {
       ff = spawnHls(sess.input, {
         startSeconds: start,
         audioTrack: sess.audioTrack || 0,
         transcodeAudio: !!sess.transcodeAudio,
+        transcodeVideo: !!sess.transcodeVideo,
+        height: sess.height || 0,
+        hdr: !!sess.hdr,
+        allowVideoEncode,
         safeStereo: true,
         outDir: sess.dir,
         segmentTime: step,
@@ -5434,9 +5459,16 @@ function repositionHls(sess, index) {
       // back to them must not wait 20s on a list that no longer names them.
       sess.playlists = [...(sess.playlists || []), `seek${index}.m3u8`].slice(-8);
     } catch (e) {
+      if (acquiredSlot) releaseVideoTranscodeSlot();
       console.error('[hls seek]', e.message);
       return resolve();
     }
+    if (sess.closed) {
+      if (acquiredSlot) releaseVideoTranscodeSlot();
+      try { ff.kill('SIGKILL'); } catch {}
+      return resolve();
+    }
+    if (acquiredSlot) trackVideoTranscodeProcess(ff);
     sess.ff = ff;
     sess.encodeAt = index;
     let err = '';
@@ -5451,7 +5483,9 @@ function repositionHls(sess, index) {
 
 async function ensureHlsSegment(sess, index, req) {
   while (sess.seekLock) await sess.seekLock;
+  if (sess.closed) return null;
   const highest = await highestHlsSegment(sess.dir);
+  if (sess.closed) return null;
   const encodeAt = Number.isInteger(sess.encodeAt) ? sess.encodeAt : 0;
   // The phone loads about a minute ahead. Only a drag past that — or backward into
   // an unencoded gap earlier than encodeAt — starts over at the new minute. Starting
@@ -5460,12 +5494,13 @@ async function ensureHlsSegment(sess, index, req) {
     if (!sess.seekLock) sess.seekLock = repositionHls(sess, index).finally(() => { sess.seekLock = null; });
     await sess.seekLock;
   }
+  if (sess.closed) return null;
   const ext = sess.tsSegments ? 'ts' : 'm4s';
   const name = `seg${String(index).padStart(5, '0')}.${ext}`;
   const full = path.join(sess.dir, name);
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
-    if (req && (req.destroyed || req.aborted)) return null;
+    if (sess.closed || (req && (req.destroyed || req.aborted))) return null;
     // The file grows while it is written. Handing that half-written piece to
     // the desktop player is the "loading failed" dialog. The playlist line is
     // added only after the piece is closed.
@@ -5479,7 +5514,7 @@ async function ensureHlsSegment(sess, index, req) {
     await new Promise((r) => setTimeout(r, 200));
   }
   try {
-    if (!(await hlsSegmentListed(sess, name))) return null;
+    if (sess.closed || !(await hlsSegmentListed(sess, name))) return null;
     const stat = await fs.promises.stat(full);
     return stat.size > 0 ? stat : null;
   } catch { return null; }
@@ -5497,6 +5532,7 @@ async function hlsSegmentListed(sess, name) {
 
 function closeHlsSession(sess) {
   if (!sess) return;
+  sess.closed = true;
   try { if (sess.ff) sess.ff.kill('SIGKILL'); } catch {}
   try { if (sess.dir) fs.promises.rm(sess.dir, { recursive: true, force: true }).catch(() => {}); } catch {}
 }
@@ -5647,6 +5683,8 @@ function releaseMountResources(vf) {
     for (const ff of Array.from(vf._subFfPipes)) { try { ff.kill('SIGKILL'); } catch {} }
     vf._subFfPipes.clear();
   }
+  if (vf._subCache && vf._subCache.clear) { try { vf._subCache.clear(); } catch {} }
+  vf._subTap = null;
   if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
   // Callers delete the mount right after this; check retired pools once it is gone.
   if (retiredPools.size) setImmediate(() => { try { closeIdleRetiredPools(); } catch {} });
@@ -9250,8 +9288,8 @@ const H = {
     const sources = iptvSourcesForUser(ctx.user, s);
     if (!sources.length) return send(ctx.res, 404, { error: 'live tv not configured' });
     try {
-      await ensureIptvChannelStateForUser(ctx.user);
-      const ch = iptvCache.channels && iptvCache.channels[idx];
+      const state = await ensureIptvChannelStateForUser(ctx.user);
+      const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
       const cidParam = ctx.url.searchParams.get('cid') || '';
       if (!ch) return send(ctx.res, 404, { error: 'channel not found - open Live TV first' });
       if (cidParam && String(ch.id) !== cidParam) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
@@ -9651,7 +9689,7 @@ const H = {
     const src = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
     const forceProxy = ctx.url.searchParams.get('proxy') === '1';
     const mediaUri = (!forceProxy && (user.role === 'admin' || (src && src.ownerUserId === user.id))) ? null : iptvMediaUriFor(ctx, user, ch);
-    return proxyIptvNative(ctx, target, 0, { idx: ch.idx, name: ch.name, alt, mediaUri, sourceId: ch.sourceId, personal: !!(src && src.ownerUserId) });
+    return proxyIptvNative(ctx, target, 0, { idx: ch.idx, id: ch.id, ch, name: ch.name, alt, mediaUri, sourceId: ch.sourceId, personal: !!(src && src.ownerUserId) });
   },
 
   iptvMedia: async (ctx) => {
@@ -9850,7 +9888,7 @@ const H = {
     }
     if (ctx.res.destroyed) return;
     const shareCid = String(ctx.url.searchParams.get('cid') || '');
-    const remuxShareKey = iptvShareKey({ idx: ch.idx }, shareCid, false);
+    const remuxShareKey = iptvShareKey({ idx: ch.idx, id: ch.id, sourceId: ch.sourceId }, shareCid, false);
     const liveSlot = beginIptvLiveSlot(ctx, { idx: ch.idx, name: ch.name, sourceId: ch.sourceId }, remuxShareKey);
     // Overall cap bounds the whole startup; each attempt gets its own fresh first-byte budget
     // (reset via beginAttemptBudget) so a slow high-ranked source can't starve its alternates.
@@ -10098,7 +10136,7 @@ const H = {
       let settled = false, wrote = false, up = null, ff = null, errBuf = '', idleTimer = null;
       let hub = null, pipeSub = null, openedHub = false, handedOff = false;
       const shareCid = ctx.url && ctx.url.searchParams ? String(ctx.url.searchParams.get('cid') || '') : '';
-      const shareKey = iptvShareKey({ idx: ch.idx }, shareCid, false);
+      const shareKey = iptvShareKey({ idx: ch.idx, id: ch.id, sourceId: ch.sourceId }, shareCid, false);
       const label = iptvNativeLogLabel({ idx: ch.idx, name: ch.name });
       const clearIdle = () => { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } };
       const cleanup = () => {
@@ -13599,7 +13637,7 @@ Object.assign(H, {
         const vid = vf._tracks && vf._tracks.video && vf._tracks.video[0];
         const hdr = !!(transcodeVideo && (
           /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
-          || (vid && /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || '')))
+          || (vid && (vid.hdr || (vid.rangeType && vid.rangeType !== 'SDR') || /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || ''))))
         ));
         const allowVideoEncode = videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
         const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && !tsSegments && allowVideoEncode);
@@ -13619,8 +13657,8 @@ Object.assign(H, {
         if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
-          audioTrack, transcodeAudio, segmentTime: 2, sessionStart, encodeAt: 0,
-          duration: knownDur, exited: false, exitCode: null,
+          audioTrack, transcodeAudio, transcodeVideo, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, encodeAt: 0,
+          duration: knownDur, exited: false, exitCode: null, closed: false,
         };
         let err = '';
         ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });

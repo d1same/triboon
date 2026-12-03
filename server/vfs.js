@@ -339,12 +339,11 @@ class NzbFileStream {
       if (pin && persist && disk && disk.enabled && msgId) disk.pin(msgId);
       return;
     }
-    if (this.cache.size === 0 && this.cacheOrder.length === 0 && this.cacheBytes !== 0) {
+    if (this.cache.size === 0 && this.cacheBytes !== 0) {
       this.cacheBytes = 0;
     }
     this.cache.set(i, buf);
     this.cacheBytes += buf.length;
-    this.cacheOrder.push(i);
     if (this.sharedCacheBudget) this.sharedCacheBudget.add(this, i, buf.length);
     this.trimCache();
     if (!persist) return;
@@ -476,7 +475,9 @@ class NzbFileStream {
         ...(thin ? { hedgeMs: 400 } : {}),
       };
     };
-    if (priority === 'playback' || priority === 'seek' || priority === 'startup') this._yieldReadAhead(i);
+    if ((priority === 'playback' || priority === 'seek' || priority === 'startup') && !this.inflight.has(i)) {
+      this._yieldReadAhead(i);
+    }
     // Each article's own =ypart header says which file bytes it holds. Offsets map to articles by
     // grid (offset / partSize), so one missing or duplicated entry in the NZB's article list shifts
     // every later article by a whole piece: reading straight on mostly resyncs, but a seek lands on
@@ -650,8 +651,9 @@ class NzbFileStream {
       if (startedAt > 0 && skipDecoded > startedAt) return markStart(data.subarray(skipDecoded - startedAt), skipDecoded);
       return data;
     }).catch((e) => {
-      if (e && e.code === 'ABORT_ERR' && !signalAborted(signal)) {
-        return this._fetchSegment(i, priority, opts);
+      const isLowPriority = priorityRank(priority) >= priorityRank('readAhead');
+      if (e && e.code === 'ABORT_ERR' && !signalAborted(signal) && !rec.yielded && !isLowPriority && !(opts && opts._abortRetried)) {
+        return this._fetchSegment(i, priority, { ...(opts || {}), _abortRetried: true });
       }
       throw e;
     }).finally(release);
@@ -719,12 +721,31 @@ class NzbFileStream {
     this.readAheadEpoch++;
   }
 
+  close() {
+    this.cancelReadAhead();
+    for (const rec of this.inflight.values()) {
+      if (rec && rec.controller && !rec.controller.signal.aborted) {
+        rec.yielded = true;
+        try { rec.controller.abort(); } catch {}
+      }
+    }
+    this.inflight.clear();
+    if (this.sharedCacheBudget) {
+      for (const i of [...this.cache.keys()]) this._cacheDrop(i);
+    } else {
+      this.cache.clear();
+      this.cacheBytes = 0;
+    }
+    this.sliceCache.clear();
+  }
+
   // The player needs piece N now. Later articles already on the only line would make N wait
   // 40s (house soak: 1 MB ahead, piece took 45s). Drop spare read-ahead so that line is free.
   _yieldReadAhead(keepIndex) {
     for (const [i, rec] of this.inflight) {
       if (i === keepIndex || !rec) continue;
       if (priorityRank(rec.priority) < priorityRank('readAhead')) continue;
+      rec.yielded = true;
       try { rec.controller.abort(); } catch {}
     }
   }

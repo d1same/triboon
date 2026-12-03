@@ -647,7 +647,32 @@ class NntpConnection {
     return r.body;
   }
 
-  close() { try { this.sock.end('QUIT\r\n'); } catch {} this.alive = false; }
+  close({ force = false, graceMs = 1000 } = {}) {
+    this.alive = false;
+    if (this._connectTimer) { clearTimeout(this._connectTimer); this._connectTimer = null; }
+    if (this.waiters && this.waiters.length) {
+      const pending = this.waiters.splice(0, this.waiters.length);
+      const err = new Error('NNTP connection closed');
+      err.code = 'NNTP_CLOSED';
+      for (const w of pending) {
+        if (w.timer) clearTimeout(w.timer);
+        if (w.drainTimer) clearTimeout(w.drainTimer);
+        if (typeof w.cleanupAbort === 'function') { try { w.cleanupAbort(); } catch {} }
+        try { w.reject(err); } catch {}
+      }
+    }
+    this.buf = Buffer.alloc(0);
+    if (!this.sock) return;
+    if (force) {
+      try { this.sock.destroy(); } catch {}
+      return;
+    }
+    try { this.sock.end('QUIT\r\n'); } catch { try { this.sock.destroy(); } catch {} return; }
+    const sock = this.sock;
+    const killer = setTimeout(() => { try { if (!sock.destroyed) sock.destroy(); } catch {} }, graceMs);
+    if (killer.unref) killer.unref();
+    sock.once('close', () => clearTimeout(killer));
+  }
 }
 
 class ProviderPool {
@@ -657,6 +682,7 @@ class ProviderPool {
     this.size = size;
     this.capHitAt = 0;
     this.conns = [];
+    this._connectingConns = new Set();
     this.queue = []; // pending tasks { fn, resolve, reject, priority }
     this.busy = new Set();
     this.inflight = new Map(); // conn -> { n, lowOnly } (pipelining bookkeeping; busy stays the 1-per-conn source of truth)
@@ -841,14 +867,17 @@ class ProviderPool {
         ? { ...this.opts, tlsSession: this._tlsSession || null, onTlsSession: (sess) => { this._tlsSession = sess; } }
         : this.opts);
       c.pool = this;
+      this._connectingConns.add(c);
       c.connect().then(() => {
+        this._connectingConns.delete(c);
         this.connecting--;
         if (this._admitConn(c)) this._pump();
       }, (e) => {
+        this._connectingConns.delete(c);
         this.connecting--;
         this.lastErr = e;
         this.lastConnectFailAt = Date.now();
-        try { c.close(); } catch {}
+        try { c.close({ force: true }); } catch {}
         if (isTooManyConnections(e)) {
           // Some providers (e.g. TorBox Pro NNTP) report over-limit connections with
           // 482 ("482 too many connections for your user") instead of 502. Treat it as
@@ -1386,8 +1415,9 @@ class ProviderPool {
           // leave immediately so the stall window is paid once, on the next host — not twice here.
           if (e && e.code === 'NNTP_STALL' && this.preferPeerFailover) task.reject(e);
           // The piece was on a line the provider just forgot. Another line is
-          // already signed in. Move the piece there. Signing in again is the wait.
-          else if (e && e.code === 'NNTP_AUTH_LOST' && this.hasLiveSocket()) {
+          // already signed in. Move the piece there (bounded to avoid cascading across all sockets).
+          else if (e && e.code === 'NNTP_AUTH_LOST' && this.hasLiveSocket() && (task.authMoves || 0) < 2) {
+            task.authMoves = (task.authMoves || 0) + 1;
             task.stayOnLive = true;
             this._requeue(task);
           }
@@ -1580,7 +1610,9 @@ class ProviderPool {
         }
       }
     }
-    for (const c of this.conns) c.close();
+    for (const c of this._connectingConns) c.close({ force: true });
+    this._connectingConns.clear();
+    for (const c of this.conns) c.close({ force: true });
     this.conns = [];
   }
 }
@@ -2022,6 +2054,7 @@ class NntpPool {
         reachedAny = true;            // a real answer (present, or a 430 not-found) came back
         note(p, ok ? '223' : '430');
         if (ok) return true;
+        this.missCache.mark(p, msgId);
       } catch (e) {
         if (isAbortError(e)) throw e;
         errored++;
@@ -2055,8 +2088,10 @@ class NntpPool {
   }
 
   _parallelStat(msgId, priority, opts = {}) {
-    const ordered = this._ordered(opts.needSlots).filter((p) => !this.missCache.has(p, msgId));
-    if (!ordered.length && this.providers.length) return Promise.reject(this._nobodyCanAnswer());
+    const orderedAll = this._ordered(opts.needSlots);
+    if (!orderedAll.length && this.providers.length) return Promise.reject(this._nobodyCanAnswer());
+    const ordered = orderedAll.filter((p) => !this.missCache.has(p, msgId));
+    if (!ordered.length) return Promise.resolve(false);
     const alreadyIn = ordered.filter((p) => (p.conns || []).some((c) => c.alive));
     // Reuse logins we already hold. A cold check opens one new login, not one
     // per account. Four simultaneous AUTHs for one STAT is a throttle.

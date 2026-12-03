@@ -5030,7 +5030,7 @@ class Pipeline {
               const v = lookupVerdict(this.verdicts, r);
               return { ...r, health: v ? (v.verdict === 'ok' ? 'verified' : v.verdict) : undefined };
             });
-            const scored = rank(enriched, policy).map((c) => ({ ...c, pickKey: candidateKey(c) }));
+            const scored = this._applySourcePriority(rankReleases(enriched, policy)).map((c) => ({ ...c, pickKey: candidateKey(c) }));
             let fbDebrid = this._playableCandidates(scored, params);
             if (fbDebrid.length) {
               fbDebrid = this._orderForPipe(fbDebrid, policy);

@@ -408,11 +408,24 @@ class ArchiveVirtualFile {
     }
   }
 
+  close() {
+    for (const v of this.vols) {
+      if (v && typeof v.close === 'function') v.close();
+      else if (v && typeof v.cancelReadAhead === 'function') v.cancelReadAhead();
+    }
+    if (this._audioStreams && this._audioStreams.size) {
+      for (const s of this._audioStreams.values()) {
+        if (s && typeof s.close === 'function') s.close();
+      }
+      this._audioStreams.clear();
+    }
+  }
+
   async *read(start, end, opts = {}) {
     if (!this.streamable) throw new Error(`mount is not streamable (${this.tags.join(', ')})`);
     end = Math.min(end, this.size);
     // Binary search the first extent containing `start`.
-    let lo = 0, hi = this.extents.length - 1, idx = 0;
+    let lo = 0, hi = this.extents.length - 1, idx = this.extents.length;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const e = this.extents[mid];

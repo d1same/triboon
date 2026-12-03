@@ -123,6 +123,7 @@ class Store {
     // The timer path must NEVER throw — an EPERM here once crashed the whole server.
     this.timer = setTimeout(() => {
       this.timer = null;
+      if (this._flushingAsync) return;
       this._asyncFlush = this._flushAsync().catch(() => { /* per-table failures already handled inside */ });
     }, delay);
     if (this.timer.unref) this.timer.unref();
@@ -153,9 +154,9 @@ class Store {
   async _flushAsync() {
     if (this._flushingAsync) return;
     this._flushingAsync = true;
+    let retryIn = 0;
     try {
       const now = Date.now();
-      let retryIn = 0;
       const due = [];
       for (const table of this.dirty) {
         const wait = (this.flushIntervals[table] || 0) - (now - (this._lastFlushAt.get(table) || 0));
@@ -164,7 +165,14 @@ class Store {
       }
       for (const table of due) {
         this.dirty.delete(table); // a write() during the awaits below re-marks it
-        const json = JSON.stringify(this.cache.get(table), null, 0);
+        let json;
+        try {
+          json = JSON.stringify(this.cache.get(table), null, 0);
+        } catch (serErr) {
+          this.lastFlushError = serErr;
+          this._noteFlushFailure([table]);
+          continue;
+        }
         const file = this._file(table);
         const syncWrites = this._syncWrites.get(table) || 0;
         let ok = false;
@@ -180,9 +188,12 @@ class Store {
           this._unlinkTmp(tmp);
           err = e;
         }
-        // Stage 2: the rename. Only a LOCK on the live file (Windows AV / an open reader) earns
-        // the in-place fallback; any other rename error keeps the live copy and retries later.
-        if (tmpWritten) {
+        // Stage 2: the rename. If a newer synchronous flush already landed on disk while Stage 1
+        // was awaiting, discard the older temp file instead of clobbering newer durable bytes.
+        if (tmpWritten && (this._syncWrites.get(table) || 0) !== syncWrites) {
+          this._unlinkTmp(tmp);
+          ok = true;
+        } else if (tmpWritten) {
           try {
             await fs.promises.rename(tmp, file);
             fs.promises.chmod(file, 0o600).catch(() => {});
@@ -204,12 +215,12 @@ class Store {
           this._noteFlushFailure([table]);
         }
         if (ok) { this._lastFlushAt.set(table, Date.now()); this._noteFlushRecovered(); }
-        // A sync flush ran during those awaits, so this older copy landed over its newer one.
+        // A sync flush ran during Stage 2's rename, so ensure the newer sync state is on disk.
         if ((this._syncWrites.get(table) || 0) !== syncWrites) this._writeTableSync(table);
       }
-      if (this.dirty.size) this._flushSoon(Math.max(retryIn, this._flushFails ? 1000 : 250));
     } finally {
       this._flushingAsync = false;
+      if (this.dirty.size) this._flushSoon(Math.max(retryIn, this._flushFails ? 1000 : 250));
     }
   }
 
@@ -360,7 +371,7 @@ class VerdictCache {
 // Unraid/Docker restart keeps the container writable layer, so ffmpeg HLS/thumb/subsync
 // folders in os.tmpdir() can survive a SIGKILL. Sweep only our prefixes. Never touch /data
 // caches (TMDB, IPTV, verdicts, watch) — wiping those would make every array reboot slow.
-const ORPHAN_TEMP_DIR = /^triboon-(hls|subsync)-/;
+const ORPHAN_TEMP_DIR = /^triboon-(hls|livehls|subsync)-/;
 const ORPHAN_TEMP_FILE = /^triboon-(thumb|ytc)-/;
 function scrubOrphanTempDirs(tmpRoot = require('os').tmpdir()) {
   let names = [];

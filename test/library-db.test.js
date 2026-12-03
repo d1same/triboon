@@ -319,6 +319,11 @@ test('library db recovers from transient SQLite disk I/O error by reopening the 
     const hit = db.lookup(['tmdb:movie:1001'], ['libIo']);
     assert.ok(lookupFailed, 'simulated lookup disk I/O error fired');
     assert.strictEqual(hit['tmdb:movie:1001'].item.title, 'Aragh Yonje');
+
+    // Prepared statements (_byIdxStmt / _byKeyStmt) must also be reset across _reopen().
+    assert.strictEqual(db.item('libIo', 1).title, 'Aragh Yonje', 'warm _byIdxStmt before reopen');
+    db._reopen();
+    assert.strictEqual(db.item('libIo', 1).title, 'Aragh Yonje', 'item() works after _reopen() without stale prepared statement');
   } finally {
     db.close && db.close();
     fs.rmSync(dir, { recursive: true, force: true });

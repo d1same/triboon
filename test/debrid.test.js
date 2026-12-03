@@ -1324,3 +1324,97 @@ test('debrid.js: checkDebridCachedDetailed coalesces concurrent calls and memoiz
   assert.equal(calls, 2, 'clearDebridCloudCache must clear cached hash verdicts');
   assert.equal(r4.cached.has(hHit), true);
 });
+
+test('Debrid rescue: usenet_first live DMCA failure during _advance rescues via Debrid without ReferenceError', async () => {
+  const payload = Buffer.alloc(128 * 1024, 0x33);
+  const streamSrv = http.createServer((req, res) => {
+    const range = req.headers.range;
+    if (range) {
+      const m = /bytes=(\d+)-(\d*)/.exec(range);
+      const start = Number(m[1]);
+      const end = m[2] ? Math.min(payload.length - 1, Number(m[2])) : payload.length - 1;
+      const slice = payload.subarray(start, end + 1);
+      res.writeHead(206, { 'Content-Range': `bytes ${start}-${end}/${payload.length}`, 'Content-Length': String(slice.length) });
+      res.end(slice);
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': String(payload.length) });
+    res.end(payload);
+  });
+  const streamPort = await listen(streamSrv);
+
+  // Usenet indexer returns an un-verdicted NZB whose grab URL 404s (simulating live DMCA / failed grab during _advance)
+  const nzbSrv = http.createServer((req, res) => {
+    if (req.url.includes('dmca.nzb')) {
+      res.writeHead(404);
+      res.end('gone');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/xml' });
+    res.end(`<?xml version="1.0"?><rss><channel>
+      <item>
+        <title>Live.DMCA.Rescue.2024.1080p.WEB-DL.H.264-GRP</title>
+        <enclosure url="http://127.0.0.1:${nzbPort}/dmca.nzb" length="4000000000" type="application/x-nzb"/>
+      </item>
+    </channel></rss>`);
+  });
+  const nzbPort = await listen(nzbSrv);
+
+  const pipeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-live-dmca-rescue-'));
+  const pipeStore = new Store(pipeDir);
+  try {
+    const prov = { type: 'torbox', name: 'TorBox', apiKey: 'tb_live_rescue_key', enabled: true, useSearch: true };
+    const fakeHttp = async (url) => {
+      if (url.includes('/torrents/imdb:') || url.includes('/torrents/search/')) {
+        return {
+          status: 200,
+          json: {
+            success: true,
+            data: {
+              torrents: [{
+                raw_title: 'Live.DMCA.Rescue.2024.1080p.WEB-DL.H.264-GRP',
+                hash: 'fedcbafedcbafedcbafedcbafedcbafedcbafedc',
+                size: 4e9,
+                cached: true,
+                last_known_seeders: 40,
+              }],
+            },
+          },
+        };
+      }
+      if (url.includes('/torrents/createtorrent')) return { status: 200, json: { success: true, data: { torrent_id: 77 } } };
+      if (url.includes('/torrents/mylist?id=77')) {
+        return {
+          status: 200,
+          json: {
+            success: true,
+            data: { id: 77, download_finished: true, files: [{ id: 1, short_name: 'Live.DMCA.Rescue.2024.1080p.mkv', size: payload.length }] },
+          },
+        };
+      }
+      if (url.includes('/torrents/requestdl')) return { status: 200, json: { success: true, data: `http://127.0.0.1:${streamPort}/movie.mkv` } };
+      return { status: 404, json: null };
+    };
+
+    const pipe = new Pipeline({
+      pool: () => ({ stat: async () => false, body: async () => { throw new Error('430'); } }),
+      verdicts: new VerdictCache(pipeStore),
+      mounts: new Map(),
+      indexers: () => [{ name: 'MockNZB', url: `http://127.0.0.1:${nzbPort}/api`, apikey: 'k', type: 'newznab' }],
+      debridProviders: () => [prov],
+      sourcePriority: () => 'usenet_first',
+      debridHttpFn: fakeHttp,
+      enforceFeatureSize: false,
+    });
+
+    const rescued = await pipe.play({ q: 'Live DMCA Rescue 2024', imdbid: 'tt9998887' });
+    assert.ok(rescued && rescued.vf, 'live DMCA rescue must return a playable mount');
+    assert.equal(rescued.vf.sourceKind, 'debrid');
+    rescued.vf.close();
+  } finally {
+    try { if (typeof pipeStore.flush === 'function') pipeStore.flush(); } catch {}
+    try { fs.rmSync(pipeDir, { recursive: true, force: true }); } catch {}
+    await closeServer(streamSrv);
+    await closeServer(nzbSrv);
+  }
+});

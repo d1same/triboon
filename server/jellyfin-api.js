@@ -834,31 +834,35 @@ function imageType(buf) {
 function fetchPosterBytes(loc, hops = 0) {
   return new Promise((resolve) => {
     if (!loc || hops > 2) return resolve(null);
+    let settled = false;
+    const finish = (v) => { if (settled) return; settled = true; resolve(v); };
     const req = https.get(loc, { agent: posterAgent, headers: { 'user-agent': 'Triboon', accept: 'image/*' }, timeout: 8000 }, (res) => {
       const next = res.statusCode >= 300 && res.statusCode < 400 ? String(res.headers.location || '') : '';
       if (next) {
         res.resume();
-        if (!next.startsWith('https://image.tmdb.org/')) return resolve(null);
-        return resolve(fetchPosterBytes(next, hops + 1));
+        if (!next.startsWith('https://image.tmdb.org/')) return finish(null);
+        return finish(fetchPosterBytes(next, hops + 1));
       }
-      if (res.statusCode !== 200) { res.resume(); return resolve(null); }
+      if (res.statusCode !== 200) { res.resume(); return finish(null); }
       const chunks = [];
       let size = 0;
       let tooBig = false;
       res.on('data', (chunk) => {
         size += chunk.length;
-        if (size > POSTER_BYTES_MAX) { tooBig = true; req.destroy(); return; }
+        if (size > POSTER_BYTES_MAX) { tooBig = true; req.destroy(); finish(null); return; }
         chunks.push(chunk);
       });
+      res.on('error', () => finish(null));
+      res.on('close', () => { if (!res.complete) finish(null); });
       res.on('end', () => {
-        if (tooBig) return resolve(null);
+        if (tooBig || !res.complete) return finish(null);
         const body = Buffer.concat(chunks);
         const type = imageType(body);
-        resolve(type ? { type, body } : null);
+        finish(type ? { type, body } : null);
       });
     });
-    req.on('error', () => resolve(null));
-    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.on('error', () => finish(null));
+    req.on('timeout', () => { req.destroy(); finish(null); });
   });
 }
 
@@ -4429,7 +4433,7 @@ function openJellyfinSocket(req, socket, head) {
     if (Date.now() - alive > 120000) {
       if (!socket.__jfEnding && !socket.destroyed) {
         socket.__jfEnding = true;
-        try { socket.end(); } catch {}
+        try { socket.destroy(); } catch {}
       }
       return;
     }

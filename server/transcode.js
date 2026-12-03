@@ -51,10 +51,11 @@ function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000 } = {
     // Demux-only packet scan (no software video frame decode): orders of magnitude faster on 4K HEVC.
     const args = ['-v', 'error', '-read_intervals', `${targetSec}%+10`,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
-    const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let out = '', done = false;
     const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
     const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(targetSec); }, timeoutMs);
+    if (killer.unref) killer.unref();
     p.stdout.on('data', (d) => { out += d; });
     p.on('error', () => finish(targetSec));
     p.on('close', () => {
@@ -84,10 +85,11 @@ function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000 } = 
     const from = Math.max(0, targetSec - 10);
     const args = ['-v', 'error', '-read_intervals', `${from}%${targetSec}`,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
-    const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let out = '', done = false;
     const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
     const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(null); }, timeoutMs);
+    if (killer.unref) killer.unref();
     p.stdout.on('data', (d) => { out += d; });
     p.on('error', () => finish(null));
     p.on('close', () => {
@@ -853,9 +855,10 @@ function probeLiveVideoCodec(url, { headers = null, userAgent = null, signal = n
     let p;
     // signal (AbortSignal) lets the caller kill the probe — and free the provider connection — the
     // instant the client disconnects, instead of holding it until the 6s backstop kill.
-    try { p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal, killSignal: 'SIGKILL' }); }
+    try { p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, signal, killSignal: 'SIGKILL' }); }
     catch { return finish(''); }
     killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 6000);
+    if (killer.unref) killer.unref();
     p.stdout.on('data', (d) => { out += d; });
     p.on('error', () => finish(''));   // includes the AbortError when the signal fires
     p.on('close', () => finish(String(out).trim().toLowerCase()));
@@ -1002,7 +1005,7 @@ function spawnSubSync(refPath, inPath, outPath, extraArgs = []) {
   if (fp) env.ALASS_FFPROBE_PATH = fp.path;
   const args = (Array.isArray(extraArgs) ? extraArgs : []).concat([refPath, inPath, outPath]);
   return spawn(al.path, args,
-    { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env });
+    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env });
 }
 
 const PROBE_MEMO_MS = 6 * 3600 * 1000;

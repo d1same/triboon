@@ -143,18 +143,18 @@ class SegmentDiskCache {
       });
       this.queuedBytes += buf.length;
     }
-    if (this.queuedBytes >= FLUSH_BYTES) this.flush();
+    if (this.queuedBytes >= FLUSH_BYTES) this.flush({ saveIndex: false });
     else this._scheduleFlush();
   }
 
-  flush() {
-    if (this._flushing) return this._flushing;
+  flush({ saveIndex = true } = {}) {
+    if (this._flushing) return saveIndex ? this._flushing.then(() => this._saveIndex()) : this._flushing;
     this._clearFlushTimer();
-    this._flushing = this._flushNow().finally(() => {
+    this._flushing = this._flushNow({ saveIndex }).finally(() => {
       this._flushing = null;
       // Drain items queued while the previous flush was writing so the queue can never wedge at 64 MB.
       if (this.enabled && this.queue.length) {
-        if (this.queuedBytes >= FLUSH_BYTES) this.flush();
+        if (this.queuedBytes >= FLUSH_BYTES) this.flush({ saveIndex: false });
         else this._scheduleFlush();
       }
     });
@@ -162,9 +162,11 @@ class SegmentDiskCache {
   }
 
   async clear() {
+    this._gen = (this._gen || 0) + 1;
     this._clearTimers();
     this.queue = [];
     this.queuedBytes = 0;
+    if (this._flushing) { try { await this._flushing; } catch {} }
     this.index.clear();
     this.bytes = 0;
     this._loaded = true;
@@ -209,18 +211,21 @@ class SegmentDiskCache {
     this._loaded = true;
   }
 
-  async _flushNow() {
+  async _flushNow({ saveIndex = false } = {}) {
+    const gen = this._gen || 0;
     if (!this.enabled || !this.dir) {
       this.queue = [];
       this.queuedBytes = 0;
       return;
     }
     await this._ensureLoaded();
+    if (gen !== (this._gen || 0)) return;
     const jobs = this.queue;
     this.queue = [];
     this.queuedBytes = 0;
     await fs.promises.mkdir(this.dir, { recursive: true });
     for (const job of jobs) {
+      if (gen !== (this._gen || 0)) return;
       try {
         const dest = this._blobPath(job.key);
         await fs.promises.mkdir(path.dirname(dest), { recursive: true });
@@ -228,7 +233,10 @@ class SegmentDiskCache {
         await fs.promises.writeFile(tmp, job.buf);
         await fs.promises.rename(tmp, dest);
         const prior = this.index.get(job.key);
-        if (prior) this.bytes -= prior.bytes;
+        if (prior) {
+          this.bytes -= prior.bytes;
+          this.index.delete(job.key);
+        }
         const priorPin = prior && prior.pin === true;
         this.index.set(job.key, {
           bytes: job.buf.length,
@@ -246,8 +254,10 @@ class SegmentDiskCache {
         // A failed copy must not stall Play. The article stays in RAM.
       }
     }
+    if (gen !== (this._gen || 0)) return;
     await this._evict();
-    await this._saveIndex();
+    if (saveIndex) await this._saveIndex();
+    else this._scheduleIndex();
   }
 
   async _evict() {
@@ -264,8 +274,8 @@ class SegmentDiskCache {
         pinned -= rec.bytes;
       }
     }
-    // this.index is maintained in insertion-LRU order (oldest first); walk directly without sorting.
-    for (const [key, rec] of [...this.index.entries()]) {
+    // this.index is maintained in insertion-LRU order (oldest first); walk directly without copying.
+    for (const [key, rec] of this.index) {
       if (this.bytes <= this.maxBytes) break;
       if (this.index.size <= 1) break;
       if (rec.pin) continue;
@@ -305,7 +315,7 @@ class SegmentDiskCache {
     if (this._timer) return;
     this._timer = setTimeout(() => {
       this._timer = null;
-      this.flush();
+      this.flush({ saveIndex: false });
     }, 50);
     if (this._timer.unref) this._timer.unref();
   }

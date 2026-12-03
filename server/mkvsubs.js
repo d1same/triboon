@@ -72,7 +72,7 @@ function parseHeader(buf) {
   if (seg.bad || seg.value !== ID.Segment) return { notMkv: true };
   const ss = readSize(buf, pos + seg.len); if (!ss) return null;
   pos += seg.len + ss.len;
-  let scale = 1000000; let duration = 0; let tracks = null;
+  let scale = 1000000; let sawInfo = false; let duration = 0; let tracks = null;
   while (pos < buf.length) {
     const id = readId(buf, pos); if (!id || id.bad) return null;
     const sz = readSize(buf, pos + id.len); if (!sz || sz.bad) return null;
@@ -82,6 +82,7 @@ function parseHeader(buf) {
     if (id.value === ID.Info || id.value === ID.Tracks) {
       if (body + sz.value > buf.length) return null;
       if (id.value === ID.Info) {
+        sawInfo = true;
         for (let p = body; p < body + sz.value;) {
           const cid = readId(buf, p); const cs = cid && !cid.bad ? readSize(buf, p + cid.len) : null;
           const cb = cs ? p + cid.len + cs.len : NaN;
@@ -116,7 +117,7 @@ function parseHeader(buf) {
         }
       }
     }
-    if (tracks && scale) break;
+    if (tracks && sawInfo) break;
     pos = body + sz.value;
   }
   if (!tracks) return null;
@@ -174,7 +175,7 @@ class MkvSubtitleTap {
     if (!this.header && offset <= this.head.length && offset + chunk.length > this.head.length && this.head.length < 8 * 1048576) {
       this.head = Buffer.concat([this.head, chunk.subarray(this.head.length - offset)]);
       const h = parseHeader(this.head);
-      if (h && h.notMkv) { this.notMkv = true; this.cursors = []; return; }
+      if (h && h.notMkv) { this.notMkv = true; this.head = Buffer.alloc(0); this.cursors = []; return; }
       if (h) {
         this.header = h;
         this.head = Buffer.alloc(0);
@@ -184,6 +185,11 @@ class MkvSubtitleTap {
           this.cursors = [];
           return;
         }
+      } else if (this.head.length >= 8 * 1048576) {
+        this.notMkv = true;
+        this.head = Buffer.alloc(0);
+        this.cursors = [];
+        return;
       }
     }
     if (!this.header || this.noTextSubs) return;

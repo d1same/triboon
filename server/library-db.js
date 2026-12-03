@@ -111,6 +111,8 @@ class LibraryDb {
 
   _reopen() {
     this._newEpisodesStmt = null;
+    this._byIdxStmt = null;
+    this._byKeyStmt = null;
     if (this.db) {
       try { this.db.close(); } catch {}
       this.db = null;

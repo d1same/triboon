@@ -241,3 +241,32 @@ test('a SubRip line with an ASS position tag or a byte-order mark shows only its
   assert.strictEqual(cueText('S_TEXT/UTF8', Buffer.from('A {note} in braces stays')), 'A {note} in braces stays', 'only override tags (starting with a backslash) go');
   assert.strictEqual(cueText('S_TEXT/UTF8', Buffer.from('<i>Italic</i> stays')), '<i>Italic</i> stays');
 });
+
+test('parseHeader respects Info TimecodeScale when Tracks precedes Info, and tap frees head on non-MKV', () => {
+  const el = (id, body) => {
+    const len = body.length;
+    const size = len < 0x7F ? Buffer.from([0x80 | len]) : Buffer.from([0x40 | (len >> 8), len & 0xFF]);
+    return Buffer.concat([Buffer.from(id), size, body]);
+  };
+  const ebml = Buffer.from([0x1A, 0x45, 0xDF, 0xA3, 0x84, 0x42, 0x86, 0x81, 0x01]);
+  const seg = Buffer.from([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+  const track = el([0xAE], Buffer.concat([
+    el([0xD7], Buffer.from([1])), el([0x83], Buffer.from([0x11])), el([0x86], Buffer.from('S_TEXT/UTF8')),
+  ]));
+  // Tracks comes BEFORE Info (with non-default TimecodeScale = 500000 = 0x07A120).
+  const head = Buffer.concat([
+    ebml,
+    seg,
+    el([0x16, 0x54, 0xAE, 0x6B], track),
+    el([0x15, 0x49, 0xA9, 0x66], el([0x2A, 0xD7, 0xB1], Buffer.from([0x07, 0xA1, 0x20]))),
+    Buffer.from([0x1F, 0x43, 0xB6, 0x75, 0x80]),
+  ]);
+  const h = parseHeader(head);
+  assert.ok(h && !h.notMkv && h.subs.length === 1);
+  assert.strictEqual(h.scale, 500000, 'Info TimecodeScale must still be parsed when Tracks appears first');
+
+  const tap = new MkvSubtitleTap();
+  tap.feed(0, Buffer.from('not matroska bytes'));
+  assert.strictEqual(tap.notMkv, true);
+  assert.strictEqual(tap.head.length, 0, 'head buffer is released on non-MKV input');
+});
