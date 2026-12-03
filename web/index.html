@@ -8613,9 +8613,7 @@ function signOutAccount() {
   location.reload();
 }
 function showProfilePicker() {
-  // Leaving the active profile to "Who's watching?" saves and stops active background audio under
-  // the departing profile, then immediately drops any active PIN proofs and session profile lock
-  // so refreshing the page from the picker never re-enters a locked adult profile.
+  // Save/stop departing profile audio, then clear PIN proofs so refreshing never re-enters a locked profile.
   if (typeof stopAudiobook === 'function') { try { stopAudiobook(); } catch {} }
   const lastId = (S.profile && S.profile.id) || (() => { try { return localStorage.getItem('triboon.profile'); } catch { return null; } })();
   profileProofs.clearAll({ keepSkipPicker: true });
@@ -42060,7 +42058,9 @@ async function checkServerVersionForReload() {
   if (!st || st.reloading) return;
   let info = null;
   try {
-    const r = await fetchWithTimeout('/api/server', 5000);
+    const r = typeof fetchWithTimeout === 'function'
+      ? await fetchWithTimeout('/api/server', 5000)
+      : await fetch('/api/server', { cache: 'no-store' });
     if (r.ok) info = await r.json();
   } catch {}
   if (!info) return;
