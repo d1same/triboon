@@ -5295,7 +5295,7 @@ function throttleUserRoute(ctx, routeKey, opts) {
 // streams never linger in CloseWait or share a socket with later API calls. Fast JSON API and
 // static/art routes keep HTTP/1.1 keep-alive (bounded by keepAliveTimeout + maxRequestsPerSocket)
 // so browsing, posters, and polling avoid a new TCP/TLS handshake on every request.
-const STREAMING_SOCKET_RE = /^\/(?:api\/(?:stream|remux|transcode|hls|local|iptv\/(?:stream|native|hls)|audio|music\/stream|audiobooks\/stream|trailer|jellyfin)\b|(?:Videos|Audio|Items)\/)/i;
+const STREAMING_SOCKET_RE = /^\/(?:api\/(?:stream|remux|transcode|hls|local|iptv\/(?:stream|native|hls)|audio|music\/stream|audiobooks\/stream|trailer|jellyfin)\b|(?:Videos|Audio)\/[^/]+\/(?:stream(?:\.[a-z0-9]+)?|master\.m3u8|main\.m3u8|live\.m3u8|universal)\b|Items\/[^/]+\/(?:Download|File)\b)/i;
 function isStreamingSocketPath(p) {
   return STREAMING_SOCKET_RE.test(p) || isMediaCorsPath(p);
 }
@@ -7042,17 +7042,41 @@ function withLocalActivityArt(ctx, row, foldTitle) {
   }
   return out;
 }
+function tmdbCachedPosterForKey(key, getTmdbCache) {
+  const m = /^tmdb:(movie|tv):(\d+)(?::s\d+e\d+)?$/i.exec(String(key || ''));
+  if (!m) return '';
+  const cache = getTmdbCache();
+  if (!cache || typeof cache !== 'object') return '';
+  const base = `/${m[1].toLowerCase()}/${m[2]}`;
+  const exact = cache[base];
+  const exactPath = exact && exact.data && exact.data.poster_path;
+  if (exactPath) return tmdbImageUrl(exactPath, 'w342');
+  const qPrefix = `${base}?`;
+  for (const [k, v] of Object.entries(cache)) {
+    if (!k.startsWith(qPrefix)) continue;
+    const p = v && v.data && v.data.poster_path;
+    if (p) return tmdbImageUrl(p, 'w342');
+  }
+  return '';
+}
 function withActivityPosters(rows, ctx, opts = {}) {
   const list = Array.isArray(rows) ? rows : [];
   let idx = opts.posterIdx || null;
   const getIdx = opts.getPosterIdx || (() => (idx || (idx = watchPosterIndex())));
+  let tmdbCache = null;
+  const getTmdbCache = () => (tmdbCache || (tmdbCache = store.read('tmdb-cache', {})));
   return list.map((row) => {
     if (row && parseLocalKey(row.key)) return withLocalActivityArt(ctx, row, !!opts.foldTitle);
-    if (!row || row.poster) return row;
+    if (!row) return row;
+    const hasUsablePoster = !!row.poster && !tokenizedLocalUrl(row.poster);
+    if (hasUsablePoster) return row;
     const map = getIdx();
     const uid = row.userId || opts.userId || '';
-    const poster = map.get(`${uid}|${row.key}`) || map.get(`${uid}|${activityTitleKey(row.key)}`) || '';
-    return poster ? { ...row, poster } : row;
+    const poster = map.get(`${uid}|${row.key}`)
+      || map.get(`${uid}|${activityTitleKey(row.key)}`)
+      || tmdbCachedPosterForKey(row.key, getTmdbCache)
+      || '';
+    return poster ? { ...row, poster } : (tokenizedLocalUrl(row.poster) ? { ...row, poster: '' } : row);
   });
 }
 function activityLooksLive(row = {}) {
@@ -7685,6 +7709,17 @@ function deleteWatchKeyForProfile(all, uid, profile, key) {
   delete all[`${uid}:${active}:${key}`];
   const fallbackKey = `${uid}:default:${key}`;
   if (active !== 'default' && all[fallbackKey] && all[fallbackKey].fromTrakt) delete all[fallbackKey];
+}
+function keyStillWatchedOnAccount(all, uid, key) {
+  if (!all || !uid || !key) return false;
+  const uidPrefix = `${uid}:`;
+  for (const [sk, row] of Object.entries(all)) {
+    if (!row || !row.watched || row.hidden || !sk.startsWith(uidPrefix)) continue;
+    const rest = sk.slice(uidPrefix.length);
+    const sep = rest.indexOf(':');
+    if (sep > 0 && rest.slice(sep + 1) === key) return true;
+  }
+  return false;
 }
 // Up next for shows saved under local keys (an unmatched show, or a show whose catalog id two of
 // its library's folders share): straight from the library, so it needs no TMDB key and no warm page
@@ -12073,6 +12108,7 @@ Object.assign(H, {
 
   watchStatsGet: async (ctx) => {
     const range = String(ctx.url.searchParams.get('range') || 'month').toLowerCase();
+    const tzOffset = watchStats.normalizeTzOffset(ctx.url.searchParams.get('tz'));
     let userId = ctx.user.id;
     const want = String(ctx.url.searchParams.get('user') || '').trim();
     if (want && want !== ctx.user.id) {
@@ -12082,7 +12118,7 @@ Object.assign(H, {
       if (!found) return send(ctx.res, 404, { error: 'user not found' });
       userId = found.id;
     }
-    const summary = watchStats.summarize(store, userId, range);
+    const summary = watchStats.summarize(store, userId, range, Date.now(), tzOffset);
     if (summary && Array.isArray(summary.recent)) {
       summary.recent = withActivityPosters(summary.recent, ctx, { foldTitle: true, userId });
     }
@@ -12097,9 +12133,12 @@ Object.assign(H, {
     b.key = canonicalLocalWatchKey(String(b.key), b.meta);
     const profile = b.profile || 'default';
     const k = `${ctx.user.id}:${profile}:${b.key}`;
-    let becameWatched = false;
+    const isUnwatch = b.watched === false && !!b.unwatch;
+    let prevWatched = false;
+    let prevWasTrakt = false;
+    let stillWatchedElsewhere = false;
     // Which library item this row belongs to, by the server (brief 99): never the page's word.
-    const stamp = b.remove ? null : localWatchStamp(ctx, b.key, b.localKey);
+    const stamp = (b.remove || isUnwatch) ? null : localWatchStamp(ctx, b.key, b.localKey);
     const withStamp = (meta, prevMeta) => {
       const out = sanitizeStoredMediaMeta(clientWatchMeta(meta));
       const keep = stamp || (prevMeta && prevMeta.localKey ? { localKey: prevMeta.localKey, relPath: prevMeta.relPath } : null);
@@ -12107,7 +12146,11 @@ Object.assign(H, {
     };
     store.update('watch', {}, (all) => {
       const prev = all[k];
-      if (b.remove) { deleteWatchKeyForProfile(all, ctx.user.id, profile, b.key); return all; } // "Remove from Continue Watching"
+      if (b.remove || isUnwatch) {
+        deleteWatchKeyForProfile(all, ctx.user.id, profile, b.key);
+        if (b.unwatch) stillWatchedElsewhere = keyStillWatchedOnAccount(all, ctx.user.id, b.key);
+        return all;
+      }
       if (b.hidden) {
         all[k] = {
           position: 0, duration: 0, watched: false, hidden: true,
@@ -12115,7 +12158,6 @@ Object.assign(H, {
         };
         return all;
       }
-      if (profile !== 'default' && b.watched === false && b.unwatch) deleteWatchKeyForProfile(all, ctx.user.id, profile, b.key);
       if (b.artOnly && prev) {
         all[k] = {
           ...prev,
@@ -12126,7 +12168,8 @@ Object.assign(H, {
         if (prev.fromTrakt) all[k].fromTrakt = true;
         return all;
       }
-      becameWatched = !!b.watched && !(prev && prev.watched);
+      prevWatched = !!(prev && prev.watched);
+      prevWasTrakt = !!(prev && prev.fromTrakt);
       const traktPct = b.traktPct != null ? Number(b.traktPct) : Number(prev && prev.traktPct) || 0;
       all[k] = {
         position: b.position || 0, duration: b.duration || 0, watched: !!b.watched,
@@ -12138,10 +12181,17 @@ Object.assign(H, {
       pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
-    if (b.remove) {
-      // "Mark unwatched" on a movie removes the record AND its Trakt history; the plain
-      // Continue-Watching ✕ (no unwatch flag) stays a local-only tidy-up.
-      if (b.unwatch && trakt.status(ctx.user.id).linked) trakt.history(ctx.user.id, b.key, false);
+    if (b.remove || isUnwatch) {
+      // "Mark unwatched" removes the watch row, clears the Dashboard finish ledger for that title,
+      // and removes Trakt history; the plain Continue-Watching ✕ (remove without unwatch) stays a
+      // local Continue Watching tidy-up.
+      if (b.unwatch) {
+        if (!stillWatchedElsewhere) watchStats.removeFinish(store, { userId: ctx.user.id, key: b.key });
+        if (trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
+          trakt.history(ctx.user.id, b.key, false);
+          markTraktExported(ctx.user.id, [b.key]);
+        }
+      }
       return send(ctx.res, 200, { ok: true });
     }
     if (b.artOnly) return send(ctx.res, 200, { ok: true });
@@ -12151,7 +12201,9 @@ Object.assign(H, {
         userId: ctx.user.id, key: b.key, meta: b.meta, playedSeconds,
       });
     }
-    if (becameWatched) {
+    const shouldRecordFinish = !!b.watched
+      && (!prevWatched || playedSeconds > 0 || (prevWasTrakt && !watchStats.hasFinish(store, ctx.user.id, b.key)));
+    if (shouldRecordFinish) {
       watchStats.recordFinish(store, {
         userId: ctx.user.id, key: b.key, meta: b.meta, duration: 0,
       });
@@ -12396,12 +12448,15 @@ Object.assign(H, {
     const profile = b.profile || 'default';
     const prefix = `${ctx.user.id}:${profile}:`;
     const newly = [];
+    const dropFinishKeys = [];
     store.update('watch', {}, (all) => {
       for (const it of items) {
         if (!it || !it.key) continue;
         const k = prefix + it.key;
-        if (b.watched === false) { deleteWatchKeyForProfile(all, ctx.user.id, profile, it.key); }
-        else {
+        if (b.watched === false) {
+          deleteWatchKeyForProfile(all, ctx.user.id, profile, it.key);
+          if (!keyStillWatchedOnAccount(all, ctx.user.id, it.key)) dropFinishKeys.push(it.key);
+        } else {
           if (!(all[k] && all[k].watched)) newly.push(it);
           all[k] = { position: 0, duration: it.duration || 0, watched: true, meta: sanitizeStoredMediaMeta(it.meta), updatedAt: nextStamp() };
         }
@@ -12409,10 +12464,14 @@ Object.assign(H, {
       pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
-    for (const it of newly) {
-      watchStats.recordFinish(store, {
-        userId: ctx.user.id, key: it.key, meta: it.meta, duration: 0,
-      });
+    if (b.watched === false) {
+      if (dropFinishKeys.length) watchStats.removeFinish(store, { userId: ctx.user.id, keys: dropFinishKeys });
+    } else {
+      for (const it of newly) {
+        watchStats.recordFinish(store, {
+          userId: ctx.user.id, key: it.key, meta: it.meta, duration: 0,
+        });
+      }
     }
     // Trakt: send the EXACT episode keys grouped per show+season — never a bare-show op. Trakt
     // expands a bare show to every season, so a season-level unwatch used to irreversibly delete
@@ -13367,6 +13426,16 @@ Object.assign(H, {
         return all;
       });
       store.update('traktOutbox', {}, (all) => { delete all[uid]; return all; });
+      store.update('watchStats', { users: {} }, (doc) => {
+        if (doc && doc.users) delete doc.users[uid];
+        return doc;
+      });
+      store.update('activityHistory', { rows: [] }, (doc) => {
+        if (doc && Array.isArray(doc.rows)) {
+          doc.rows = doc.rows.filter((row) => row && String(row.userId || '') !== String(uid));
+        }
+        return doc;
+      });
       if (trakt.status(uid).linked) trakt.unlink(uid);
       traktSyncRetryAfter.delete(uid);
       send(ctx.res, 200, r);
@@ -13775,7 +13844,7 @@ Object.assign(H, {
     const segExt = tsSegments ? 'ts' : 'm4s';
     const segMatchRe = tsSegments ? /seg\d+\.ts/g : /seg\d+\.m4s/g;
     const segTestRe = tsSegments ? /seg\d+\.ts/ : /seg\d+\.m4s/;
-    const transcodeVideo = !jellyfinPlaylist && ctx.url.searchParams.get('transcode') === '1';
+    const transcodeVideo = (!jellyfinPlaylist || tsSegments) && ctx.url.searchParams.get('transcode') === '1';
     const reqHeight = parseInt(ctx.url.searchParams.get('height') || '1080', 10) || 1080;
     const height = LADDER[reqHeight] ? reqHeight : 1080;
     if (transcodeVideo) {
@@ -16248,25 +16317,44 @@ function jellyfinWatchSave(ctx, key, patch) {
   // The server's note of the library item, as for page saves (a stable key only: the app's catalog
   // items are not a library copy).
   const stamp = localWatchStamp(ctx, key, null);
+  let becameWatched = false;
+  let becameUnwatched = false;
+  let stillWatchedElsewhere = false;
+  let watchedNow = false;
+  let prevWasTrakt = false;
+  let savedMeta = null;
   store.update('watch', {}, (all) => {
     const prev = all[storeKey] || {};
     const keptDuration = duration || prev.duration || 0;
     const watched = typeof patch.watched === 'boolean' ? patch.watched : (keptDuration > 0 && position / keptDuration > 0.92);
+    watchedNow = watched;
+    prevWasTrakt = !!prev.fromTrakt;
+    becameWatched = watched && !prev.watched;
+    becameUnwatched = patch.watched === false && !!prev.watched;
+    savedMeta = {
+      ...sanitizeStoredMediaMeta(clientWatchMeta({ ...(prev.meta || {}), ...(patch.meta || {}) })),
+      ...(stamp || (prev.meta && prev.meta.localKey ? { localKey: prev.meta.localKey, relPath: prev.meta.relPath } : {})),
+    };
     all[storeKey] = {
       position,
       duration: keptDuration,
       watched,
       favorite: typeof patch.favorite === 'boolean' ? patch.favorite : !!prev.favorite,
-      meta: {
-        ...sanitizeStoredMediaMeta(clientWatchMeta({ ...(prev.meta || {}), ...(patch.meta || {}) })),
-        ...(stamp || (prev.meta && prev.meta.localKey ? { localKey: prev.meta.localKey, relPath: prev.meta.relPath } : {})),
-      },
+      meta: savedMeta,
       updatedAt: nextStamp(),
     };
     if (Number(prev.traktPct) > 0) all[storeKey].traktPct = Number(prev.traktPct);
     if (prev.fromTrakt) all[storeKey].fromTrakt = true;
+    if (becameUnwatched) stillWatchedElsewhere = keyStillWatchedOnAccount(all, ctx.user.id, key);
     return all;
   });
+  if (becameWatched || (watchedNow && prevWasTrakt && !watchStats.hasFinish(store, ctx.user.id, key))) {
+    watchStats.recordFinish(store, {
+      userId: ctx.user.id, key, meta: savedMeta || patch.meta, duration: 0,
+    });
+  } else if (becameUnwatched && !stillWatchedElsewhere) {
+    watchStats.removeFinish(store, { userId: ctx.user.id, key });
+  }
   invalidateJellyfinNextCatalog(ctx.user.id);
 }
 
@@ -16658,12 +16746,26 @@ function sniffRasterLogoMime(buf) {
 async function jellyfinLiveLogo(uuid, idForChannel) {
   const s = settings.peek();
   if (s.jellyfinApps !== true || s.jellyfinLiveTv !== true) return null;
-  const target = String(uuid || '').toLowerCase();
-  const chans = (iptvCache && iptvCache.channels) || [];
-  const ch = jellyfinLiveLogoChannelByUuid(chans, target, idForChannel);
+  let target = String(uuid || '').trim().toLowerCase();
+  if (/^[0-9a-f]{32}$/.test(target)) {
+    target = `${target.slice(0, 8)}-${target.slice(8, 12)}-${target.slice(12, 16)}-${target.slice(16, 20)}-${target.slice(20, 32)}`;
+  }
+  const sources = iptvSourcesFromSettings(s);
+  const srcById = new Map(sources.map((x) => [cleanIptvSourceId(x.id), x]));
+  let ch = jellyfinLiveLogoChannelByUuid((iptvCache && iptvCache.channels) || [], target, idForChannel);
+  if (!ch) {
+    // Also search shared (non-personal) source caches so logos still resolve when
+    // iptvCache holds another user's slice or hasn't been rebuilt yet.
+    for (const src of sources) {
+      if (src && src.ownerUserId) continue;
+      const list = (iptvSourceCaches.get(cleanIptvSourceId(src.id)) || {}).channels || [];
+      const hit = jellyfinLiveLogoChannelByUuid(list, target, idForChannel);
+      if (hit) { ch = hit; break; }
+    }
+  }
   if (!ch || !ch.logo) return null;
   // Unauthenticated Jellyfin image endpoint must never expose channels from personal user playlists.
-  const src = iptvSourcesFromSettings(s).find((x) => x.id === ch.sourceId);
+  const src = srcById.get(cleanIptvSourceId(ch.sourceId || ''));
   if (src && src.ownerUserId) return null;
   const logoUrl = String(ch.logo);
   const now = Date.now();
@@ -16675,11 +16777,12 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
   }
   let job = jellyfinLiveLogoInflight.get(logoUrl);
   if (!job) {
-    job = (async () => {
+    const fetchLogo = async (currentUrl, hops = 0) => {
+      if (hops > 3) return null;
       let pin;
-      try { pin = await validateAndPinIptvUrl(logoUrl, 'Live TV logo'); }
+      try { pin = await validateAndPinIptvUrl(currentUrl, 'Live TV logo'); }
       catch { return null; }
-      return await new Promise((resolve) => {
+      const result = await new Promise((resolve) => {
         const u = new URL(pin.href);
         const mod = u.protocol === 'https:' ? https : http;
         const req = mod.get({
@@ -16691,6 +16794,12 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
           lookup: pin.lookup,
           timeout: 4000,
         }, (res) => {
+          if ([301, 302, 307, 308].includes(res.statusCode) && res.headers.location) {
+            const loc = String(res.headers.location);
+            res.resume();
+            try { return resolve({ redirect: new URL(loc, pin.href).href }); }
+            catch { return resolve(null); }
+          }
           if (res.statusCode !== 200) { res.resume(); return resolve(null); }
           const type = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
           if (!type.startsWith('image/') || type.includes('svg')) { res.resume(); return resolve(null); }
@@ -16712,7 +16821,10 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
         req.on('timeout', () => { req.destroy(); resolve(null); });
         req.on('error', () => resolve(null));
       });
-    })().then((val) => {
+      if (result && result.redirect) return fetchLogo(result.redirect, hops + 1);
+      return result;
+    };
+    job = fetchLogo(logoUrl, 0).then((val) => {
       jellyfinLiveLogoCacheSet(logoUrl, val, val ? 30 * 60000 : 2 * 60000);
       return val;
     }).finally(() => {
@@ -16892,7 +17004,7 @@ const server = http.createServer(async (req, res) => {
         res.once('close', () => debug.log('jellyfin', `${res._failWhat} -> ${res.statusCode} ${Date.now() - began}ms`));
       }
       const route = JELLYFIN_ROUTES.find((r) => r.m === method && r.re.test(pathLower));
-      if (!route) return send(res, 404, { error: 'not found' });
+      if (!route) { req.on('error', () => {}); req.resume(); return send(res, 404, { error: 'not found' }); }
       const ctx = { req, res, url, m: route.re.exec(pathLower), kind: route.kind };
       if (route.auth !== 'public') {
         const reject = (code, body) => { req.on('error', () => {}); req.resume(); return send(res, code, body, cors); };
@@ -16904,6 +17016,7 @@ const server = http.createServer(async (req, res) => {
           if (!ctx.user) return reject(401, { error: 'unknown user' });
           if ((ctx.user.sessionEpoch || 0) !== grant.epoch) return reject(401, { error: 'session expired' });
           ctx.directGrant = true;
+          ctx.directGrantMountId = grant.mountId || '';
           return await route.h(ctx);
         }
         // A caption address carries a stream token bound to its one mount (F2-1). It is

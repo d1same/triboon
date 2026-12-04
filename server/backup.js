@@ -34,9 +34,9 @@ const VALID_SCOPES = ['settings', 'users', 'watch', 'libraries'];
 const WATCH_TABLES = [
   ['watch', {}],
   ['watchlist', {}],
-  ['watchStats', {}],
+  ['watchStats', { users: {} }],
   ['watchKeyState', {}],
-  ['activityHistory', { events: [] }],
+  ['activityHistory', { rows: [] }],
   ['iptvfavs', {}],
   ['iptvgroups', {}],
   ['traktOutbox', {}],

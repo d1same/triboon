@@ -3842,7 +3842,7 @@ body.mobileNav .railBtn.active,body.mobileShell.mobileNav .railBtn.active{color:
 .dashTrialStats b{display:block;font:800 28px "Sora";letter-spacing:-.03em;line-height:1.05;color:var(--text)}
 .dashTrialStats span{display:block;margin-top:6px;font:700 10px "JetBrains Mono";letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
 .dashRecentHead{font:800 10px "JetBrains Mono";letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0 0 12px}
-.dashRecent{display:flex;gap:12px;overflow-x:auto;padding:6px 2px 10px}
+.dashRecent{display:flex;gap:12px;overflow-x:auto;padding:6px 6px 10px}
 .dashRecentItem{flex:0 0 72px;text-align:left;background:none!important;padding:0;color:inherit;box-shadow:none!important;overflow:visible}
 .dashRecentItem.focusable::before,.dashRecentItem.focusable.focus::before,.dashRecentItem:focus::before,.dashRecentItem:focus-visible::before,
 .activityNowItem.focusable::before,.activityNowItem.focusable.focus::before,.activityNowItem:focus::before,.activityNowItem:focus-visible::before,
@@ -10136,6 +10136,8 @@ function resetProfileScopedState() {
   S._screensaverTrendingItems = null; S._screensaverTrendingKey = ''; S._screensaverTrendingAt = 0; S._screensaverTrendingJob = null;
   S._discoverTrailerMemo = null;
   S._srvSettingsLoaded = false; S._prefsPainted = false;
+  S._dashCache = null; S.activityPayload = null; S._activityFreshAt = 0; S._usersPaintedAt = 0;
+  if (typeof closeUserPeek === 'function') { try { closeUserPeek(); } catch {} }
   if (typeof AB === 'object' && AB) { AB.now = null; AB.contMeta = null; }
   if (typeof _abAvailMemo === 'object' && _abAvailMemo) { try { _abAvailMemo.clear ? _abAvailMemo.clear() : Object.keys(_abAvailMemo).forEach((k) => delete _abAvailMemo[k]); } catch {} }
   if (typeof _catalogSearchMemo === 'object' && _catalogSearchMemo) { _catalogSearchMemo.at = 0; _catalogSearchMemo.items = null; }
@@ -10156,7 +10158,7 @@ function resetProfileScopedState() {
   if (byId('abSearch')) byId('abSearch').value = '';
   if (byId('musicSearch')) byId('musicSearch').value = '';
   // Scrub previously rendered admin server-settings tables so a secondary profile cannot inspect hidden DOM.
-  for (const id of ['userList', 'invList', 'provList', 'ixList', 'debList']) {
+  for (const id of ['userList', 'invList', 'provList', 'ixList', 'debList', 'activityList', 'activityHistory', 'userPeekTrial', 'userPeekTop']) {
     if (byId(id)) byId(id).innerHTML = '';
   }
 }
@@ -10165,6 +10167,7 @@ function resetProfileScopedState() {
 // Continue Watching still shows the old spot" was a refetch answered from PRE-save server state
 // and then cached. Every watch POST registers here; derived reads await the set first.
 function trackWatchPost(job) {
+  S._dashCache = null;
   S._pendingWatchPosts = S._pendingWatchPosts || new Set();
   S._pendingWatchPosts.add(job);
   job.finally(() => S._pendingWatchPosts.delete(job)).catch(() => {});
@@ -10227,7 +10230,9 @@ async function loadWatchState(force) {
     };
     if (watchCacheKey() !== key) return []; // late answer for a profile we already left
     const merged = (rows || []).map((w) => newerLocal(w, localBy.get(w.key)));
-    for (const [k, loc] of localBy) if (!merged.some((w) => w && w.key === k)) merged.unshift(loc);
+    for (const [k, loc] of localBy) {
+      if (loc && loc._localAt > fetchStart && !merged.some((w) => w && w.key === k)) merged.unshift(loc);
+    }
     S._watchRows = merged;
     S._watchAt = Date.now();
     S.watchMap = Object.fromEntries(S._watchRows.map((w) => [w.key, w]));
@@ -10279,7 +10284,7 @@ async function backfillContinueWatchingArt(rows) {
         meta.type = 'episode';
         meta.tmdbId = tmdbId;
         meta.title = meta.title || `${show.name || show.title || 'Show'} — S${pad2(season)}E${pad2(episode)}`;
-        meta.poster = still || repairWatchArtUrl(meta.poster) || img(show.poster_path, POSTER_W) || '';
+        meta.poster = img(show.poster_path, POSTER_W) || repairWatchArtUrl(meta.poster) || still || '';
         meta.backdrop = still || repairWatchArtUrl(meta.backdrop) || img(show.backdrop_path) || meta.poster || '';
       } else {
         const type = meta.type === 'tv' || /^tmdb:tv:/i.test(String(w.key || '')) ? 'tv' : 'movie';
@@ -14065,7 +14070,9 @@ function epTarget(show, sNum, eNum, resume) {
   return attachLibraryEpisodeFromShow(show, out);
 }
 function wlMeta(it) {
-  return { title: it.title, year: it.year, genre: it.genre, rating: it.rating, type: it.type,
+  return { title: it.title,
+    showTitle: it.showTitle || (it.type === 'episode' ? showTitleFromEpisodeItem(it) : undefined),
+    year: it.year, genre: it.genre, rating: it.rating, type: it.type,
     _kind: it._kind || it.kind || undefined,
     tmdbId: it.tmdbId, imdbId: it.imdbId, tvdbId: it.tvdbId,
     poster: durableArtUrl(it.poster), backdrop: durableArtUrl(it.backdrop), overview: it.overview, q: it.q, cert: it.cert,
@@ -14210,6 +14217,7 @@ function captureDetailReturn() {
 function detailReturnRoute(ret) {
   const view = (ret && ret.view) || 'home';
   if (view === 'library' && S.currentLib) return `#/library/${S.currentLib.id}`;
+  if (view === 'prefs' && typeof accountTabRoute === 'function') return accountTabRoute();
   return `#/${view}`;
 }
 function replaceRoute(hash) {
@@ -14240,6 +14248,11 @@ function restoreDetailReturn() {
       publishHomeRows(homeRowsFromWatch(cachedWatchRowsForHome(), false), { preserveFocus: true, focusSnapshot: homeSnap });
       loadRows({ watchReady: true, preserveFocus: true, focusSnapshot: homeSnap, background: true }).catch(() => {});
     }
+  } else if (view === 'prefs') {
+    const tab = typeof accountTabKey === 'function' ? accountTabKey() : '';
+    if (tab === 'dash') loadWatchDashboard();
+    else if (tab === 'users' && S.userPeekId) loadUserPeek();
+    else if (tab === 'activity') { refreshActivity(); startActivityLive(); }
   }
   replaceRoute(detailReturnRoute(ret));
   requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -14804,7 +14817,7 @@ async function markShowWatched(show, watched, opts = {}) {
   for (const s of S.detailSeasons) {
     for (let e = 1; e <= s.episode_count; e++) {
       const key = `tmdb:tv:${show.tmdbId}:s${s.season_number}e${e}`;
-      const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+      const meta = { title: show.title, showTitle: show.title, type: 'episode', tmdbId: show.tmdbId, poster: typeof durableArtUrl === 'function' ? durableArtUrl(show.poster) : (show.poster || '') };
       items.push({ key, meta });
       if (watched) S.watchMap[key] = { key, watched: true, position: 0, duration: 0, meta, updatedAt: now };
       else delete S.watchMap[key];
@@ -14841,7 +14854,7 @@ async function markSeasonWatched(show, season, watched) {
   const items = [];
   for (let e = 1; e <= count; e++) {
     const key = `tmdb:tv:${show.tmdbId}:s${sNum}e${e}`;
-    const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+    const meta = { title: show.title, showTitle: show.title, type: 'episode', tmdbId: show.tmdbId, poster: typeof durableArtUrl === 'function' ? durableArtUrl(show.poster) : (show.poster || '') };
     items.push({ key, meta });
     if (watched) S.watchMap[key] = { key, watched: true, position: 0, duration: 0, meta, updatedAt: now };
     else delete S.watchMap[key];
@@ -15207,7 +15220,7 @@ async function markLocalEpisodeGroupWatched(show, episodes, watched, msg, opts =
 async function setEpisodeWatched(item, ep, show, seasonNumber, watched) {
   const marked = renderedEpisodeCardByKey(item.key);
   S.watchMap = S.watchMap || {};
-  const meta = { title: show.title, type: 'episode', tmdbId: show.tmdbId };
+  const meta = { title: show.title, showTitle: show.title, type: 'episode', tmdbId: show.tmdbId, poster: typeof durableArtUrl === 'function' ? durableArtUrl(show.poster) : (show.poster || '') };
   const duration = ep.runtime ? ep.runtime * 60 : 0;
   const row = { key: item.key, watched: !!watched, position: 0, duration, meta, updatedAt: Date.now() };
   if (watched) S.watchMap[item.key] = row;
@@ -16856,7 +16869,7 @@ function saveMultiViewVodProgress(i, final = false) {
   const vClock = multiViewSlotVideo(i);
   const now = Date.now();
   const running = !!(vClock && !vClock.paused && !vClock.seeking);
-  if (slot._playTickAt && running) slot._playedAcc = (slot._playedAcc || 0) + Math.max(0, (now - slot._playTickAt) / 1000);
+  if (slot._playTickAt) slot._playedAcc = (slot._playedAcc || 0) + Math.min(4 * 3600, Math.max(0, (now - slot._playTickAt) / 1000));
   slot._playTickAt = running && !final ? now : 0;
   const playedSeconds = Math.min(4 * 3600, Math.floor(slot._playedAcc || 0));
   slot._playedAcc = Math.max(0, (slot._playedAcc || 0) - playedSeconds);
@@ -18436,6 +18449,10 @@ async function openPlayer(it, mount, opts = {}) {
     playingRef._pausedAt = Date.now();
     armPauseIdleExit(playingRef);
     schedulePauseWarmAhead(playingRef); updPP();
+  };
+  v.onseeking = () => {
+    if (S.playing !== playingRef || S.view !== 'player') return;
+    bumpPlayClock(playingRef);
   };
   v.onloadeddata = clearReadyFrame;
   v.oncanplay = clearReadyFrame;
@@ -22704,8 +22721,8 @@ function vodClockShouldRun(p = S.playing) {
 function bumpPlayClock(p = S.playing) {
   if (!p) return;
   const now = Date.now();
-  if (p._playTickAt && vodClockShouldRun(p)) {
-    p._playedAcc = (p._playedAcc || 0) + Math.max(0, (now - p._playTickAt) / 1000);
+  if (p._playTickAt) {
+    p._playedAcc = (p._playedAcc || 0) + Math.min(4 * 3600, Math.max(0, (now - p._playTickAt) / 1000));
   }
   p._playTickAt = vodClockShouldRun(p) ? now : 0;
 }
@@ -34276,6 +34293,9 @@ function activateAccountTab(b) {
     : `#prefs [data-ptab="${key}"]:not([hidden])`);
   if (b.classList.contains('on') && visible) {
     syncPrefMobileHeader(b);
+    if (!isSrv && key === 'dash') loadWatchDashboard();
+    if (isSrv && key === 'activity') { refreshActivity(); startActivityLive(); }
+    if (isSrv && key === 'users' && S.userPeekId) loadUserPeek();
     if (!S._prefsMenuLanding) openMobilePrefsDetail(b);
     if (S.view === 'prefs' && key) replaceRoute(accountTabRoute(key));
     return;
@@ -34294,6 +34314,7 @@ function activateAccountTab(b) {
   else stopActivityLive();
   if (isSrv && key === 'logs') loadPlaybackStory();
   if (isSrv && (key === 'users' || key === 'livetv' || key === 'catalog' || key === 'rules')) ensureAdminUsers();
+  if (isSrv && key === 'users' && !S.activityPayload) refreshActivity();
   if (isSrv && key === 'security') refreshSecurity();
   if (isSrv && key === 'livetv') refreshIptvSyncStatus();
   if (!S._prefsMenuLanding) openMobilePrefsDetail(b);
@@ -34378,6 +34399,12 @@ async function openDashRecent(key, title) {
   const local = stable ? null : /^local:([^:]+):(\d+)$/.exec(key || '');
   const libId = stable ? stable.libId : (local ? local[1] : '');
   if (!libId) return;
+  if (!(S.libraries && S.libraries.length)) {
+    try {
+      const libs = await api('/api/libraries');
+      if (Array.isArray(libs)) S.libraries = libs;
+    } catch {}
+  }
   const lib = (S.libraries || []).find((l) => String(l.id) === libId);
   if (!lib) return;
   let items = (((S.libCache || {})[lib.id] || {}).data || {}).items;
@@ -34385,12 +34412,18 @@ async function openDashRecent(key, title) {
     try {
       const r = await api(`/api/libraries/${encodeURIComponent(lib.id)}/items`);
       items = (r && r.items) || [];
-    } catch { return; }
+    } catch { items = []; }
   }
   const x = stable
     ? items.find((it) => it.key === key || it.watchKey === key || it.key === `local:${stable.libId}:${stable.id}`)
     : items.find((it) => String(it.idx) === local[2]);
-  if (x) return openDetail(mapLocal(lib, x));
+  if (x) {
+    const mapped = mapLocal(lib, x);
+    return (mapped && mapped.tmdbId && ['movie', 'tv'].includes(mapped.type))
+      ? openDetail(mapped)
+      : openLibraryDetailsFor(mapped);
+  }
+  return openLibraryDetailsFor({ key, title, _localKey: key });
 }
 function paintDashTop(data, box) {
   if (!box) return;
@@ -34427,18 +34460,23 @@ function renderWatchDashboard(data) {
 }
 async function loadWatchDashboard() {
   const range = S.dashRange || 'month';
+  const req = (S._dashReq = (S._dashReq || 0) + 1);
   syncChoiceButtons('#dashRange button', (b) => b.dataset.range === range);
   try {
+    await watchPostsSettled();
+    if (req !== S._dashReq) return;
     const now = Date.now();
     if (S._dashCache && S._dashCache.range === range && now - S._dashCache.at < 15000) {
       renderWatchDashboard(S._dashCache.data);
       return;
     }
-    const data = await api('/api/watch-stats?range=' + encodeURIComponent(range));
-    S._dashCache = { range, at: now, data };
+    const tz = new Date().getTimezoneOffset();
+    const data = await api('/api/watch-stats?range=' + encodeURIComponent(range) + '&tz=' + encodeURIComponent(tz));
+    if (req !== S._dashReq) return;
+    S._dashCache = { range, at: Date.now(), data };
     renderWatchDashboard(data);
   } catch (e) {
-    if ($('dashPeak')) $('dashPeak').textContent = 'Unable to load dashboard.';
+    if (req === S._dashReq && $('dashPeak')) $('dashPeak').textContent = 'Unable to load dashboard.';
   }
 }
 document.querySelectorAll('#dashRange button').forEach((b) => b.addEventListener('click', () => {
@@ -34466,27 +34504,44 @@ function closeUserPeek() {
 }
 function openUserPeek(id, name) {
   if (!canPeekUsers() || !id) return;
-  S.userPeekId = String(id);
+  const nextId = String(id);
+  const switched = S.userPeekId !== nextId;
   S.userPeekName = name || 'User';
   S.userPeekRange = S.userPeekRange || 'month';
+  S.userPeekId = null;
   const usersTab = document.querySelector('#prefTabs [data-srv="users"], #prefTabs [data-tab="users"]');
   if (usersTab) activateAccountTab(usersTab);
+  S.userPeekId = nextId;
   if ($('userPeopleWrap')) $('userPeopleWrap').hidden = true;
   if ($('userPeek')) $('userPeek').hidden = false;
   if ($('userPeekName')) $('userPeekName').textContent = S.userPeekName;
+  if (switched) {
+    for (const k of ['userPeekHours', 'userPeekMovies', 'userPeekEpisodes', 'userPeekShows']) {
+      if ($(k)) $(k).textContent = '—';
+    }
+    if ($('userPeekPeak')) $('userPeekPeak').textContent = 'Loading…';
+    if ($('userPeekStrip')) $('userPeekStrip').innerHTML = '';
+    if ($('userPeekTrial')) { $('userPeekTrial').hidden = true; $('userPeekTrial').innerHTML = ''; }
+    if ($('userPeekTop')) $('userPeekTop').innerHTML = '';
+  }
   syncChoiceButtons('#userPeekRange button', (b) => b.dataset.range === S.userPeekRange);
   loadUserPeek();
 }
 async function loadUserPeek() {
   const id = S.userPeekId;
   if (!id) return;
+  const range = S.userPeekRange || 'month';
+  const req = (S._userPeekReq = (S._userPeekReq || 0) + 1);
   try {
-    const data = await api('/api/watch-stats?range=' + encodeURIComponent(S.userPeekRange || 'month')
-      + '&user=' + encodeURIComponent(id));
-    if (S.userPeekId !== id) return;
+    const tz = new Date().getTimezoneOffset();
+    const data = await api('/api/watch-stats?range=' + encodeURIComponent(range)
+      + '&user=' + encodeURIComponent(id) + '&tz=' + encodeURIComponent(tz));
+    if (req !== S._userPeekReq || S.userPeekId !== id || (S.userPeekRange || 'month') !== range) return;
     renderUserPeek(data, S.userPeekName);
   } catch (e) {
-    if ($('userPeekPeak')) $('userPeekPeak').textContent = 'Unable to load this account.';
+    if (req === S._userPeekReq && S.userPeekId === id && $('userPeekPeak')) {
+      $('userPeekPeak').textContent = 'Unable to load this account.';
+    }
   }
 }
 function bindUserPeekButtons(root) {

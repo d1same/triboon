@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { httpJson, bootServer, setupAdmin } = require('./helpers');
-const { JELLYFIN_ROUTES, JELLYFIN_MAX_RANK, bindJellyfin, normalizeJellyfinPath, jellyfinCors, jellyfinToken, clientAddress, mediaStreamsFromProbe, tmdbSort, genreIdsFromNames, resumeClockPlaylist, fullTimelinePlaylist, rememberResumeOrigin, progressSeconds, resumeFracFor, traktResumeSeconds, loadingCardPng, loadingHoldPlaylist, pictureAfterLoadingCard } = require('../server/jellyfin-api');
+const { JELLYFIN_ROUTES, JELLYFIN_MAX_RANK, bindJellyfin, normalizeJellyfinPath, jellyfinCors, jellyfinToken, clientAddress, mediaStreamsFromProbe, tmdbSort, genreIdsFromNames, resumeClockPlaylist, fullTimelinePlaylist, playlistClockShift, rememberResumeOrigin, progressSeconds, resumeFracFor, traktResumeSeconds, loadingCardPng, loadingHoldPlaylist, pictureAfterLoadingCard } = require('../server/jellyfin-api');
 const { LibraryDb } = require('../server/library-db');
 
 let srv, admin;
@@ -252,6 +252,10 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
 
   const info = await httpSend(srv.port, 'GET', '/System/Info/Public');
   assert.strictEqual(info.status, 200);
+  const realPing = await httpSend(srv.port, 'GET', '/System/Ping');
+  assert.strictEqual(realPing.status, 200);
+  assert.match(realPing.headers['content-type'], /application\/json/);
+  assert.strictEqual(realPing.json, 'Jellyfin Server', 'real HTTP /System/Ping must be JSON-encoded string');
   assert.strictEqual(info.json.ServerName, 'Triboon');
   assert.strictEqual(info.json.Version, '10.11.11');
   assert.strictEqual(info.json.ProductName, 'Jellyfin Server');
@@ -314,7 +318,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
 
   const qcOn = await httpSend(srv.port, 'GET', '/QuickConnect/Enabled');
   assert.strictEqual(qcOn.status, 200);
-  assert.strictEqual(qcOn.json.Enabled, true, 'the TV sign-in button needs a yes');
+  assert.strictEqual(qcOn.json, true, 'Jellyfin OpenAPI /QuickConnect/Enabled returns bare JSON boolean true');
   const started = await httpSend(srv.port, 'POST', '/QuickConnect/Initiate', {
     headers: {
       'content-type': 'application/json',
@@ -330,20 +334,23 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   assert.strictEqual(started.json.AppName, 'Jellyfin Android TV');
   assert.strictEqual(started.json.AppVersion, '0.19.10');
   const pending = await httpSend(srv.port, 'GET', `/QuickConnect/Connect?Secret=${started.json.Secret}`);
-  assert.strictEqual(pending.status, 404, 'the TV keeps waiting until someone approves');
+  assert.strictEqual(pending.status, 200, 'Jellyfin OpenAPI /QuickConnect/Connect returns 200 Authenticated:false while pending');
+  assert.strictEqual(pending.json.Authenticated, false);
+  assert.strictEqual(pending.json.Code, started.json.Code);
   const approved = await httpSend(srv.port, 'POST', '/QuickConnect/Authorize', {
     headers: { 'content-type': 'application/json', 'x-emby-token': token },
     body: JSON.stringify({ Code: started.json.Code }),
   });
   assert.strictEqual(approved.status, 200);
-  assert.strictEqual(approved.json.Authenticated, true);
+  assert.strictEqual(approved.json, true, 'Jellyfin OpenAPI /QuickConnect/Authorize returns bare JSON boolean true');
   const done = await httpSend(srv.port, 'GET', `/QuickConnect/Connect?Secret=${started.json.Secret}`);
   assert.strictEqual(done.status, 200);
+  assert.strictEqual(done.json.Authenticated, true);
   assert.strictEqual(done.json.User.Name, 'owner');
   assert.ok(done.json.AccessToken);
   assert.doesNotMatch(JSON.stringify(done.json), /salt|hash|hunter22/);
   const spent = await httpSend(srv.port, 'GET', `/QuickConnect/Connect?Secret=${started.json.Secret}`);
-  assert.strictEqual(spent.status, 404, 'the code works once');
+  assert.strictEqual(spent.status, 404, 'the code works once and returns 404 once spent');
   const startedAgain = await httpSend(srv.port, 'POST', '/QuickConnect/Initiate', {
     headers: { 'content-type': 'application/json' },
     body: '{}',
@@ -381,6 +388,8 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   const views = await httpSend(srv.port, 'GET', `/Users/${me.json.Id}/Views`, { headers: { authorization: authz } });
   assert.strictEqual(views.status, 200);
   assert.deepStrictEqual(views.json.Items.map((row) => row.Name), ['Movies', 'Shows']);
+  const views32 = await httpSend(srv.port, 'GET', `/Users/${me.json.Id.replace(/-/g, '')}/Views`, { headers: { authorization: authz } });
+  assert.strictEqual(views32.status, 200, '32-hex unhyphenated user GUID works on /Users/:id/Views');
   const found = await httpSend(srv.port, 'GET', '/Search/Hints?searchTerm=batman&Limit=5', { headers: { authorization: authz } });
   assert.strictEqual(found.status, 200, 'the Jellyfin search box needs a hints page');
   assert.ok(Array.isArray(found.json.SearchHints));
@@ -574,7 +583,7 @@ test('jellyfin sign-in returns an empty shelf and refuses a stranger', async () 
   const infoNamed = await httpSend(srv.port, 'GET', '/System/Info/Public');
   assert.strictEqual(infoNamed.json.ServerName, 'Living Room', 'the TV list uses the name you typed');
   const qcOff = await httpSend(srv.port, 'GET', '/QuickConnect/Enabled');
-  assert.strictEqual(qcOff.json.Enabled, false, 'the sign-in code can be turned off');
+  assert.strictEqual(qcOff.json, false, 'the sign-in code can be turned off');
   const freshViews = await httpSend(srv.port, 'GET', '/UserViews', { headers: { authorization: authz } });
   const freshDisk = freshViews.json.Items.find((row) => row.Name === 'Disk Movies');
   assert.match(freshDisk.ImageTags.Primary, /^xmovie\d+$/, 'a new picture changes the tag so the TV fetches it');
@@ -2351,4 +2360,410 @@ test('jellyfin 10.9+ audit: GET UserData, ThemeSongs/Videos, Ancestors, Grouping
   const chans = await door.call('liveTvChannels', 'GET', '/LiveTv/Channels');
   assert.strictEqual(chans.status, 200);
   assert.ok(Array.isArray(chans.body.Items[0].People) && Array.isArray(chans.body.Items[0].Studios) && Array.isArray(chans.body.Items[0].MediaStreams));
+});
+
+test('jellyfin Roku crash fixes: VideoType/IsRemote, fmt=ts VOD HLS, null RunTimeTicks, userDto fields, and TS playlists', async () => {
+  const door = fakeDoor({
+    tracks: async () => ({
+      format: 'matroska,webm',
+      bitRate: 15000000,
+      duration: 5400,
+      video: [{ codec: 'hevc', profile: 'Main 10', height: 1080, width: 1920, bitDepth: 10, level: 120, rangeType: 'HDR10' }],
+      audio: [{ codec: 'eac3', lang: 'eng', channels: 6 }],
+    }),
+    shows: {
+      '/movie/551?append_to_response=credits,release_dates': {
+        id: 551, title: 'Fight Club', release_date: '1999-10-15', runtime: 0,
+        production_companies: [{ id: 1, name: 'A24' }],
+        credits: {
+          crew: [{ id: 7467, name: 'David Fincher', job: 'Director', profile_path: '/df.jpg' }],
+          cast: [
+            { id: 7467, name: 'David Fincher', character: 'Cameo', profile_path: '/df.jpg' },
+            { id: 287, name: 'Brad Pitt', character: 'Tyler Durden', profile_path: '/bp.jpg' },
+          ],
+        },
+      },
+      '/movie/551': {
+        id: 551, title: 'Fight Club', release_date: '1999-10-15', runtime: 0,
+      },
+      '/tv/2224?append_to_response=credits,content_ratings': {
+        id: 2224, name: 'Daily Show', first_air_date: '1996-07-22', status: 'Returning Series',
+        seasons: [{ season_number: 2024, name: 'Season 2024', episode_count: 1 }],
+      },
+      '/tv/2224': {
+        id: 2224, name: 'Daily Show', first_air_date: '1996-07-22', status: 'Returning Series',
+        seasons: [{ season_number: 2024, name: 'Season 2024', episode_count: 1 }],
+      },
+      '/tv/2224/season/2024': {
+        name: 'Season 2024',
+        episodes: [{ episode_number: 1, name: '2024 Opener', runtime: 0 }],
+      },
+    },
+  });
+
+  // 1. Movie detail: VideoType='VideoFile', IsRemote=false, MediaSourceCount, placeholder codecs, null RunTimeTicks when unknown
+  const detail = await door.call('item', 'GET', '/Items/m551');
+  assert.strictEqual(detail.status, 200);
+  const src0 = detail.body.MediaSources[0];
+  assert.strictEqual(src0.VideoType, 'VideoFile', 'Roku MovieDetails.bs calls LCase(source.VideoType) and crashes if missing');
+  assert.strictEqual(src0.IsRemote, false, 'Roku LoadVideoContentTask skips TranscodingUrl if IsRemote=true && VideoType=VideoFile');
+  assert.strictEqual(src0.DefaultAudioStreamIndex, 1);
+  assert.strictEqual(src0.DefaultSubtitleStreamIndex, -1);
+  assert.strictEqual(detail.body.MediaSourceCount, 1);
+  assert.strictEqual(detail.body.RunTimeTicks, null, 'unknown runtime must be null, not 0 (which triggers Roku Up Next at 0:00)');
+  assert.strictEqual(src0.MediaStreams[0].Codec, 'h264');
+  assert.strictEqual(src0.MediaStreams[0].VideoRange, 'SDR');
+  assert.strictEqual(src0.MediaStreams[1].Codec, 'aac');
+  assert.strictEqual(src0.MediaStreams[1].Channels, 2);
+  // Deduplicated People (David Fincher as both Director and Cast)
+  assert.strictEqual(detail.body.People.length, 2, 'duplicate Person Id breaks SwiftUI Identifiable');
+  // Studio GUID ("studio:A24") must never collide with Person/Item IDs in internalItemId
+  const a24Id = detail.body.Studios[0].Id;
+  assert.match(a24Id, /^0e/, 'named GUIDs use reserved 0x0e prefix');
+  const a24Res = await door.call('item', 'GET', `/Items/${a24Id}`);
+  assert.strictEqual(a24Res.status, 200);
+  assert.strictEqual(a24Res.body.Type, 'Studio');
+  assert.strictEqual(a24Res.body.Name, 'A24');
+  // 32-hex unhyphenated GUIDs work too
+  const a24Plain = a24Id.replace(/-/g, '');
+  const a24PlainRes = await door.call('item', 'GET', `/Items/${a24Plain}`);
+  assert.strictEqual(a24PlainRes.status, 200);
+  assert.strictEqual(a24PlainRes.body.Name, 'A24');
+
+  // 2. 4-digit year seasons + Jellyfin status enum mapping
+  const showDet = await door.call('item', 'GET', '/Items/t2224');
+  assert.strictEqual(showDet.status, 200);
+  assert.strictEqual(showDet.body.Status, 'Continuing', 'TMDB Returning Series maps to Jellyfin Continuing');
+  assert.strictEqual(showDet.body.MediaType, 'Unknown', 'Series carries non-null MediaType for Kotlin SDK');
+  const seasons = await door.call('seasons', 'GET', '/Shows/t2224/Seasons');
+  assert.strictEqual(seasons.status, 200);
+  assert.strictEqual(seasons.body.Items[0].IndexNumber, 2024);
+  const season2024 = await door.call('item', 'GET', `/Items/${seasons.body.Items[0].Id}`);
+  assert.strictEqual(season2024.status, 200, '4-digit year season id parses cleanly');
+  const ep2024 = await door.call('episodes', 'GET', '/Shows/t2224/Episodes?season=2024');
+  assert.strictEqual(ep2024.status, 200);
+  assert.strictEqual(ep2024.body.Items.length, 1);
+  assert.strictEqual(ep2024.body.Items[0].RunTimeTicks, null);
+
+  // 3. Roku VOD PlaybackInfo gets fmt=ts + TranscodingContainer='ts' + VideoType='VideoFile'
+  const rokuH264Only = {
+    MaxStreamingBitrate: 40000000,
+    DirectPlayProfiles: [{ Type: 'Video', Container: 'mp4', VideoCodec: 'h264', AudioCodec: 'aac' }],
+    TranscodingProfiles: [{ Type: 'Video', Protocol: 'hls', Container: 'ts', VideoCodec: 'h264', AudioCodec: 'aac' }],
+    CodecProfiles: [{ Type: 'Video', Codec: 'h264', Conditions: [{ Condition: 'LessThanEqual', Property: 'VideoBitrate', Value: '10000000' }] }],
+  };
+  const rokuPb = await door.call('playback', 'POST', '/Items/m550/PlaybackInfo', {
+    headers: { 'x-emby-authorization': 'MediaBrowser Client="Jellyfin Roku", Device="Roku Express", DeviceId="rk1", Version="2.2.5"' },
+    body: { MediaSourceId: 'm550', DeviceProfile: rokuH264Only },
+  });
+  assert.strictEqual(rokuPb.status, 200);
+  const rSrc = rokuPb.body.MediaSources[0];
+  assert.strictEqual(rSrc.VideoType, 'VideoFile');
+  assert.strictEqual(rSrc.IsRemote, false);
+  assert.strictEqual(rSrc.TranscodingContainer, 'ts', 'Roku HLS uses MPEG-TS container');
+  assert.match(rSrc.TranscodingUrl, /&fmt=ts\b/, 'Roku HLS appends fmt=ts for native audio');
+  assert.match(rSrc.TranscodingUrl, /&transcode=1\b/, 'H.264-only Roku transcodes HEVC video in TS HLS');
+
+  // 4. TS playlist helpers never inject fMP4 padinit.mp4 into .ts playlists and compute clock shift for .ts
+  const tsRaw = '#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:2.000,\nseg00000.ts\n';
+  assert.strictEqual(resumeClockPlaylist(tsRaw, 120), tsRaw, 'TS playlist must not receive fMP4 padinit.mp4');
+  assert.strictEqual(playlistClockShift(tsRaw, 10), -10, 'playlistClockShift recognizes seg*.ts');
+
+  // 5. userDto fields Roku/Kotlin/Swift read unconditionally
+  const me = await door.call('me', 'GET', '/Users/Me');
+  assert.strictEqual(me.body.Configuration.SubtitleLanguagePreference, '');
+  assert.strictEqual(me.body.Configuration.AudioLanguagePreference, '');
+  assert.strictEqual(me.body.Configuration.CastReceiverId, '');
+  assert.ok(Array.isArray(me.body.Policy.BlockedTags));
+  assert.ok(Array.isArray(me.body.Policy.EnabledFolders));
+  assert.strictEqual(typeof me.body.Policy.EnableCollectionManagement, 'boolean');
+  assert.strictEqual(typeof me.body.Name, 'string');
+});
+
+test('jellyfin cross-platform audit: Kotlin/Swift DTOs, DirectPlay aliases/limits, scoped ActiveEncodings, Live TV, backward seek, and standard endpoints', async () => {
+  const stoppedMounts = [];
+  const savedWatch = [];
+  const door = fakeDoor({
+    tracks: async () => ({
+      format: 'matroska,webm',
+      bitRate: 14000000,
+      duration: 3600,
+      video: [{ codec: 'avc', profile: 'High 10', height: 1080, width: 1920, bitDepth: 10, level: 41, rangeType: 'SDR' }],
+      audio: [{ codec: 'dca', lang: 'eng', channels: 6 }],
+    }),
+    deps: {
+      jellyfinStopPlayback: (_ctx, mountId) => stoppedMounts.push(mountId),
+      jellyfinWatchGet: (_ctx, key) => (key === 'tmdb:movie:550' ? { watched: true, favorite: true, position: 100, duration: 3600 } : {}),
+      jellyfinWatchSave: (_ctx, key, patch) => savedWatch.push({ key, ...patch }),
+      jellyfinLiveTvEnabled: () => true,
+      jellyfinLiveChannels: async () => [
+        { id: 'ch1', name: 'News', number: '1', fav: true, nativeMime: 'application/x-mpegURL', sourceId: 's1' },
+        { id: 'ch2', name: 'Sports', number: '2', fav: false, nativeMime: 'video/mp2t', sourceId: 's1' },
+      ],
+      jellyfinLivePrograms: (_ctx, list) => new Map(list.map((c) => [c.id, [
+        { title: `${c.name} Now`, start: Date.now() - 600000, stop: Date.now() + 1800000 },
+        { title: `${c.name} Later`, start: Date.now() + 1800000, stop: Date.now() + 5400000 },
+      ]])),
+      jellyfinLivePlayUrls: (_ctx, ch) => ({
+        nativeUrl: `/api/iptv/native/0?cid=${ch.id}`,
+        nativeMime: ch.nativeMime,
+        hlsUrl: `/api/iptv/hls/0/index.m3u8?cid=${ch.id}`,
+        hasFfmpeg: true,
+      }),
+      localLibraries: () => [{ id: 'aabbccdd11', name: 'Disk', kind: 'tv' }],
+      localOne: (_ctx, libId, idx) => (libId === 'aabbccdd11' && idx === 1
+        ? { idx: 1, showIdx: 0, kind: 'episode', title: 'Local Show', epTitle: 'Special', s: 0, e: 1, runtime: 30 }
+        : (libId === 'aabbccdd11' && idx === 2 ? { idx: 2, kind: 'movie', title: 'Local Film', runtime: 90 } : null)),
+      tmdb: {
+        get: async (p) => {
+          if (p.startsWith('/movie/550/recommendations')) return { results: [{ id: 550, title: 'Fight Club', release_date: '1999-10-15' }] };
+          if (p.startsWith('/movie/550')) return { id: 550, title: 'Fight Club', release_date: '1999-10-15', runtime: 139 };
+          if (p === '/person/64') return { id: 64, name: 'Actor', birthday: '1950-01-02', deathday: '2020-05-06' };
+          if (p.startsWith('/search/person')) return { results: [{ id: 64, name: 'Actor', profile_path: '/a.jpg' }] };
+          return null;
+        },
+      },
+    },
+  });
+
+  // 1. Local items emit LocationType='FileSystem' (never invalid 'File') and preserve Season 0
+  const localEp = await door.call('item', 'GET', '/Items/laabbccdd11i1');
+  assert.strictEqual(localEp.body.LocationType, 'FileSystem');
+  assert.strictEqual(localEp.body.ParentIndexNumber, 0, 'Season 0 specials preserved');
+  assert.strictEqual(localEp.body.SeasonName, 'Specials');
+  const localMov = await door.call('item', 'GET', '/Items/laabbccdd11i2');
+  assert.strictEqual(localMov.body.LocationType, 'FileSystem');
+
+  // 2. Person.EndDate is strict ISO-8601 for Swiftfin Date decoding
+  const person = await door.call('item', 'GET', '/Items/p64');
+  assert.strictEqual(person.body.EndDate, '2020-05-06T00:00:00.0000000Z');
+  assert.strictEqual(person.body.PremiereDate, '1950-01-02T00:00:00.0000000Z');
+  assert.strictEqual(person.body.MediaType, 'Unknown');
+
+  // 3. DirectPlay: webm-only rejects .mkv; bidirectional aliases (avc/h264, dca/dts) & VideoProfile space-normalization & VideoBitrate limit
+  const webmOnly = { DirectPlayProfiles: [{ Type: 'Video', Container: 'webm', VideoCodec: 'h264', AudioCodec: 'dts' }] };
+  const webmRes = await door.call('playback', 'POST', '/Items/m550/PlaybackInfo', {
+    headers: { 'user-agent': 'Kodi/21.0' },
+    body: { MediaSourceId: 'm550', DeviceProfile: webmOnly },
+  });
+  assert.strictEqual(webmRes.body.MediaSources[0].SupportsDirectPlay, false, '.mkv must not match webm-only DirectPlayProfile');
+
+  const kodiProfile = {
+    directPlayProfiles: [{ type: 'Video', container: 'mkv', videoCodec: 'h264', audioCodec: 'dts' }],
+    codecProfiles: [{
+      type: 'Video', codec: 'h264',
+      conditions: [
+        { condition: 'EqualsAny', property: 'VideoProfile', value: 'high|high10' },
+        { condition: 'LessThanEqual', property: 'VideoBitrate', value: '20000000' },
+      ],
+    }],
+  };
+  const kodiOk = await door.call('playback', 'POST', '/Items/m550/PlaybackInfo', {
+    headers: { 'user-agent': 'Kodi/21.0' },
+    body: { MediaSourceId: 'm550', PlaySessionId: 'ps-kodi-1', DeviceProfile: kodiProfile },
+  });
+  assert.strictEqual(kodiOk.body.MediaSources[0].SupportsDirectPlay, true, 'bidirectional avc/h264 + dca/dts + high10 + lowercase DeviceProfile');
+  // Complete stream fields for Kotlin SDK
+  const vidStream = kodiOk.body.MediaSources[0].MediaStreams.find((s) => s.Type === 'Video');
+  const audStream = kodiOk.body.MediaSources[0].MediaStreams.find((s) => s.Type === 'Audio');
+  assert.strictEqual(vidStream.IsOriginal, false);
+  assert.strictEqual(audStream.VideoRange, 'Unknown');
+  assert.strictEqual(audStream.AudioSpatialFormat, 'None');
+
+  // VideoBitrate below source (10 Mbps < 14 Mbps) blocks DirectPlay
+  const lowVbr = {
+    ...kodiProfile,
+    codecProfiles: [{ type: 'Video', codec: 'h264', conditions: [{ condition: 'LessThanEqual', property: 'VideoBitrate', value: '10000000' }] }],
+  };
+  const lowVbrRes = await door.call('playback', 'POST', '/Items/m550/PlaybackInfo', {
+    headers: { 'user-agent': 'Kodi/21.0' },
+    body: { MediaSourceId: 'm550', DeviceProfile: lowVbr },
+  });
+  assert.strictEqual(lowVbrRes.body.MediaSources[0].SupportsDirectPlay, false, 'VideoBitrate CodecProfile condition blocks DirectPlay');
+
+  // 4. DELETE /Videos/ActiveEncodings scoped by PlaySessionId (unknown id must NOT kill all streams!)
+  stoppedMounts.length = 0;
+  await door.call('stopEncodings', 'DELETE', '/Videos/ActiveEncodings?playSessionId=unknown-other-device');
+  assert.strictEqual(stoppedMounts.length, 0, 'unknown playSessionId must not tear down other devices');
+  await door.call('stopEncodings', 'DELETE', '/Videos/ActiveEncodings?playSessionId=ps-kodi-1');
+  assert.strictEqual(stoppedMounts.length, 1);
+  assert.strictEqual(stoppedMounts[0], door.calls.mounts[0]);
+
+  // 5. Backward seek on absolute-timeline HLS player must not add resume origin again
+  rememberResumeOrigin('u1', 'm550', 2400);
+  assert.strictEqual(progressSeconds('u1', 'm550', 2410), 2410);
+  assert.strictEqual(progressSeconds('u1', 'm550', 1200), 1200, 'rewinding after reporting absolute position stays at 1200s');
+  // Failed=true stop must not overwrite watch progress
+  savedWatch.length = 0;
+  await door.call('stopped', 'POST', '/Sessions/Playing/Stopped', {
+    body: { ItemId: 'm550', PositionTicks: 500 * 10000000, Failed: true },
+  });
+  assert.strictEqual(savedWatch.length, 0, 'Failed playback report must not overwrite saved progress');
+
+  // 6. Live TV: EnableDirectPlay=false honored even on native HLS; iOS Safari blocked from raw TS; /LiveTv/Programs/:id & HasAired=false
+  const chList = await door.call('liveTvChannels', 'GET', '/LiveTv/Channels');
+  const hlsCh = chList.body.Items[0];
+  const tsCh = chList.body.Items[1];
+  const noDirectHls = await door.call('playback', 'POST', `/Items/${hlsCh.Id}/PlaybackInfo?EnableDirectPlay=false`, { body: {} });
+  assert.strictEqual(noDirectHls.body.MediaSources[0].SupportsDirectPlay, false, 'EnableDirectPlay=false overrides native HLS direct play');
+  const iosSafariTs = await door.call('playback', 'POST', `/Items/${tsCh.Id}/PlaybackInfo`, {
+    headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1' },
+    body: {},
+  });
+  assert.strictEqual(iosSafariTs.body.MediaSources[0].SupportsDirectPlay, false, 'iOS Safari cannot direct-play raw MPEG-TS');
+  const upcomingRec = await door.call('liveTvRecommended', 'GET', '/LiveTv/Programs/Recommended?HasAired=false');
+  assert.ok(upcomingRec.body.Items.some((p) => /Later/.test(p.Name)), 'HasAired=false without IsAiring returns upcoming programs');
+  const progById = await door.call('liveTvProgram', 'GET', `/LiveTv/Programs/${upcomingRec.body.Items[0].Id}`);
+  assert.strictEqual(progById.status, 200);
+  assert.strictEqual(progById.body.Type, 'Program');
+
+  // 7. Standard Jellyfin endpoints, Localization, Counts, DisplayPreferences persistence, Logo 404, master.m3u8, Search IncludeItemTypes
+  const locOpts = await door.call('locale', 'GET', '/Localization/Options');
+  assert.ok(Array.isArray(locOpts.body) && locOpts.body[0].Value === 'en-us');
+  const cultures = await door.call('cultures', 'GET', '/Localization/Cultures');
+  assert.deepStrictEqual(cultures.body[0].ThreeLetterISOLanguageNames, ['eng']);
+  const countries = await door.call('countries', 'GET', '/Localization/Countries');
+  assert.ok(Array.isArray(countries.body) && countries.body[0].TwoLetterISORegionName === 'US');
+  const ratings = await door.call('ratings', 'GET', '/Localization/ParentalRatings');
+  assert.ok(Array.isArray(ratings.body) && ratings.body.some((r) => r.Name === 'PG-13'));
+  const counts = await door.call('counts', 'GET', '/Items/Counts');
+  assert.strictEqual(counts.body.BoxSetCount, 0);
+  assert.strictEqual(counts.body.ProgramCount, 0);
+  const sess = await door.call('sessions', 'GET', '/Sessions');
+  assert.strictEqual(sess.body.length, 1);
+  assert.strictEqual(sess.body[0].Capabilities.SupportsContentUploading, false);
+  assert.strictEqual(sess.body[0].Capabilities.SupportsSync, false);
+  const savePref = await door.call('saveDisplayPrefs', 'POST', '/DisplayPreferences/home.settings?client=roku', {
+    body: { SortBy: 'DateCreated', CustomPrefs: { theme: 'dark' } },
+  });
+  assert.strictEqual(savePref.status, 204);
+  const gotPref = await door.call('displayPrefs', 'GET', '/DisplayPreferences/home.settings?client=roku');
+  assert.strictEqual(gotPref.body.SortBy, 'DateCreated');
+  assert.strictEqual(gotPref.body.Client, 'roku');
+  assert.strictEqual(gotPref.body.CustomPrefs.theme, 'dark');
+  const logo404 = await door.call('image', 'GET', '/Items/m550/Images/Logo');
+  assert.strictEqual(logo404.status, 404, 'missing Logo slot must 404 instead of serving poster');
+  const theme = await door.call('theme', 'GET', '/Items/m550/ThemeMedia');
+  assert.ok(theme.body.OwnerId, 'ThemeMedia includes OwnerId');
+  const sim = await door.call('similar', 'GET', '/Items/m550/Similar');
+  assert.strictEqual(sim.body.Items[0].UserData.Played, true, 'Similar items paint watch state');
+  const genres = await door.call('genres', 'GET', '/Genres?ParentId=viewmovies');
+  assert.ok(genres.body.Items.some((g) => g.Name === 'Action' && g.Type === 'Genre'));
+  const genreByName = await door.call('namedGenre', 'GET', '/Genres/Action');
+  assert.strictEqual(genreByName.body.Type, 'Genre');
+  const hlsMaster = await door.call('videoHls', 'GET', '/Videos/m550/master.m3u8', {
+    headers: { 'user-agent': 'Roku/DVP-12.5' },
+  });
+  assert.strictEqual(hlsMaster.status, 302);
+  assert.match(hlsMaster.headers.location, /&fmt=ts\b/);
+  const personHints = await door.call('search', 'GET', '/Search/Hints?searchTerm=Actor&IncludeItemTypes=Person');
+  assert.strictEqual(personHints.body.SearchHints[0].Type, 'Person');
+  const emptyBoxSets = await door.call('shelf', 'GET', '/Items?IncludeItemTypes=BoxSet');
+  assert.strictEqual(emptyBoxSets.body.TotalRecordCount, 0);
+  const rootF = await door.call('rootFolder', 'GET', '/Items/Root');
+  assert.strictEqual(rootF.body.Type, 'AggregateFolder');
+  const recs = await door.call('emptyList', 'GET', '/Movies/Recommendations');
+  assert.deepStrictEqual(recs.body, []);
+  const utc = await door.call('utcTime', 'GET', '/GetUtcTime');
+  assert.strictEqual(utc.status, 200);
+  assert.match(utc.raw, /^"\d{4}-\d{2}-\d{2}T/);
+
+  // 8. STREAMING_SOCKET_RE keeps HTTP/1.1 Keep-Alive on /Items metadata & posters
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const reLine = srvSrc.match(/const STREAMING_SOCKET_RE = (\/.*\/i);/);
+  assert.ok(reLine, 'STREAMING_SOCKET_RE exists');
+  const re = eval(reLine[1]);
+  assert.strictEqual(re.test('/Items/m550'), false, 'Keep-Alive stays on for item metadata');
+  assert.strictEqual(re.test('/Items/m550/Images/Primary'), false, 'Keep-Alive stays on for posters');
+  assert.strictEqual(re.test('/Videos/m550/stream.mkv'), true, 'Socket closes after video stream');
+});
+
+test('jellyfin Roku hardware QA polish: UnplayedItemCount leaf/container, local detail sidecar subtitles, Persons search, Resume ExcludeItemTypes', async () => {
+  const localLibId = 'a1b2c3d4';
+  const localMovieItem = {
+    idx: 7,
+    kind: 'movie',
+    title: 'Test Movie',
+    year: 2024,
+    file: '/media/Test Movie (2024).mkv',
+  };
+  const door = fakeDoor({
+    shows: {
+      '/movie/552?append_to_response=credits,release_dates': {
+        id: 552, title: 'Dune', release_date: '2021-10-22', runtime: 155,
+      },
+      '/tv/2225?append_to_response=credits,content_ratings': {
+        id: 2225, name: 'Severance', first_air_date: '2022-02-18', status: 'Returning Series',
+        seasons: [{ season_number: 1, name: 'Season 1', episode_count: 9 }],
+      },
+      '/search/person?query=Actor&include_adult=false': {
+        results: [{ id: 9001, name: 'Test Actor', profile_path: '/actor.jpg' }],
+      },
+    },
+    deps: {
+      jellyfinWatchGet: (_ctx, key) => {
+        if (key === 'tmdb:movie:552') return { position: 600, duration: 9300, watched: false, favorite: true };
+        if (key === 'tmdb:tv:2225') return { position: 0, duration: 0, watched: false, favorite: true };
+        if (key === 'tmdb:tv:2225:s1') return { position: 0, duration: 0, watched: false, favorite: false };
+        return null;
+      },
+      jellyfinWatchResume: () => [
+        { key: 'tmdb:movie:552', position: 600, duration: 9300, watched: false, updatedAt: 2000, meta: { title: 'Dune', year: 2021 } },
+        { key: 'tmdb:tv:2225:s1e2', position: 300, duration: 3000, watched: false, updatedAt: 1000, meta: { title: 'Severance', episodeTitle: 'Half Loop', year: 2022 } },
+      ],
+      localOne: (_ctx, libId, idx) => (libId === localLibId && idx === 7 ? localMovieItem : null),
+      localMediaInfo: async (_ctx, libId, idx) => (libId === localLibId && idx === 7 ? {
+        seconds: 120,
+        probe: {
+          format: 'matroska,webm',
+          video: [{ codec: 'h264', height: 720, width: 1280 }],
+          audio: [{ codec: 'ac3', lang: 'eng', channels: 6 }],
+        },
+      } : null),
+      localSubtitles: (_ctx, libId, idx) => (libId === localLibId && idx === 7
+        ? [{ file: '/media/Test Movie (2024).en.srt', ext: 'srt', lang: 'en', title: 'English' }]
+        : []),
+    },
+  });
+
+  // 1. UnplayedItemCount: 0 on leaf items (Movie/Episode) so Roku never shows a purple "1" badge; 1 on unwatched Series/Season
+  const movieDet = await door.call('item', 'GET', '/Items/m552');
+  assert.strictEqual(movieDet.status, 200);
+  assert.strictEqual(movieDet.body.UserData.Played, false);
+  assert.strictEqual(movieDet.body.UserData.UnplayedItemCount, 0, 'unwatched Movie must not set UnplayedItemCount > 0');
+  const showDet = await door.call('item', 'GET', '/Items/t2225');
+  assert.strictEqual(showDet.status, 200);
+  assert.strictEqual(showDet.body.UserData.UnplayedItemCount, 1, 'unwatched Series keeps UnplayedItemCount = 1');
+
+  // 2. Local Movie Details includes sidecar subtitles before pressing Play (for Options -> Subtitles on Roku)
+  const localDet = await door.call('item', 'GET', `/Items/l${localLibId}i7`);
+  assert.strictEqual(localDet.status, 200);
+  const subOnItem = (localDet.body.MediaStreams || []).find((s) => s.Type === 'Subtitle');
+  const subOnSource = (localDet.body.MediaSources[0].MediaStreams || []).find((s) => s.Type === 'Subtitle');
+  assert.ok(subOnItem && subOnSource, 'local movie detail exposes sidecar subtitle track before PlaybackInfo');
+  assert.strictEqual(subOnItem.Language, 'en');
+  assert.strictEqual(subOnItem.DisplayTitle, 'English');
+  assert.strictEqual(subOnItem.Index, subOnSource.Index);
+
+  // 3. GET /Persons supports searchTerm (used by Roku search) while bare /Persons stays an empty page
+  const barePersons = await door.call('persons', 'GET', '/Persons');
+  assert.strictEqual(barePersons.status, 200);
+  assert.strictEqual(barePersons.body.TotalRecordCount, 0);
+  const foundPersons = await door.call('persons', 'GET', '/Persons?searchTerm=Actor&Limit=100');
+  assert.strictEqual(foundPersons.status, 200);
+  assert.strictEqual(foundPersons.body.Items.length, 1);
+  assert.strictEqual(foundPersons.body.Items[0].Type, 'Person');
+  assert.strictEqual(foundPersons.body.Items[0].Name, 'Test Actor');
+
+  // 4. /UserItems/Resume honors ExcludeItemTypes and gives leaf items UnplayedItemCount: 0 + non-empty ItemId
+  const allResume = await door.call('resume', 'GET', '/UserItems/Resume');
+  assert.strictEqual(allResume.body.Items.length, 2);
+  for (const row of allResume.body.Items) {
+    assert.strictEqual(row.UserData.UnplayedItemCount, 0, `${row.Type} resume card must not carry UnplayedItemCount > 0`);
+    assert.ok(row.UserData.ItemId, `${row.Type} resume card carries UserData.ItemId`);
+  }
+  const noMovies = await door.call('resume', 'GET', '/UserItems/Resume?ExcludeItemTypes=Movie');
+  assert.deepStrictEqual(noMovies.body.Items.map((i) => i.Type), ['Episode']);
+  const noEpisodes = await door.call('resume', 'GET', '/UserItems/Resume?excludeitemtypes=Episode');
+  assert.deepStrictEqual(noEpisodes.body.Items.map((i) => i.Type), ['Movie']);
 });

@@ -704,7 +704,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
   const effectiveHold = holdSegments && hlsCap === 0;
   let vaapiPre = [];
   let tcVideoArgs = ['-c:v', 'copy'];
-  if (!holdSegments && transcodeVideo) {
+  if ((!holdSegments || isTs) && transcodeVideo) {
     const enc = detectEncoder();
     if (!enc) throw new Error('no H.264 encoder available');
     const lad = LADDER[height] || LADDER[1080];
@@ -748,7 +748,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     // the spinner shows. A smaller picture arrives early. iOS keeps the copy.
     // Roku MPEG-TS VOD (isTs) also copies video at native 1080p/4K HEVC/H.264
     // unless transcodeVideo was explicitly requested.
-    ...(isTs && !transcodeVideo ? ['-c:v', 'copy'] : (holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs)),
+    ...(isTs && !transcodeVideo ? ['-c:v', 'copy'] : (isTs && transcodeVideo ? tcVideoArgs : (holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs))),
     ...(transcodeAudio || transcodeVideo
       ? ['-c:a', 'aac', '-ar', '48000', '-b:a', safeStereo ? '192k' : '384k', '-ac', safeStereo ? '2' : '6']
       : ['-c:a', 'copy']),

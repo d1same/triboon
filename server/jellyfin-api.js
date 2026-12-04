@@ -36,6 +36,8 @@ const PREFIXES = [
   // Browse pages the TV apps open. Outside the door these fell through to the
   // Triboon website and answered 200 with HTML, which a JSON reader chokes on.
   '/genres', '/persons', '/studios', '/musicgenres', '/artists', '/playlists', '/years',
+  '/movies', '/syncplay', '/scheduledtasks', '/devices', '/fallbackfont', '/clientlog',
+  '/channels', '/collections', '/trailers', '/audio', '/albums', '/songs', '/getutctime', '/userimage',
 ];
 
 let deps = null;
@@ -55,7 +57,7 @@ function jellyfinEnabled(settings) {
 }
 
 function normalizeJellyfinPath(pathname) {
-  const lower = String(pathname || '').toLowerCase();
+  const lower = String(pathname || '').replace(/\/{2,}/g, '/').toLowerCase();
   return lower.length > 1 ? lower.replace(/\/+$/, '') : lower;
 }
 
@@ -113,6 +115,52 @@ function settingsPeek() {
   return typeof deps.settings.peek === 'function' ? deps.settings.peek() : deps.settings.get();
 }
 
+// Drain unread POST bodies before returning 204/404 so Roku roUrlTransfer and
+// other strict HTTP clients never see a TCP RST on persistent sockets.
+function drainReq(req) {
+  if (!req || typeof req.on !== 'function' || typeof req.resume !== 'function') return;
+  try { req.on('error', () => {}); req.resume(); } catch {}
+}
+
+// server/index.js send() only JSON-encodes objects; booleans and strings must
+// be serialized explicitly for OpenAPI primitive JSON endpoints (/System/Ping,
+// /QuickConnect/Enabled, /QuickConnect/Authorize, /GetUtcTime).
+function sendJsonPrimitive(ctx, status, val, cors) {
+  const raw = JSON.stringify(val);
+  ctx.res.writeHead(status, {
+    ...cors,
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': String(Buffer.byteLength(raw)),
+    'x-content-type-options': 'nosniff',
+  });
+  return ctx.req && ctx.req.method === 'HEAD' ? ctx.res.end() : ctx.res.end(raw);
+}
+
+// Case-insensitive query lookup (Roku sends lowercase sortby/startindex/genreids
+// and PascalCase MaxWidth/MaxHeight).
+function qGet(q, ...names) {
+  if (!q) return '';
+  for (const name of names) {
+    const direct = q.get(name);
+    if (direct != null && direct !== '') return direct;
+  }
+  const want = new Set(names.map((n) => String(n).toLowerCase()));
+  for (const [k, v] of q) {
+    if (want.has(String(k).toLowerCase()) && v !== '') return v;
+  }
+  return '';
+}
+
+function qGetAll(q, ...names) {
+  if (!q) return [];
+  const want = new Set(names.map((n) => String(n).toLowerCase()));
+  const out = [];
+  for (const [k, v] of q) {
+    if (want.has(String(k).toLowerCase()) && v !== '') out.push(v);
+  }
+  return out;
+}
+
 function jellyfinToken(req) {
   const direct = req.headers['x-emby-token'] || req.headers['x-mediabrowser-token'];
   if (direct) return String(direct).trim();
@@ -125,8 +173,8 @@ function jellyfinToken(req) {
     if (/^Bearer\s+/i.test(h)) return h.replace(/^Bearer\s+/i, '').trim();
   }
   try {
-    const key = new URL(req.url || '/', 'http://x').searchParams.get('api_key')
-      || new URL(req.url || '/', 'http://x').searchParams.get('ApiKey');
+    const q = new URL(req.url || '/', 'http://x').searchParams;
+    const key = qGet(q, 'api_key', 'ApiKey');
     if (key) return String(key).trim();
   } catch {}
   return null;
@@ -134,11 +182,25 @@ function jellyfinToken(req) {
 
 // The TV app refuses the sign-in code unless these four names come back.
 // An empty name is fine. A missing name makes Quick Connect look dead.
+const AUTH_HEADER_FALLBACK = {
+  client: 'x-emby-client',
+  device: 'x-emby-device-name',
+  deviceid: 'x-emby-device-id',
+  version: 'x-emby-client-version',
+};
 function authQuoted(ctx, name) {
   const hdr = (ctx && ctx.req && ctx.req.headers) || {};
   const blob = `${hdr.authorization || ''} ${hdr['x-emby-authorization'] || ''}`;
-  const match = blob.match(new RegExp('(?:^|[,\\s])' + name + '="([^"]*)"', 'i'));
-  return match ? match[1] : '';
+  const match = blob.match(new RegExp('(?:^|[,\\s])' + name + '=(?:"([^"]*)"|([^,\\s"]*))', 'i'));
+  let val = match ? (match[1] !== undefined ? match[1] : (match[2] || '')) : '';
+  if (!val) {
+    const fb = AUTH_HEADER_FALLBACK[String(name || '').toLowerCase()];
+    if (fb && hdr[fb]) val = String(hdr[fb]).trim();
+  }
+  if (val && val.includes('%')) {
+    try { val = decodeURIComponent(val); } catch {}
+  }
+  return val;
 }
 
 const CORS_HEADERS = 'Authorization, Content-Type, X-Emby-Token, X-Emby-Authorization, X-Emby-Client, '
@@ -151,7 +213,7 @@ function jellyfinCors(req) {
   const reflect = asked && asked.length <= 1024 && /^[A-Za-z0-9!#$%&'*+.^_`|~-]+(\s*,\s*[A-Za-z0-9!#$%&'*+.^_`|~-]+)*$/.test(asked);
   const out = {
     'access-control-allow-origin': '*',
-    'access-control-allow-methods': 'GET, POST, DELETE, HEAD, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS',
     'access-control-allow-headers': reflect ? asked : CORS_HEADERS,
     'access-control-max-age': '86400',
   };
@@ -289,16 +351,17 @@ function jellyfinUserId(user) {
 }
 
 function userFromJellyfinId(id) {
-  const want = String(id || '').toLowerCase();
+  const raw = String(id || '').trim().toLowerCase();
+  const want = canonicalUuid(raw);
   let list = [];
   try { list = deps.auth._users().list || []; } catch { list = []; }
-  return list.find((u) => u.id === want || jellyfinUserId(u) === want) || null;
+  return list.find((u) => u.id === raw || u.id === want || jellyfinUserId(u) === want) || null;
 }
 
 function userDto(user) {
   const liveTv = !!(deps && typeof deps.jellyfinLiveTvEnabled === 'function' && deps.jellyfinLiveTvEnabled(user));
   return {
-    Name: user.name,
+    Name: String((user && (user.name || user.username)) || ''),
     ServerId: doorServerId(),
     Id: jellyfinUserId(user),
     HasPassword: true,
@@ -306,8 +369,11 @@ function userDto(user) {
     HasConfiguredEasyPassword: false,
     EnableAutoLogin: false,
     // The TV app refuses to sign in if any of these fields are missing.
+    // Roku checks SubtitleLanguagePreference <> "" (invalid <> "" is true in BrightScript!).
     Configuration: {
+      AudioLanguagePreference: '',
       PlayDefaultAudioTrack: true,
+      SubtitleLanguagePreference: '',
       SubtitleMode: 'Default',
       DisplayMissingEpisodes: false,
       GroupedFolders: [],
@@ -320,12 +386,17 @@ function userDto(user) {
       RememberAudioSelections: true,
       RememberSubtitleSelections: true,
       EnableNextEpisodeAutoPlay: false,
+      CastReceiverId: '',
     },
     Policy: {
       IsAdministrator: user.role === 'admin',
       IsHidden: false,
       IsDisabled: false,
+      BlockedTags: [],
+      AllowedTags: [],
       EnableUserPreferenceAccess: true,
+      AccessSchedules: [],
+      BlockUnratedItems: [],
       EnableRemoteControlOfOtherUsers: false,
       EnableSharedDeviceControl: false,
       EnableRemoteAccess: true,
@@ -337,16 +408,25 @@ function userDto(user) {
       EnablePlaybackRemuxing: true,
       ForceRemoteSourceTranscoding: false,
       EnableContentDeletion: false,
+      EnableContentDeletionFromFolders: [],
       EnableContentDownloading: false,
       EnableSyncTranscoding: false,
       EnableMediaConversion: false,
+      EnabledDevices: [],
       EnableAllDevices: true,
+      EnabledChannels: [],
       EnableAllChannels: liveTv,
+      EnabledFolders: [],
       EnableAllFolders: true,
+      BlockedMediaFolders: [],
+      BlockedChannels: [],
       InvalidLoginAttemptCount: 0,
       LoginAttemptsBeforeLockout: 10,
       MaxActiveSessions: 0,
       EnablePublicSharing: false,
+      EnableCollectionManagement: false,
+      EnableSubtitleManagement: false,
+      EnableLyricManagement: false,
       RemoteClientBitrateLimit: 0,
       AuthenticationProviderId: '',
       PasswordResetProviderId: '',
@@ -364,13 +444,15 @@ function sessionInfoDto(ctx, user) {
       PlayableMediaTypes: ['Video', 'Audio'],
       SupportedCommands: [],
       SupportsMediaControl: false,
+      SupportsContentUploading: false,
+      SupportsSync: false,
       SupportsPersistentIdentifier: true,
     },
     RemoteEndPoint: (deps && typeof deps.clientIp === 'function' ? deps.clientIp(ctx) : '') || '',
     PlayableMediaTypes: ['Video', 'Audio'],
     Id: `triboon-${user.id}`,
     UserId: jellyfinUserId(user),
-    UserName: user.username || user.name || '',
+    UserName: String(user.username || user.name || ''),
     Client: authQuoted(ctx, 'Client') || 'Jellyfin',
     LastActivityDate: now,
     LastPlaybackCheckIn: now,
@@ -390,14 +472,33 @@ function sessionInfoDto(ctx, user) {
 
 function owns(ctx, id) {
   if (!id) return true;
-  if (ctx.user && (ctx.user.role === 'admin' || String(ctx.user.id) === String(id) || jellyfinUserId(ctx.user) === String(id).toLowerCase())) return true;
+  const raw = String(id).trim();
+  const canon = canonicalUuid(raw);
+  if (ctx.user && (ctx.user.role === 'admin' || String(ctx.user.id) === raw || jellyfinUserId(ctx.user) === canon)) return true;
   return false;
 }
 
 // The TV app only accepts item ids shaped like 8-4-4-4-12. Ours are short
 // (m550, viewmovies, l{library}i{file}). Pack the short id into that shape
-// and unpack it when the app asks for the same poster again.
+// and unpack it when the app asks for the same poster again. Clients may also
+// send 32-hex unhyphenated GUIDs (Jellyfin "N" format); normalize both shapes.
 const ITEM_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ITEM_UUID_PLAIN = /^[0-9a-f]{32}$/i;
+
+function canonicalUuid(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (ITEM_UUID.test(s)) return s;
+  if (ITEM_UUID_PLAIN.test(s)) {
+    return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`;
+  }
+  return s;
+}
+
+function zeroTail(buf, from) {
+  for (let i = from; i < 16; i++) if (buf[i] !== 0) return false;
+  return true;
+}
 
 function uuidFromBytes(buf) {
   const hex = buf.toString('hex');
@@ -417,8 +518,10 @@ function u16(n) {
 }
 
 function publicItemId(short) {
-  const id = String(short || '');
-  if (ITEM_UUID.test(id)) return internalItemId(id) === id.toLowerCase() ? id.toLowerCase() : publicItemId(internalItemId(id));
+  const raw = String(short || '');
+  const canon = canonicalUuid(raw);
+  if (ITEM_UUID.test(canon)) return internalItemId(canon) === canon ? canon : publicItemId(internalItemId(canon));
+  const id = raw;
   const buf = Buffer.alloc(16);
   let m;
   const tmdb = (kind, value) => {
@@ -459,24 +562,25 @@ function publicItemId(short) {
 }
 
 function internalItemId(incoming) {
-  const id = stripVersionSuffix(incoming);
-  if (!ITEM_UUID.test(id)) return id;
+  const stripped = stripVersionSuffix(incoming);
+  const id = canonicalUuid(stripped);
+  if (!ITEM_UUID.test(id)) return stripped;
   const buf = Buffer.from(id.replace(/-/g, ''), 'hex');
   const kind = buf[0];
   const n = buf.readUInt32BE(1);
   const lib = buf.subarray(1, 6).toString('hex');
-  if (kind === 1) return 'viewmovies';
-  if (kind === 2) return 'viewshows';
-  if (kind === 11) return 'viewlivetv';
-  if (kind === 3) return `m${n}`;
-  if (kind === 4) return `t${n}`;
-  if (kind === 5) return `n${n}s${buf.readUInt16BE(5)}`;
-  if (kind === 6) return `e${n}s${buf.readUInt16BE(5)}e${buf.readUInt16BE(7)}`;
-  if (kind === 7) return `p${n}`;
-  if (kind === 8) return `l${lib}`;
-  if (kind === 9) return `l${lib}i${buf.readUInt32BE(6)}`;
-  if (kind === 10) return `l${lib}i${buf.readUInt32BE(6)}s${buf.readUInt16BE(10)}`;
-  return id.toLowerCase();
+  if (kind === 1 && zeroTail(buf, 1)) return 'viewmovies';
+  if (kind === 2 && zeroTail(buf, 1)) return 'viewshows';
+  if (kind === 11 && zeroTail(buf, 1)) return 'viewlivetv';
+  if (kind === 3 && zeroTail(buf, 5)) return `m${n}`;
+  if (kind === 4 && zeroTail(buf, 5)) return `t${n}`;
+  if (kind === 5 && zeroTail(buf, 7)) return `n${n}s${buf.readUInt16BE(5)}`;
+  if (kind === 6 && zeroTail(buf, 9)) return `e${n}s${buf.readUInt16BE(5)}e${buf.readUInt16BE(7)}`;
+  if (kind === 7 && zeroTail(buf, 5)) return `p${n}`;
+  if (kind === 8 && zeroTail(buf, 6)) return `l${lib}`;
+  if (kind === 9 && zeroTail(buf, 10)) return `l${lib}i${buf.readUInt32BE(6)}`;
+  if (kind === 10 && zeroTail(buf, 12)) return `l${lib}i${buf.readUInt32BE(6)}s${buf.readUInt16BE(10)}`;
+  return id;
 }
 
 function stampItem(item) {
@@ -485,26 +589,29 @@ function stampItem(item) {
     const short = internalItemId(item.Id);
     item.Id = publicItemId(short);
     if (item.UserData && typeof item.UserData === 'object') {
-      item.UserData.PlaybackPositionTicks = Number(item.UserData.PlaybackPositionTicks) || 0;
-      item.UserData.PlayCount = Number(item.UserData.PlayCount) || 0;
+      item.UserData.PlaybackPositionTicks = Math.trunc(Number(item.UserData.PlaybackPositionTicks) || 0);
+      item.UserData.PlayCount = Math.trunc(Number(item.UserData.PlayCount) || 0);
       item.UserData.IsFavorite = !!item.UserData.IsFavorite;
       item.UserData.Played = !!item.UserData.Played;
       item.UserData.Key = short;
       item.UserData.ItemId = item.Id;
     }
   }
-  for (const key of ['ParentId', 'SeriesId', 'SeasonId', 'ParentBackdropItemId', 'ParentThumbItemId']) {
+  for (const key of [
+    'ParentId', 'SeriesId', 'SeasonId', 'ParentBackdropItemId', 'ParentThumbItemId',
+    'ChannelId', 'ParentLogoItemId', 'ParentArtItemId', 'ParentPrimaryImageItemId', 'AlbumId',
+  ]) {
     if (typeof item[key] === 'string' && item[key]) item[key] = publicItemId(item[key]);
   }
   if (Array.isArray(item.People)) item.People.forEach(stampItem);
   // Android TV 0.19 carries the last audio language into the next play and
-  // reads it from the item's first source before PlaybackInfo. No source
-  // there is a NullPointerException: play one title, back out, play another,
-  // and the app dies. PlaybackInfo swaps in the real source.
-  if ((item.Type === 'Movie' || item.Type === 'Episode') && item.Id
+  // reads it from the item's first source before PlaybackInfo. Roku MovieDetails.bs
+  // also loops MediaSources without checking Type === 'Video'. PlaybackInfo swaps in the real source.
+  if ((item.Type === 'Movie' || item.Type === 'Episode' || item.Type === 'Video') && item.Id
     && !(Array.isArray(item.MediaSources) && item.MediaSources.length)) {
     item.MediaSources = [placeholderSource(item.Id, item.RunTimeTicks)];
   }
+  if (Array.isArray(item.MediaSources)) item.MediaSourceCount = item.MediaSources.length;
   rokuDetailLists(item);
   return item;
 }
@@ -544,14 +651,25 @@ function placeholderSource(id, runTimeTicks, opts = {}) {
   const width = opts.width || 1920;
   const height = opts.height || 1080;
   const videoTitle = opts.videoTitle || (height >= 2000 ? '4K UHD' : '1080p HD');
+  const rt = Number(runTimeTicks);
   return completeSource({
     Id: id,
     Name: name,
+    Container: 'mp4',
+    VideoType: 'VideoFile',
     IsRemote: false,
-    RunTimeTicks: runTimeTicks || null,
+    DefaultAudioStreamIndex: 1,
+    DefaultSubtitleStreamIndex: -1,
+    RunTimeTicks: Number.isFinite(rt) && rt > 0 ? Math.trunc(rt) : null,
     MediaStreams: [
-      completeStream({ Index: 0, Type: 'Video', IsDefault: true, Width: width, Height: height, DisplayTitle: videoTitle }),
-      completeStream({ Index: 1, Type: 'Audio', IsDefault: true, DisplayTitle: 'Auto (Original)' }),
+      completeStream({
+        Index: 0, Type: 'Video', Codec: 'h264', IsDefault: true,
+        Width: width, Height: height, VideoRange: 'SDR', VideoRangeType: 'SDR', DisplayTitle: videoTitle,
+      }),
+      completeStream({
+        Index: 1, Type: 'Audio', Codec: 'aac', Channels: 2, Language: 'und',
+        IsDefault: true, DisplayTitle: 'Auto (Original)',
+      }),
     ],
   });
 }
@@ -564,6 +682,7 @@ function attachCatalogVersions(ctx, item, parsed) {
     placeholderSource(`${baseId}-1080p`, item.RunTimeTicks, { name: '1080p', videoTitle: '1080p HD', width: 1920, height: 1080 }),
     placeholderSource(`${baseId}-4k`, item.RunTimeTicks, { name: '4K', videoTitle: '4K UHD', width: 3840, height: 2160 }),
   ];
+  item.MediaSourceCount = item.MediaSources.length;
   item.MediaStreams = item.MediaSources[0].MediaStreams;
 }
 
@@ -575,14 +694,16 @@ function parseItemId(id) {
   if (m) return { type: 'movie', tmdbId: Number(m[1]) };
   m = s.match(/^t(\d{1,10})$/);
   if (m) return { type: 'series', tmdbId: Number(m[1]) };
-  m = s.match(/^n(\d{1,10})s(\d{1,3})$/);
-  if (m) return { type: 'season', tmdbId: Number(m[1]), season: Number(m[2]) };
-  m = s.match(/^e(\d{1,10})s(\d{1,3})e(\d{1,4})$/);
-  if (m) return { type: 'episode', tmdbId: Number(m[1]), season: Number(m[2]), episode: Number(m[3]) };
+  m = s.match(/^n(\d{1,10})s(\d{1,5})$/);
+  if (m && Number(m[2]) <= 0xffff) return { type: 'season', tmdbId: Number(m[1]), season: Number(m[2]) };
+  m = s.match(/^e(\d{1,10})s(\d{1,5})e(\d{1,5})$/);
+  if (m && Number(m[2]) <= 0xffff && Number(m[3]) <= 0xffff) {
+    return { type: 'episode', tmdbId: Number(m[1]), season: Number(m[2]), episode: Number(m[3]) };
+  }
   m = s.match(/^p(\d{1,10})$/);
   if (m) return { type: 'person', tmdbId: Number(m[1]) };
-  m = s.match(/^l([a-f0-9]{8,40})i(\d{1,8})s(\d{1,4})$/);
-  if (m) return { type: 'localseason', libId: m[1], idx: Number(m[2]), season: Number(m[3]) };
+  m = s.match(/^l([a-f0-9]{8,40})i(\d{1,8})s(\d{1,5})$/);
+  if (m && Number(m[3]) <= 0xffff) return { type: 'localseason', libId: m[1], idx: Number(m[2]), season: Number(m[3]) };
   m = s.match(/^l([a-f0-9]{8,40})i(\d{1,8})$/);
   if (m) return { type: 'local', libId: m[1], idx: Number(m[2]) };
   m = s.match(/^l([a-f0-9]{8,40})$/);
@@ -644,13 +765,15 @@ function resumeClockPlaylist(raw, startSeconds) {
   const start = Number(startSeconds) || 0;
   if (!(start >= 1)) return String(raw || '');
   const text = String(raw || '');
-  const lines = text.split(/\n/);
+  // Never inject fMP4 padinit.mp4/pad.m4s into an MPEG-TS (.ts) playlist.
+  if (/^seg\d+\.ts\b/m.test(text) && !/#EXT-X-MAP:/m.test(text)) return text;
+  const lines = text.split(/\r?\n/);
   const durs = [];
   let inf = -1;
   for (let i = 0; i < lines.length; i++) {
     if (!/^#EXTINF:/.test(lines[i])) continue;
     if (inf < 0) inf = text.search(/^#EXTINF:/m);
-    if (/^seg\d+\.m4s/.test(String(lines[i + 1] || ''))) {
+    if (/^seg\d+\.(?:m4s|ts)/.test(String(lines[i + 1] || ''))) {
       const row = lines[i].match(/^#EXTINF:([0-9.]+),/);
       durs.push(row ? Number(row[1]) || 0 : 0);
     }
@@ -677,11 +800,11 @@ function resumeClockPlaylist(raw, startSeconds) {
   }
   if (!(padFor > 0.01)) return text;
   const head = text.slice(0, inf);
-  const map = (head.match(/#EXT-X-MAP:[^\n]*\n/) || [''])[0];
+  const map = (head.match(/#EXT-X-MAP:[^\r\n]*\r?\n/) || [''])[0];
   const pads = ['#EXT-X-MAP:URI="padinit.mp4"'];
   pushPads(pads);
   pads.push('#EXT-X-DISCONTINUITY');
-  return `${head.replace(/#EXT-X-MAP:[^\n]*\n/, '')}${pads.join('\n')}\n${map}${text.slice(inf)}`;
+  return `${head.replace(/#EXT-X-MAP:[^\r\n]*\r?\n/, '')}${pads.join('\n')}\n${map}${text.slice(inf)}`;
 }
 
 // The Loading card and the resume pads move the phone's clock away from the
@@ -694,7 +817,7 @@ function playlistClockShift(raw, movieStartSeconds = 0) {
   for (let i = 0; i < lines.length; i++) {
     const row = lines[i].match(/^#EXTINF:([0-9.]+),/);
     if (!row) continue;
-    if (/^seg\d+\.m4s/.test(String(lines[i + 1] || ''))) {
+    if (/^seg\d+\.(?:m4s|ts)/.test(String(lines[i + 1] || ''))) {
       return Math.round((clock - (Number(movieStartSeconds) || 0)) * 1000) / 1000;
     }
     clock += Number(row[1]) || 0;
@@ -743,7 +866,7 @@ function rememberResumeOrigin(uid, itemId, seconds) {
   if (!uid || !key) return;
   const k = `${uid}:${key}`;
   resumeOrigin.delete(k);
-  resumeOrigin.set(k, Math.max(0, Number(seconds) || 0));
+  resumeOrigin.set(k, { origin: Math.max(0, Number(seconds) || 0), absolute: false });
   while (resumeOrigin.size > 500) resumeOrigin.delete(resumeOrigin.keys().next().value);
 }
 
@@ -755,9 +878,19 @@ function clearResumeOrigin(uid, itemId) {
 
 function progressSeconds(uid, itemId, reported) {
   const key = watchKeyFromId(itemId);
-  const origin = key && uid ? (resumeOrigin.get(`${uid}:${key}`) || 0) : 0;
+  const entry = key && uid ? resumeOrigin.get(`${uid}:${key}`) : null;
+  const origin = entry ? entry.origin : 0;
   const pos = Math.max(0, Math.round(Number(reported) || 0));
-  if (origin >= 1 && pos + 15 < origin) return pos + origin;
+  if (origin >= 1) {
+    if (pos + 15 >= origin) {
+      // Once the player reports on the full movie timeline, later smaller
+      // timestamps are genuine backward seeks rather than a 0-based clock.
+      if (entry) entry.absolute = true;
+      return pos;
+    }
+    if (entry && entry.absolute) return pos;
+    return pos + origin;
+  }
   return pos;
 }
 
@@ -879,12 +1012,9 @@ function jellyfinDefaultDisplayCustomPrefs() {
 async function sendPoster(ctx, cors, file, wide) {
   const { send } = deps;
   const q = ctx && ctx.url && ctx.url.searchParams;
-  const askW = Math.max(
-    parseInt((q && (q.get('fillWidth') || q.get('maxWidth'))) || '0', 10) || 0,
-    !wide && (parseInt((q && (q.get('fillHeight') || q.get('maxHeight'))) || '0', 10) || 0) > 0
-      ? Math.round((parseInt(q.get('fillHeight') || q.get('maxHeight'), 10) || 0) * 0.67)
-      : 0,
-  );
+  const rawW = parseInt(qGet(q, 'fillWidth', 'maxWidth', 'width') || '0', 10) || 0;
+  const rawH = parseInt(qGet(q, 'fillHeight', 'maxHeight', 'height') || '0', 10) || 0;
+  const askW = Math.max(rawW, !wide && rawH > 0 ? Math.round(rawH * 0.67) : 0);
   const loc = posterUrl(file, wide ? 'backdrop' : 'poster', askW);
   if (!loc) return send(ctx.res, 404, { error: 'not found' }, cors);
   if (process.env.TRIBOON_POSTER_STUB === '1') {
@@ -919,8 +1049,8 @@ async function sendPoster(ctx, cors, file, wide) {
 }
 
 function ticks(minutes) {
-  const n = Number(minutes) || 0;
-  if (n <= 0) return 0;
+  const n = Number(minutes);
+  if (!Number.isFinite(n) || n <= 0) return null;
   return Math.round(n * 60 * 10000000);
 }
 
@@ -1004,6 +1134,11 @@ function episodePicture(ctx, libId, idx, wide) {
   return localPicture(ctx, libId, showIdx, wide);
 }
 
+function isoDateOnly(raw) {
+  const s = String(raw || '').trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? `${s.slice(0, 10)}T00:00:00.0000000Z` : null;
+}
+
 function baseItem(fields) {
   const imageTags = {};
   const homeArt = fields.poster === 'shelf' || fields.poster === 'home';
@@ -1018,24 +1153,30 @@ function baseItem(fields) {
     ParentBackdropItemId: seriesId,
     ParentBackdropImageTags: ['b'],
   } : {};
+  const yearNum = Number(fields.year);
+  const prodYear = Number.isFinite(yearNum) && yearNum > 0 ? Math.trunc(yearNum) : null;
+  const runTime = fields.extra && fields.extra.RunTimeTicks !== undefined
+    ? fields.extra.RunTimeTicks
+    : ticks(fields.runtime);
   return stampItem({
     ServerId: doorServerId(),
+    MediaType: 'Unknown',
     ImageTags: imageTags,
     BackdropImageTags: fields.backdrop ? [episodeArt ? 'still1' : 'b'] : [],
     PrimaryImageAspectRatio: fields.aspect || (fields.poster ? 0.6666667 : null),
     UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false },
     // Never emit ChildCount: 0 on Episodes — jellyfin-web's cardBuilder skips ImageTags.Primary
     // whenever Type === "Episode" && ChildCount === 0, hiding every episode thumbnail.
-    ...(episodeArt ? {} : { ChildCount: fields.childCount || 0 }),
+    ...(episodeArt ? {} : { ChildCount: Math.max(0, Math.trunc(Number(fields.childCount) || 0)) }),
     ...episodeParentArt,
     ...fields.extra,
-    Name: fields.name || '',
+    Name: String(fields.name || ''),
     Id: fields.id,
     Type: fields.type,
-    Overview: fields.overview || '',
-    ProductionYear: fields.year || null,
-    PremiereDate: fields.premiere ? `${String(fields.premiere).slice(0, 10)}T00:00:00.0000000Z` : null,
-    RunTimeTicks: ticks(fields.runtime),
+    Overview: String(fields.overview || ''),
+    ProductionYear: prodYear,
+    PremiereDate: isoDateOnly(fields.premiere),
+    RunTimeTicks: runTime,
   });
 }
 
@@ -1068,14 +1209,15 @@ function personDto(row, type, role) {
 function peopleOf(credits) {
   if (!credits) return [];
   const out = [];
+  const seen = new Set();
   for (const row of credits.crew || []) {
     if (!row || (row.job !== 'Director' && row.job !== 'Writer')) continue;
     const person = personDto(row, row.job, row.job);
-    if (person) out.push(person);
+    if (person && !seen.has(person.Id)) { seen.add(person.Id); out.push(person); }
   }
   for (const row of (credits.cast || []).slice(0, 15)) {
     const person = personDto(row, 'Actor', row.character || 'Actor');
-    if (person) out.push(person);
+    if (person && !seen.has(person.Id)) { seen.add(person.Id); out.push(person); }
   }
   return out;
 }
@@ -1096,10 +1238,21 @@ function rememberNamedGuid(guid, entry) {
 function nameGuid(name) {
   const raw = String(name);
   const hex = crypto.createHash('sha1').update(`triboon-name:${raw}`).digest('hex');
-  const guid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  // Reserve leading byte 0x0e for named Genre/Studio GUIDs so they can never
+  // collide with packed item kinds (0x01..0x0d, 0x0f) in internalItemId().
+  const guid = `0e${hex.slice(2, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
   if (raw.startsWith('studio:')) rememberNamedGuid(guid, { type: 'Studio', name: raw.slice(7) });
   else rememberNamedGuid(guid, { type: 'Genre', name: raw });
   return guid;
+}
+
+function jellyfinStatus(rawStatus, kind) {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s === 'returning series' || s === 'continuing' || s === 'in production' || s === 'pilot') return 'Continuing';
+  if (s === 'ended' || s === 'canceled' || s === 'cancelled') return 'Ended';
+  if (s === 'planned' || s === 'rumored' || s === 'post production' || s === 'unreleased') return 'Unreleased';
+  return kind === 'tv' ? 'Continuing' : '';
 }
 
 function detailExtra(row, kind) {
@@ -1115,7 +1268,8 @@ function detailExtra(row, kind) {
   const studios = named(row.production_companies);
   if (studios.length) extra.Studios = studios.map((name) => ({ Name: name, Id: nameGuid(`studio:${name}`) }));
   if (row.tagline) extra.Taglines = [row.tagline];
-  if (row.status) extra.Status = row.status;
+  const st = jellyfinStatus(row.status, kind);
+  if (st) extra.Status = st;
   const people = peopleOf(row.credits);
   if (people.length) extra.People = people;
   if (row.original_title || row.original_name) extra.OriginalTitle = row.original_title || row.original_name;
@@ -1151,17 +1305,17 @@ async function tmdbGet(path) {
 }
 
 function queryInt(q, names, fallback) {
-  for (const name of names) {
-    const n = parseInt(q && q.get(name), 10);
-    if (Number.isFinite(n)) return n;
-  }
-  return fallback;
+  const raw = qGet(q, ...names);
+  if (raw === '') return fallback;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 function windowOf(ctx) {
   const q = ctx.url && ctx.url.searchParams;
   const start = Math.max(0, queryInt(q, ['StartIndex', 'startIndex'], 0));
-  const limit = Math.min(100, Math.max(1, queryInt(q, ['Limit', 'limit'], 40)));
+  const rawLimit = queryInt(q, ['Limit', 'limit'], 40);
+  const limit = rawLimit === 0 ? 0 : Math.min(100, Math.max(1, rawLimit));
   return { start, limit };
 }
 
@@ -1176,29 +1330,38 @@ const GENRE_BY_NAME = new Map(Object.entries(GENRE_BY_ID).map(([id, name]) => [n
 const GENRE_BY_GUID = new Map(Object.entries(GENRE_BY_ID).map(([id, name]) => [nameGuid(name), Number(id)]));
 
 function listParam(q, names) {
-  const raw = names.map((name) => q && q.get(name)).find((value) => value != null && value !== '');
-  if (!raw) return [];
-  return String(raw).split(/[|,]/).map((part) => part.trim()).filter(Boolean);
+  const all = qGetAll(q, ...names);
+  if (!all.length) return [];
+  return all.flatMap((raw) => String(raw).split(/[|,]/).map((part) => part.trim()).filter(Boolean));
 }
 
 function queryView(ctx) {
   const q = ctx.url && ctx.url.searchParams;
-  const sortBy = String((q && (q.get('SortBy') || q.get('sortBy'))) || '');
-  const sortOrder = String((q && (q.get('SortOrder') || q.get('sortOrder'))) || 'Ascending');
+  const sortBy = String(qGet(q, 'SortBy', 'sortBy') || '');
+  const sortOrder = String(qGet(q, 'SortOrder', 'sortOrder') || 'Ascending');
+  const filters = listParam(q, ['Filters', 'filters']).map((part) => part.toLowerCase());
+  const isFav = qGet(q, 'IsFavorite', 'isFavorite').toLowerCase();
+  if (isFav === 'true' && !filters.includes('isfavorite')) filters.push('isfavorite');
+  const isPlayed = qGet(q, 'IsPlayed', 'isPlayed').toLowerCase();
+  if (isPlayed === 'true' && !filters.includes('isplayed')) filters.push('isplayed');
+  if (isPlayed === 'false' && !filters.includes('isunplayed')) filters.push('isunplayed');
+  const isResumable = qGet(q, 'IsResumable', 'isResumable').toLowerCase();
+  if (isResumable === 'true' && !filters.includes('isresumable')) filters.push('isresumable');
   return {
     sortBy,
     asc: /asc/i.test(sortOrder),
-    filters: listParam(q, ['Filters', 'filters']).map((part) => part.toLowerCase()),
+    filters,
     genres: listParam(q, ['Genres', 'genres']),
     genreIds: listParam(q, ['GenreIds', 'genreIds']).map((part) => {
-      const byGuid = GENRE_BY_GUID.get(part.toLowerCase());
+      const byGuid = GENRE_BY_GUID.get(canonicalUuid(part));
       if (byGuid) return byGuid;
       return /^\d+$/.test(part) ? parseInt(part, 10) : 0;
     }).filter((n) => n > 0),
     years: listParam(q, ['Years', 'years']).map((part) => parseInt(part, 10)).filter(Boolean),
-    starts: String((q && (q.get('NameStartsWith') || q.get('nameStartsWith'))) || ''),
-    before: String((q && (q.get('NameLessThan') || q.get('nameLessThan'))) || ''),
-    search: String((q && (q.get('SearchTerm') || q.get('searchTerm'))) || ''),
+    starts: String(qGet(q, 'NameStartsWith', 'nameStartsWith') || ''),
+    startsOrGreater: String(qGet(q, 'NameStartsWithOrGreater', 'nameStartsWithOrGreater') || ''),
+    before: String(qGet(q, 'NameLessThan', 'nameLessThan') || ''),
+    search: String(qGet(q, 'SearchTerm', 'searchTerm') || ''),
   };
 }
 
@@ -1281,12 +1444,15 @@ function watchFilters(filters) {
 }
 
 // The current Jellyfin TV app refuses to open a movie if any of these are missing.
+// Roku MovieDetails.bs calls LCase(source.VideoType) with no null guard (instant crash if omitted!),
+// and LoadVideoContentTask.bs skips TranscodingUrl whenever IsRemote=true && VideoType="VideoFile".
 function completeSource(row) {
   return {
     Protocol: 'File',
     Type: 'Default',
+    VideoType: 'VideoFile',
     Container: 'mp4',
-    IsRemote: true,
+    IsRemote: false,
     ReadAtNativeFramerate: false,
     IgnoreDts: false,
     IgnoreIndex: false,
@@ -1299,26 +1465,39 @@ function completeSource(row) {
     RequiresClosing: false,
     RequiresLooping: false,
     SupportsProbing: true,
+    UseMostCompatibleTranscodingProfile: false,
     TranscodingSubProtocol: 'http',
     HasSegments: false,
     RequiredHttpHeaders: {},
+    MediaStreams: [],
+    MediaAttachments: [],
+    Formats: [],
     ...row,
   };
 }
 
 function completeStream(row) {
+  const isVideo = row && row.Type === 'Video';
+  const isAudio = row && row.Type === 'Audio';
+  const isSub = row && row.Type === 'Subtitle';
   return {
+    Codec: isVideo ? 'h264' : (isAudio ? 'aac' : (isSub ? 'webvtt' : '')),
+    DisplayTitle: '',
+    VideoRange: isVideo ? 'SDR' : 'Unknown',
+    VideoRangeType: isVideo ? 'SDR' : 'Unknown',
+    AudioSpatialFormat: 'None',
     IsInterlaced: false,
     IsDefault: false,
     IsForced: false,
     IsExternal: false,
     IsHearingImpaired: false,
+    IsOriginal: false,
     IsTextSubtitleStream: false,
     SupportsExternalStream: false,
     ...row,
-    IsDefault: row.IsDefault === true,
-    IsTextSubtitleStream: row.Type === 'Subtitle',
-    SupportsExternalStream: row.Type === 'Subtitle' && row.IsExternal !== false,
+    IsDefault: !!(row && row.IsDefault === true),
+    IsTextSubtitleStream: isSub,
+    SupportsExternalStream: isSub && row.IsExternal !== false,
   };
 }
 
@@ -1337,7 +1516,8 @@ function videoRange(track) {
 // fits, the app plays the original bytes with seeking and its own buffer, and
 // no ffmpeg runs here. Anything unsure stays on the encoded HLS copy.
 const CONTAINER_NAMES = {
-  mkv: ['mkv', 'matroska', 'webm'],
+  mkv: ['mkv', 'matroska'],
+  webm: ['webm'],
   mp4: ['mp4', 'm4v', 'mov'],
   ts: ['ts', 'mpegts', 'm2ts'],
   avi: ['avi'],
@@ -1360,24 +1540,43 @@ const CODEC_NAMES = {
   mp3: ['mp3'],
 };
 
+function objField(obj, name) {
+  if (!obj || typeof obj !== 'object') return undefined;
+  if (Object.hasOwn(obj, name)) return obj[name];
+  const lower = String(name).toLowerCase();
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
 function sourceContainer(probe, fileName) {
+  const extMatch = /\.([a-z0-9]{2,4})$/i.exec(String(fileName || ''));
+  const e = extMatch ? extMatch[1].toLowerCase() : '';
   const fmt = String((probe && probe.format) || '').toLowerCase();
-  if (fmt.includes('matroska') || fmt.includes('webm')) return 'mkv';
+  if (fmt.includes('matroska') || fmt.includes('webm')) return e === 'webm' ? 'webm' : 'mkv';
   if (fmt.includes('mp4') || fmt.includes('mov')) return 'mp4';
   if (fmt.includes('mpegts')) return 'ts';
   if (fmt.includes('avi')) return 'avi';
-  const ext = /\.([a-z0-9]{2,4})$/i.exec(String(fileName || ''));
-  const e = ext ? ext[1].toLowerCase() : '';
   for (const [name, aliases] of Object.entries(CONTAINER_NAMES)) if (aliases.includes(e)) return name;
   return '';
+}
+
+function aliasGroup(value, aliases) {
+  const v = String(value || '').toLowerCase();
+  if (!aliases) return [v];
+  if (Object.hasOwn(aliases, v)) return aliases[v];
+  for (const list of Object.values(aliases)) {
+    if (list.includes(v)) return list;
+  }
+  return [v];
 }
 
 function listMatches(list, value, aliases) {
   const items = String(list || '').toLowerCase().split(',').map((s) => s.trim()).filter(Boolean);
   if (!items.length) return true;
   if (!value) return false;
-  const v = String(value).toLowerCase();
-  const names = (aliases && aliases[v]) || [v];
+  const names = aliasGroup(value, aliases);
   return names.some((n) => items.includes(n));
 }
 
@@ -1393,13 +1592,14 @@ function queryField(ctx, body, name) {
 
 // Values the app may test. Anything left out here (RefFrames, framerate...)
 // is not known before play, so it never blocks the original file.
-function profileFacts(video, audio, container) {
+function profileFacts(video, audio, container, bitRate = 0) {
   return {
     Width: video && video.width,
     Height: video && video.height,
     VideoBitDepth: video && video.bitDepth,
     VideoProfile: video && video.profile ? String(video.profile).toLowerCase() : null,
     VideoLevel: video && video.level,
+    VideoBitrate: Number(bitRate) > 0 ? Number(bitRate) : null,
     VideoRangeType: video ? videoRangeType(video) : null,
     AudioChannels: audio && audio.channels,
     AudioProfile: audio && audio.profile ? String(audio.profile).toLowerCase() : null,
@@ -1408,20 +1608,24 @@ function profileFacts(video, audio, container) {
 }
 
 const KNOWN_FACTS = new Set(['Width', 'Height', 'VideoBitDepth', 'VideoProfile', 'VideoLevel',
-  'VideoRangeType', 'AudioChannels', 'AudioProfile']);
+  'VideoBitrate', 'VideoRangeType', 'AudioChannels', 'AudioProfile']);
 
 function conditionHolds(cond, facts) {
-  const prop = String((cond && cond.Property) || '');
+  const prop = String(objField(cond, 'Property') || '');
   if (!KNOWN_FACTS.has(prop)) return true;
   const have = facts[prop];
-  if (have == null || have === '') return cond.IsRequired !== true;
-  const want = String(cond.Value == null ? '' : cond.Value);
+  if (have == null || have === '') return objField(cond, 'IsRequired') !== true;
+  const rawVal = objField(cond, 'Value');
+  const want = String(rawVal == null ? '' : rawVal);
   const num = Number(have);
   const wantNum = Number(want);
-  const same = (a) => (Number.isFinite(num) && a !== '' && Number.isFinite(Number(a)))
-    ? Number(a) === num
-    : String(a).toLowerCase() === String(have).toLowerCase();
-  switch (String(cond.Condition || '')) {
+  const normProf = (s) => String(s).toLowerCase().replace(/[\s_-]+/g, '');
+  const same = (a) => {
+    if (Number.isFinite(num) && a !== '' && Number.isFinite(Number(a))) return Number(a) === num;
+    if (prop === 'VideoProfile' || prop === 'AudioProfile') return normProf(a) === normProf(have);
+    return String(a).toLowerCase() === String(have).toLowerCase();
+  };
+  switch (String(objField(cond, 'Condition') || '')) {
     case 'Equals': return same(want);
     case 'NotEquals': return !same(want);
     case 'EqualsAny': return want.split('|').some((a) => same(a.trim()));
@@ -1433,12 +1637,16 @@ function conditionHolds(cond, facts) {
 
 function codecProfilesAllow(profiles, kind, codec, container, facts) {
   for (const p of Array.isArray(profiles) ? profiles : []) {
-    if (!p || String(p.Type || '') !== kind) continue;
-    if (p.Codec && !listMatches(p.Codec, codec, CODEC_NAMES)) continue;
-    if (p.Container && !listMatches(p.Container, container, CONTAINER_NAMES)) continue;
-    const applies = (Array.isArray(p.ApplyConditions) ? p.ApplyConditions : []).every((c) => conditionHolds(c, facts));
+    if (!p || String(objField(p, 'Type') || '') !== kind) continue;
+    const pCodec = objField(p, 'Codec');
+    const pContainer = objField(p, 'Container');
+    if (pCodec && !listMatches(pCodec, codec, CODEC_NAMES)) continue;
+    if (pContainer && !listMatches(pContainer, container, CONTAINER_NAMES)) continue;
+    const applyList = objField(p, 'ApplyConditions');
+    const applies = (Array.isArray(applyList) ? applyList : []).every((c) => conditionHolds(c, facts));
     if (!applies) continue;
-    if (!(Array.isArray(p.Conditions) ? p.Conditions : []).every((c) => conditionHolds(c, facts))) return false;
+    const condList = objField(p, 'Conditions');
+    if (!(Array.isArray(condList) ? condList : []).every((c) => conditionHolds(c, facts))) return false;
   }
   return true;
 }
@@ -1483,9 +1691,8 @@ function directGrantUser(ip, url, itemId) {
 
 function jellyfinAppLabel(ctx) {
   const hdr = (ctx && ctx.req && ctx.req.headers) || {};
-  const blob = `${hdr.authorization || ''} ${hdr['x-emby-authorization'] || ''}`;
-  const client = (blob.match(/Client="([^"]{1,40})"/i) || [])[1] || '';
-  const version = (blob.match(/Version="([^"]{1,24})"/i) || [])[1] || '';
+  const client = authQuoted(ctx, 'Client');
+  const version = authQuoted(ctx, 'Version');
   return [client, version].filter(Boolean).join(' ') || String(hdr['user-agent'] || 'unknown app').slice(0, 60);
 }
 
@@ -1513,20 +1720,24 @@ function jellyfinAllows4kForRequest(ctx, body) {
   if (off(queryField(ctx, body, 'EnableDirectPlay'))) return false;
   const profile = queryField(ctx, body, 'DeviceProfile');
   const maxRate = Number(queryField(ctx, body, 'MaxStreamingBitrate'))
-    || Number(profile && profile.MaxStreamingBitrate) || 0;
+    || Number(objField(profile, 'MaxStreamingBitrate')) || 0;
   if (maxRate > 0 && maxRate < 12 * 1000 * 1000) return false;
   if (profile && typeof profile === 'object') {
-    if (Array.isArray(profile.DirectPlayProfiles) && !profile.DirectPlayProfiles.some((p) => p && String(p.Type || 'Video') === 'Video')) {
+    const dpList = objField(profile, 'DirectPlayProfiles');
+    if (Array.isArray(dpList) && !dpList.some((p) => p && String(objField(p, 'Type') || 'Video') === 'Video')) {
       return false;
     }
-    const videoCodecs = (Array.isArray(profile.CodecProfiles) ? profile.CodecProfiles : [])
-      .filter((p) => p && String(p.Type || '') === 'Video' && Array.isArray(p.Conditions) && p.Conditions.length);
+    const cpList = objField(profile, 'CodecProfiles');
+    const videoCodecs = (Array.isArray(cpList) ? cpList : [])
+      .filter((p) => p && String(objField(p, 'Type') || '') === 'Video'
+        && Array.isArray(objField(p, 'Conditions')) && objField(p, 'Conditions').length);
     if (videoCodecs.length) {
-      const cappedUnder4k = videoCodecs.every((p) => p.Conditions.some((c) => {
-        if (!c || String(c.Condition || '') !== 'LessThanEqual') return false;
-        const n = Number(c.Value);
+      const cappedUnder4k = videoCodecs.every((p) => objField(p, 'Conditions').some((c) => {
+        if (!c || String(objField(c, 'Condition') || '') !== 'LessThanEqual') return false;
+        const n = Number(objField(c, 'Value'));
         if (!Number.isFinite(n)) return false;
-        return (c.Property === 'Width' && n < 3000) || (c.Property === 'Height' && n < 1800);
+        const prop = objField(c, 'Property');
+        return (prop === 'Width' && n < 3000) || (prop === 'Height' && n < 1800);
       }));
       if (cappedUnder4k) return false;
     }
@@ -1546,10 +1757,11 @@ function directPlayCheck(ctx, body, probe, file) {
     return no(`file ${probedHeight}p is over user resolution cap`);
   }
   const profile = queryField(ctx, body, 'DeviceProfile');
+  const dpList = objField(profile, 'DirectPlayProfiles');
   // Infuse in Jellyfin Direct Mode frequently calls GET /PlaybackInfo or omits DirectPlayProfiles
   // because its native player decodes MKV/MP4/HEVC/AV1/HDR/Dolby/DTS directly.
-  if (infuseClient(ctx) && (!profile || typeof profile !== 'object' || !Array.isArray(profile.DirectPlayProfiles) || !profile.DirectPlayProfiles.length)) {
-    const max = Number(queryField(ctx, body, 'MaxStreamingBitrate')) || Number(profile && profile.MaxStreamingBitrate) || 0;
+  if (infuseClient(ctx) && (!profile || typeof profile !== 'object' || !Array.isArray(dpList) || !dpList.length)) {
+    const max = Number(queryField(ctx, body, 'MaxStreamingBitrate')) || Number(objField(profile, 'MaxStreamingBitrate')) || 0;
     const bitRate = sourceBitRate(probe, file.size) || 0;
     if (max > 0 && bitRate > max) return no(`infuse file at ${Math.round(bitRate / 1e6)} Mbps is over the app limit ${Math.round(max / 1e6)} Mbps`);
     return { ok: true, why: 'infuse direct play' };
@@ -1562,18 +1774,19 @@ function directPlayCheck(ctx, body, probe, file) {
   if (!video) return no('no video track');
   const audio = (probe.audio || [])[Math.max(0, Number(file.audioRel) || 0)] || (probe.audio || [])[0];
   const what = `${container} ${video.codec || '?'}${audio ? `/${audio.codec || '?'}` : ''}`;
-  const max = Number(queryField(ctx, body, 'MaxStreamingBitrate')) || Number(profile.MaxStreamingBitrate) || 0;
+  const max = Number(queryField(ctx, body, 'MaxStreamingBitrate')) || Number(objField(profile, 'MaxStreamingBitrate')) || 0;
   const bitRate = sourceBitRate(probe, file.size) || 0;
   if (max > 0 && bitRate > max) return no(`${what} at ${Math.round(bitRate / 1e6)} Mbps is over the app limit ${Math.round(max / 1e6)} Mbps`);
-  const fits = (Array.isArray(profile.DirectPlayProfiles) ? profile.DirectPlayProfiles : []).some((p) =>
-    p && String(p.Type || 'Video') === 'Video'
-      && listMatches(p.Container, container, CONTAINER_NAMES)
-      && listMatches(p.VideoCodec, video.codec, CODEC_NAMES)
-      && (!audio || listMatches(p.AudioCodec, audio.codec, CODEC_NAMES)));
+  const fits = (Array.isArray(dpList) ? dpList : []).some((p) =>
+    p && String(objField(p, 'Type') || 'Video') === 'Video'
+      && listMatches(objField(p, 'Container'), container, CONTAINER_NAMES)
+      && listMatches(objField(p, 'VideoCodec'), video.codec, CODEC_NAMES)
+      && (!audio || listMatches(objField(p, 'AudioCodec'), audio.codec, CODEC_NAMES)));
   if (!fits) return no(`${what} is not on the app list`);
-  const facts = profileFacts(video, audio, container);
-  if (!codecProfilesAllow(profile.CodecProfiles, 'Video', video.codec, container, facts)) return no(`${what} video limits (${facts.VideoRangeType}, ${facts.VideoBitDepth || '?'}-bit)`);
-  if (audio && !codecProfilesAllow(profile.CodecProfiles, 'VideoAudio', audio.codec, container, facts)) return no(`${what} audio limits`);
+  const facts = profileFacts(video, audio, container, bitRate);
+  const cpList = objField(profile, 'CodecProfiles');
+  if (!codecProfilesAllow(cpList, 'Video', video.codec, container, facts)) return no(`${what} video limits (${facts.VideoRangeType}, ${facts.VideoBitDepth || '?'}-bit)`);
+  if (audio && !codecProfilesAllow(cpList, 'VideoAudio', audio.codec, container, facts)) return no(`${what} audio limits`);
   return { ok: true, why: what };
 }
 
@@ -1650,15 +1863,17 @@ function vttToSrt(vtt) {
   const blocks = raw.split(/\n{2,}/);
   const cues = [];
   let n = 0;
+  const normTs = (s) => s.replace(/(^|\s)(\d{1,2}:)?(\d{2}:\d{2})\.(\d{1,3})/g, (_, sp, hr, mmss, ms) => {
+    const h = hr ? hr.slice(0, -1).padStart(2, '0') : '00';
+    return `${sp}${h}:${mmss},${ms.padEnd(3, '0')}`;
+  });
   for (const blk of blocks) {
     const lines = blk.split('\n').filter((l) => l.trim() !== '');
     if (!lines.length) continue;
     if (/^(WEBVTT|NOTE\b|STYLE\b|REGION\b)/i.test(lines[0])) continue;
     const ti = lines.findIndex((l) => l.includes('-->'));
     if (ti < 0) continue;
-    const time = lines[ti].replace(/(\d{2,}:\d{2}:\d{2})\.(\d{3})/g, '$1,$2')
-      .replace(/(^|\s)(\d{2}:\d{2})\.(\d{3})/g, '$100:$2,$3')
-      .replace(/(-->\s*\d{2,}:\d{2}:\d{2},\d{3})\s+.*$/, '$1');
+    const time = normTs(lines[ti]).replace(/(-->\s*\d{2,}:\d{2}:\d{2},\d{3})\s+.*$/, '$1');
     const text = lines.slice(ti + 1).join('\n').replace(/<\/?c(?:\.[^>]*)?>/gi, '').trim();
     if (!text) continue;
     n += 1;
@@ -1678,16 +1893,18 @@ function stampSubtitleUrls(streams, itemId, mountId, uid, format = 'vtt') {
     ? deps.auth.streamToken(uid, mountId) : '';
   const ext = format === 'srt' ? 'srt' : 'vtt';
   const codec = ext === 'srt' ? 'srt' : 'webvtt';
-  for (const row of streams) {
-    if (!row || row.Type !== 'Subtitle' || row.DeliveryMethod !== 'External') continue;
-    if (ext === 'srt') row.Codec = codec;
-    if (row.DeliveryUrl) continue;
-    row.DeliveryUrl = `/videos/${itemId}/${mountId}/subtitles/${row.Index}/stream.${ext}${key ? `?api_key=${encodeURIComponent(key)}` : ''}`;
-  }
-  return streams;
+  return streams.map((row) => {
+    if (!row || row.Type !== 'Subtitle' || row.DeliveryMethod !== 'External') return row;
+    const copy = { ...row };
+    if (ext === 'srt') copy.Codec = codec;
+    if (!copy.DeliveryUrl) {
+      copy.DeliveryUrl = `/videos/${itemId}/${mountId}/subtitles/${copy.Index}/stream.${ext}${key ? `?api_key=${encodeURIComponent(key)}` : ''}`;
+    }
+    return copy;
+  });
 }
 
-function subtitleStream(index, lang, title, forced) {
+function subtitleStream(index, lang, title, forced, sdh) {
   const code = String(lang || '').toLowerCase();
   return completeStream({
     Index: index,
@@ -1697,6 +1914,7 @@ function subtitleStream(index, lang, title, forced) {
     DisplayTitle: SUB_LANG[code] || title || 'Subtitles',
     IsDefault: false,
     IsForced: !!forced,
+    IsHearingImpaired: !!sdh,
     IsExternal: true,
     DeliveryMethod: 'External',
   });
@@ -1713,12 +1931,12 @@ function streamsWithSubtitles(probe, sidecars) {
   let index = streams.reduce((n, row) => Math.max(n, Number(row.Index) + 1), 0);
   for (const track of (probe && probe.subs) || []) {
     if (!track || !track.text) continue;
-    streams.push(subtitleStream(index, track.lang, track.title, false));
+    streams.push(subtitleStream(index, track.lang, track.title, !!track.forced, !!track.sdh));
     byIndex.set(index, { embedded: track.rel, lang: track.lang || '' });
     index += 1;
   }
   for (const file of sidecars || []) {
-    streams.push(subtitleStream(index, file.lang, file.title, file.forced));
+    streams.push(subtitleStream(index, file.lang, file.title, !!file.forced, !!file.sdh));
     byIndex.set(index, { file: file.file, ext: file.ext, lang: file.lang || '' });
     index += 1;
   }
@@ -1730,14 +1948,26 @@ async function attachLocalMedia(ctx, item, parsed) {
   const info = await deps.localMediaInfo(ctx, parsed.libId, parsed.idx);
   if (!info) return item;
   if (info.seconds) item.RunTimeTicks = Math.round(info.seconds * 10000000);
-  const streams = mediaStreamsFromProbe(info.probe);
-  if (streams) {
+  const sidecars = typeof deps.localSubtitles === 'function'
+    ? (deps.localSubtitles(ctx, parsed.libId, parsed.idx) || [])
+    : [];
+  const probed = mediaStreamsFromProbe(info.probe);
+  if (probed || sidecars.length) {
+    const streams = streamsWithSubtitles(info.probe, sidecars).streams;
+    const defAudio = chosenAudioIndex(streams);
     item.MediaSources = [completeSource({
       Id: item.Id,
+      Name: item.Name || '',
       Protocol: 'File',
+      Container: sourceContainer(info.probe, item.Name) || 'mkv',
+      IsRemote: false,
       RunTimeTicks: item.RunTimeTicks,
+      ...(defAudio != null ? { DefaultAudioStreamIndex: defAudio } : {}),
+      DefaultSubtitleStreamIndex: -1,
       MediaStreams: streams,
     })];
+    item.MediaSourceCount = item.MediaSources.length;
+    item.MediaStreams = streams;
   }
   return item;
 }
@@ -1769,7 +1999,15 @@ async function catalogList(kind, start, limit, view) {
   const today = new Date().toISOString().slice(0, 10);
   const sort = tmdbSort(kind, view);
   const year = view && view.years && view.years[0];
-  const genre = (view && view.genreIds && view.genreIds[0]) || (view && genreIdsFromNames(view.genres, kind)[0]);
+  const rawGenreId = view && view.genreIds && view.genreIds[0];
+  let genre = 0;
+  if (rawGenreId) {
+    const gName = GENRE_BY_ID[rawGenreId];
+    const mapped = gName ? genreIdsFromNames([gName], kind)[0] : 0;
+    genre = mapped || rawGenreId;
+  } else if (view && view.genres && view.genres.length) {
+    genre = genreIdsFromNames(view.genres, kind)[0] || 0;
+  }
   const voteFloor = !view || !view.sortBy ? (kind === 'movie' ? 300 : 100) : 50;
   const extra = [
     year ? (kind === 'movie' ? `&primary_release_year=${year}` : `&first_air_date_year=${year}`) : '',
@@ -1842,12 +2080,12 @@ function liveProgramItemId(chId, startMs) {
 }
 
 function isLiveChannelUuid(id) {
-  const s = String(id || '').toLowerCase();
+  const s = canonicalUuid(id);
   return ITEM_UUID.test(s) && s.startsWith('0c');
 }
 
 function isLiveProgramUuid(id) {
-  const s = String(id || '').toLowerCase();
+  const s = canonicalUuid(id);
   return ITEM_UUID.test(s) && s.startsWith('0d');
 }
 
@@ -1855,7 +2093,7 @@ const recentLivePrograms = new Map();
 const LIVE_PROGRAM_CACHE_CAP = 4000;
 function rememberLiveProgram(item) {
   if (!item || !item.Id) return item;
-  const key = String(item.Id).toLowerCase();
+  const key = canonicalUuid(item.Id);
   recentLivePrograms.delete(key);
   recentLivePrograms.set(key, item);
   while (recentLivePrograms.size > LIVE_PROGRAM_CACHE_CAP) {
@@ -1866,8 +2104,8 @@ function rememberLiveProgram(item) {
 
 function defaultLiveStreams() {
   return [
-    completeStream({ Index: 0, Type: 'Video', Codec: 'h264', Width: 1920, Height: 1080, IsDefault: true }),
-    completeStream({ Index: 1, Type: 'Audio', Codec: 'aac', Channels: 2, IsDefault: true }),
+    completeStream({ Index: 0, Type: 'Video', Codec: 'h264', Width: 1920, Height: 1080, VideoRange: 'SDR', VideoRangeType: 'SDR', IsDefault: true, DisplayTitle: '1080p' }),
+    completeStream({ Index: 1, Type: 'Audio', Codec: 'aac', Channels: 2, Language: 'und', IsDefault: true, DisplayTitle: 'Stereo' }),
   ];
 }
 
@@ -1938,8 +2176,11 @@ function tvProgramItem(ch, prog) {
       SupportsTranscoding: true,
       RequiresOpening: false,
       RequiresClosing: false,
+      DefaultAudioStreamIndex: 1,
+      DefaultSubtitleStreamIndex: -1,
       MediaStreams: defaultLiveStreams(),
     })],
+    MediaSourceCount: 1,
     MediaStreams: defaultLiveStreams(),
     UserData: {
       PlaybackPositionTicks: 0,
@@ -1964,8 +2205,12 @@ function tvChannelItem(ch, curProg) {
     ChannelType: 'TV',
     Type: 'TvChannel',
     MediaType: 'Video',
+    LocationType: 'Virtual',
+    Overview: (curProg && curProg.desc) || '',
     IsLive: true,
     IsFolder: false,
+    CanDelete: false,
+    CanDownload: false,
     Genres: ch.group ? [ch.group] : [],
     GenreItems: ch.group ? [{ Name: ch.group, Id: nameGuid(ch.group) }] : [],
     People: [],
@@ -1986,8 +2231,11 @@ function tvChannelItem(ch, curProg) {
       SupportsTranscoding: true,
       RequiresOpening: false,
       RequiresClosing: false,
+      DefaultAudioStreamIndex: 1,
+      DefaultSubtitleStreamIndex: -1,
       MediaStreams: defaultLiveStreams(),
     })],
+    MediaSourceCount: 1,
     UserData: {
       PlaybackPositionTicks: 0,
       PlayCount: 0,
@@ -2011,11 +2259,18 @@ function liveChannelMediaSource(ctx, ch, body) {
   const roku = /\bRoku\b/i.test(blob);
   const tizenOrWebOs = /\b(?:Tizen|web0s|webos|SMART-TV)\b/i.test(blob);
   const desktop = desktopWebPlayer(ctx);
+  // iOS Safari / Jellyfin Mobile WKWebView uses AVPlayer which cannot play raw MPEG-TS;
+  // native Swiftfin/Infuse/VidHub/VLC/Streamyfin/Fladder use VLCKit/mpv and direct-play TS fine.
+  const iosWeb = /\b(?:iPhone|iPad|iPod)\b/i.test(blob) && !/\b(?:Swiftfin|Infuse|VidHub|VLC|Streamyfin|Fladder)\b/i.test(blob);
   const off = (v) => v === false || String(v).toLowerCase() === 'false';
-  const directDisallowed = desktop || roku || tizenOrWebOs || off(queryField(ctx, body, 'EnableDirectPlay'));
-  const canDirect = !directDisallowed || isNativeHls;
-  const canTranscode = !!(urls.hasFfmpeg || isNativeHls);
-  const transcodeUrl = isNativeHls ? urls.nativeUrl : (urls.hasFfmpeg ? urls.hlsUrl : '');
+  const explicitNoDirect = off(queryField(ctx, body, 'EnableDirectPlay'));
+  const playerDisallowsTs = desktop || roku || tizenOrWebOs || iosWeb;
+  const canDirect = !explicitNoDirect && (!playerDisallowsTs || isNativeHls);
+  const transcodeUrl = (isNativeHls && !explicitNoDirect)
+    ? urls.nativeUrl
+    : (urls.hasFfmpeg ? urls.hlsUrl : (isNativeHls ? urls.nativeUrl : ''));
+  const canTranscode = !!transcodeUrl;
+  if (!canDirect && !canTranscode) return null;
   const source = completeSource({
     Id: uuid,
     Protocol: 'Http',
@@ -2028,6 +2283,8 @@ function liveChannelMediaSource(ctx, ch, body) {
     SupportsTranscoding: canTranscode,
     RequiresOpening: false,
     RequiresClosing: false,
+    DefaultAudioStreamIndex: 1,
+    DefaultSubtitleStreamIndex: -1,
     MediaStreams: defaultLiveStreams(),
   });
   if (canDirect) {
@@ -2044,31 +2301,38 @@ function liveChannelMediaSource(ctx, ch, body) {
 
 async function findLiveChannel(ctx, itemId) {
   if (!isLiveChannelUuid(itemId) || typeof deps.jellyfinLiveChannels !== 'function') return null;
-  const target = String(itemId).toLowerCase();
+  const target = canonicalUuid(itemId);
   const chans = await deps.jellyfinLiveChannels(ctx);
   return (chans || []).find((ch) => liveChannelItemId(ch.id) === target) || null;
 }
 
-async function findLiveChannelForItem(ctx, itemId) {
-  if (isLiveChannelUuid(itemId)) return findLiveChannel(ctx, itemId);
-  if (!isLiveProgramUuid(itemId) || typeof deps.jellyfinLiveChannels !== 'function') return null;
-  const key = String(itemId).toLowerCase();
+async function findLiveProgram(ctx, itemId) {
+  if (!isLiveProgramUuid(itemId)) return null;
+  const key = canonicalUuid(itemId);
   const cached = recentLivePrograms.get(key);
-  if (cached && cached.ChannelId) return findLiveChannel(ctx, cached.ChannelId);
-  if (typeof deps.jellyfinLivePrograms !== 'function') return null;
+  if (cached && cached.ChannelId) {
+    const ch = await findLiveChannel(ctx, cached.ChannelId);
+    if (ch) return { program: cached, channel: ch };
+  }
+  if (typeof deps.jellyfinLiveChannels !== 'function' || typeof deps.jellyfinLivePrograms !== 'function') return null;
   const chans = await deps.jellyfinLiveChannels(ctx);
-  const slice = (chans || []).slice(0, 200);
   const now = Date.now();
-  const progMap = deps.jellyfinLivePrograms(ctx, slice, { from: now - 3600000, to: now + 6 * 3600000 });
-  for (const ch of slice) {
+  const progMap = deps.jellyfinLivePrograms(ctx, chans || [], { from: now - 3600000, to: now + 6 * 3600000 });
+  for (const ch of chans || []) {
     for (const p of (progMap && progMap.get(ch.id)) || []) {
       if (liveProgramItemId(ch.id, p.start) === key) {
-        tvProgramItem(ch, p);
-        return ch;
+        const program = tvProgramItem(ch, p);
+        return { program, channel: ch };
       }
     }
   }
   return null;
+}
+
+async function findLiveChannelForItem(ctx, itemId) {
+  if (isLiveChannelUuid(itemId)) return findLiveChannel(ctx, itemId);
+  const found = await findLiveProgram(ctx, itemId);
+  return found ? found.channel : null;
 }
 
 function libraryFolder(id) {
@@ -2079,7 +2343,7 @@ function libraryFolder(id) {
 }
 
 async function itemById(id, ctx) {
-  const rawLower = String(id || '').trim().toLowerCase();
+  const rawLower = canonicalUuid(id);
   const namedHit = NAMED_GUID_MAP.get(rawLower);
   if (namedHit) {
     return {
@@ -2087,10 +2351,26 @@ async function itemById(id, ctx) {
       Id: rawLower,
       Name: namedHit.name,
       Type: namedHit.type,
+      MediaType: 'Unknown',
       IsFolder: true,
       ImageTags: {},
       BackdropImageTags: [],
+      UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false, Key: rawLower, ItemId: rawLower },
     };
+  }
+  if (isLiveChannelUuid(id)) {
+    const ch = await findLiveChannel(ctx, id);
+    if (!ch) return null;
+    const now = Date.now();
+    const map = typeof deps.jellyfinLivePrograms === 'function'
+      ? deps.jellyfinLivePrograms(ctx, [ch], { from: now - 3600000, to: now + 3600000 })
+      : new Map();
+    const cur = ((map && map.get(ch.id)) || []).find((p) => p.start <= now && p.stop > now) || null;
+    return tvChannelItem(ch, cur);
+  }
+  if (isLiveProgramUuid(id)) {
+    const found = await findLiveProgram(ctx, id);
+    return found ? found.program : null;
   }
   id = internalItemId(id);
   const folder = libraryFolder(id);
@@ -2159,7 +2439,7 @@ async function itemById(id, ctx) {
       aspect: 0.6666667,
       extra: {
         ...(d.place_of_birth ? { ProductionLocations: [d.place_of_birth] } : {}),
-        ...(d.deathday ? { EndDate: d.deathday } : {}),
+        ...(isoDateOnly(d.deathday) ? { EndDate: isoDateOnly(d.deathday) } : {}),
       },
     });
   }
@@ -2181,7 +2461,16 @@ function watchKeyFromId(id) {
   return '';
 }
 
-function userDataFromRow(row, fallbackSeconds, itemId) {
+function isContainerWatchItem(itemType, itemId) {
+  if (itemType) {
+    const t = String(itemType).toLowerCase();
+    return t === 'series' || t === 'season' || t === 'boxset';
+  }
+  const parsed = parseItemId(itemId);
+  return !!(parsed && (parsed.type === 'series' || parsed.type === 'season' || parsed.type === 'localseason'));
+}
+
+function userDataFromRow(row, fallbackSeconds, itemId, itemType) {
   const position = Math.max(0, Number(row && row.position) || 0);
   const duration = Math.max(0, Number(row && row.duration) || fallbackSeconds || 0);
   const pct = Number(row && row.traktPct) || 0;
@@ -2199,14 +2488,16 @@ function userDataFromRow(row, fallbackSeconds, itemId) {
     lastPlayed = Number.isNaN(at.getTime()) ? new Date().toISOString() : at.toISOString();
   }
   // Android TV reads these as numbers. A missing one, or a 404 body, closes the app
-  // when you mark watched or favorite.
+  // when you mark watched or favorite. Only container items (Series/Season/BoxSet)
+  // carry a non-zero UnplayedItemCount; Roku draws a purple "1" badge on any Movie
+  // or Episode poster with UnplayedItemCount > 0.
   return {
     PlaybackPositionTicks: Math.round(clock * 10000000) || 0,
     PlayedPercentage: Number.isFinite(playedPct) ? playedPct : 0,
     PlayCount: played ? 1 : 0,
     IsFavorite: !!(row && row.favorite),
     Played: played,
-    UnplayedItemCount: played ? 0 : 1,
+    UnplayedItemCount: isContainerWatchItem(itemType, itemId) ? (played ? 0 : 1) : 0,
     LastPlayedDate: lastPlayed,
     Key: short || publicItemId(itemId),
     ItemId: publicItemId(short || itemId),
@@ -2220,7 +2511,7 @@ function paintWatch(ctx, item) {
   const row = deps.jellyfinWatchGet(ctx, watchKeyFromId(item.Id), localItemWatchKey.get(item));
   if (!row) return item;
   const fallback = item.RunTimeTicks ? item.RunTimeTicks / 10000000 : 0;
-  item.UserData = userDataFromRow(row, fallback, item.Id);
+  item.UserData = userDataFromRow(row, fallback, item.Id, item.Type);
   return item;
 }
 
@@ -2233,41 +2524,43 @@ function itemFromWatchRow(ctx, row) {
   if (!row || !row.key) return null;
   const meta = row.meta || {};
   const duration = Math.max(0, Number(row.duration) || 0);
-  const extra = {
+  const baseExtra = {
     MediaType: 'Video',
     LocationType: 'Remote',
-    UserData: userDataFromRow(row, duration),
   };
   const movie = /^tmdb:movie:(\d+)$/.exec(row.key);
   if (movie) {
+    const id = `m${movie[1]}`;
     return baseItem({
-      id: `m${movie[1]}`,
+      id,
       name: meta.title || 'Movie',
       type: 'Movie',
       poster: 'tmdb',
       year: meta.year || null,
       runtime: duration / 60,
       aspect: 0.6666667,
-      extra,
+      extra: { ...baseExtra, UserData: userDataFromRow(row, duration, id, 'Movie') },
     });
   }
   const show = /^tmdb:tv:(\d+)$/.exec(row.key);
   if (show) {
+    const id = `t${show[1]}`;
     return baseItem({
-      id: `t${show[1]}`,
+      id,
       name: meta.title || 'Show',
       type: 'Series',
       poster: 'tmdb',
       year: meta.year || null,
       aspect: 0.6666667,
-      extra: { ...extra, IsFolder: true },
+      extra: { ...baseExtra, IsFolder: true, UserData: userDataFromRow(row, duration, id, 'Series') },
     });
   }
   const ep = /^tmdb:tv:(\d+):s(\d+)e(\d+)$/.exec(row.key);
   if (ep) {
+    const id = `e${ep[1]}s${ep[2]}e${ep[3]}`;
     const showName = seriesLabel(meta.title);
     return baseItem({
-      id: `e${ep[1]}s${ep[2]}e${ep[3]}`,
+      id,
       name: meta.episodeTitle || `Episode ${ep[3]}`,
       type: 'Episode',
       poster: 'tmdb',
@@ -2277,7 +2570,8 @@ function itemFromWatchRow(ctx, row) {
       runtime: duration / 60,
       aspect: 1.7777778,
       extra: {
-        ...extra,
+        ...baseExtra,
+        UserData: userDataFromRow(row, duration, id, 'Episode'),
         SeriesId: `t${ep[1]}`,
         SeriesName: showName || meta.title || '',
         SeasonId: `n${ep[1]}s${Number(ep[2])}`,
@@ -2293,14 +2587,14 @@ function itemFromWatchRow(ctx, row) {
     const hit = deps.localByKey(ctx, row.key);
     const item = hit ? localJellyItem(hit.item, hit.libId) : null;
     if (!item) return null;
-    item.UserData = userDataFromRow(row, duration || (item.RunTimeTicks / 10000000), item.Id);
+    item.UserData = userDataFromRow(row, duration || (item.RunTimeTicks / 10000000), item.Id, item.Type);
     return item;
   }
   const local = /^local:([a-f0-9]{8,40}):(\d{1,5})$/.exec(row.key);
   if (local && typeof deps.localOne === 'function') {
     const item = localJellyItem(deps.localOne(ctx, local[1], Number(local[2])), local[1]);
     if (!item) return null;
-    item.UserData = userDataFromRow(row, duration || (item.RunTimeTicks / 10000000), item.Id);
+    item.UserData = userDataFromRow(row, duration || (item.RunTimeTicks / 10000000), item.Id, item.Type);
     return item;
   }
   return null;
@@ -2348,12 +2642,15 @@ function localJellyItem(row, libId) {
     }));
   }
   if (kind === 'episode') {
-    const season = Number(row.s || row.season) || 1;
-    const episodeNumber = Number(row.e || row.episode) || null;
+    const rawSeason = row.s != null ? Number(row.s) : (row.season != null ? Number(row.season) : 1);
+    const season = Number.isFinite(rawSeason) && rawSeason >= 0 ? Math.trunc(rawSeason) : 1;
+    const rawEp = row.e != null ? Number(row.e) : (row.episode != null ? Number(row.episode) : NaN);
+    const episodeNumber = Number.isFinite(rawEp) && rawEp >= 0 ? Math.trunc(rawEp) : null;
     const showName = seriesLabel(row.title);
+    const hasShowIdx = row.showIdx != null && Number.isFinite(Number(row.showIdx));
     return tagKey(baseItem({
       ...common,
-      name: row.epTitle || (episodeNumber ? `Episode ${episodeNumber}` : row.title || ''),
+      name: row.epTitle || (episodeNumber != null ? `Episode ${episodeNumber}` : row.title || ''),
       type: 'Episode',
       thumb: common.poster || common.backdrop || hasArt ? 'local' : '',
       backdrop: common.backdrop || (hasArt ? 'local' : ''),
@@ -2361,11 +2658,13 @@ function localJellyItem(row, libId) {
       aspect: 1.7777778,
       extra: {
         MediaType: 'Video',
-        LocationType: 'File',
-        SeriesId: localId(libId, row.showIdx),
+        LocationType: 'FileSystem',
+        ...(hasShowIdx ? {
+          SeriesId: localId(libId, Number(row.showIdx)),
+          SeasonId: `${localId(libId, Number(row.showIdx))}s${season}`,
+        } : {}),
         SeriesName: showName || row.title || '',
-        SeasonId: `${localId(libId, row.showIdx)}s${season}`,
-        SeasonName: `Season ${season}`,
+        SeasonName: season === 0 ? 'Specials' : `Season ${season}`,
         ParentIndexNumber: season,
         IndexNumber: episodeNumber,
         CommunityRating: Number(row.rating) > 0 ? Number(row.rating) : undefined,
@@ -2380,7 +2679,7 @@ function localJellyItem(row, libId) {
     childCount: 0,
     extra: {
       MediaType: 'Video',
-      LocationType: 'File',
+      LocationType: 'FileSystem',
       CommunityRating: Number(row.rating) > 0 ? Number(row.rating) : undefined,
     },
   }));
@@ -2480,38 +2779,39 @@ function diskPlayNext(ctx) {
 
 async function nextUpItems(ctx) {
   const q = ctx.url && ctx.url.searchParams;
-  const series = parseItemId((q && (q.get('SeriesId') || q.get('seriesId'))) || '');
-  const parent = parseItemId((q && (q.get('ParentId') || q.get('parentId'))) || '');
-  const parentRaw = internalItemId(String((q && (q.get('ParentId') || q.get('parentId'))) || ''));
+  const series = parseItemId(qGet(q, 'SeriesId', 'seriesId'));
+  const parent = parseItemId(qGet(q, 'ParentId', 'parentId'));
+  const parentRaw = internalItemId(qGet(q, 'ParentId', 'parentId'));
   const ranked = [];
   const catalogOk = parentRaw !== 'viewmovies' && (!parent || parent.type !== 'locallib') && (!series || series.type === 'series');
   if (catalogOk && typeof deps.jellyfinNextCatalog === 'function') {
-      const catalog = await deps.jellyfinNextCatalog(ctx, series && series.type === 'series' ? series.tmdbId : null);
-      for (const row of catalog || []) {
-        if (series && series.type === 'series' && Number(row.tmdbId) !== series.tmdbId) continue;
-        ranked.push({
-          at: row.updatedAt || 0,
-          item: baseItem({
-            id: `e${row.tmdbId}s${row.season}e${row.episode}`,
-            name: row.episodeName || `Episode ${row.episode}`,
-            overview: row.overview || '',
-            type: 'Episode',
-            poster: row.tmdbId ? 'tmdb' : '',
-            thumb: row.tmdbId ? 'tmdb' : '',
-            backdrop: row.tmdbId ? 'tmdb' : '',
-            runtime: 0,
-            aspect: 1.7777778,
-            extra: {
-              MediaType: 'Video',
-              SeriesId: `t${row.tmdbId}`,
-              SeriesName: row.title || '',
-              SeasonId: `n${row.tmdbId}s${row.season}`,
-              SeasonName: `Season ${row.season}`,
-              ParentIndexNumber: row.season,
-              IndexNumber: row.episode,
-            },
-          }),
-        });
+    const catalog = await deps.jellyfinNextCatalog(ctx, series && series.type === 'series' ? series.tmdbId : null);
+    for (const row of catalog || []) {
+      if (series && series.type === 'series' && Number(row.tmdbId) !== series.tmdbId) continue;
+      ranked.push({
+        at: row.updatedAt || 0,
+        item: baseItem({
+          id: `e${row.tmdbId}s${row.season}e${row.episode}`,
+          name: row.episodeName || `Episode ${row.episode}`,
+          overview: row.overview || '',
+          type: 'Episode',
+          poster: row.tmdbId ? 'tmdb' : '',
+          thumb: row.tmdbId ? 'tmdb' : '',
+          backdrop: row.tmdbId ? 'tmdb' : '',
+          runtime: row.runtime || 0,
+          aspect: 1.7777778,
+          extra: {
+            MediaType: 'Video',
+            LocationType: 'Remote',
+            SeriesId: `t${row.tmdbId}`,
+            SeriesName: row.title || '',
+            SeasonId: `n${row.tmdbId}s${row.season}`,
+            SeasonName: `Season ${row.season}`,
+            ParentIndexNumber: row.season,
+            IndexNumber: row.episode,
+          },
+        }),
+      });
     }
   }
   if (parentRaw === 'viewshows' || parentRaw === 'viewmovies') {
@@ -2529,12 +2829,29 @@ async function nextUpItems(ctx) {
 
 function trimCatalog(ctx, page, view) {
   if (!page || !Array.isArray(page.items)) return page;
-  if (view.starts) page.items = page.items.filter((item) => nameStartsWith(item.Name, view.starts));
+  const beforeLen = page.items.length;
+  let filtered = false;
+  if (view.starts) {
+    filtered = true;
+    page.items = page.items.filter((item) => nameStartsWith(item.Name, view.starts));
+  }
+  if (view.startsOrGreater) {
+    filtered = true;
+    const min = String(view.startsOrGreater).trim().toLowerCase();
+    page.items = page.items.filter((item) => {
+      const stripped = String(item.Name || '').trim().toLowerCase().replace(/^(the|an|a)\s+/, '');
+      return stripped >= min;
+    });
+  }
   if (view.filters.includes('isunplayed') && typeof deps.jellyfinWatchGet === 'function') {
+    filtered = true;
     page.items = page.items.filter((item) => {
       const saved = deps.jellyfinWatchGet(ctx, watchKeyFromId(item.Id));
       return !(saved && saved.watched);
     });
+  }
+  if (filtered && page.items.length < beforeLen && page.total <= beforeLen) {
+    page.total = page.items.length;
   }
   return page;
 }
@@ -2569,14 +2886,15 @@ function watchShelf(ctx, kind, start, limit, view) {
 
 async function itemsFor(ctx, opts = {}) {
   const q = ctx.url && ctx.url.searchParams;
-  const rawIds = String((q && (q.get('Ids') || q.get('ids'))) || '').trim();
+  const rawIds = String(qGet(q, 'Ids', 'ids') || '').trim();
   if (rawIds) {
-    const ids = rawIds.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50);
+    const ids = rawIds.split(/[|,]/).map((s) => s.trim()).filter(Boolean).slice(0, 50);
     const loaded = (await mapLimit(ids, 6, (id) => itemById(id, ctx).catch(() => null))).filter(Boolean);
     return { items: loaded, total: loaded.length, paged: true };
   }
-  const parent = internalItemId(String((q && (q.get('ParentId') || q.get('parentId'))) || ''));
-  const types = String((q && (q.get('IncludeItemTypes') || q.get('includeItemTypes'))) || '').toLowerCase();
+  const parent = internalItemId(qGet(q, 'ParentId', 'parentId'));
+  const typeList = listParam(q, ['IncludeItemTypes', 'includeItemTypes']).map((s) => s.toLowerCase());
+  const types = typeList.join(',');
   const { start, limit } = windowOf(ctx);
   const personIds = listParam(q, ['PersonIds', 'personIds']);
   if (personIds.length) {
@@ -2584,14 +2902,13 @@ async function itemsFor(ctx, opts = {}) {
     if (!parsedPerson || parsedPerson.type !== 'person') return { items: [], total: 0, paged: true };
     const credits = await tmdbGet(`/person/${parsedPerson.tmdbId}/combined_credits`);
     const raw = [...((credits && credits.cast) || []), ...((credits && credits.crew) || [])];
-    const wantTypes = types.split(',').map((s) => s.trim()).filter(Boolean);
     const seen = new Set();
     const out = [];
     for (const row of raw.sort((a, b) => (Number(b && b.popularity) || 0) - (Number(a && a.popularity) || 0))) {
       if (!row || !row.id) continue;
       const mt = row.media_type === 'tv' ? 'series' : (row.media_type === 'movie' ? 'movie' : '');
       if (!mt) continue;
-      if (wantTypes.length && !wantTypes.includes(mt)) continue;
+      if (typeList.length && !typeList.includes(mt)) continue;
       const key = `${mt}:${row.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -2600,7 +2917,11 @@ async function itemsFor(ctx, opts = {}) {
     return { items: out.slice(start, start + limit), total: out.length, paged: true };
   }
   const view = queryView(ctx);
-  const localParent = parseItemId(parent);
+  // Roku / Swiftfin sometimes query /Items?SeasonId=... or /Items?SeriesId=... without ParentId.
+  const effectiveParent = parent
+    || internalItemId(qGet(q, 'SeasonId', 'seasonId'))
+    || internalItemId(qGet(q, 'SeriesId', 'seriesId'));
+  const localParent = parseItemId(effectiveParent);
   if (localParent && localParent.type === 'locallib' && typeof deps.localPage === 'function') {
     const wanted = localView(view);
     if (opts.latest && !view.sortBy) wanted.sort = 'added.desc';
@@ -2618,50 +2939,85 @@ async function itemsFor(ctx, opts = {}) {
         paged: true,
       };
     }
-    const page = deps.localPage(ctx, localParent.libId, start, limit, undefined, wanted);
+    const page = deps.localPage(ctx, localParent.libId, start, Math.max(limit, 1), undefined, wanted);
     if (!page) return [];
+    const mapped = limit === 0 ? [] : page.items.map((row) => localJellyItem(row, localParent.libId)).filter(Boolean);
     return {
-      items: page.items.map((row) => localJellyItem(row, localParent.libId)).filter(Boolean),
+      items: mapped,
       total: page.total,
       paged: true,
     };
   }
   if (localParent && localParent.type === 'local') {
-    return localRows(ctx, localParent.libId, localParent.idx)
+    const list = localRows(ctx, localParent.libId, localParent.idx)
       .map((row) => localJellyItem(row, localParent.libId))
       .filter(Boolean);
+    return { items: list, total: list.length, full: true };
   }
   if (localParent && localParent.type === 'localseason') {
-    return localRows(ctx, localParent.libId, localParent.idx)
-      .filter((row) => (Number(row.s || row.season) || 1) === localParent.season)
+    const list = localRows(ctx, localParent.libId, localParent.idx)
+      .filter((row) => {
+        const s = row.s != null ? Number(row.s) : (row.season != null ? Number(row.season) : 1);
+        return (Number.isFinite(s) ? Math.trunc(s) : 1) === localParent.season;
+      })
       .map((row) => localJellyItem(row, localParent.libId))
       .filter(Boolean);
+    return { items: list, total: list.length, full: true };
   }
   const onlyMarked = view.filters.some((filter) => filter === 'isplayed' || filter === 'isresumable' || filter === 'isfavorite');
-  if (!parent && onlyMarked) {
-    const wanted = types.split(',').map((part) => part.trim()).filter(Boolean);
+  if (!effectiveParent && onlyMarked) {
     const rows = (typeof deps.jellyfinWatchRows === 'function' ? deps.jellyfinWatchRows(ctx) : [])
       .filter((row) => savedMatches(row, view.filters));
     const items = rows.map((row) => itemFromWatchRow(ctx, row)).filter((item) => {
       if (!item) return false;
-      if (!wanted.length) return true;
-      return wanted.includes(String(item.Type || '').toLowerCase());
+      if (!typeList.length) return true;
+      return typeList.includes(String(item.Type || '').toLowerCase());
     });
     return { items: items.slice(start, start + limit), total: items.length, paged: true };
   }
-  if (!parent && view.search) return searchShelf(ctx, types, start, limit, view);
-  if (parent === 'viewmovies' || (!parent && types.includes('movie'))) {
+  if (!effectiveParent && view.search) return searchShelf(ctx, types, start, limit, view);
+  const wantMovie = typeList.includes('movie');
+  const wantSeries = typeList.includes('series');
+  const wantVideo = typeList.includes('video') || typeList.includes('episode');
+  if (!effectiveParent && typeList.length && !wantMovie && !wantSeries && !wantVideo) {
+    // Unsupported item types (BoxSet, Audio, MusicAlbum, Book, Playlist, Photo...) return empty cleanly.
+    return { items: [], total: 0, paged: true };
+  }
+  if (!effectiveParent && wantMovie && wantSeries) {
+    if (onlyMarked) {
+      const m = watchShelf(ctx, 'movie', 0, start + limit, view);
+      const s = watchShelf(ctx, 'series', 0, start + limit, view);
+      const combined = m.items.concat(s.items);
+      return { items: combined.slice(start, start + limit), total: m.total + s.total, paged: true };
+    }
+    const [movies, shows] = await Promise.all([
+      catalogList('movie', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
+      catalogList('series', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
+    ]);
+    return {
+      items: movies.items.concat(shows.items).slice(0, limit),
+      total: movies.total + shows.total,
+      paged: true,
+    };
+  }
+  if (effectiveParent === 'viewmovies' || (!effectiveParent && wantMovie)) {
     if (onlyMarked) return watchShelf(ctx, 'movie', start, limit, view);
     return trimCatalog(ctx, await catalogList('movie', start, limit, view), view);
   }
-  if (parent === 'viewshows' || (!parent && types.includes('series'))) {
+  if (effectiveParent === 'viewshows' || (!effectiveParent && wantSeries)) {
     if (onlyMarked) return watchShelf(ctx, 'series', start, limit, view);
     return trimCatalog(ctx, await catalogList('series', start, limit, view), view);
   }
-  const parsed = parseItemId(parent);
-  if (parsed && parsed.type === 'series') return seasonsFor(parsed.tmdbId);
-  if (parsed && parsed.type === 'season') return episodesFor(parsed.tmdbId, parsed.season);
-  if (!parent && !types) {
+  const parsed = parseItemId(effectiveParent);
+  if (parsed && parsed.type === 'series') {
+    const list = await seasonsFor(parsed.tmdbId);
+    return { items: list, total: list.length, full: true };
+  }
+  if (parsed && parsed.type === 'season') {
+    const list = await episodesFor(parsed.tmdbId, parsed.season);
+    return { items: list, total: list.length, full: true };
+  }
+  if (!effectiveParent && !types) {
     const [movies, shows] = await Promise.all([
       catalogList('movie', start, limit),
       catalogList('series', start, limit),
@@ -2672,18 +3028,29 @@ async function itemsFor(ctx, opts = {}) {
 }
 
 async function searchShelf(ctx, types, start, limit, view) {
-  const wanted = String(types || '').split(',').map((part) => part.trim()).filter(Boolean);
+  const wanted = String(types || '').toLowerCase().split(/[|,]/).map((part) => part.trim()).filter(Boolean);
   const wantMovie = !wanted.length || wanted.includes('movie');
   const wantShow = !wanted.length || wanted.includes('series') || wanted.includes('episode');
+  const wantPerson = wanted.includes('person');
   const jobs = [];
   if (wantMovie) jobs.push(catalogList('movie', 0, Math.max(limit, 1), view));
   if (wantShow) jobs.push(catalogList('series', 0, Math.max(limit, 1), view));
+  if (wantPerson && view && view.search) {
+    jobs.push(tmdbGet(`/search/person?query=${encodeURIComponent(view.search)}&include_adult=false`).then((d) => ({
+      items: ((d && d.results) || []).filter((r) => r && r.id && r.name).slice(0, Math.max(limit, 1)).map((r) => {
+        if (r.profile_path) rememberTmdbArt(`p${r.id}`, { poster: r.profile_path });
+        return baseItem({ id: `p${r.id}`, name: r.name, type: 'Person', poster: r.profile_path ? 'tmdb' : '', aspect: 0.6666667 });
+      }),
+    })));
+  }
   const pages = await Promise.all(jobs);
   let items = [];
-  if (typeof deps.localSearch === 'function') {
-    for (const hit of deps.localSearch(ctx, view.search, limit) || []) {
+  if (typeof deps.localSearch === 'function' && (wantMovie || wantShow)) {
+    for (const hit of deps.localSearch(ctx, view.search, Math.max(limit, 1)) || []) {
       const item = hit && localJellyItem(hit.item, hit.libId);
-      if (item) items.push(item);
+      if (!item) continue;
+      if (wanted.length && !wanted.includes(String(item.Type || '').toLowerCase())) continue;
+      items.push(item);
     }
   }
   for (const page of pages) items = items.concat((page && page.items) || []);
@@ -2822,7 +3189,7 @@ function reusableMount(uid, itemId, sentId) {
   const targetId = itemId || baseSent;
   if (!targetId) return null;
   const q = requestedVersionQuality(sentId) || requestedVersionQuality(itemId);
-  const candidates = q ? [lastMountKey(uid, targetId, q)] : [lastMountKey(uid, targetId, 'default'), lastMountKey(uid, targetId, 'latest')];
+  const candidates = q ? [lastMountKey(uid, targetId, q)] : [lastMountKey(uid, targetId, 'latest'), lastMountKey(uid, targetId, 'default')];
   for (const key of candidates) {
     const remembered = lastMount.get(key);
     const stream = liveStream(remembered, uid);
@@ -2994,11 +3361,45 @@ function resumeStartSeconds(ctx, itemId, body, runtimeMinutes) {
 }
 
 function itemUuid(id) {
-  const s = String(id || '').toLowerCase();
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s) ? s : '';
+  const s = canonicalUuid(id);
+  return ITEM_UUID.test(s) ? s : '';
 }
 
-function playPath(payload, startSeconds, audioRel, itemId, durationSeconds) {
+// Roku's native HLS player drops muxed audio inside fMP4 (.m4s) segments and chokes
+// on fMP4 discontinuity pads, so serve MPEG-TS HLS (&fmt=ts) to Roku and any client
+// whose HLS TranscodingProfile explicitly requests ts without mp4.
+function wantsTsHls(ctx, body) {
+  const hdr = (ctx && ctx.req && ctx.req.headers) || {};
+  const blob = `${hdr['user-agent'] || ''} ${hdr.authorization || ''} ${hdr['x-emby-authorization'] || ''}`;
+  if (/\bRoku\b/i.test(blob)) return true;
+  const profile = queryField(ctx, body, 'DeviceProfile');
+  const tps = objField(profile, 'TranscodingProfiles');
+  if (!Array.isArray(tps)) return false;
+  const hlsVideo = tps.filter((p) => p
+    && String(objField(p, 'Type') || 'Video').toLowerCase() === 'video'
+    && String(objField(p, 'Protocol') || '').toLowerCase() === 'hls');
+  if (!hlsVideo.length) return false;
+  const hasTs = hlsVideo.some((p) => /\b(?:ts|mpegts)\b/i.test(String(objField(p, 'Container') || '')));
+  const hasMp4 = hlsVideo.some((p) => /\b(?:mp4|fmp4)\b/i.test(String(objField(p, 'Container') || '')));
+  return hasTs && !hasMp4;
+}
+
+// Older 1080p Roku sticks lack an HEVC/AV1 decoder; when serving MPEG-TS HLS,
+// ask /api/hls to transcode video to H.264 if DeviceProfile explicitly excludes the source codec.
+function tsNeedsVideoTranscode(body, probe) {
+  const video = probe && probe.video && probe.video[0];
+  if (!video || !video.codec) return false;
+  const profile = queryField(null, body, 'DeviceProfile');
+  if (!profile || typeof profile !== 'object') return false;
+  const profiles = [
+    ...(Array.isArray(objField(profile, 'DirectPlayProfiles')) ? objField(profile, 'DirectPlayProfiles') : []),
+    ...(Array.isArray(objField(profile, 'TranscodingProfiles')) ? objField(profile, 'TranscodingProfiles') : []),
+  ].filter((p) => p && String(objField(p, 'Type') || 'Video').toLowerCase() === 'video' && objField(p, 'VideoCodec'));
+  if (!profiles.length) return false;
+  return !profiles.some((p) => listMatches(objField(p, 'VideoCodec'), video.codec, CODEC_NAMES));
+}
+
+function playPath(payload, startSeconds, audioRel, itemId, durationSeconds, opts = {}) {
   // Short pieces, not one endless file. A phone, TV, or desktop that
   // downloads the whole movie holds it all in memory. The official phone
   // app also refuses anything except an HLS playlist.
@@ -3010,7 +3411,8 @@ function playPath(payload, startSeconds, audioRel, itemId, durationSeconds) {
   // end in .m3u8 or the phone will not treat it as a playlist.
   const qpos = pathOnly.indexOf('?');
   const bare = qpos === -1 ? pathOnly : pathOnly.slice(0, qpos);
-  if (/\/api\/hls\/[^/]+$/.test(bare)) {
+  const isHls = /\/api\/hls\/[^/]+$/.test(bare);
+  if (isHls) {
     const movie = itemUuid(itemId);
     const mid = movie ? `/${movie}` : '';
     pathOnly = `${bare}${mid}/master.m3u8${qpos === -1 ? '' : pathOnly.slice(qpos)}`;
@@ -3020,14 +3422,16 @@ function playPath(payload, startSeconds, audioRel, itemId, durationSeconds) {
   const audio = Math.max(0, parseInt(audioRel, 10) || 0);
   const dur = Math.round(Number(durationSeconds) || 0);
   const durQ = dur >= 1 && dur <= 10 * 3600 ? `&dur=${dur}` : '';
+  const fmtQ = isHls && opts.ts ? '&fmt=ts' : '';
+  const tcQ = isHls && opts.ts && opts.transcode ? '&transcode=1' : '';
   // Skip asks again with a new start, because the live pipe itself cannot jump.
-  return `${pathOnly}${join}start=${start}&audio=${audio}&audioSafe=1${durQ}`;
+  return `${pathOnly}${join}start=${start}&audio=${audio}&audioSafe=1${durQ}${fmtQ}${tcQ}`;
 }
 
 // A browser following a redirect needs the full address. PlaybackInfo does not.
 // The apps add the server themselves.
-function servedPlayUrl(ctx, payload, startSeconds, audioRel, itemId, durationSeconds) {
-  const rel = playPath(payload, startSeconds, audioRel, itemId, durationSeconds);
+function servedPlayUrl(ctx, payload, startSeconds, audioRel, itemId, durationSeconds, opts = {}) {
+  const rel = playPath(payload, startSeconds, audioRel, itemId, durationSeconds, opts);
   if (!rel) return '';
   if (/^https?:\/\//i.test(rel)) return rel;
   return `${clientAddress(ctx)}${rel}`;
@@ -3036,13 +3440,32 @@ function servedPlayUrl(ctx, payload, startSeconds, audioRel, itemId, durationSec
 // Desktop still wants a web-shaped source. Android TV 0.19 drops that shape
 // and crashes the next time you press play.
 const qcExchange = new Map();
+const qcMeta = new Map();
+const displayPrefsStore = new Map();
+const playSessionMounts = new Map();
+const deviceMounts = new Map();
+
+function rememberPlaySessionMount(uid, playSessionId, deviceId, mountId) {
+  if (!uid || !mountId) return;
+  if (playSessionId) {
+    playSessionMounts.delete(playSessionId);
+    playSessionMounts.set(playSessionId, { uid, mountId: String(mountId) });
+    while (playSessionMounts.size > 500) playSessionMounts.delete(playSessionMounts.keys().next().value);
+  }
+  if (deviceId) {
+    const k = `${uid}:${deviceId}`;
+    deviceMounts.delete(k);
+    deviceMounts.set(k, String(mountId));
+    while (deviceMounts.size > 500) deviceMounts.delete(deviceMounts.keys().next().value);
+  }
+}
 
 function desktopWebPlayer(ctx) {
   const hdr = (ctx && ctx.req && ctx.req.headers) || {};
   const blob = `${hdr['user-agent'] || ''} ${hdr.authorization || ''} ${hdr['x-emby-authorization'] || ''}`;
-  // Native players (including Jellyfin Desktop / Jellyfin Media Player which embed libmpv on
-  // Windows, macOS, and Linux) must evaluate direct play instead of being forced onto transcoded HLS.
-  if (/Android|Tizen|Web0S|web0s|iPhone|iPad|iPod|Swiftfin|Infuse|Roku|Jellyfin Mobile|JellyfinDesktop|Jellyfin(?:%20|\s+)Desktop|Jellyfin(?:%20|\s+)Media(?:%20|\s+)Player/i.test(blob)) return false;
+  // Native players (including Jellyfin Desktop / Jellyfin Media Player / Kodi / VidHub / Streamyfin /
+  // Fladder / VLC / AppleTV) must evaluate direct play instead of being forced onto transcoded HLS.
+  if (/Android|Tizen|Web0S|web0s|iPhone|iPad|iPod|Swiftfin|Infuse|VidHub|Streamyfin|Fladder|Kodi|JellyCon|\bmpv\b|\bVLC\b|AppleTV|tvOS|CFNetwork|Roku|Jellyfin Mobile|JellyfinDesktop|Jellyfin(?:%20|\s+)Desktop|Jellyfin(?:%20|\s+)Media(?:%20|\s+)Player/i.test(blob)) return false;
   if (/Emby/i.test(blob) && /Windows/i.test(blob)) return true;
   return /Chrome\/|Edg\/|Firefox\/|Safari\//i.test(blob);
 }
@@ -3050,8 +3473,9 @@ function desktopWebPlayer(ctx) {
 // Every app adds the server it already signed into. A full http address gets
 // glued on a second time, so Android, Fire TV, and Roku ask for a page that
 // is not there. The website, Samsung, and LG do the same glue.
-function playUrlForClient(_ctx, payload, startSeconds, audioRel, itemId, durationSeconds) {
-  return playPath(payload, startSeconds, audioRel, itemId, durationSeconds);
+function playUrlForClient(ctx, payload, startSeconds, audioRel, itemId, durationSeconds, opts = {}) {
+  const ts = opts.ts !== undefined ? opts.ts : wantsTsHls(ctx, opts.body);
+  return playPath(payload, startSeconds, audioRel, itemId, durationSeconds, { ...opts, ts });
 }
 
 function playLink(ctx, payload, startSeconds) {
@@ -3069,11 +3493,11 @@ async function handleKind(kind, ctx) {
     return send(ctx.res, 404, { error: 'not found' });
   }
   if (kind === 'ping') {
-    if (ctx.req.method === 'HEAD') {
-      ctx.res.writeHead(200, { ...cors, 'content-type': 'application/json; charset=utf-8', 'content-length': '17' });
-      return ctx.res.end();
-    }
-    return send(ctx.res, 200, 'Jellyfin Server', cors);
+    drainReq(ctx.req);
+    return sendJsonPrimitive(ctx, 200, 'Jellyfin Server', cors);
+  }
+  if (kind === 'utcTime') {
+    return sendJsonPrimitive(ctx, 200, new Date().toISOString(), cors);
   }
   if (kind === 'brandingCss') {
     ctx.res.writeHead(200, { ...cors, 'content-type': 'text/css; charset=utf-8', 'content-length': '0' });
@@ -3086,9 +3510,15 @@ async function handleKind(kind, ctx) {
   if (kind === 'info') {
     return send(ctx.res, 200, {
       ...publicInfo(ctx),
+      OperatingSystemDisplayName: 'Triboon',
+      SystemArchitecture: 'X64',
+      EncoderLocation: 'System',
       HasPendingRestart: false,
+      HasUpdateAvailable: false,
       SupportsLibraryMonitor: false,
       CanSelfRestart: false,
+      CanLaunchWebBrowser: false,
+      CompletedInstallations: [],
     }, cors);
   }
   if (kind === 'systemConfig' || kind === 'startup') {
@@ -3104,36 +3534,60 @@ async function handleKind(kind, ctx) {
   }
   if (kind === 'quickConnect') {
     const enabled = brand ? !!brand.quickConnect : jellyfinQuickConnectOn();
-    return send(ctx.res, 200, { Enabled: enabled }, cors);
+    return sendJsonPrimitive(ctx, 200, enabled, cors);
   }
   if (kind === 'qcInitiate') {
+    drainReq(ctx.req);
     const enabled = brand ? !!brand.quickConnect : jellyfinQuickConnectOn();
     if (!enabled) return send(ctx.res, 400, { error: 'quick connect is off' }, cors);
     if (throttled(ctx, `jfqc:${clientIp(ctx)}`, { max: 30, windowMs: 600000, lockMs: 600000 })) return;
     // Three minutes: the code is on the TV, and the person approves it in the Triboon app.
     const created = auth.qcCreate((brand && brand.qcLabel) || 'Jellyfin', 3 * 60 * 1000);
-    return send(ctx.res, 200, {
-      Authenticated: false,
-      Secret: created.secret,
-      Code: created.code,
+    const meta = {
       DeviceId: authQuoted(ctx, 'DeviceId'),
       DeviceName: authQuoted(ctx, 'Device'),
       AppName: authQuoted(ctx, 'Client'),
       AppVersion: authQuoted(ctx, 'Version'),
       DateAdded: new Date().toISOString(),
+    };
+    qcMeta.delete(created.secret);
+    qcMeta.set(created.secret, meta);
+    while (qcMeta.size > 200) qcMeta.delete(qcMeta.keys().next().value);
+    return send(ctx.res, 200, {
+      Authenticated: false,
+      Secret: created.secret,
+      Code: created.code,
+      ...meta,
     }, cors);
   }
   if (kind === 'qcConnect') {
     const q = ctx.url && ctx.url.searchParams;
-    const secret = q && (q.get('secret') || q.get('Secret'));
+    const secret = qGet(q, 'secret', 'Secret');
     const code = auth.qcFindBySecret(secret);
     const polled = code ? auth.qcPoll(code) : { status: 'expired' };
+    const meta = qcMeta.get(String(secret || '')) || {
+      DeviceId: authQuoted(ctx, 'DeviceId'),
+      DeviceName: authQuoted(ctx, 'Device'),
+      AppName: authQuoted(ctx, 'Client'),
+      AppVersion: authQuoted(ctx, 'Version'),
+      DateAdded: new Date().toISOString(),
+    };
+    if (polled && polled.status === 'pending') {
+      return send(ctx.res, 200, {
+        Authenticated: false,
+        Secret: String(secret || ''),
+        Code: String(code || ''),
+        ...meta,
+      }, cors);
+    }
     if (!polled || polled.status !== 'approved' || !polled.token) {
-      return send(ctx.res, 404, { error: 'pending' }, cors);
+      qcMeta.delete(String(secret || ''));
+      return send(ctx.res, 404, { error: 'expired' }, cors);
     }
     const claims = auth.verifyToken(polled.token, 'session');
     const user = claims && auth.getUser(claims.uid);
-    if (!user) return send(ctx.res, 404, { error: 'pending' }, cors);
+    if (!user) return send(ctx.res, 404, { error: 'expired' }, cors);
+    qcMeta.delete(String(secret || ''));
     // Keep a short-lived one-time exchange slot so Jellyfin 10.8+ clients that follow
     // GET /QuickConnect/Connect with POST /Users/AuthenticateWithQuickConnect also succeed.
     if (secret) {
@@ -3146,6 +3600,7 @@ async function handleKind(kind, ctx) {
       Authenticated: true,
       Secret: String(secret || ''),
       Code: String(code || ''),
+      ...meta,
       User: userDto(user),
       AccessToken: polled.token,
       ServerId: doorServerId(),
@@ -3184,19 +3639,41 @@ async function handleKind(kind, ctx) {
     let body = {};
     try { body = await readJson(ctx.req); } catch { body = {}; }
     const q = ctx.url && ctx.url.searchParams;
-    const code = String((body && (body.Code || body.code)) || (q && (q.get('code') || q.get('Code'))) || '');
+    const code = String((body && (body.Code || body.code)) || qGet(q, 'code', 'Code') || '');
     try {
       auth.qcApprove(code, ctx.user.id);
-      return send(ctx.res, 200, { Authenticated: true }, cors);
+      return sendJsonPrimitive(ctx, 200, true, cors);
     } catch (e) {
       return send(ctx.res, 400, { error: e.message || 'code expired or unknown' }, cors);
     }
   }
   if (kind === 'locale') {
-    return send(ctx.res, 200, { PreferredMetadataLanguage: 'en', MetadataCountryCode: 'US' }, cors);
+    return send(ctx.res, 200, [{ Name: 'English', Value: 'en-us' }], cors);
   }
   if (kind === 'cultures') {
-    return send(ctx.res, 200, [{ Name: 'en-US', DisplayName: 'English', TwoLetterISOLanguageName: 'en' }], cors);
+    return send(ctx.res, 200, [{
+      Name: 'English',
+      DisplayName: 'English',
+      TwoLetterISOLanguageName: 'en',
+      ThreeLetterISOLanguageName: 'eng',
+      ThreeLetterISOLanguageNames: ['eng'],
+    }], cors);
+  }
+  if (kind === 'countries') {
+    return send(ctx.res, 200, [{
+      Name: 'United States',
+      DisplayName: 'United States',
+      TwoLetterISORegionName: 'US',
+      ThreeLetterISORegionName: 'USA',
+    }], cors);
+  }
+  if (kind === 'ratings') {
+    return send(ctx.res, 200, [
+      { Name: 'G', Value: 1 }, { Name: 'PG', Value: 5 }, { Name: 'PG-13', Value: 7 },
+      { Name: 'R', Value: 9 }, { Name: 'NC-17', Value: 10 },
+      { Name: 'TV-Y', Value: 1 }, { Name: 'TV-G', Value: 1 }, { Name: 'TV-PG', Value: 5 },
+      { Name: 'TV-14', Value: 8 }, { Name: 'TV-MA', Value: 9 },
+    ], cors);
   }
   if (kind === 'me') return send(ctx.res, 200, userDto(ctx.user), cors);
   if (kind === 'userById') {
@@ -3205,9 +3682,18 @@ async function handleKind(kind, ctx) {
     if (!user) return send(ctx.res, 404, { error: 'not found' }, cors);
     return send(ctx.res, 200, userDto(user), cors);
   }
+  if (kind === 'userConfig') {
+    if (!owns(ctx, ctx.m[1])) { drainReq(ctx.req); return send(ctx.res, 403, { error: 'not your shelf' }, cors); }
+    drainReq(ctx.req);
+    ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
+    return ctx.res.end();
+  }
+  if (kind === 'userImage') {
+    return send(ctx.res, 404, { error: 'not found' }, cors);
+  }
   if (kind === 'nextup') {
     const q = ctx.url && ctx.url.searchParams;
-    const userId = (q && (q.get('userId') || q.get('UserId'))) || '';
+    const userId = qGet(q, 'userId', 'UserId');
     if (userId && !owns(ctx, userId)) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
     const items = await nextUpItems(ctx);
     return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
@@ -3215,16 +3701,33 @@ async function handleKind(kind, ctx) {
   if (kind === 'emptyPage') return send(ctx.res, 200, emptyPage(), cors);
   if (kind === 'counts') {
     return send(ctx.res, 200, {
-      MovieCount: 0, SeriesCount: 0, EpisodeCount: 0, AlbumCount: 0, SongCount: 0,
+      MovieCount: 0,
+      SeriesCount: 0,
+      EpisodeCount: 0,
+      ArtistCount: 0,
+      ProgramCount: 0,
+      TrailerCount: 0,
+      SongCount: 0,
+      AlbumCount: 0,
+      MusicVideoCount: 0,
+      BoxSetCount: 0,
+      BookCount: 0,
+      ItemCount: 0,
     }, cors);
   }
-  if (kind === 'displayPrefs') {
+  if (kind === 'displayPrefs' || kind === 'saveDisplayPrefs') {
     // The phone player requires every one of these. A missing field closes play.
     // Android TV also asks for "livetv" by that name. A 404 there is the error it shows.
+    const q = ctx.url && ctx.url.searchParams;
+    const userId = qGet(q, 'userId', 'UserId');
+    if (userId && !owns(ctx, userId)) { drainReq(ctx.req); return send(ctx.res, 403, { error: 'not your shelf' }, cors); }
     const prefId = (ctx.m && ctx.m[1]) || 'usersettings';
-    return send(ctx.res, 200, {
+    const client = String(qGet(q, 'client', 'Client') || 'emby').slice(0, 40);
+    const uid = (ctx.user && ctx.user.id) || 'anon';
+    const storeKey = `${uid}:${client.toLowerCase()}:${prefId.toLowerCase()}`;
+    const basePrefs = {
       Id: prefId,
-      Client: 'emby',
+      Client: client,
       SortBy: 'SortName',
       SortOrder: 'Ascending',
       RememberSorting: true,
@@ -3235,9 +3738,112 @@ async function handleKind(kind, ctx) {
       PrimaryImageHeight: 0,
       PrimaryImageWidth: 0,
       CustomPrefs: prefId.toLowerCase() === 'usersettings' ? jellyfinDefaultDisplayCustomPrefs() : {},
+    };
+    if (kind === 'saveDisplayPrefs') {
+      let body = {};
+      try { body = (await readJson(ctx.req)) || {}; } catch { body = {}; }
+      const prev = displayPrefsStore.get(storeKey) || basePrefs;
+      const next = { ...prev, Id: prefId, Client: client };
+      if (typeof body.SortBy === 'string') next.SortBy = body.SortBy.slice(0, 64);
+      if (typeof body.SortOrder === 'string') next.SortOrder = body.SortOrder.slice(0, 32);
+      if (typeof body.RememberSorting === 'boolean') next.RememberSorting = body.RememberSorting;
+      if (typeof body.RememberIndexing === 'boolean') next.RememberIndexing = body.RememberIndexing;
+      if (typeof body.ScrollDirection === 'string') next.ScrollDirection = body.ScrollDirection.slice(0, 32);
+      if (typeof body.ShowBackdrop === 'boolean') next.ShowBackdrop = body.ShowBackdrop;
+      if (typeof body.ShowSidebar === 'boolean') next.ShowSidebar = body.ShowSidebar;
+      if (Number.isFinite(Number(body.PrimaryImageHeight))) next.PrimaryImageHeight = Math.trunc(Number(body.PrimaryImageHeight));
+      if (Number.isFinite(Number(body.PrimaryImageWidth))) next.PrimaryImageWidth = Math.trunc(Number(body.PrimaryImageWidth));
+      if (body.CustomPrefs && typeof body.CustomPrefs === 'object' && !Array.isArray(body.CustomPrefs)) {
+        const clean = {};
+        for (const [k, v] of Object.entries(body.CustomPrefs).slice(0, 50)) {
+          if (typeof k === 'string' && k.length <= 80 && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || v == null)) {
+            clean[k] = v == null ? null : String(v).slice(0, 500);
+          }
+        }
+        next.CustomPrefs = clean;
+      }
+      displayPrefsStore.delete(storeKey);
+      displayPrefsStore.set(storeKey, next);
+      while (displayPrefsStore.size > 500) displayPrefsStore.delete(displayPrefsStore.keys().next().value);
+      ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
+      return ctx.res.end();
+    }
+    const saved = displayPrefsStore.get(storeKey);
+    return send(ctx.res, 200, saved ? { ...basePrefs, ...saved, Id: prefId, Client: client } : basePrefs, cors);
+  }
+  if (kind === 'sessions') return send(ctx.res, 200, ctx.user ? [sessionInfoDto(ctx, ctx.user)] : [], cors);
+  if (kind === 'plugins') return send(ctx.res, 200, [], cors);
+  if (kind === 'rootFolder') {
+    if (ctx.m && ctx.m[1] && !owns(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
+    return send(ctx.res, 200, baseItem({
+      id: 'root',
+      name: 'Root',
+      type: 'AggregateFolder',
+      extra: { IsFolder: true },
+    }), cors);
+  }
+  if (kind === 'genres') {
+    const q = ctx.url && ctx.url.searchParams;
+    const parent = internalItemId(qGet(q, 'ParentId', 'parentId'));
+    const ids = parent === 'viewshows'
+      ? [10759, 16, 35, 80, 99, 18, 10751, 10762, 9648, 10763, 10764, 10765, 10766, 10767, 10768, 37]
+      : (parent === 'viewmovies'
+        ? [28, 12, 16, 35, 80, 99, 18, 10751, 14, 36, 27, 10402, 9648, 10749, 878, 53, 10752, 10770, 37]
+        : Object.keys(GENRE_BY_ID).map(Number));
+    const names = [...new Set(ids.map((id) => GENRE_BY_ID[id]).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const items = names.map((name) => {
+      const id = nameGuid(name);
+      return {
+        ServerId: doorServerId(),
+        Id: id,
+        Name: name,
+        Type: 'Genre',
+        MediaType: 'Unknown',
+        IsFolder: true,
+        ImageTags: {},
+        BackdropImageTags: [],
+        UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false, Key: id, ItemId: id },
+      };
+    });
+    return send(ctx.res, 200, pageOf(items, ctx), cors);
+  }
+  if (kind === 'persons') {
+    const q = ctx.url && ctx.url.searchParams;
+    const term = qGet(q, 'searchTerm', 'SearchTerm').trim();
+    if (term.length < 2) return send(ctx.res, 200, emptyPage(), cors);
+    const data = await tmdbGet(`/search/person?query=${encodeURIComponent(term)}&include_adult=false`);
+    const rows = (data && Array.isArray(data.results)) ? data.results : [];
+    const items = rows.filter((r) => r && r.id && r.name).map((r) => {
+      if (r.profile_path) rememberTmdbArt(`p${r.id}`, { poster: r.profile_path });
+      return baseItem({ id: `p${r.id}`, name: r.name, type: 'Person', poster: r.profile_path ? 'tmdb' : '', aspect: 0.6666667 });
+    });
+    return send(ctx.res, 200, pageOf(items, ctx), cors);
+  }
+  if (kind === 'namedGenre' || kind === 'namedStudio' || kind === 'namedPerson') {
+    let label = '';
+    try { label = decodeURIComponent(String((ctx.m && ctx.m[1]) || '')).trim(); } catch { label = String((ctx.m && ctx.m[1]) || '').trim(); }
+    if (!label) return send(ctx.res, 404, { error: 'not found' }, cors);
+    if (kind === 'namedPerson') {
+      const data = await tmdbGet(`/search/person?query=${encodeURIComponent(label)}&include_adult=false`);
+      const hit = data && Array.isArray(data.results) && data.results.find((r) => r && r.id);
+      if (!hit) return send(ctx.res, 404, { error: 'not found' }, cors);
+      const full = await itemById(`p${hit.id}`, ctx);
+      return full ? send(ctx.res, 200, full, cors) : send(ctx.res, 404, { error: 'not found' }, cors);
+    }
+    const isStudio = kind === 'namedStudio';
+    const id = nameGuid(isStudio ? `studio:${label}` : label);
+    return send(ctx.res, 200, {
+      ServerId: doorServerId(),
+      Id: id,
+      Name: label,
+      Type: isStudio ? 'Studio' : 'Genre',
+      MediaType: 'Unknown',
+      IsFolder: true,
+      ImageTags: {},
+      BackdropImageTags: [],
+      UserData: { PlaybackPositionTicks: 0, PlayCount: 0, IsFavorite: false, Played: false, Key: id, ItemId: id },
     }, cors);
   }
-  if (kind === 'sessions' || kind === 'plugins') return send(ctx.res, 200, [], cors);
   // Roku asks for trailers, extra parts, and the image list right before play.
   // A 404 there leaves it reading a missing list, and the app closes.
   if (kind === 'emptyList') return send(ctx.res, 200, [], cors);
@@ -3254,24 +3860,40 @@ async function handleKind(kind, ctx) {
   }
   if (kind === 'resume') {
     const q = ctx.url && ctx.url.searchParams;
-    const userId = (ctx.m && ctx.m[1]) || (q && (q.get('userId') || q.get('UserId'))) || '';
+    const userId = (ctx.m && ctx.m[1]) || qGet(q, 'userId', 'UserId');
     if (userId && !owns(ctx, userId)) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
-    const media = listParam(q, ['MediaTypes', 'mediaTypes', 'IncludeItemTypes', 'includeItemTypes'])
-      .map((part) => part.toLowerCase());
-    const wantsVideo = media.some((part) => part === 'video' || part === 'movie' || part === 'episode' || part === 'series');
-    const wantsAudio = media.some((part) => part === 'audio' || part === 'audiobook' || part === 'book' || part === 'music');
+    const media = listParam(q, ['MediaTypes', 'mediaTypes']).map((part) => part.toLowerCase());
+    const incTypes = listParam(q, ['IncludeItemTypes', 'includeItemTypes']).map((part) => part.toLowerCase());
+    const excTypes = listParam(q, ['ExcludeItemTypes', 'excludeItemTypes']).map((part) => part.toLowerCase());
+    const allWanted = [...media, ...incTypes];
+    const wantsVideo = allWanted.some((part) => part === 'video' || part === 'movie' || part === 'episode' || part === 'series');
+    const wantsAudio = allWanted.some((part) => part === 'audio' || part === 'audiobook' || part === 'book' || part === 'music');
     // Continue Listening asks for music. These rows are movies and episodes.
     if (wantsAudio && !wantsVideo) {
       const { start } = windowOf(ctx);
       return send(ctx.res, 200, { Items: [], TotalRecordCount: 0, StartIndex: start }, cors);
     }
+    const parentRaw = internalItemId(qGet(q, 'ParentId', 'parentId'));
+    const parentParsed = parseItemId(parentRaw);
     const rows = typeof deps.jellyfinWatchResume === 'function' ? deps.jellyfinWatchResume(ctx) : [];
     const { start, limit } = windowOf(ctx);
     const ranked = [];
     const busyShows = new Set();
+    const matchesParentAndType = (item) => {
+      if (!item) return false;
+      const typeLc = String(item.Type || '').toLowerCase();
+      if (incTypes.length && !incTypes.includes(typeLc)) return false;
+      if (excTypes.length && excTypes.includes(typeLc)) return false;
+      if (!parentRaw) return true;
+      const short = internalItemId(item.Id);
+      if (parentRaw === 'viewmovies') return item.Type === 'Movie' && /^m\d+$/.test(short);
+      if (parentRaw === 'viewshows') return (item.Type === 'Episode' || item.Type === 'Series') && /^[et]\d+/.test(short);
+      if (parentParsed && parentParsed.type === 'locallib') return short.startsWith(`l${parentParsed.libId}i`);
+      return true;
+    };
     for (const row of rows) {
       const item = itemFromWatchRow(ctx, row);
-      if (!item) continue;
+      if (!matchesParentAndType(item)) continue;
       ranked.push({ at: row.updatedAt || 0, item });
       const show = /^tmdb:tv:(\d+)/i.exec(String(row.key || ''));
       if (show) busyShows.add(show[1]);
@@ -3282,34 +3904,34 @@ async function handleKind(kind, ctx) {
       for (const row of catalog || []) {
         if (!row || !row.tmdbId || busyShows.has(String(row.tmdbId))) continue;
         busyShows.add(String(row.tmdbId));
-        ranked.push({
-          at: row.updatedAt || 0,
-          item: baseItem({
-            id: `e${row.tmdbId}s${row.season}e${row.episode}`,
-            name: row.episodeName || `Episode ${row.episode}`,
-            overview: row.overview || '',
-            type: 'Episode',
-            poster: row.tmdbId ? 'tmdb' : '',
-            thumb: row.tmdbId ? 'tmdb' : '',
-            backdrop: row.tmdbId ? 'tmdb' : '',
-            runtime: 0,
-            aspect: 1.7777778,
-            extra: {
-              MediaType: 'Video',
-              SeriesId: `t${row.tmdbId}`,
-              SeriesName: row.title || '',
-              SeasonId: `n${row.tmdbId}s${row.season}`,
-              SeasonName: `Season ${row.season}`,
-              ParentIndexNumber: row.season,
-              IndexNumber: row.episode,
-            },
-          }),
-        });
+        const item = paintWatch(ctx, baseItem({
+          id: `e${row.tmdbId}s${row.season}e${row.episode}`,
+          name: row.episodeName || `Episode ${row.episode}`,
+          overview: row.overview || '',
+          type: 'Episode',
+          poster: row.tmdbId ? 'tmdb' : '',
+          thumb: row.tmdbId ? 'tmdb' : '',
+          backdrop: row.tmdbId ? 'tmdb' : '',
+          runtime: row.runtime || 0,
+          aspect: 1.7777778,
+          extra: {
+            MediaType: 'Video',
+            LocationType: 'Remote',
+            SeriesId: `t${row.tmdbId}`,
+            SeriesName: row.title || '',
+            SeasonId: `n${row.tmdbId}s${row.season}`,
+            SeasonName: `Season ${row.season}`,
+            ParentIndexNumber: row.season,
+            IndexNumber: row.episode,
+          },
+        }));
+        if (matchesParentAndType(item)) ranked.push({ at: row.updatedAt || 0, item });
       }
     }
     for (const row of diskPlayNext(ctx)) {
       if (ranked.some((have) => have.item && have.item.Id === row.item.Id)) continue;
-      ranked.push({ at: row.at || 0, item: row.item });
+      const item = paintWatch(ctx, row.item);
+      if (matchesParentAndType(item)) ranked.push({ at: row.at || 0, item });
     }
     ranked.sort((a, b) => b.at - a.at);
     const items = ranked.slice(start, start + limit).map((row) => row.item);
@@ -3321,21 +3943,30 @@ async function handleKind(kind, ctx) {
     const nowPlaying = body && (body.NowPlayingItem || body.nowPlayingItem);
     const itemId = String(queryField(ctx, body, 'ItemId') || (nowPlaying && nowPlaying.Id) || '');
     const mediaSourceId = String(queryField(ctx, body, 'MediaSourceId') || '');
+    const playSessId = String(queryField(ctx, body, 'PlaySessionId') || '');
+    const failed = body && (body.Failed === true || body.failed === true);
     const key = watchKeyFromId(itemId);
     const ticksRaw = queryField(ctx, body, 'PositionTicks') || (body && body.PlaybackPositionTicks) || 0;
-    const ticks = Number(ticksRaw) || 0;
+    const ticksVal = Number(ticksRaw) || 0;
     const uid = ctx.user && ctx.user.id;
-    const position = progressSeconds(uid, itemId, ticks / 10000000);
-    if (key && position > 0 && typeof deps.jellyfinWatchSave === 'function') {
+    const position = progressSeconds(uid, itemId, ticksVal / 10000000);
+    if (!failed && key && position > 0 && typeof deps.jellyfinWatchSave === 'function') {
       const prev = (typeof deps.jellyfinWatchGet === 'function' && deps.jellyfinWatchGet(ctx, key)) || {};
       let duration = Number(prev.duration) || 0;
       const meta = { ...(prev.meta || {}) };
+      if (!duration) {
+        const resMount = reusableMount(uid, itemId, mediaSourceId);
+        const probed = resMount && mountProbes.get(resMount.id);
+        if (probed && Number(probed.duration) > 0) duration = Math.round(Number(probed.duration));
+      }
       if (!duration || !meta.title) {
         const item = await itemById(itemId, ctx);
         if (item) {
           if (!duration && item.RunTimeTicks) duration = Math.round(item.RunTimeTicks / 10000000);
-          if (item.SeriesName) meta.title = item.SeriesName;
-          else if (!meta.title) meta.title = item.Name || '';
+          if (item.SeriesName) {
+            meta.title = item.SeriesName;
+            if (item.Type === 'Episode' && item.Name && !meta.episodeTitle) meta.episodeTitle = item.Name;
+          } else if (!meta.title) meta.title = item.Name || '';
           if (!meta.year && item.ProductionYear) meta.year = item.ProductionYear;
           const parsed = parseItemId(itemId);
           if (parsed && parsed.type === 'movie') { meta.type = 'movie'; meta.tmdbId = parsed.tmdbId; }
@@ -3347,23 +3978,50 @@ async function handleKind(kind, ctx) {
     if (kind === 'stopped') {
       clearResumeOrigin(uid, itemId);
       clearDirectGrantsForUser(uid, itemId);
+      const bySess = playSessId ? playSessionMounts.get(playSessId) : null;
+      if (playSessId && bySess && bySess.uid === uid) playSessionMounts.delete(playSessId);
       const resolved = reusableMount(uid, itemId, mediaSourceId);
-      const stopId = (resolved && resolved.id) || mediaSourceId;
+      const stopId = (resolved && resolved.id) || (bySess && bySess.uid === uid ? bySess.mountId : '') || mediaSourceId;
       if (stopId && typeof deps.jellyfinStopPlayback === 'function') deps.jellyfinStopPlayback(ctx, stopId);
     }
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
   }
   if (kind === 'stopEncodings') {
+    drainReq(ctx.req);
     const uid = ctx.user && ctx.user.id;
-    const mediaSourceId = String(queryField(ctx, null, 'MediaSourceId') || '');
-    const resolved = mediaSourceId ? reusableMount(uid, mediaSourceId, mediaSourceId) : null;
-    const stopId = (resolved && resolved.id) || mediaSourceId;
-    if (typeof deps.jellyfinStopPlayback === 'function') deps.jellyfinStopPlayback(ctx, stopId);
+    const mediaSourceId = String(queryField(ctx, null, 'MediaSourceId') || '').trim();
+    const playSessionId = String(queryField(ctx, null, 'PlaySessionId') || '').trim();
+    const deviceId = String(queryField(ctx, null, 'DeviceId') || '').trim();
+    const hasSelector = !!(mediaSourceId || playSessionId || deviceId);
+    let stopId = '';
+    if (mediaSourceId) {
+      const resolved = reusableMount(uid, mediaSourceId, mediaSourceId);
+      stopId = (resolved && resolved.id) || mediaSourceId;
+    }
+    if (!stopId && playSessionId) {
+      const hit = playSessionMounts.get(playSessionId);
+      if (hit && hit.uid === uid) {
+        stopId = hit.mountId;
+        playSessionMounts.delete(playSessionId);
+      }
+    }
+    if (!stopId && deviceId && uid) {
+      const devHit = deviceMounts.get(`${uid}:${deviceId}`);
+      if (devHit) {
+        stopId = devHit;
+        deviceMounts.delete(`${uid}:${deviceId}`);
+      }
+    }
+    if (typeof deps.jellyfinStopPlayback === 'function') {
+      if (stopId) deps.jellyfinStopPlayback(ctx, stopId);
+      else if (!hasSelector) deps.jellyfinStopPlayback(ctx, '');
+    }
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
   }
   if (kind === 'logout' || kind === 'capabilities' || kind === 'ack') {
+    drainReq(ctx.req);
     if (kind === 'logout' && ctx.user && ctx.user.id) clearDirectGrantsForUser(ctx.user.id);
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
@@ -3397,29 +4055,9 @@ async function handleKind(kind, ctx) {
       return send(ctx.res, 200, tvChannelItem(ch, cur), cors);
     }
     if (isLiveProgramUuid(itemId)) {
-      const key = String(itemId).toLowerCase();
-      let cached = recentLivePrograms.get(key);
-      let verifiedChannel = false;
-      if (!cached && typeof deps.jellyfinLiveChannels === 'function' && typeof deps.jellyfinLivePrograms === 'function') {
-        const chans = await deps.jellyfinLiveChannels(ctx);
-        const slice = (chans || []).slice(0, 200);
-        const now = Date.now();
-        const progMap = deps.jellyfinLivePrograms(ctx, slice, { from: now - 3600000, to: now + 6 * 3600000 });
-        for (const ch of slice) {
-          for (const p of (progMap && progMap.get(ch.id)) || []) {
-            if (liveProgramItemId(ch.id, p.start) === key) {
-              cached = tvProgramItem(ch, p);
-              verifiedChannel = true;
-              break;
-            }
-          }
-          if (cached) break;
-        }
-      }
-      if (!cached || (!verifiedChannel && !(await findLiveChannel(ctx, cached.ChannelId)))) {
-        return send(ctx.res, 404, { error: 'not found' }, cors);
-      }
-      return send(ctx.res, 200, cached, cors);
+      const found = await findLiveProgram(ctx, itemId);
+      if (!found) return send(ctx.res, 404, { error: 'not found' }, cors);
+      return send(ctx.res, 200, found.program, cors);
     }
     const item = await itemById(itemId, ctx);
     if (!item) return send(ctx.res, 404, { error: 'not found' }, cors);
@@ -3431,22 +4069,24 @@ async function handleKind(kind, ctx) {
   }
   if (kind === 'search') {
     const q = ctx.url && ctx.url.searchParams;
-    const term = String((q && (q.get('searchTerm') || q.get('SearchTerm'))) || '').trim();
+    const term = String(qGet(q, 'searchTerm', 'SearchTerm') || '').trim();
     const limit = Math.min(50, Math.max(1, queryInt(q, ['Limit', 'limit'], 24)));
     if (term.length < 2) return send(ctx.res, 200, { SearchHints: [], TotalRecordCount: 0 }, cors);
     const view = queryView(ctx);
     view.search = term;
-    const found = await searchShelf(ctx, 'movie,series', 0, limit, view);
+    const reqTypes = listParam(q, ['IncludeItemTypes', 'includeItemTypes']).map((s) => s.toLowerCase());
+    const effectiveTypes = reqTypes.length ? reqTypes.join(',') : 'movie,series';
+    const found = await searchShelf(ctx, effectiveTypes, 0, limit, view);
     const hints = (found.items || []).map((item) => ({
       ItemId: item.Id,
       Id: item.Id,
       Name: item.Name,
       Type: item.Type,
-      MediaType: item.MediaType || (item.Type === 'Series' ? 'Video' : 'Video'),
+      MediaType: item.MediaType || (item.Type === 'Person' ? 'Unknown' : 'Video'),
       ProductionYear: item.ProductionYear || null,
       PrimaryImageTag: item.ImageTags && item.ImageTags.Primary || null,
       PrimaryImageAspectRatio: item.PrimaryImageAspectRatio || 0.6666667,
-      RunTimeTicks: item.RunTimeTicks || 0,
+      RunTimeTicks: item.RunTimeTicks || null,
       IsFolder: item.IsFolder === true || item.Type === 'Series',
     }));
     return send(ctx.res, 200, { SearchHints: hints, TotalRecordCount: found.total || hints.length }, cors);
@@ -3454,11 +4094,11 @@ async function handleKind(kind, ctx) {
   if (kind === 'shelf' || kind === 'latest') {
     if (ctx.m && ctx.m[1] && !owns(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
     const q = ctx.url && ctx.url.searchParams;
-    const parentRaw = internalItemId(String((q && (q.get('ParentId') || q.get('parentId'))) || ''));
-    const incTypes = String((q && (q.get('IncludeItemTypes') || q.get('includeItemTypes'))) || '').toLowerCase();
-    if (parentRaw === 'viewlivetv' || incTypes.split(',').map((s) => s.trim()).includes('tvchannel')) {
+    const parentRaw = internalItemId(qGet(q, 'ParentId', 'parentId'));
+    const incTypes = listParam(q, ['IncludeItemTypes', 'includeItemTypes']).map((s) => s.toLowerCase());
+    if (parentRaw === 'viewlivetv' || incTypes.includes('tvchannel')) {
       const all = typeof deps.jellyfinLiveChannels === 'function' ? await deps.jellyfinLiveChannels(ctx) : [];
-      const wantFav = /^true$/i.test(String((q && (q.get('IsFavorite') || q.get('isFavorite'))) || ''));
+      const wantFav = /^true$/i.test(qGet(q, 'IsFavorite', 'isFavorite'));
       const list = wantFav ? all.filter((c) => c.fav) : all;
       const start = Math.max(0, queryInt(q, ['StartIndex', 'startIndex'], 0));
       const limit = Math.min(500, Math.max(0, queryInt(q, ['Limit', 'limit'], kind === 'latest' ? 16 : 100)));
@@ -3476,43 +4116,54 @@ async function handleKind(kind, ctx) {
     }
     const items = await itemsFor(ctx, { latest: kind === 'latest' });
     if (kind === 'latest') {
-      const list = items && items.paged ? items.items : items;
-      const q = ctx.url && ctx.url.searchParams;
-      const limit = Math.min(100, Math.max(1, parseInt((q && (q.get('Limit') || q.get('limit'))) || '16', 10) || 16));
+      const list = items && (items.paged || items.full) ? items.items : items;
+      const limit = Math.min(100, Math.max(1, queryInt(q, ['Limit', 'limit'], 16)));
       return send(ctx.res, 200, (list || []).slice(0, limit).map((item) => paintWatch(ctx, item)), cors);
     }
+    if (items && items.full) return send(ctx.res, 200, paintPage(ctx, fullPageOf(items.items, ctx)), cors);
     return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
   }
   if (kind === 'seasons') {
+    const q = ctx.url && ctx.url.searchParams;
+    const userId = qGet(q, 'userId', 'UserId');
+    if (userId && !owns(ctx, userId)) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
     const parsed = parseItemId(ctx.m[1]);
     if (parsed && parsed.type === 'local') {
       const eps = localRows(ctx, parsed.libId, parsed.idx);
-      const nums = [...new Set(eps.map((row) => Number(row.s || row.season) || 1))].sort((a, b) => a - b);
+      const seasonOf = (row) => {
+        const s = row.s != null ? Number(row.s) : (row.season != null ? Number(row.season) : 1);
+        return Number.isFinite(s) && s >= 0 ? Math.trunc(s) : 1;
+      };
+      const nums = [...new Set(eps.map(seasonOf))].sort((a, b) => a - b);
       const items = nums.map((n) => baseItem({
         id: `${localId(parsed.libId, parsed.idx)}s${n}`,
-        name: `Season ${n}`,
+        name: n === 0 ? 'Specials' : `Season ${n}`,
         type: 'Season',
         poster: 'local',
         aspect: 0.6666667,
-        childCount: eps.filter((row) => (Number(row.s || row.season) || 1) === n).length,
+        childCount: eps.filter((row) => seasonOf(row) === n).length,
         extra: { IsFolder: true, SeriesId: localId(parsed.libId, parsed.idx), IndexNumber: n },
       }));
-      return send(ctx.res, 200, pageOf(items, ctx), cors);
+      return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
     }
     if (!parsed || parsed.type !== 'series') return send(ctx.res, 404, { error: 'not found' }, cors);
-    return send(ctx.res, 200, pageOf(await seasonsFor(parsed.tmdbId), ctx), cors);
+    return send(ctx.res, 200, paintPage(ctx, pageOf(await seasonsFor(parsed.tmdbId), ctx)), cors);
   }
   if (kind === 'episodes') {
-    const parsed = parseItemId(ctx.m[1]);
     const q = ctx.url && ctx.url.searchParams;
-    const seasonId = q && (q.get('seasonId') || q.get('SeasonId'));
-    const startItemIdRaw = String((q && (q.get('startItemId') || q.get('StartItemId'))) || '').trim();
-    const adjacentToRaw = String((q && (q.get('adjacentTo') || q.get('AdjacentTo'))) || '').trim();
+    const userId = qGet(q, 'userId', 'UserId');
+    if (userId && !owns(ctx, userId)) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
+    const parsed = parseItemId(ctx.m[1]);
+    const seasonId = qGet(q, 'seasonId', 'SeasonId');
+    const seasonNumRaw = qGet(q, 'season', 'Season');
+    const seasonNum = seasonNumRaw !== '' && /^\d+$/.test(seasonNumRaw) ? parseInt(seasonNumRaw, 10) : null;
+    const startItemIdRaw = String(qGet(q, 'startItemId', 'StartItemId') || '').trim();
+    const adjacentToRaw = String(qGet(q, 'adjacentTo', 'AdjacentTo') || '').trim();
     const sliceEpisodes = (list) => {
       if (!Array.isArray(list) || !list.length) return [];
       const matchIdx = (raw) => {
         const want = internalItemId(raw).toLowerCase();
-        const wantPub = String(raw).toLowerCase();
+        const wantPub = canonicalUuid(raw);
         return list.findIndex((it) => it && it.Id
           && (internalItemId(it.Id).toLowerCase() === want || String(it.Id).toLowerCase() === wantPub));
       };
@@ -3528,18 +4179,25 @@ async function handleKind(kind, ctx) {
     };
     if (parsed && parsed.type === 'local') {
       const season = parseItemId(seasonId || '');
+      const wantSeason = season && season.type === 'localseason' ? season.season : seasonNum;
       let eps = localRows(ctx, parsed.libId, parsed.idx);
-      if (season && season.type === 'localseason') {
-        eps = eps.filter((row) => (Number(row.s || row.season) || 1) === season.season);
+      if (wantSeason != null) {
+        eps = eps.filter((row) => {
+          const s = row.s != null ? Number(row.s) : (row.season != null ? Number(row.season) : 1);
+          return (Number.isFinite(s) && s >= 0 ? Math.trunc(s) : 1) === wantSeason;
+        });
       }
       const mapped = sliceEpisodes(eps.map((row) => localJellyItem(row, parsed.libId)).filter(Boolean));
       // Same as the usenet branch: apps ask without a Limit and expect every episode.
-      return send(ctx.res, 200, fullPageOf(mapped, ctx), cors);
+      return send(ctx.res, 200, paintPage(ctx, fullPageOf(mapped, ctx)), cors);
     }
     const season = parseItemId(seasonId || '');
-    const n = season && season.type === 'season' ? season.season : (parsed && parsed.season);
+    const n = season && season.type === 'season' ? season.season : (seasonNum != null ? seasonNum : (parsed && parsed.season));
     if (!parsed || parsed.type !== 'series') return send(ctx.res, 404, { error: 'not found' }, cors);
-    if (!n) {
+    if (n == null || n === 0) {
+      if (n === 0) {
+        return send(ctx.res, 200, paintPage(ctx, fullPageOf(sliceEpisodes(await episodesFor(parsed.tmdbId, 0)), ctx)), cors);
+      }
       const show = await tmdbGet(`/tv/${parsed.tmdbId}`);
       let nums = ((show && show.seasons) || []).map((row) => Number(row.season_number)).filter((row) => row > 0);
       const startParsed = startItemIdRaw ? parseItemId(startItemIdRaw) : null;
@@ -3547,9 +4205,9 @@ async function handleKind(kind, ctx) {
         nums = nums.filter((s) => s >= startParsed.season);
       }
       const groups = await mapLimit(nums, 6, (row) => episodesFor(parsed.tmdbId, row, show));
-      return send(ctx.res, 200, fullPageOf(sliceEpisodes(groups.flat()), ctx), cors);
+      return send(ctx.res, 200, paintPage(ctx, fullPageOf(sliceEpisodes(groups.flat()), ctx)), cors);
     }
-    return send(ctx.res, 200, fullPageOf(sliceEpisodes(await episodesFor(parsed.tmdbId, n)), ctx), cors);
+    return send(ctx.res, 200, paintPage(ctx, fullPageOf(sliceEpisodes(await episodesFor(parsed.tmdbId, n)), ctx)), cors);
   }
   if (kind === 'similar') {
     if (ctx.m[2] && !owns(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
@@ -3563,19 +4221,25 @@ async function handleKind(kind, ctx) {
     const data = await tmdbGet(path);
     const rows = data && Array.isArray(data.results) ? data.results : [];
     const items = rows.filter((row) => row && row.id).map((row) => (parsed.type === 'movie' ? movieItem(row) : seriesItem(row)));
-    return send(ctx.res, 200, pageOf(items, ctx), cors);
+    return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
   }
   if (kind === 'theme') {
     if (ctx.m[2] && !owns(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
     return send(ctx.res, 200, {
+      OwnerId: publicItemId(ctx.m[2] || ctx.m[1]),
       ThemeVideosResult: emptyPage(),
       ThemeSongsResult: emptyPage(),
       SoundtrackSongsResult: emptyPage(),
     }, cors);
   }
   if (kind === 'image') {
+    const imageKind = String(ctx.m[2] || 'primary').toLowerCase();
+    // We only have Primary, Backdrop, and Thumb art. Return 404 for Logo/Banner/Art/Disc/etc.
+    // instead of pasting a vertical movie poster into the transparent title-logo slot.
+    if (imageKind !== 'primary' && imageKind !== 'backdrop' && imageKind !== 'thumb') {
+      return send(ctx.res, 404, { error: 'not found' }, cors);
+    }
     const parsed = parseItemId(ctx.m[1]);
-    const imageKind = String(ctx.m[2] || 'primary');
     const wide = imageKind === 'backdrop';
     let file = '';
     const pipeFile = async (imgFile) => {
@@ -3597,6 +4261,7 @@ async function handleKind(kind, ctx) {
       if (ctx.req.method === 'HEAD') { ctx.res.end(); return true; }
       const rs = fs.createReadStream(imgFile);
       rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
+      if (typeof ctx.res.once === 'function') ctx.res.once('close', () => { if (!rs.destroyed) rs.destroy(); });
       rs.pipe(ctx.res);
       return true;
     };
@@ -3605,10 +4270,10 @@ async function handleKind(kind, ctx) {
       const cover = shelfCoverFile(short === 'viewshows' ? 'shows' : (short === 'viewlivetv' ? 'library' : 'movies'));
       if (cover && await pipeFile(cover)) return;
     } else if ((isLiveChannelUuid(ctx.m[1]) || isLiveProgramUuid(ctx.m[1])) && typeof deps.jellyfinLiveLogo === 'function') {
-      let chUuid = ctx.m[1];
+      let chUuid = canonicalUuid(ctx.m[1]);
       if (isLiveProgramUuid(chUuid)) {
-        const prog = recentLivePrograms.get(String(chUuid).toLowerCase());
-        chUuid = prog && prog.ChannelId ? prog.ChannelId : '';
+        const prog = recentLivePrograms.get(chUuid);
+        chUuid = prog && prog.ChannelId ? canonicalUuid(prog.ChannelId) : '';
       }
       const logo = chUuid ? await deps.jellyfinLiveLogo(chUuid, liveChannelItemId) : null;
       if (!logo || !logo.buf) return send(ctx.res, 404, { error: 'not found' }, cors);
@@ -3721,12 +4386,12 @@ async function handleKind(kind, ctx) {
     }
     return sendPoster(ctx, cors, file, wide || imageKind === 'thumb');
   }
-  if (kind === 'video' && (isLiveChannelUuid(ctx.m[1]) || isLiveProgramUuid(ctx.m[1]))) {
+  if ((kind === 'video' || kind === 'videoHls') && (isLiveChannelUuid(ctx.m[1]) || isLiveProgramUuid(ctx.m[1]))) {
     const ch = await findLiveChannelForItem(ctx, ctx.m[1]);
     if (!ch) return send(ctx.res, 404, { error: 'not found' }, cors);
     const urls = typeof deps.jellyfinLivePlayUrls === 'function' ? deps.jellyfinLivePlayUrls(ctx, ch) : null;
     if (!urls) return send(ctx.res, 503, { error: 'live stream unavailable' }, cors);
-    const wantStatic = /^true$/i.test(String(queryField(ctx, null, 'static') || ''));
+    const wantStatic = kind === 'video' && /^true$/i.test(String(queryField(ctx, null, 'static') || ''));
     const isNativeHls = /mpegurl/i.test(String(urls.nativeMime || ''));
     const rel = wantStatic || isNativeHls ? urls.nativeUrl : (urls.hasFfmpeg ? urls.hlsUrl : urls.nativeUrl);
     if (!rel) return send(ctx.res, 503, { error: 'live stream unavailable' }, cors);
@@ -3738,7 +4403,7 @@ async function handleKind(kind, ctx) {
     // Direct play: the app wants the original bytes. Hand it our ranged file
     // address, which seeks and reads ahead like our own Android player.
     const uid = ctx.user && ctx.user.id;
-    const sentId = ctx.directGrant ? ctx.m[1] : String(queryField(ctx, null, 'MediaSourceId') || ctx.m[1]);
+    const sentId = ctx.directGrant ? (ctx.directGrantMountId || ctx.m[1]) : String(queryField(ctx, null, 'MediaSourceId') || ctx.m[1]);
     const reused = reusableMount(uid, ctx.m[1], sentId);
     let rel = reused && reused.stream.streamUrl;
     if (!rel) {
@@ -3767,13 +4432,14 @@ async function handleKind(kind, ctx) {
     ctx.res.writeHead(302, { ...cors, location, 'cache-control': 'no-store' });
     return ctx.res.end();
   }
-  if (kind === 'video') {
+  if (kind === 'video' || kind === 'videoHls') {
     const q = ctx.url && ctx.url.searchParams;
     const uid = ctx.user && ctx.user.id;
-    const mountId = q && (q.get('mediaSourceId') || q.get('MediaSourceId'));
+    const mountId = qGet(q, 'mediaSourceId', 'MediaSourceId');
     const reused = reusableMount(uid, ctx.m[1], mountId || ctx.m[1]);
     const found = reused && reused.stream;
-    let rel = found && (found.hlsUrl || found.remuxUrl);
+    const pickUrl = (src) => (kind === 'videoHls' ? (src && (src.hlsUrl || src.remuxUrl)) : (src && (src.remuxUrl || src.hlsUrl)));
+    let rel = pickUrl(found);
     let startRuntime = 0;
     if (!rel) {
       const parsed = parseItemId(ctx.m[1]);
@@ -3791,11 +4457,12 @@ async function handleKind(kind, ctx) {
       if (!played || played.status !== 200) {
         return send(ctx.res, (played && played.status) || 502, (played && played.body) || { error: 'play failed' }, cors);
       }
-      rel = played.body && (played.body.hlsUrl || played.body.remuxUrl);
+      rel = pickUrl(played.body);
+      if (played.body && played.body.id) rememberMount(uid, ctx.m[1], played.body.id);
     }
     if (!rel) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' }, cors);
     const start = resumeStartSeconds(ctx, ctx.m[1], null, startRuntime);
-    const url = servedPlayUrl(ctx, { hlsUrl: rel }, start, 0, ctx.m[1], startRuntime ? Math.round(Number(startRuntime) * 60) : 0);
+    const url = servedPlayUrl(ctx, { hlsUrl: rel }, start, 0, ctx.m[1], startRuntime ? Math.round(Number(startRuntime) * 60) : 0, { ts: wantsTsHls(ctx, null) });
     if (!url) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' }, cors);
     ctx.res.writeHead(302, { ...cors, location: url, 'cache-control': 'no-store' });
     return ctx.res.end();
@@ -3803,11 +4470,18 @@ async function handleKind(kind, ctx) {
   if (kind === 'subtitle') {
     const parsed = parseItemId(ctx.m[1]);
     const index = parseInt(ctx.m[3], 10);
-    const wantSrt = String(ctx.m[4] || '').toLowerCase() === 'srt';
+    const wantSrt = /^(srt|subrip)$/i.test(String(ctx.m[4] || ''));
+    const uid = ctx.user && ctx.user.id;
+    const resolvedSub = uid ? reusableMount(uid, ctx.m[1], ctx.m[2]) : null;
+    const mountKey = (resolvedSub && resolvedSub.id) || ctx.m[2];
     let body = parsed && parsed.type === 'local' && typeof deps.localSubtitleBody === 'function'
       ? await deps.localSubtitleBody(ctx, parsed.libId, parsed.idx, index)
-      : (typeof deps.jellyfinSubtitleBody === 'function' ? await deps.jellyfinSubtitleBody(ctx, ctx.m[2], index) : null);
-    if (body && typeof deps.subtitleOnPlayerClock === 'function') body = await deps.subtitleOnPlayerClock(ctx.m[2], body);
+      : (typeof deps.jellyfinSubtitleBody === 'function' ? await deps.jellyfinSubtitleBody(ctx, mountKey, index) : null);
+    if (body && typeof deps.subtitleOnPlayerClock === 'function') {
+      body = mountKey !== ctx.m[2]
+        ? await deps.subtitleOnPlayerClock(mountKey, body)
+        : await deps.subtitleOnPlayerClock(ctx.m[2], body);
+    }
     if (!body) return send(ctx.res, 404, { error: 'not found' }, cors);
     const out = wantSrt ? vttToSrt(body) : String(body || '');
     ctx.res.writeHead(200, {
@@ -3824,7 +4498,7 @@ async function handleKind(kind, ctx) {
     // The phone measures the line by downloading this blob. A missing page
     // is a 404, and that 404 closes the whole app.
     const q = ctx.url && ctx.url.searchParams;
-    const asked = parseInt((q && (q.get('size') || q.get('Size'))) || '102400', 10);
+    const asked = parseInt(qGet(q, 'size', 'Size') || '102400', 10);
     const size = Math.max(1024, Math.min(Number.isFinite(asked) ? asked : 102400, 1000000));
     ctx.res.writeHead(200, {
       ...cors,
@@ -3838,27 +4512,34 @@ async function handleKind(kind, ctx) {
     // Press play only. Looking through Movies or Shows never reaches this.
     // A later seek sends the same mount id plus a start time, so we do not
     // open a second usenet download just to move the bar.
+    const pbUserId = ctx.m[2] ? ctx.m[1] : '';
+    const itemId = ctx.m[2] || ctx.m[1];
+    if (pbUserId && !owns(ctx, pbUserId)) { drainReq(ctx.req); return send(ctx.res, 403, { error: 'not your shelf' }, cors); }
     let body = {};
     if (ctx.req.method !== 'GET' && ctx.req.method !== 'HEAD') {
       try { body = (await readJson(ctx.req)) || {}; } catch (e) {
         return send(ctx.res, (e && e.status) || 400, { error: 'bad json' }, cors);
       }
     }
-    const parsed = parseItemId(ctx.m[1]);
+    const parsed = parseItemId(itemId);
     const sentId = String(queryField(ctx, body, 'MediaSourceId') || '');
     const playSessId = String(queryField(ctx, body, 'PlaySessionId') || '');
-    if (isLiveChannelUuid(ctx.m[1]) || isLiveProgramUuid(ctx.m[1])) {
-      const ch = await findLiveChannelForItem(ctx, ctx.m[1]);
+    const uid = ctx.user && ctx.user.id;
+    if (isLiveChannelUuid(itemId) || isLiveProgramUuid(itemId)) {
+      const ch = await findLiveChannelForItem(ctx, itemId);
       if (!ch) return send(ctx.res, 404, { error: 'not found' }, cors);
       const source = liveChannelMediaSource(ctx, ch, body);
       if (!source) return send(ctx.res, 503, { error: 'live stream unavailable' }, cors);
+      const liveGrantAddr = typeof deps.directGrantAddress === 'function' ? deps.directGrantAddress(ctx) : '';
+      if (source.SupportsDirectPlay && liveGrantAddr && uid) {
+        issueDirectGrant(liveGrantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, itemId, source.Id);
+      }
       return send(ctx.res, 200, { PlaySessionId: playSessId || source.Id, MediaSources: [source] }, cors);
     }
     const isPlaybackRaw = queryField(ctx, body, 'IsPlayback');
     const isProbeOnly = isPlaybackRaw === false || /^false$/i.test(String(isPlaybackRaw ?? ''));
-    const uid = ctx.user && ctx.user.id;
-    const versionQuality = requestedVersionQuality(sentId) || requestedVersionQuality(ctx.m[1]);
-    const reused = reusableMount(uid, ctx.m[1], sentId);
+    const versionQuality = requestedVersionQuality(sentId) || requestedVersionQuality(itemId);
+    const reused = reusableMount(uid, itemId, sentId);
     // Detail-page track-picker probes pass IsPlayback=false; avoid mounting Usenet or evicting
     // an active session until Play is actually pressed.
     if (isProbeOnly && !reused) {
@@ -3876,12 +4557,12 @@ async function handleKind(kind, ctx) {
       } else {
         const s = await playSpec(parsed);
         if (!s) return send(ctx.res, 404, { error: 'not found' }, cors);
-        if (s.runtime) runtimeTicks = ticks(s.runtime);
+        if (s.runtime) runtimeTicks = ticks(s.runtime) || 0;
         name = s.q || '';
         if (!versionQuality && jellyfinAllows4kForRequest(ctx, body)) {
-          const baseId = publicItemId(ctx.m[1]);
+          const baseId = publicItemId(itemId);
           return send(ctx.res, 200, {
-            PlaySessionId: playSessId || ctx.m[1],
+            PlaySessionId: playSessId || itemId,
             MediaSources: [
               placeholderSource(`${baseId}-1080p`, runtimeTicks, { name: '1080p', videoTitle: '1080p HD', width: 1920, height: 1080 }),
               placeholderSource(`${baseId}-4k`, runtimeTicks, { name: '4K', videoTitle: '4K UHD', width: 3840, height: 2160 }),
@@ -3890,8 +4571,9 @@ async function handleKind(kind, ctx) {
         }
       }
       const streams = streamsWithSubtitles(probe, sidecars).streams;
+      const defAudio = chosenAudioIndex(streams);
       const source = completeSource({
-        Id: sentId || ctx.m[1],
+        Id: sentId || itemId,
         Protocol: desktopWebPlayer(ctx) ? 'Http' : 'File',
         Container: probe ? sourceContainer(probe, name) : 'mp4',
         Name: name,
@@ -3899,10 +4581,12 @@ async function handleKind(kind, ctx) {
         SupportsDirectStream: false,
         SupportsTranscoding: true,
         IsRemote: desktopWebPlayer(ctx),
+        ...(defAudio != null ? { DefaultAudioStreamIndex: defAudio } : {}),
+        DefaultSubtitleStreamIndex: -1,
         MediaStreams: streams,
       });
       if (runtimeTicks) source.RunTimeTicks = runtimeTicks;
-      return send(ctx.res, 200, { PlaySessionId: playSessId || ctx.m[1], MediaSources: [source] }, cors);
+      return send(ctx.res, 200, { PlaySessionId: playSessId || itemId, MediaSources: [source] }, cors);
     }
     let spec = null;
     let playedBody = null;
@@ -3928,7 +4612,7 @@ async function handleKind(kind, ctx) {
       spec = await playSpec(parsed);
       if (!spec) return send(ctx.res, 404, { error: 'not found' }, cors);
       if (typeof deps.jellyfinPlay !== 'function') return send(ctx.res, 404, { error: 'not found' }, cors);
-      spec.resumeFrac = resumeFracFor(resumeStartSeconds(ctx, ctx.m[1], body, spec.runtime), spec.runtime);
+      spec.resumeFrac = resumeFracFor(resumeStartSeconds(ctx, itemId, body, spec.runtime), spec.runtime);
       if (versionQuality === '1080p') {
         spec.allow4k = false;
       } else if (versionQuality === '4k') {
@@ -3947,7 +4631,7 @@ async function handleKind(kind, ctx) {
       }
       playedBody = played.body;
     }
-    rememberMount(uid, ctx.m[1], playedBody && playedBody.id, versionQuality);
+    rememberMount(uid, itemId, playedBody && playedBody.id, versionQuality);
     let probe = null;
     if (parsed && parsed.type === 'local' && typeof deps.localMediaInfo === 'function') {
       const info = await deps.localMediaInfo(ctx, parsed.libId, parsed.idx);
@@ -3957,6 +4641,9 @@ async function handleKind(kind, ctx) {
       if (typeof deps.jellyfinSubtitleWarm === 'function') deps.jellyfinSubtitleWarm(ctx, playedBody.id, spec);
       probe = await mountProbe(playedBody.id, uid);
     }
+    if (probe && Number(probe.duration) > 0 && spec && !spec.runtime) {
+      spec.runtime = Number(probe.duration) / 60;
+    }
     const sidecars = parsed && parsed.type === 'local' && typeof deps.localSubtitles === 'function'
       ? deps.localSubtitles(ctx, parsed.libId, parsed.idx) : [];
     let streams = streamsWithSubtitles(probe, sidecars).streams;
@@ -3964,7 +4651,7 @@ async function handleKind(kind, ctx) {
       const more = await deps.jellyfinSubtitleStreams(ctx, playedBody.id, streams.length, spec);
       if (more && more.length) streams = streams.concat(more.map(completeStream));
     }
-    const resumeAt = resumeStartSeconds(ctx, ctx.m[1], body, spec && spec.runtime);
+    const resumeAt = resumeStartSeconds(ctx, itemId, body, spec && spec.runtime);
     const durationSeconds = spec && spec.runtime ? Math.round(Number(spec.runtime) * 60) : 0;
     const audioIndex = chosenAudioIndex(streams, queryField(ctx, body, 'AudioStreamIndex'));
     const audioRel = audioRelFromStreams(streams, audioIndex);
@@ -3973,17 +4660,19 @@ async function handleKind(kind, ctx) {
       streamUrl: playedBody.streamUrl, name: playedBody.name, size: playedBody.size, audioRel,
     });
     const grantAddr = typeof deps.directGrantAddress === 'function' ? deps.directGrantAddress(ctx) : 'ok';
-    const needsDirectGrant = /Android\s*TV/i.test(jellyfinAppLabel(ctx));
+    const needsDirectGrant = /Android(?:%20|\s)*TV/i.test(jellyfinAppLabel(ctx));
     const direct = check.ok && (!needsDirectGrant || !!grantAddr);
     debug.log('jellyfin', `play ${direct ? 'original file' : 'encoded copy'} — ${!direct && check.ok ? 'no direct-grant address behind proxy' : check.why} — ${jellyfinAppLabel(ctx)}`);
     // The original file runs on the movie's own clock, so its progress is
     // never shifted by the resume point the way the encoded copy is.
-    rememberResumeOrigin(uid, ctx.m[1], direct ? 0 : resumeAt);
+    rememberResumeOrigin(uid, itemId, direct ? 0 : resumeAt);
     if (typeof deps.jellyfinMarkDirect === 'function') deps.jellyfinMarkDirect(playedBody.id, direct);
-    const url = playUrlForClient(ctx, playedBody, resumeAt, audioRel, ctx.m[1], durationSeconds);
+    const tsHls = wantsTsHls(ctx, body);
+    const tsTranscode = tsHls && !direct && tsNeedsVideoTranscode(body, probe);
+    const url = playUrlForClient(ctx, playedBody, resumeAt, audioRel, itemId, durationSeconds, { body, ts: tsHls, transcode: tsTranscode });
     if (!url && !direct) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' }, cors);
-    stampSubtitleUrls(streams, ctx.m[1], playedBody.id, uid, prefersSrtSubtitles(body) ? 'srt' : 'vtt');
-    const runtimeTicks = spec ? ticks(spec.runtime) : 0;
+    streams = stampSubtitleUrls(streams, itemId, playedBody.id, uid, prefersSrtSubtitles(body) ? 'srt' : 'vtt');
+    const runtimeTicks = spec ? ticks(spec.runtime) : null;
     const hls = url.includes('/api/hls/');
     const source = completeSource({
       // Android TV 0.19 keeps only File sources that are not remote. Anything
@@ -4007,14 +4696,16 @@ async function handleKind(kind, ctx) {
     if (url) {
       source.TranscodingUrl = url;
       source.TranscodingSubProtocol = hls ? 'hls' : 'http';
-      source.TranscodingContainer = 'mp4';
+      source.TranscodingContainer = (hls && tsHls) ? 'ts' : 'mp4';
     }
     if (audioIndex != null) source.DefaultAudioStreamIndex = audioIndex;
     const askedSub = queryField(ctx, body, 'SubtitleStreamIndex');
     source.DefaultSubtitleStreamIndex = chosenSubtitleIndex(streams, askedSub);
     if (runtimeTicks) source.RunTimeTicks = runtimeTicks;
-    if (direct && typeof deps.directGrantAddress === 'function' && grantAddr) issueDirectGrant(grantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, ctx.m[1], playedBody.id);
-    return send(ctx.res, 200, { PlaySessionId: playedBody.sessionId, MediaSources: [source] }, cors);
+    const playSessionIdOut = playSessId || playedBody.sessionId || String(playedBody.id);
+    rememberPlaySessionMount(uid, playSessionIdOut, authQuoted(ctx, 'DeviceId'), playedBody.id);
+    if (direct && typeof deps.directGrantAddress === 'function' && grantAddr) issueDirectGrant(grantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, itemId, playedBody.id);
+    return send(ctx.res, 200, { PlaySessionId: playSessionIdOut, MediaSources: [source] }, cors);
   }
   if (kind === 'liveTvInfo') {
     const enabled = !!(typeof deps.jellyfinLiveTvEnabled === 'function' && deps.jellyfinLiveTvEnabled(ctx.user));
@@ -4034,15 +4725,15 @@ async function handleKind(kind, ctx) {
   if (kind === 'liveTvChannels') {
     const q = ctx.url && ctx.url.searchParams;
     const all = typeof deps.jellyfinLiveChannels === 'function' ? await deps.jellyfinLiveChannels(ctx) : [];
-    const wantFav = /^true$/i.test(String((q && (q.get('IsFavorite') || q.get('isFavorite'))) || ''));
-    const term = String((q && (q.get('SearchTerm') || q.get('searchTerm'))) || '').trim().toLowerCase();
+    const wantFav = /^true$/i.test(qGet(q, 'IsFavorite', 'isFavorite'));
+    const term = String(qGet(q, 'SearchTerm', 'searchTerm') || '').trim().toLowerCase();
     let list = all;
     if (wantFav) list = list.filter((c) => c.fav);
     if (term) list = list.filter((c) => String(c.name || '').toLowerCase().includes(term) || String(c.group || '').toLowerCase().includes(term));
     const start = Math.max(0, queryInt(q, ['StartIndex', 'startIndex'], 0));
     const limit = Math.min(500, Math.max(0, queryInt(q, ['Limit', 'limit'], 100)));
     const slice = limit > 0 ? list.slice(start, start + limit) : list.slice(start);
-    const addCur = !/^false$/i.test(String((q && (q.get('AddCurrentProgram') || q.get('addCurrentProgram'))) || 'true'));
+    const addCur = !/^false$/i.test(qGet(q, 'AddCurrentProgram', 'addCurrentProgram') || 'true');
     const now = Date.now();
     const progMap = addCur && typeof deps.jellyfinLivePrograms === 'function'
       ? deps.jellyfinLivePrograms(ctx, slice, { from: now - 3600000, to: now + 3600000 })
@@ -4063,6 +4754,19 @@ async function handleKind(kind, ctx) {
     const cur = ((map && map.get(ch.id)) || []).find((p) => p.start <= now && p.stop > now) || null;
     return send(ctx.res, 200, tvChannelItem(ch, cur), cors);
   }
+  if (kind === 'liveTvProgram') {
+    const found = await findLiveProgram(ctx, ctx.m[1]);
+    if (!found) return send(ctx.res, 404, { error: 'not found' }, cors);
+    return send(ctx.res, 200, found.program, cors);
+  }
+  if (kind === 'liveTvTimerDefaults') {
+    return send(ctx.res, 200, {
+      PrePaddingSeconds: 0,
+      PostPaddingSeconds: 0,
+      IsPrePaddingRequired: false,
+      IsPostPaddingRequired: false,
+    }, cors);
+  }
   if (kind === 'liveTvPrograms' || kind === 'liveTvRecommended') {
     if (!(typeof deps.jellyfinLiveTvEnabled === 'function' && deps.jellyfinLiveTvEnabled(ctx.user))) {
       return send(ctx.res, 200, emptyPage(), cors);
@@ -4071,13 +4775,12 @@ async function handleKind(kind, ctx) {
     if (ctx.req.method === 'POST') {
       try { body = (await readJson(ctx.req)) || {}; } catch { body = {}; }
     }
-    const q = ctx.url && ctx.url.searchParams;
     const libSeriesId = String(queryField(ctx, body, 'LibrarySeriesId') || '').trim();
     if (libSeriesId) return send(ctx.res, 200, emptyPage(), cors);
-    const rawIds = body.ChannelIds || (q && (q.get('ChannelIds') || q.get('channelIds'))) || '';
+    const rawIds = queryField(ctx, body, 'ChannelIds') || '';
     const wantIds = new Set(
-      (Array.isArray(rawIds) ? rawIds : String(rawIds).split(','))
-        .map((s) => String(s || '').trim().toLowerCase())
+      (Array.isArray(rawIds) ? rawIds : String(rawIds).split(/[|,]/))
+        .map((s) => canonicalUuid(s))
         .filter(Boolean),
     );
     const all = typeof deps.jellyfinLiveChannels === 'function' ? await deps.jellyfinLiveChannels(ctx) : [];
@@ -4090,9 +4793,10 @@ async function handleKind(kind, ctx) {
     const minEnd = Date.parse(String(queryField(ctx, body, 'MinEndDate') || '')) || (now - 30 * 60000);
     const maxStart = Date.parse(String(queryField(ctx, body, 'MaxStartDate') || '')) || (now + 6 * 3600000);
     const isAiringRaw = String(queryField(ctx, body, 'IsAiring') ?? '').trim();
-    const isAiring = isAiringRaw !== '' ? /^true$/i.test(isAiringRaw) : kind === 'liveTvRecommended';
     const hasAiredRaw = String(queryField(ctx, body, 'HasAired') ?? '').trim();
-    const wantUpcomingOnly = hasAiredRaw !== '' && /^false$/i.test(hasAiredRaw) && !isAiring;
+    const hasAiredFalse = hasAiredRaw !== '' && /^false$/i.test(hasAiredRaw);
+    const isAiring = isAiringRaw !== '' ? /^true$/i.test(isAiringRaw) : (kind === 'liveTvRecommended' && !hasAiredFalse);
+    const wantUpcomingOnly = hasAiredFalse && !isAiring;
     const progMap = typeof deps.jellyfinLivePrograms === 'function'
       ? deps.jellyfinLivePrograms(ctx, targetChans, { from: minEnd, to: maxStart })
       : new Map();
@@ -4125,14 +4829,17 @@ async function handleKind(kind, ctx) {
     // throw, and the movie page closes.
     return send(ctx.res, 200, emptyPage(), cors);
   }
-  if (kind === 'intros') return send(ctx.res, 200, emptyPage(), cors);
+  if (kind === 'intros') {
+    if (ctx.m && ctx.m[2] && !owns(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
+    return send(ctx.res, 200, emptyPage(), cors);
+  }
   if (kind === 'socket') return send(ctx.res, 426, { error: 'websocket required' }, cors);
   if (kind === 'endpoint') {
     return send(ctx.res, 200, { IsLocal: true, IsInNetwork: true }, cors);
   }
   if (kind === 'filters') {
     const q = ctx.url && ctx.url.searchParams;
-    const parent = internalItemId(String((q && (q.get('ParentId') || q.get('parentId'))) || ''));
+    const parent = internalItemId(qGet(q, 'ParentId', 'parentId'));
     const parsed = parseItemId(parent);
     let genres = [];
     let years = [];
@@ -4323,7 +5030,7 @@ function rejectUpgrade(socket, code, text) {
   try { socket.end(head + body); } catch { try { socket.destroy(); } catch {} }
 }
 
-function readWsFrames(buf, onFrame) {
+function readWsFrames(buf, onFrame, frag) {
   while (buf.length >= 2) {
     const fin = (buf[0] & 0x80) !== 0;
     const opcode = buf[0] & 0x0f;
@@ -4351,7 +5058,37 @@ function readWsFrames(buf, onFrame) {
       for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
     }
     buf = buf.subarray(offset + maskLen + len);
-    if (!fin || opcode === 0) return null;
+    // Control frames (close=8, ping=9, pong=10) must not be fragmented and may interleave.
+    if (opcode >= 8) {
+      if (!fin) return null;
+      const stop = onFrame(opcode, payload);
+      if (stop) return buf;
+      continue;
+    }
+    // Reassemble RFC 6455 fragmented data messages within 64 KB cap.
+    if (opcode !== 0 && !fin) {
+      if (!frag || frag.opcode != null) return null;
+      frag.opcode = opcode;
+      frag.chunks = [Buffer.from(payload)];
+      frag.bytes = payload.length;
+      continue;
+    }
+    if (opcode === 0) {
+      if (!frag || frag.opcode == null) return null;
+      frag.bytes += payload.length;
+      if (frag.bytes > 65536) return null;
+      frag.chunks.push(Buffer.from(payload));
+      if (!fin) continue;
+      const fullOp = frag.opcode;
+      const fullPayload = Buffer.concat(frag.chunks);
+      frag.opcode = null;
+      frag.chunks = [];
+      frag.bytes = 0;
+      const stop = onFrame(fullOp, fullPayload);
+      if (stop) return buf;
+      continue;
+    }
+    if (frag && frag.opcode != null) return null;
     const stop = onFrame(opcode, payload);
     if (stop) return buf;
   }
@@ -4386,7 +5123,7 @@ function closeJellyfinSockets() {
 
 function openJellyfinSocket(req, socket, head) {
   let pathname = '/';
-  try { pathname = new URL(req.url || '/', 'http://x').pathname.toLowerCase(); } catch {}
+  try { pathname = normalizeJellyfinPath(new URL(req.url || '/', 'http://x').pathname); } catch {}
   const embyLine = pathname === '/embywebsocket' || pathname === '/emby/embywebsocket' || pathname === '/emby/socket';
   if (pathname !== '/socket' && !embyLine) {
     socket.destroy();
@@ -4446,6 +5183,7 @@ function openJellyfinSocket(req, socket, head) {
   };
   socket.on('close', cleanup);
   socket.on('error', () => { try { if (!socket.destroyed) socket.destroy(); } catch {} });
+  const frag = { opcode: null, chunks: [], bytes: 0 };
   const take = (chunk) => {
     alive = Date.now();
     buf = Buffer.concat([buf, chunk]);
@@ -4470,9 +5208,9 @@ function openJellyfinSocket(req, socket, head) {
       try { msg = JSON.parse(payload.toString('utf8')); } catch { return false; }
       if (msg && msg.MessageType === 'KeepAlive') send(wsNote('KeepAlive'));
       return false;
-    });
+    }, frag);
     if (next == null) {
-      debug.fail('jellyfin', 'live line closed because the message was not a whole text frame');
+      debug.fail('jellyfin', 'live line closed because the message was not a valid websocket frame');
       try { if (!socket.destroyed) socket.destroy(); } catch {}
       return;
     }
@@ -4485,6 +5223,7 @@ function openJellyfinSocket(req, socket, head) {
 const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/system\/ping$/, auth: 'public', kind: 'ping', h: serveJellyfin },
   { m: 'POST', re: /^\/system\/ping$/, auth: 'public', kind: 'ping', h: serveJellyfin },
+  { m: 'GET', re: /^\/getutctime$/, auth: 'public', kind: 'utcTime', h: serveJellyfin },
   { m: 'GET', re: /^\/system\/info\/public$/, auth: 'public', kind: 'infoPublic', h: serveJellyfin },
   { m: 'GET', re: /^\/system\/info$/, auth: 'user', kind: 'info', h: serveJellyfin },
   { m: 'GET', re: /^\/system\/endpoint$/, auth: 'user', kind: 'endpoint', h: serveJellyfin },
@@ -4500,10 +5239,17 @@ const JELLYFIN_ROUTES = [
   { m: 'POST', re: /^\/quickconnect\/authorize$/, auth: 'user', kind: 'qcAuthorize', h: serveJellyfin },
   { m: 'GET', re: /^\/localization\/options$/, auth: 'public', kind: 'locale', h: serveJellyfin },
   { m: 'GET', re: /^\/localization\/cultures$/, auth: 'public', kind: 'cultures', h: serveJellyfin },
+  { m: 'GET', re: /^\/localization\/countries$/, auth: 'public', kind: 'countries', h: serveJellyfin },
+  { m: 'GET', re: /^\/localization\/parentalratings$/, auth: 'public', kind: 'ratings', h: serveJellyfin },
   { m: 'POST', re: /^\/users\/authenticatebyname$/, auth: 'public', kind: 'login', h: serveJellyfin },
   { m: 'POST', re: /^\/users\/authenticatewithquickconnect$/, auth: 'public', kind: 'qcAuthenticate', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/me$/, auth: 'user', kind: 'me', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/public$/, auth: 'public', kind: 'publicUsers', h: serveJellyfin },
+  { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/images\/([a-z]+)(?:\/\d+)?$/, auth: 'public', kind: 'userImage', h: serveJellyfin },
+  { m: 'GET', re: /^\/userimage$/, auth: 'public', kind: 'userImage', h: serveJellyfin },
+  { m: 'POST', re: /^\/users\/([a-z0-9-]{4,64})\/configuration$/, auth: 'user', kind: 'userConfig', h: serveJellyfin },
+  { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/suggestions$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/root$/, auth: 'user', kind: 'rootFolder', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/resume$/, auth: 'user', kind: 'resume', h: serveJellyfin },
   { m: 'GET', re: /^\/useritems\/resume$/, auth: 'user', kind: 'resume', h: serveJellyfin },
   { m: 'POST', re: /^\/users\/([a-z0-9-]{4,64})\/favoriteitems\/([a-z0-9-]{1,64})$/, auth: 'user', kind: 'favorite', h: serveJellyfin },
@@ -4520,6 +5266,8 @@ const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/userdata$/, auth: 'user', kind: 'getUserData', h: serveJellyfin },
   { m: 'POST', re: /^\/()useritems\/([a-z0-9-]{1,64})\/userdata$/, auth: 'user', kind: 'userdata', h: serveJellyfin },
   { m: 'POST', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/userdata$/, auth: 'user', kind: 'userdata', h: serveJellyfin },
+  { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/playbackinfo$/, auth: 'user', kind: 'playback', h: serveJellyfin },
+  { m: 'POST', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/playbackinfo$/, auth: 'user', kind: 'playback', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/latest$/, auth: 'user', kind: 'latest', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items$/, auth: 'user', kind: 'shelf', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/intros$/, auth: 'user', kind: 'intros', h: serveJellyfin },
@@ -4529,22 +5277,38 @@ const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/userviews$/, auth: 'user', kind: 'views', h: serveJellyfin },
   { m: 'GET', re: /^\/userviews\/groupingoptions$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/groupingoptions$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/items\/root$/, auth: 'user', kind: 'rootFolder', h: serveJellyfin },
+  { m: 'GET', re: /^\/items\/suggestions$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/counts$/, auth: 'user', kind: 'counts', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/filters2$/, auth: 'user', kind: 'filters', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/filters$/, auth: 'user', kind: 'filters', h: serveJellyfin },
-  { m: 'GET', re: /^\/genres$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/movies\/recommendations$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/genres$/, auth: 'user', kind: 'genres', h: serveJellyfin },
+  { m: 'GET', re: /^\/genres\/([^/]{1,80})$/, auth: 'user', kind: 'namedGenre', h: serveJellyfin },
   { m: 'GET', re: /^\/musicgenres$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
-  { m: 'GET', re: /^\/persons$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/persons$/, auth: 'user', kind: 'persons', h: serveJellyfin },
+  { m: 'GET', re: /^\/persons\/([^/]{1,80})$/, auth: 'user', kind: 'namedPerson', h: serveJellyfin },
   { m: 'GET', re: /^\/studios$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/studios\/([^/]{1,80})$/, auth: 'user', kind: 'namedStudio', h: serveJellyfin },
   { m: 'GET', re: /^\/artists(?:\/albumartists)?$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'GET', re: /^\/playlists$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'GET', re: /^\/years$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/channels$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/trailers$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/syncplay\/list$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/scheduledtasks$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/fallbackfont\/fonts$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/devices$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/devices\/info$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'POST', re: /^\/devices\/options$/, auth: 'user', kind: 'ack', h: serveJellyfin },
+  { m: 'POST', re: /^\/clientlog\/document$/, auth: 'user', kind: 'ack', h: serveJellyfin },
   // Roku's detail page asks for special features; a missing list is a crash there.
   { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/specialfeatures$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/specialfeatures$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
+  { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/externalidinfos$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
   { m: 'POST', re: /^\/sessions\/playing\/ping$/, auth: 'user', kind: 'ack', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/latest$/, auth: 'user', kind: 'latest', h: serveJellyfin },
-  { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/images\/(primary|backdrop|thumb|logo)(?:\/\d+)?$/, auth: 'public', kind: 'image', h: serveJellyfin },
+  { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/images\/(primary|backdrop|thumb|logo|banner|art|disc|box|boxrear|menu|chapter|screenshot)(?:\/\d+)?$/, auth: 'public', kind: 'image', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/thememedia$/, auth: 'user', kind: 'theme', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/thememedia$/, auth: 'user', kind: 'theme', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/theme(?:songs|videos)$/, auth: 'user', kind: 'emptyItemPage', h: serveJellyfin },
@@ -4556,6 +5320,7 @@ const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/localtrailers$/, auth: 'user', kind: 'emptyList', h: serveJellyfin },
   { m: 'GET', re: /^\/videos\/([a-z0-9-]{1,64})\/additionalparts$/, auth: 'user', kind: 'emptyItemPage', h: serveJellyfin },
   { m: 'GET', re: /^\/videos\/([a-z0-9-]{1,64})\/([a-z0-9-]{1,64})\/subtitles\/(\d+)(?:\/\d+)?\/stream(?:\.([a-z0-9-]{1,64}))?$/, auth: 'user', kind: 'subtitle', h: serveJellyfin },
+  { m: 'GET', re: /^\/videos\/([a-z0-9-]{1,64})\/(?:master|main|live)\.m3u8$/, auth: 'user', kind: 'videoHls', h: serveJellyfin },
   { m: 'GET', re: /^\/videos\/([a-z0-9-]{1,64})\/stream(?:\.[a-z0-9]+)?$/, auth: 'user', kind: 'video', h: serveJellyfin },
   { m: 'GET', re: /^\/items\/([a-z0-9-]{1,64})\/similar$/, auth: 'user', kind: 'similar', h: serveJellyfin },
   { m: 'GET', re: /^\/users\/([a-z0-9-]{4,64})\/items\/([a-z0-9-]{1,64})\/similar$/, auth: 'user', kind: 'similar', h: serveJellyfin },
@@ -4569,6 +5334,7 @@ const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/items\/?$/, auth: 'user', kind: 'shelf', h: serveJellyfin },
   { m: 'GET', re: /^\/search\/hints$/, auth: 'user', kind: 'search', h: serveJellyfin },
   { m: 'GET', re: /^\/library\/mediafolders$/, auth: 'user', kind: 'views', h: serveJellyfin },
+  { m: 'GET', re: /^\/shows\/upcoming$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'GET', re: /^\/shows\/([a-z0-9-]{1,64})\/seasons$/, auth: 'user', kind: 'seasons', h: serveJellyfin },
   { m: 'GET', re: /^\/shows\/([a-z0-9-]{1,64})\/episodes$/, auth: 'user', kind: 'episodes', h: serveJellyfin },
   { m: 'GET', re: /^\/shows\/nextup$/, auth: 'user', kind: 'nextup', h: serveJellyfin },
@@ -4577,15 +5343,17 @@ const JELLYFIN_ROUTES = [
   { m: 'GET', re: /^\/livetv\/channels$/, auth: 'user', kind: 'liveTvChannels', h: serveJellyfin },
   { m: 'GET', re: /^\/livetv\/channels\/([a-z0-9-]{1,64})$/, auth: 'user', kind: 'liveTvChannel', h: serveJellyfin },
   { m: 'GET', re: /^\/livetv\/programs\/recommended$/, auth: 'user', kind: 'liveTvRecommended', h: serveJellyfin },
+  { m: 'GET', re: /^\/livetv\/programs\/([a-z0-9-]{1,64})$/, auth: 'user', kind: 'liveTvProgram', h: serveJellyfin },
   { m: 'GET', re: /^\/livetv\/programs$/, auth: 'user', kind: 'liveTvPrograms', h: serveJellyfin },
   { m: 'POST', re: /^\/livetv\/programs$/, auth: 'user', kind: 'liveTvPrograms', h: serveJellyfin },
-  { m: 'GET', re: /^\/livetv\/recordings$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/livetv\/recordings(?:\/(?:folders|groups|series))?$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
+  { m: 'GET', re: /^\/livetv\/timers\/defaults$/, auth: 'user', kind: 'liveTvTimerDefaults', h: serveJellyfin },
   { m: 'GET', re: /^\/livetv\/timers$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'GET', re: /^\/livetv\/seriestimers$/, auth: 'user', kind: 'emptyPage', h: serveJellyfin },
   { m: 'POST', re: /^\/livetv\/livestreams\/open$/, auth: 'user', kind: 'liveTvStreamOpen', h: serveJellyfin },
   { m: 'POST', re: /^\/livetv\/livestreams\/close$/, auth: 'user', kind: 'ack', h: serveJellyfin },
-  { m: 'GET', re: /^\/displaypreferences\/([a-z0-9][a-z0-9-]{0,63})$/, auth: 'user', kind: 'displayPrefs', h: serveJellyfin },
-  { m: 'POST', re: /^\/displaypreferences\/([a-z0-9][a-z0-9-]{0,63})$/, auth: 'user', kind: 'ack', h: serveJellyfin },
+  { m: 'GET', re: /^\/displaypreferences\/([a-z0-9][a-z0-9._-]{0,63})$/, auth: 'user', kind: 'displayPrefs', h: serveJellyfin },
+  { m: 'POST', re: /^\/displaypreferences\/([a-z0-9][a-z0-9._-]{0,63})$/, auth: 'user', kind: 'saveDisplayPrefs', h: serveJellyfin },
   { m: 'GET', re: /^\/sessions$/, auth: 'user', kind: 'sessions', h: serveJellyfin },
   { m: 'POST', re: /^\/sessions\/playing\/progress$/, auth: 'user', kind: 'progress', h: serveJellyfin },
   { m: 'POST', re: /^\/sessions\/playing\/stopped$/, auth: 'user', kind: 'stopped', h: serveJellyfin },
