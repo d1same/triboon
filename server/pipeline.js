@@ -882,6 +882,7 @@ function bookMatches(name, wanted) {
 // the `nzb:` prefix stays on every text, and a network code (ECONNREFUSED…) stays so the summary
 // still calls it a connection problem.
 function nzbFailText(e) {
+  if (e && e.nzbCooldown) return `nzb: indexer cooling down (${e.nzbCooldown})`;
   const msg = String((e && e.message) || '');
   const http = /^nzb fetch HTTP (\d{3})\b/.exec(msg);
   if (http) return `nzb: HTTP ${http[1]}`;
@@ -1812,6 +1813,16 @@ function runtimeMismatch(fileSeconds, titleMinutes) {
   if (ratio >= 0.7 && ratio <= 1.6) return null;
   return { fileMin: Math.round(fileMin), titleMin: Math.round(titleMin), ratio: +ratio.toFixed(2) };
 }
+function debridIgnoresTitleVerdict(v) {
+  if (!v) return false;
+  if (DEAD_RELEASE_VERDICTS.has(v.verdict) || v.verdict === 'encrypted') return true;
+  if (v.verdict !== 'unstreamable') return false;
+  const cls = String((v.detail && v.detail.streamClass) || '');
+  // Only content-level verdicts (CAM / wrong movie) carry across from Usenet to Debrid;
+  // archive/container packaging verdicts (compressed RAR, 7z, unsupported-container, unmappable)
+  // belong to that Usenet post — Debrid serves the extracted .mkv directly.
+  return !(cls === 'cam' || cls.startsWith('not-the-movie'));
+}
 function lookupVerdict(verdicts, candidate, catalogTmdbId) {
   if (!verdicts || !candidate) return null;
   for (const k of runtimeVerdictKeys(candidate, catalogTmdbId)) {
@@ -1821,10 +1832,10 @@ function lookupVerdict(verdicts, candidate, catalogTmdbId) {
   const byUrl = verdicts.get(nzbVerdictKey(candidate.nzbUrl));
   if (byUrl) return byUrl;
   const byTitle = verdicts.get('t:' + normTitle(candidate.name));
-  // A Usenet DMCA takedown (missing/blocked) on a scene release must NOT disqualify the
-  // healthy Debrid copy of the exact same release name — rescuing DMCA'd Usenet posts is
-  // a primary reason to run Usenet + Debrid together.
-  if (byTitle && !(candidate.sourceKind === 'debrid' && DEAD_RELEASE_VERDICTS.has(byTitle.verdict))) {
+  // A Usenet DMCA takedown or Usenet archive-packaging verdict (missing/blocked/encrypted/
+  // compressed/unsupported-container) on a scene release must NOT disqualify the healthy Debrid
+  // copy of the exact same release name.
+  if (byTitle && !(candidate.sourceKind === 'debrid' && debridIgnoresTitleVerdict(byTitle))) {
     return byTitle;
   }
   if (candidate.sourceKind === 'debrid') return null;
@@ -2007,6 +2018,7 @@ class Pipeline {
     this._secondChanceTried = new Map();    // search key -> retry-after time
     this._indexerHealth = new Map();        // indexer name -> [{ at, outcome }]
     this._nzbFailures = new Map();          // indexer name -> [{ at, code }] (NZB download failures)
+    this._nzbCooldownUntil = new Map();     // indexer name -> { until, code } (fast-skip dead/quota-hit NZB hosts)
     this.performance = performance; // admin streaming profile: connection fairness + buffers
     // Constructor override exists for deterministic timeout regression tests; production keeps the
     // canonical bounded deadline above.
@@ -2179,6 +2191,28 @@ class Pipeline {
     list.push({ at: now, code: text.slice(0, 40) || 'failed' });
     while (list.length > INDEXER_HEALTH_MAX || (list.length && now - list[0].at > INDEXER_HEALTH_WINDOW_MS)) list.shift();
     this._nzbFailures.set(name, list);
+    // Indexer-wide quota/outage (HTTP 429/510/5xx) or repeated NZB timeouts (2+ in 60s): briefly
+    // cool down NZB downloads from this indexer so a 5-candidate walk skips straight to healthy
+    // mirrors or cached Debrid in <1s instead of stalling 17-20s retrying the same broken host.
+    if (/^HTTP (429|510)$/.test(text)) {
+      this._nzbCooldownUntil.set(name, { until: now + 120000, code: text });
+    } else if (/^HTTP 5\d\d$/.test(text)) {
+      this._nzbCooldownUntil.set(name, { until: now + 60000, code: text });
+    } else if (text === 'timeout') {
+      const recentTimeouts = list.filter((x) => x.code === 'timeout' && (now - x.at) <= 60000).length;
+      if (recentTimeouts >= 2) this._nzbCooldownUntil.set(name, { until: now + 60000, code: 'timeout' });
+    }
+  }
+
+  _nzbIndexerCooling(name) {
+    if (!name || !this._nzbCooldownUntil) return null;
+    const rec = this._nzbCooldownUntil.get(name);
+    if (!rec) return null;
+    if (Date.now() >= rec.until) {
+      this._nzbCooldownUntil.delete(name);
+      return null;
+    }
+    return rec;
   }
 
   indexerHealth(name) {
@@ -2866,21 +2900,31 @@ class Pipeline {
     const sources = [{ url: candidate.nzbUrl, indexer: candidate.indexer }, ...(candidate.mirrors || [])];
     pending = (async () => {
       let lastErr = null;
+      let coolErr = null;
       for (const src of sources) {
         if (src !== sources[0] && this.usage && !this.usage.canGrab(src.indexer)) continue;
+        const cool = this._nzbIndexerCooling(src.indexer);
+        if (cool) {
+          if (!coolErr) {
+            coolErr = new Error(`nzb indexer cooling down (${cool.code})`);
+            coolErr.nzbCooldown = cool.code;
+          }
+          continue;
+        }
         try {
           const xml = await fetchOne(src.url);
+          if (src.indexer && this._nzbCooldownUntil) this._nzbCooldownUntil.delete(src.indexer);
           if (src !== sources[0] && this.usage) this.usage.onGrab(src.indexer);
           this._rememberNzb(candidate.nzbUrl, xml);
           return xml;
         } catch (e) {
           lastErr = e;
           // Settings -> Indexers health (lead addition to brief 148): count the failure and its
-          // code only. No retry or ranking change follows from it.
+          // code only.
           this._noteNzbFailure(src.indexer, e);
         }
       }
-      throw lastErr || new Error('nzb fetch failed');
+      throw lastErr || coolErr || new Error('nzb fetch failed');
     })().finally(() => this.nzbInflight.delete(candidate.nzbUrl));
     this.nzbInflight.set(candidate.nzbUrl, pending);
     return pending;
@@ -4712,7 +4756,7 @@ class Pipeline {
         try {
           xml = await this._startNzbFetch(candidate);
         } catch (e) {
-          this._recordVerdict(candidate, 'fetch-failed');
+          if (!(e && e.nzbCooldown)) this._recordVerdict(candidate, 'fetch-failed');
           return { fail: nzbFailText(e) };
         }
       } else {
@@ -4725,7 +4769,7 @@ class Pipeline {
         xml = await this._startNzbFetch(candidate);
         this.usage.onGrab(candidate.indexer);
       } catch (e) {
-        this._recordVerdict(candidate, 'fetch-failed');
+        if (!(e && e.nzbCooldown)) this._recordVerdict(candidate, 'fetch-failed');
         return { fail: nzbFailText(e) };
       }
       }
@@ -5230,6 +5274,9 @@ class Pipeline {
           this.sessions.set(s2.id, s2);
           const fbWidth = (fallback[0] && fallback[0].sourceKind === 'debrid') ? 1 : width;
           const r = await this._advance(s2, mountOpts, { width: fbWidth });
+          if (r && r.vf && r.candidate && this._prepareJobKey(params, relaxed) !== this._prepareJobKey(params, policy)) {
+            this._rememberTitlePrepared(params, policy, r.vf, r.candidate, { noHigherRank: true });
+          }
           r.relaxedResolution = policy.exactResolutionRank; // signal the UI a lower res was substituted
           return r;
         }
@@ -5741,7 +5788,7 @@ class Pipeline {
     if (!candidate || !candidate.name) return null;
     const v = this.verdicts.get('t:' + normTitle(candidate.name));
     if (!v) return null;
-    if (candidate.sourceKind === 'debrid' && DEAD_RELEASE_VERDICTS.has(v.verdict)) return null;
+    if (candidate.sourceKind === 'debrid' && debridIgnoresTitleVerdict(v)) return null;
     if (DEAD_RELEASE_VERDICTS.has(v.verdict) || v.verdict === 'unstreamable') {
       return `${v.verdict}: same release already failed (skipped)`;
     }

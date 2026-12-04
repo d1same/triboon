@@ -493,6 +493,8 @@ public class MainActivity extends Activity {
     private String voiceLastPartial = "";
     private final Handler voiceHandler = new Handler(Looper.getMainLooper());
     private Runnable voiceWatchdog;
+    private Runnable voiceStartRunnable;
+    private long lastVoiceEndedAt;
     private int focusRecoveryEpoch;
     // Invalidates a delayed WebView suspension if the Activity resumes before the final playback
     // checkpoint callback returns (for example, a very fast app switch).
@@ -10889,6 +10891,17 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void clearPendingVoiceTimers() {
+        if (voiceWatchdog != null) {
+            voiceHandler.removeCallbacks(voiceWatchdog);
+            voiceWatchdog = null;
+        }
+        if (voiceStartRunnable != null) {
+            voiceHandler.removeCallbacks(voiceStartRunnable);
+            voiceStartRunnable = null;
+        }
+    }
+
     private void armVoiceWatchdog(final int gen, long timeoutMs) {
         if (voiceWatchdog != null) voiceHandler.removeCallbacks(voiceWatchdog);
         voiceWatchdog = () -> {
@@ -10902,8 +10915,10 @@ public class MainActivity extends Activity {
 
     private void cancelVoiceFlow(boolean notifyWeb) {
         voiceSessionGen++;
-        voiceHandler.removeCallbacksAndMessages(null);
-        voiceWatchdog = null;
+        // Remove ONLY our watchdog/start timers — NEVER removeCallbacksAndMessages(null),
+        // because that drops pending destroySpeechLater(old) cleanups and leaks SpeechRecognizer
+        // service bindings after a few consecutive voice searches on Android TV.
+        clearPendingVoiceTimers();
         voiceListening = false;
         voicePending = false;
         voiceActivityInFlight = false;
@@ -10912,6 +10927,7 @@ public class MainActivity extends Activity {
         if (speech != null) {
             android.speech.SpeechRecognizer old = speech;
             speech = null;
+            lastVoiceEndedAt = SystemClock.uptimeMillis();
             try { old.cancel(); } catch (Throwable ignored) {}
             try { old.destroy(); } catch (Throwable ignored) {}
         }
@@ -10931,15 +10947,19 @@ public class MainActivity extends Activity {
             return; // resumes in onRequestPermissionsResult
         }
         if (android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
-            if (hadActive) {
+            long sinceEnd = lastVoiceEndedAt > 0 ? Math.max(0L, SystemClock.uptimeMillis() - lastVoiceEndedAt) : 1000L;
+            long settleMs = hadActive ? 180L : Math.max(0L, 320L - sinceEnd);
+            if (settleMs > 0L) {
                 // Brief settle window so the previous SpeechRecognizer service finishes unbinding
                 // before a back-to-back voice search starts (prevents ERROR_RECOGNIZER_BUSY).
                 armVoiceWatchdog(gen, 15000L);
-                voiceHandler.postDelayed(() -> {
-                    if (gen == voiceSessionGen && voiceListening) listenInApp(gen, false);
-                }, 140L);
+                voiceStartRunnable = () -> {
+                    voiceStartRunnable = null;
+                    if (gen == voiceSessionGen && voiceListening) listenInApp(gen, 0);
+                };
+                voiceHandler.postDelayed(voiceStartRunnable, settleMs);
             } else {
-                listenInApp(gen, false);
+                listenInApp(gen, 0);
             }
             return;
         }
@@ -10960,11 +10980,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void listenInApp(final int gen, final boolean retriedBusy) {
+    private void listenInApp(final int gen, final int busyAttempt) {
+        final boolean retriedBusy = busyAttempt >= 2;
         if (gen != voiceSessionGen || !voiceListening) return;
         if (speech != null) {
             android.speech.SpeechRecognizer old = speech;
             speech = null;
+            lastVoiceEndedAt = SystemClock.uptimeMillis();
             try { old.cancel(); } catch (Throwable ignored) {}
             try { old.destroy(); } catch (Throwable ignored) {}
         }
@@ -10981,9 +11003,10 @@ public class MainActivity extends Activity {
                 private void finish(String text) {
                     if (gen != voiceSessionGen) return;
                     voiceSessionGen++;
-                    if (voiceWatchdog != null) { voiceHandler.removeCallbacks(voiceWatchdog); voiceWatchdog = null; }
+                    clearPendingVoiceTimers();
                     voiceListening = false;
                     voiceLastPartial = "";
+                    lastVoiceEndedAt = SystemClock.uptimeMillis();
                     restoreNativePlaybackAfterVoice();
                     android.speech.SpeechRecognizer old = speech;
                     speech = null;
@@ -11003,10 +11026,14 @@ public class MainActivity extends Activity {
                     if (code == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !retriedBusy) {
                         android.speech.SpeechRecognizer old = speech;
                         speech = null;
+                        lastVoiceEndedAt = SystemClock.uptimeMillis();
                         destroySpeechLater(old);
-                        voiceHandler.postDelayed(() -> {
-                            if (gen == voiceSessionGen && voiceListening) listenInApp(gen, true);
-                        }, 240L);
+                        long retryDelayMs = busyAttempt == 0 ? 240L : 480L;
+                        voiceStartRunnable = () -> {
+                            voiceStartRunnable = null;
+                            if (gen == voiceSessionGen && voiceListening) listenInApp(gen, busyAttempt + 1);
+                        };
+                        voiceHandler.postDelayed(voiceStartRunnable, retryDelayMs);
                         return;
                     }
                     String partial = voiceLastPartial != null ? voiceLastPartial.trim() : "";

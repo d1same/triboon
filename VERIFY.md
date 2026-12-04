@@ -137,6 +137,28 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-03, v3.6.26 — Multi-Search Reliability, Android TV Voice Recognizer Lifecycle, NZB Indexer Cooldown & Debrid Verdict Isolation:
+- What changed:
+  - **Multi-Try Search Reliability & Focus Parity (`web/index.html`, `test/search-close.test.js`):**
+    - Deduplicated same-query in-flight search calls across Global (`doSearch`), Music (`doMusicSearch`), and Audiobooks (`abSearchRun`), immediately cleared stale posters and reset `#grid` virtual scroll (`clearGridDom`, `resetGridVirtual`, `scrollTop = 0`) on query switches, and suppressed pointless Usenet/Debrid `/api/search` fan-out on 0-TMDB-hit typos/voice mishearings when TMDB is configured.
+    - Non-destructively appended late Live TV search matches via `appendSearchSection()` so in-flight Live TV results do not wipe card focus, preserved focus across instant→TMDB upgrades for the same query, and healed Android WebView `activeElement` focus drops on `#micBtn` / `#searchClearBtn` / `#musicMicBtn` / `#musicClearBtn`.
+    - Fixed printable-key handoff from `#micBtn` to `#searchInput` with a same-tick `beforeinput` dedup guard (`swallowDup`) so desktop/IME keyboards never double-type the first letter, restored `syncSearchClear()` on Detail → Back, and kept empty voice results focused on `#micBtn`.
+  - **Android TV Back-to-Back Voice Recognizer Lifecycle (`android/app/src/main/java/app/triboon/tv/MainActivity.java`):**
+    - Replaced `voiceHandler.removeCallbacksAndMessages(null)` in `cancelVoiceFlow()` with `clearPendingVoiceTimers()` so deferred `destroySpeechLater(old)` cleanups are never dropped across consecutive voice searches (preventing `SpeechRecognizer` binder leaks and Shield Bluetooth remote BLE mic-channel churn).
+    - Added a 320 ms unbind settle window (`lastVoiceEndedAt`) on back-to-back voice starts and bounded `ERROR_RECOGNIZER_BUSY` backoff retries (`240 ms`, `480 ms`).
+  - **Streaming Pipeline Hardening (`server/pipeline.js`, `test/indexer-second-chance.test.js`, `test/debrid.test.js`):**
+    - Added per-indexer NZB download cooldown (`HTTP 429`/`510` → `120 s`, `HTTP 5xx` → `60 s`, 2+ `timeout`s within `60 s` → `60 s`) so dead/rate-limited indexers fast-skip to healthy mirrors or Debrid in `<1 s` without poisoning releases as permanently `fetch-failed` or double-counting `indexerHealth`.
+    - Isolated Debrid playback from Usenet archive-packaging title verdicts (`debridIgnoresTitleVerdict`: `missing`, `blocked`, `encrypted`, `unstreamable` compressed/7z/unsupported-container) so a broken Usenet archive verdict never skips or poisons a healthy Debrid `.mkv` copy of the same release while preserving content-level `cam` / `not-the-movie` verdicts.
+    - Registered relaxed-resolution (`4K → 1080p`) fallback mounts under the original requested policy (`{ noHigherRank: true }`) so `keepPrepared=true` replays reuse the live mount immediately.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,575 / 1,575 pass, 0 fail, 0 skipped** (including new regressions in `test/search-close.test.js`, `test/indexer-second-chance.test.js`, and `test/debrid.test.js`, plus `test/release-contract.test.js`).
+  - Android build (`lintDebug testDebugUnitTest assembleDebug`, local NTFS copy): **BUILD SUCCESSFUL** in `42 s` (`versionCode 486`, `versionName 3.6.26`).
+  - Windows Rust unit tests (`cargo test` with pinned `libmpv`): **51 / 51 pass, 0 fail** (`triboon-px8 3.6.26`).
+  - Syntax & whitespace (`git diff --check`, `node --check server/pipeline.js`, inline `web/index.html` script parse): **0 errors** (`3 / 3` inline `<script>` blocks OK).
+  - Live Web Browser multi-search QA (`http://127.0.0.1:7788/` isolated QA server + mock TMDB `:7789`, `0` console errors): verified `matrix` (24 cards + scroll down) → `gallerist` (scroll reset to top, 0 stale cards) → `zqxjkv` (`No matches.`, `0` `/api/search` calls) → `slow` (debounce + immediate Enter = `1` TMDB request) → `dune` → Detail → Back (`dune` + Clear `×` restored) → `ArrowLeft` onto `#micBtn` + typing `dune` (`dune` cleanly with zero character doubling).
+  - Gaps noted honestly: on-device Nvidia Shield TV ExoPlayer voice/playback smoke and physical Windows GPU smoke were not newly re-run against the `v3.6.26` binary prior to tagging (verified in `v3.6.23` household live run earlier today; Shield TV was cleaned up and verified on live `media.mobasheri.us` with Google Play `app.triboon.tv`); signed release artifacts across all platforms verified via GitHub Actions on tag `v3.6.26`.
+  - Version alignment: `package.json`, Android (`486` / `3.6.26`), Apple (`486` / `3.6.26`), Roku (`build_version=26`), Tizen (`3.6.26`), webOS (`3.6.26`), and Windows Tauri/Cargo (`3.6.26`) all aligned.
+
 2026-12-03, v3.6.25 — In-Place Windows Server Self-Updater (Smart App Control Safe) & SignPath Foundation CI Signing Hook:
 - What changed:
   - **In-Place Windows Server Self-Updater (`server/self-update.js`, `scripts/build-app-bundle.js`, `server/index.js`, `web/index.html`, `installer/windows/triboon-service.xml`):**

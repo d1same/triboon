@@ -1710,3 +1710,40 @@ test('HttpRangeVfs: bounded head/tail RAM cache serves repeat header/Cues reads 
     await closeServer(srv);
   }
 });
+
+test('Pipeline: Usenet unstreamable/encrypted archive verdict never skips or poisons a Debrid copy of the same release name', () => {
+  const { lookupVerdict } = require('../server/pipeline');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-debrid-verdict-'));
+  const st = new Store(dir);
+  try {
+    const verdicts = new VerdictCache(st);
+    const pipe = new Pipeline({
+      pool: () => { throw new Error('unused'); },
+      verdicts,
+      mounts: new Map(),
+      indexers: () => [],
+    });
+    const relName = 'The.Gallerist.2026.1080p.WEB.H264-NAISU';
+    const usenetCopy = { name: relName, nzbUrl: 'https://ix.example/nzb/1', sourceKind: 'usenet' };
+    const debridCopy = { name: relName, nzbUrl: 'magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', sourceKind: 'debrid' };
+
+    // Usenet upload was an unsupported-container (e.g. 7z/compressed RAR)
+    pipe._recordVerdict(usenetCopy, 'unstreamable', { streamClass: 'unsupported', tags: ['unsupported-container'] });
+    assert.ok(pipe._walkSkipReason({ ...usenetCopy, nzbUrl: 'https://ix.example/nzb/2' }),
+      'duplicate Usenet copies of the unsupported archive are still skipped');
+    assert.equal(lookupVerdict(verdicts, debridCopy), null,
+      'Usenet archive-packaging unstreamable verdict must NOT poison a Debrid copy of the same release name');
+    assert.equal(pipe._walkSkipReason(debridCopy), null,
+      '_walkSkipReason must NOT skip a healthy Debrid copy when Usenet had an unstreamable container verdict');
+
+    // Content-level CAM verdict still carries across to Debrid
+    const camName = 'New.Movie.2026.1080p.WEB.H264-FAKE';
+    pipe._recordVerdict({ name: camName, nzbUrl: 'https://ix.example/nzb/3', sourceKind: 'usenet' }, 'unstreamable', { streamClass: 'cam' });
+    const camDebrid = { name: camName, nzbUrl: 'magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', sourceKind: 'debrid' };
+    assert.equal(lookupVerdict(verdicts, camDebrid).verdict, 'unstreamable', 'content-level CAM verdict still applies to Debrid');
+    assert.ok(pipe._walkSkipReason(camDebrid), 'content-level CAM verdict still skips in walk');
+  } finally {
+    try { st.close(); } catch {}
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+});

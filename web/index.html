@@ -14260,6 +14260,7 @@ function restoreDetailFocus(ret) {
   const gridRoot = S.gridRoot || $('grid');
   const rowRoot = S.rowsView && S.rowsView.root;
   if (ret.searchQuery !== undefined && S.view === 'search') $('searchInput').value = ret.searchQuery;
+  if (S.view === 'search') syncSearchClear();
   if (ret.view !== 'calendar' && rowRoot && Number.isFinite(ret.rowScrollTop)) rowRoot.scrollTop = ret.rowScrollTop;
   if (ret.view !== 'calendar' && gridRoot && Number.isFinite(ret.gridScrollTop)) gridRoot.scrollTop = ret.gridScrollTop;
   S.gridTopRow = ret.gridTopRow || 0;
@@ -31475,6 +31476,7 @@ async function loadMusicPlaylistPage(reset = false) {
 }
 let _musicSearchT = 0;
 let _musicSearchAbort = null;
+let _musicSearchInflight = null;
 let _musicFocusTimer = 0;
 let _musicFocusSeq = 0;
 function cancelMusicSearchFocus() {
@@ -31484,9 +31486,13 @@ function cancelMusicSearchFocus() {
 }
 function abortMusicSearch() {
   if (_musicSearchAbort) { try { _musicSearchAbort.abort(); } catch {} _musicSearchAbort = null; }
+  _musicSearchInflight = null;
 }
 async function doMusicSearch() {
   const q = $('musicSearch').value.trim();
+  if (q && _musicSearchInflight && _musicSearchInflight.q === q && _musicSearchAbort && !_musicSearchAbort.signal.aborted) {
+    return _musicSearchInflight.promise;
+  }
   const reqId = (S.musicSearchReq = (S.musicSearchReq || 0) + 1);
   abortMusicSearch();
   cancelMusicSearchFocus();
@@ -31500,6 +31506,7 @@ async function doMusicSearch() {
   $('musicList').innerHTML = '<div class="mNote">Searching...</div>';
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   _musicSearchAbort = ac;
+  const run = (async () => {
   try {
     const r = await api('/api/music/search?q=' + encodeURIComponent(q), { signal: ac ? ac.signal : undefined, timeoutMs: 12000 });
     if (!current()) return false;
@@ -31512,7 +31519,11 @@ async function doMusicSearch() {
     return true;
   } finally {
     if (_musicSearchAbort === ac) _musicSearchAbort = null;
+    if (_musicSearchInflight && _musicSearchInflight.reqId === reqId) _musicSearchInflight = null;
   }
+  })();
+  _musicSearchInflight = { q, reqId, promise: run };
+  return run;
 }
 function focusMusicResultsSoon(tries = 18, token = null) {
   if (token === null) {
@@ -31560,7 +31571,10 @@ function moveMusicSearchDown() {
 function submitMusicVoiceSearch(text) {
   $('musicMicBtn').classList.remove('listening');
   const q = String(text || '').trim();
-  if (!q) return;
+  if (!q) {
+    if (S.view === 'music' && !document.querySelector('#musicList .focus, #musicBrowse .focus')) focusMusicSearch();
+    return;
+  }
   $('musicSearch').value = q;
   syncMusicClear();
   musicSearchAndFocusResults();
@@ -31568,6 +31582,7 @@ function submitMusicVoiceSearch(text) {
 function syncMusicClear() {
   const hasText = !!$('musicSearch').value.trim();
   $('musicClearBtn').hidden = !hasText;
+  if (!hasText) $('musicClearBtn').classList.remove('focus');
   $('musicSearch').closest('.wrap').classList.toggle('hasClear', hasText);
 }
 function musicClearVisible() {
@@ -31576,7 +31591,11 @@ function musicClearVisible() {
 function focusMusicClear() {
   clearFocus();
   S.zone = 'musicSearch';
-  return $('musicClearBtn').focus();
+  if ($('musicMicBtn')) { $('musicMicBtn').classList.remove('focus'); $('musicMicBtn').blur(); }
+  $('musicSearch').blur();
+  $('musicClearBtn').classList.add('focus');
+  $('musicClearBtn').focus();
+  reportTvInputState();
 }
 function clearMusicSearch(opts = {}) {
   clearTimeout(_musicSearchT);
@@ -35288,9 +35307,11 @@ $('prefReset').addEventListener('click', () => {
 let searchTimer = null, searchSeq = 0;
 let searchSuggestPicked = false;
 let searchAbort = null, searchFocusTimer = null, searchFocusSeq = 0;
+let searchInflight = null, searchRenderedQuery = '';
 let _activeWebVoiceStop = null;
 function cancelSearchRequest() {
   if (searchAbort) { try { searchAbort.abort(); } catch {} searchAbort = null; }
+  searchInflight = null;
 }
 function cancelSearchFocusLoop() {
   searchFocusSeq++;
@@ -35310,15 +35331,18 @@ function stopActiveVoiceInput() {
 function clearSearchResults(opts = {}) {
   if (opts.invalidate) searchSeq++;
   if (opts.invalidate) { cancelSearchRequest(); cancelSearchFocusLoop(); }
+  searchRenderedQuery = '';
   const grid = $('grid');
   clearTimeout(searchTimer);
   searchTimer = null;
+  clearGridDom(grid);
   S.gridRoot = grid;
   S.gridItems = [];
   S.gridIdx = 0; S.gridColMem = {};
   S.gridTopRow = 0;
   resetGridVirtual(grid);
   grid.innerHTML = '';
+  grid.scrollTop = 0;
   grid.style.setProperty('--tf', '0px');
 }
 function resetSearchPage(opts = {}) {
@@ -35338,11 +35362,21 @@ function syncSearchClear() {
   if (!el || !btn) return;
   const hasText = !!el.value.trim();
   btn.hidden = !hasText;
+  if (!hasText) btn.classList.remove('focus');
   const wrap = el.closest('.wrap');
   if (wrap) wrap.classList.toggle('hasClear', hasText);
 }
 function searchClearVisible() { return !$('searchClearBtn').hidden; }
-function focusSearchClear() { $('micBtn').blur(); $('searchInput').blur(); $('searchClearBtn').focus(); }
+function focusSearchClear() {
+  cancelSearchMicLand();
+  clearFocus();
+  S.zone = '';
+  if ($('micBtn')) { $('micBtn').classList.remove('focus'); $('micBtn').blur(); }
+  $('searchInput').blur();
+  $('searchClearBtn').classList.add('focus');
+  $('searchClearBtn').focus();
+  reportTvInputState();
+}
 // Explicit user move onto the Mic button (ArrowUp/Back from results or ArrowLeft from the field).
 // Unlike focusSearchMic() (the automatic empty-page landing pin), this ALWAYS works even when a
 // previous query is in the box — so the user can do back-to-back voice searches without deleting.
@@ -35355,7 +35389,7 @@ function focusSearchMicNow() {
   clearFocus();
   S.zone = '';
   if ($('searchInput')) try { $('searchInput').blur(); } catch {}
-  if ($('searchClearBtn')) try { $('searchClearBtn').blur(); } catch {}
+  if ($('searchClearBtn')) { $('searchClearBtn').classList.remove('focus'); try { $('searchClearBtn').blur(); } catch {} }
   mic.classList.add('focus');
   try { mic.focus({ preventScroll: true }); } catch { try { mic.focus(); } catch {} }
   reportTvInputState();
@@ -35482,6 +35516,7 @@ function moveSearchDownFromField() {
 $('searchInput').addEventListener('focus', () => {
   cancelSearchMicLand();
   try { $('micBtn').classList.remove('focus'); $('micBtn').blur(); } catch {}
+  try { if ($('searchClearBtn')) $('searchClearBtn').classList.remove('focus'); } catch {}
 });
 $('searchInput').addEventListener('blur', () => {
   searchComposing = false;
@@ -35536,7 +35571,7 @@ $('searchSuggest').addEventListener('keydown', (e) => {
   } else if (e.key === 'ArrowDown') {
     e.preventDefault(); e.stopPropagation();
     if (i < els.length - 1) focusSearchSuggest(i + 1);
-    else focusSearchResultsSoon();
+    else focusSearchResultsSoon(18, $('searchInput').value.trim());
   } else if (e.key === 'ArrowLeft') {
     e.preventDefault(); e.stopPropagation();
     els[i].blur();
@@ -35593,9 +35628,10 @@ function focusSearchResultsNow() {
   const els = gridEls();
   if (!els.length) return false;
   cancelSearchMicLand();
+  $('micBtn').classList.remove('focus');
   $('micBtn').blur();
   $('searchInput').blur();
-  if ($('searchClearBtn')) $('searchClearBtn').blur();
+  if ($('searchClearBtn')) { $('searchClearBtn').classList.remove('focus'); $('searchClearBtn').blur(); }
   focusGrid(0);
   return true;
 }
@@ -35638,7 +35674,10 @@ function clearAllVoiceListeningUi() {
 function submitVoiceSearch(text) {
   clearAllVoiceListeningUi();
   const q = String(text || '').trim();
-  if (!q) return;
+  if (!q) {
+    if (S.view === 'search' && !document.querySelector('#grid .focus')) focusSearchMicNow();
+    return;
+  }
   searchComposing = false;
   searchSuggestPicked = false;
   showSearchSuggest(null);
@@ -35809,8 +35848,22 @@ function setupMusicVoiceSearch() {
 }
 setupMusicVoiceSearch();
 function renderSearchSections(sections) {
+  const opts = arguments[1] || {};
   const grid = $('grid');
-  S.gridRoot = grid; grid.innerHTML = ''; grid.style.setProperty('--tf', '0px');
+  const activeQuery = opts.query !== undefined ? String(opts.query || '').trim() : $('searchInput').value.trim();
+  const prevFocusedEl = grid.querySelector('.focus');
+  const prevFocusedIdx = prevFocusedEl && prevFocusedEl.dataset && prevFocusedEl.dataset.grid !== undefined
+    ? parseInt(prevFocusedEl.dataset.grid, 10) : -1;
+  const prevFocusedItem = (prevFocusedIdx >= 0 && searchRenderedQuery && searchRenderedQuery === activeQuery)
+    ? (S.gridItems || [])[prevFocusedIdx] : null;
+  const prevFocusedKey = prevFocusedItem && (prevFocusedItem.key || prevFocusedItem.tmdbId || prevFocusedItem.title);
+  clearGridDom(grid);
+  resetGridVirtual(grid);
+  S.gridRoot = grid;
+  S._gridKind = 'search';
+  S._gridLibId = '';
+  grid.style.setProperty('--tf', '0px');
+  grid.scrollTop = 0;
   S.gridItems = []; S.gridIdx = 0; S.gridTopRow = 0; S.gridColMem = {};
   for (const { name, items } of sections) {
     if (!items.length) continue;
@@ -35826,7 +35879,35 @@ function renderSearchSections(sections) {
       S.gridItems.push(it);
     }
   }
+  searchRenderedQuery = activeQuery;
   if (!S.gridItems.length) grid.innerHTML = '<div class="gridMore">No matches.</div>';
+  syncSearchSuggestPad();
+  if (prevFocusedEl && S.view === 'search' && S.zone === 'grid' && S.gridItems.length) {
+    const keepIdx = prevFocusedKey
+      ? S.gridItems.findIndex((it) => it && (it.key || it.tmdbId || it.title) === prevFocusedKey)
+      : 0;
+    focusGrid(keepIdx >= 0 ? keepIdx : 0);
+  }
+}
+function appendSearchSection(name, items) {
+  if (!Array.isArray(items) || !items.length) return;
+  const grid = $('grid');
+  if (!grid || S.view !== 'search') return;
+  // Never wipe existing sections or destroy active focus when late Live TV channels arrive.
+  if (!S.gridItems.length) return renderSearchSections([{ name, items }]);
+  const existing = [...grid.querySelectorAll('.gridSec')].some((el) => el.textContent === name);
+  if (existing) return;
+  const h = document.createElement('div');
+  h.className = 'gridSec';
+  h.textContent = name;
+  grid.appendChild(h);
+  for (const it of items) {
+    const i = S.gridItems.length;
+    const c = makeCard(it, searchResultUsesPoster(it), () => focusGrid(i));
+    c.dataset.grid = i;
+    grid.appendChild(c);
+    S.gridItems.push(it);
+  }
   syncSearchSuggestPad();
 }
 function searchResultUsesPoster(it) {
@@ -36238,12 +36319,31 @@ async function doSearch() {
   const q = $('searchInput').value.trim();
   const grid = $('grid');
   if (!q) { clearSearchResults({ invalidate: true }); return; }
+  // Same-query in-flight dedup: pressing Enter/ArrowDown right after the 420ms typing debounce
+  // joins the active search instead of aborting and restarting TMDB from scratch.
+  if (searchInflight && searchInflight.q === q && searchAbort && !searchAbort.signal.aborted) {
+    return searchInflight.promise;
+  }
   cancelSearchRequest();
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   searchAbort = ac;
   const sig = ac ? ac.signal : undefined;
   const seq = ++searchSeq;
   const current = () => seq === searchSeq && S.view === 'search' && $('searchInput').value.trim() === q;
+  // Clear previous query's stale posters immediately so Try #2/#3 can never focus or click Try #1's
+  // cards while new results are fetching (or leave stale cards behind if the new search errors).
+  if (searchRenderedQuery !== q) {
+    searchRenderedQuery = '';
+    clearGridDom(grid);
+    resetGridVirtual(grid);
+    S.gridRoot = grid;
+    S.gridItems = [];
+    S.gridIdx = 0; S.gridTopRow = 0; S.gridColMem = {};
+    grid.scrollTop = 0;
+    grid.style.setProperty('--tf', '0px');
+    grid.innerHTML = '<div class="searchBusy" style="grid-column:1/-1;padding:24px 4px;color:var(--muted);font-size:15px">Searching…</div>';
+  }
+  const run = (async () => {
   const libJob = searchLibrary(q);
   let tmdbFailed = false;
   if (S.serverInfo.tmdb) {
@@ -36307,11 +36407,11 @@ async function doSearch() {
       if (libHits.length || movies.length || shows.length || live.length) {
         if (searchAbort === ac) searchAbort = null;
         const baseSecs = [{ name: 'Library', items: libHits }, ...catalogSecs];
-        renderSearchSections([...baseSecs, { name: 'Live TV', items: live }]);
+        renderSearchSections([...baseSecs, { name: 'Live TV', items: live }], { query: q });
         if (!liveFast && liveTvAvailable()) {
           liveJob.then((lateLive) => {
             if (!current() || !lateLive || !lateLive.length) return;
-            renderSearchSections([...baseSecs, { name: 'Live TV', items: lateLive }]);
+            appendSearchSection('Live TV', lateLive);
           });
         }
         return;
@@ -36321,9 +36421,14 @@ async function doSearch() {
         if (!current()) return;
         if (lateLive && lateLive.length) {
           if (searchAbort === ac) searchAbort = null;
-          return renderSearchSections([{ name: 'Live TV', items: lateLive }]);
+          return renderSearchSections([{ name: 'Live TV', items: lateLive }], { query: q });
         }
       }
+      // TMDB answered cleanly with zero matches (e.g. typo or mid-word pause). Never pile slow
+      // Usenet/Debrid /api/search fan-outs onto typing debounces — that saturates the 6 HTTP/1.1
+      // sockets and burns indexer quotas after a few searches.
+      if (searchAbort === ac) searchAbort = null;
+      return renderSearchSections([], { query: q });
     } catch (e) {
       if ((ac && ac.signal.aborted) || !current()) return;
       tmdbFailed = true;
@@ -36340,18 +36445,20 @@ async function doSearch() {
     if (!current()) return;
     if (searchAbort === ac) searchAbort = null;
     if (lib.length || live.length) {
-      return renderSearchSections([{ name: 'Library', items: lib }, { name: 'Live TV', items: live }]);
+      return renderSearchSections([{ name: 'Library', items: lib }, { name: 'Live TV', items: live }], { query: q });
     }
+    searchRenderedQuery = q;
     renderGrid([]);
     grid.innerHTML = '<div class="gridMore">Search timed out — try again.</div>';
     return;
   }
   if ((S.maxLevel ?? 4) < 4) {
     if (searchAbort === ac) searchAbort = null;
-    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }]);
+    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }], { query: q });
+    searchRenderedQuery = q;
     renderGrid([]); $('grid').innerHTML = '<div class="gridMore">No results for this profile.</div>'; return;
   }
-  // No TMDB (or no metadata hits): search indexers directly and synthesize poster cards.
+  // No TMDB configured: search indexers directly and synthesize poster cards.
   try {
     const r = await api('/api/search?q=' + encodeURIComponent(q), { signal: sig, timeoutMs: 12000 });
     if (!current()) return;
@@ -36361,15 +36468,24 @@ async function doSearch() {
       rating: '—', q: c.name, overview: (c.reasons || []).join(' · '),
       poster: procBackdrop(200 + i * 12, 320, i + 3), backdrop: procBackdrop(200 + i * 12, 320, i + 3),
     }));
-    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }, { name: 'Usenet', items: cards }]);
+    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }, { name: 'Usenet', items: cards }], { query: q });
+    searchRenderedQuery = q;
     renderGrid(cards);
     if (!cards.length) grid.innerHTML = '<div class="gridMore">No matches.</div>';
   } catch (e) {
     if ((ac && ac.signal.aborted) || !current()) return;
     if (searchAbort === ac) searchAbort = null;
-    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }]);
+    if (lib.length) return renderSearchSections([{ name: 'Library', items: lib }], { query: q });
+    searchRenderedQuery = q;
+    renderGrid([]);
+    grid.innerHTML = '<div class="gridMore">Search failed — try again.</div>';
     toast('Search failed: ' + e.message);
   }
+  })().finally(() => {
+    if (searchInflight && searchInflight.seq === seq) searchInflight = null;
+  });
+  searchInflight = { q, seq, promise: run };
+  return run;
 }
 
 /* ============ settings ============ */
@@ -40941,7 +41057,10 @@ document.addEventListener('keydown', (e) => {
             : /Previous/.test(k) ? 'prev' : 'toggle');
   }
   if (inInput && k !== 'Escape') return;
-  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', ' ', 'f', 'F', '2', '3', '4', 'PageUp', 'PageDown', '[', ']',
+  const onSearchMicPrintable = S.view === 'search'
+    && k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey
+    && (document.activeElement === $('micBtn') || ($('micBtn') && $('micBtn').classList.contains('focus')));
+  if (!onSearchMicPrintable && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', ' ', 'f', 'F', '2', '3', '4', 'PageUp', 'PageDown', '[', ']',
     'ChannelUp', 'ChannelDown',
     'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious', 'MediaNextTrack', 'MediaPreviousTrack'].includes(k)) return;
   if ((k === 'f' || k === 'F') && S.view !== 'player') return; // F = fullscreen, player only
@@ -41600,20 +41719,32 @@ document.addEventListener('keydown', (e) => {
   }
   // ----- Music: search field → browse chips → results list → mini-player bar -----
   if (S.view === 'music') {
+    if ($('musicMicBtn') && $('musicMicBtn').classList.contains('focus') && document.activeElement !== $('musicMicBtn')) {
+      try { $('musicMicBtn').focus({ preventScroll: true }); } catch {}
+    } else if ($('musicClearBtn') && !$('musicClearBtn').hidden && $('musicClearBtn').classList.contains('focus') && document.activeElement !== $('musicClearBtn')) {
+      try { $('musicClearBtn').focus({ preventScroll: true }); } catch {}
+    }
     const ae = document.activeElement;
     if (ae === $('musicMicBtn')) {
       if (k === 'Enter') return $('musicMicBtn').click();
       if (k === 'ArrowRight') { $('musicMicBtn').blur(); return focusMusicInput(); }
-      if (k === 'ArrowDown') return moveMusicSearchDown();
-      if (k === 'ArrowLeft' || k === 'Escape' || k === 'Backspace') { $('musicMicBtn').blur(); return enterRail(); }
+      if (k === 'ArrowDown') { $('musicMicBtn').classList.remove('focus'); return moveMusicSearchDown(); }
+      if (k === 'ArrowLeft' || k === 'Escape' || k === 'Backspace') {
+        if ((k === 'Escape' || k === 'Backspace') && $('musicMicBtn').classList.contains('listening')) {
+          stopActiveVoiceInput();
+          if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+          return;
+        }
+        $('musicMicBtn').classList.remove('focus'); $('musicMicBtn').blur(); return enterRail();
+      }
       if (k === 'ArrowUp') return focusMusicSearch();
       return;
     }
     if (ae === $('musicClearBtn')) {
       if (k === 'Enter') { if (!e.repeat) clearMusicSearch(); return; }
-      if (k === 'ArrowLeft' || k === 'ArrowUp') { $('musicClearBtn').blur(); return focusMusicInput(); }
-      if (k === 'ArrowDown') { $('musicClearBtn').blur(); return moveMusicSearchDown(); }
-      if (k === 'Escape' || k === 'Backspace') { clearMusicSearch({ focus: 'mic' }); return; }
+      if (k === 'ArrowLeft' || k === 'ArrowUp') { $('musicClearBtn').classList.remove('focus'); $('musicClearBtn').blur(); return focusMusicInput(); }
+      if (k === 'ArrowDown') { $('musicClearBtn').classList.remove('focus'); $('musicClearBtn').blur(); return moveMusicSearchDown(); }
+      if (k === 'Escape' || k === 'Backspace') { $('musicClearBtn').classList.remove('focus'); clearMusicSearch({ focus: 'mic' }); return; }
       return;
     }
     if (ae === $('musicSearch')) {
@@ -41692,22 +41823,48 @@ document.addEventListener('keydown', (e) => {
       if (k === 'Escape' || k === 'Backspace') return backOneRoute(closePerson);
       return;
     }
+    // Heal Android WebView native focus drops when Mic or Clear visually holds .focus so OK/arrows
+    // on the search bar can never accidentally fall through and click a stale poster in #grid.
+    if (S.view === 'search') {
+      const mic = $('micBtn');
+      const clr = $('searchClearBtn');
+      if (mic && mic.classList.contains('focus') && document.activeElement !== mic) {
+        try { mic.focus({ preventScroll: true }); } catch { try { mic.focus(); } catch {} }
+      } else if (clr && !clr.hidden && clr.classList.contains('focus') && document.activeElement !== clr) {
+        try { clr.focus({ preventScroll: true }); } catch { try { clr.focus(); } catch {} }
+      }
+    }
     // TV remotes: the mic (LEFT of the field) is the page's first stop — OK talks, → types.
     if (S.view === 'search' && document.activeElement === $('micBtn')) {
       if (k === 'Enter') return $('micBtn').click();
       if (k === 'ArrowDown') {
+        $('micBtn').classList.remove('focus');
         if (searchSuggestVisible()) return focusSearchSuggest(0);
         return gridEls().length ? focusGrid(S.gridIdx || 0) : $('searchInput').focus();
       }
       if (k === 'ArrowRight') { $('micBtn').blur(); cancelSearchMicLand(); return $('searchInput').focus(); }
-      if (k === 'ArrowLeft') { $('micBtn').blur(); return enterRail(); }
+      if (k === 'ArrowLeft') { $('micBtn').classList.remove('focus'); $('micBtn').blur(); return enterRail(); }
+      if (k === 'Escape' || k === 'Backspace') {
+        if ($('micBtn').classList.contains('listening')) {
+          stopActiveVoiceInput();
+          if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+          return;
+        }
+        $('micBtn').classList.remove('focus'); $('micBtn').blur(); return enterRail();
+      }
       // Hardware keyboard / late IME letter while the remote is still on Mic: move to
       // the box and type. A bare `return` used to swallow the character so Search felt stuck.
       if (k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         cancelSearchMicLand();
+        $('micBtn').classList.remove('focus');
         $('micBtn').blur();
         const input = $('searchInput');
         if (!input) return;
+        const swallowDup = (ev) => {
+          if (ev && ev.data === k) ev.preventDefault();
+        };
+        input.addEventListener('beforeinput', swallowDup, { once: true });
+        setTimeout(() => input.removeEventListener('beforeinput', swallowDup), 0);
         try { input.focus({ preventScroll: true }); } catch { try { input.focus(); } catch {} }
         const start = input.selectionStart ?? input.value.length;
         const end = input.selectionEnd ?? input.value.length;
@@ -41722,12 +41879,13 @@ document.addEventListener('keydown', (e) => {
     // Search / Live TV clear (X): on-device the shell delivers keys to `document`, so the buttons'
     // own element listeners never fire — these cases are what make OK/arrows work on the remote.
     if (S.view === 'search' && document.activeElement === $('searchClearBtn')) {
-      if (k === 'ArrowLeft' || k === 'ArrowUp') { $('searchClearBtn').blur(); return $('searchInput').focus(); }
+      if (k === 'ArrowLeft' || k === 'ArrowUp') { $('searchClearBtn').classList.remove('focus'); $('searchClearBtn').blur(); return $('searchInput').focus(); }
       if (k === 'ArrowDown') {
+        $('searchClearBtn').classList.remove('focus');
         $('searchClearBtn').blur();
         return moveSearchDownFromField();
       }
-      if (k === 'Enter' || k === 'Escape' || k === 'Backspace') { if (!e.repeat) clearSearchQuery(); return; }
+      if (k === 'Enter' || k === 'Escape' || k === 'Backspace') { if (!e.repeat) { $('searchClearBtn').classList.remove('focus'); clearSearchQuery(); } return; }
       return;
     }
     if (S.view === 'search' && document.activeElement && document.activeElement.closest('#searchSuggest')) {
@@ -41742,7 +41900,7 @@ document.addEventListener('keydown', (e) => {
       if (k === 'ArrowDown') {
         if (si >= 0 && si < sug.length - 1) return focusSearchSuggest(si + 1);
         document.activeElement.blur();
-        return focusSearchResultsSoon();
+        return focusSearchResultsSoon(18, $('searchInput').value.trim());
       }
       if (k === 'ArrowLeft') { document.activeElement.blur(); return enterRail(); }
       if (k === 'ArrowRight') return;
@@ -42761,6 +42919,7 @@ let abSearchDebounce = null;
 let abSearchAbort = null;
 function abortAbSearch() {
   if (abSearchAbort) { try { abSearchAbort.abort(); } catch {} abSearchAbort = null; }
+  AB._searchInflight = null;
 }
 function loadAudiobooks() {
   const inp = $('abSearch');
@@ -43112,6 +43271,9 @@ function abRemoveContinue(asin, meta) {
 async function abSearchRun(q) {
   q = String(q || '').trim();
   clearTimeout(abSearchDebounce);
+  if (q && AB._searchInflight && AB._searchInflight.q === q && abSearchAbort && !abSearchAbort.signal.aborted) {
+    return AB._searchInflight.promise;
+  }
   abortAbSearch();
   const reqId = (AB.searchReq = (AB.searchReq || 0) + 1);
   const current = () => reqId === AB.searchReq && S.view === 'audiobooks'
@@ -43119,6 +43281,8 @@ async function abSearchRun(q) {
   if (!current()) return false;
   if (!q) { $('abGrid').innerHTML = ''; $('abFree').innerHTML = ''; showAbDiscovery(true); return false; }
   showAbDiscovery(false); // hide discovery/continue while showing search results
+  // Always clear stale results from the previous query immediately so Try #2 never shows Try #1's covers.
+  $('abGrid').innerHTML = '';
   $('abFree').innerHTML = '';
   $('abHint').textContent = 'Searching…';
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -43127,7 +43291,7 @@ async function abSearchRun(q) {
   // When no external audiobook indexers/debrid are configured, search only the free public-domain
   // library (LibriVox / Internet Archive) so every search result is directly playable.
   const useExternal = abHasExternalSources();
-  if (!useExternal) $('abGrid').innerHTML = '';
+  const run = (async () => {
   const mainP = useExternal ? (async () => {
     try {
       const { results } = await api('/api/audible/search?q=' + encodeURIComponent(q), { signal: sig, timeoutMs: 12000 });
@@ -43157,7 +43321,11 @@ async function abSearchRun(q) {
   })();
   await Promise.allSettled([mainP, freeP]);
   if (abSearchAbort === ac) abSearchAbort = null;
+  if (AB._searchInflight && AB._searchInflight.reqId === reqId) AB._searchInflight = null;
   return current();
+  })();
+  AB._searchInflight = { q, reqId, promise: run };
+  return run;
 }
 function renderAbGrid(items) {
   const grid = $('abGrid');
@@ -43977,7 +44145,10 @@ function abNativeTransport(action) {
 function submitAudiobookVoiceSearch(text) {
   clearAllVoiceListeningUi();
   const q = String(text || '').trim();
-  if (!q) return;
+  if (!q) {
+    if (S.view === 'audiobooks' && abMicVisible()) { try { $('abMicBtn').focus(); } catch {} }
+    return;
+  }
   $('abSearch').value = q;
   syncAbClear();
   abSearchRun(q).then((active) => {

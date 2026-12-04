@@ -264,3 +264,38 @@ test('back-to-back voice and text search: mic-first Up/Back, abortable fetches, 
   assert.match(java, /EXTRA_PARTIAL_RESULTS, true/);
   assert.match(java, /if \(voiceListening && !voiceActivityInFlight\) cancelVoiceFlow\(true\)/);
 });
+
+test('repeated multi-try searches: stale-grid clear, scroll reset, in-flight dedup, non-destructive Live TV append, and Android SpeechRecognizer leak fix', () => {
+  const java = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(ui, /let searchInflight = null, searchRenderedQuery = '';/);
+  assert.match(ui, /if \(searchInflight && searchInflight\.q === q && searchAbort && !searchAbort\.signal\.aborted\) \{\s*return searchInflight\.promise;\s*\}/,
+    'Enter/ArrowDown right after debounce joins the active search instead of aborting and restarting TMDB');
+  assert.match(ui, /if \(searchRenderedQuery !== q\) \{[\s\S]+clearGridDom\(grid\);[\s\S]+resetGridVirtual\(grid\);[\s\S]+grid\.scrollTop = 0;[\s\S]+class="searchBusy"/,
+    'starting a different query immediately clears stale posters and resets grid scroll before TMDB answers');
+  assert.match(ui, /function renderSearchSections\(sections\) \{[\s\S]+clearGridDom\(grid\);[\s\S]+resetGridVirtual\(grid\);[\s\S]+S\._gridKind = 'search';[\s\S]+grid\.scrollTop = 0;/,
+    'renderSearchSections clears observers/virtual state and resets scrollTop on every search');
+  assert.match(ui, /function appendSearchSection\(name, items\) \{[\s\S]+if \(!S\.gridItems\.length\) return renderSearchSections\(\[\{ name, items \}\]\);/,
+    'late Live TV channel hits append without wiping existing Movies/TV cards or focus');
+  assert.match(ui, /liveJob\.then\(\(lateLive\) => \{[\s\S]+appendSearchSection\('Live TV', lateLive\);/,
+    'doSearch appends late Live TV results non-destructively');
+  assert.match(ui, /if \(searchAbort === ac\) searchAbort = null;\s*return renderSearchSections\(\[\], \{ query: q \}\);\s*\} catch \(e\) \{/,
+    'when TMDB is configured and returns 0 matches, Search does not fire slow /api/search Usenet/Debrid fan-outs');
+  assert.match(ui, /function focusSearchClear\(\) \{[\s\S]+\$\('searchClearBtn'\)\.classList\.add\('focus'\);[\s\S]+\$\('searchClearBtn'\)\.focus\(\);/,
+    'focusSearchClear applies .focus alongside native focus for TV WebView parity');
+  assert.match(ui, /if \(mic && mic\.classList\.contains\('focus'\) && document\.activeElement !== mic\)[\s\S]+else if \(clr && !clr\.hidden && clr\.classList\.contains\('focus'\) && document\.activeElement !== clr\)/,
+    'global keydown heals Android WebView focus drops on Search Mic and Clear buttons');
+  assert.match(ui, /const onSearchMicPrintable = S\.view === 'search'[\s\S]+if \(!onSearchMicPrintable && !\['ArrowUp'/,
+    'hardware keyboard letters while focused on Search Mic are no longer dropped before the mic handler');
+  assert.match(ui, /if \(ret\.searchQuery !== undefined && S\.view === 'search'\) \$\('searchInput'\)\.value = ret\.searchQuery;\s*if \(S\.view === 'search'\) syncSearchClear\(\);/,
+    'returning from Detail to Search restores the Clear X button state');
+  assert.match(ui, /async function abSearchRun\(q\) \{[\s\S]+AB\._searchInflight && AB\._searchInflight\.q === q[\s\S]+\$\('abGrid'\)\.innerHTML = '';\s*\$\('abFree'\)\.innerHTML = '';/,
+    'Audiobook search deduplicates in-flight queries and clears stale Audible covers on new queries');
+  assert.match(ui, /if \(q && _musicSearchInflight && _musicSearchInflight\.q === q && _musicSearchAbort && !_musicSearchAbort\.signal\.aborted\) \{\s*return _musicSearchInflight\.promise;\s*\}/,
+    'Music search joins identical in-flight queries instead of aborting on Enter');
+  assert.match(java, /private void clearPendingVoiceTimers\(\)/,
+    'Android TV voice cleanup cancels only watchdog/start timers so destroySpeechLater() is never dropped');
+  assert.doesNotMatch(java, /voiceHandler\.removeCallbacksAndMessages\(null\)/,
+    'cancelVoiceFlow must never nuke pending SpeechRecognizer.destroy() runnables');
+  assert.match(java, /long settleMs = hadActive \? 180L : Math\.max\(0L, 320L - sinceEnd\);/,
+    'back-to-back voice searches wait for previous SpeechRecognizer unbinding after finish()');
+});

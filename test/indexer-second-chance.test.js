@@ -35,9 +35,10 @@ function nzbFor(volumes, partSize, prefix) {
 const rss = (items) => `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>${items.map((i) => `<item><title>${i.name}</title><link>${i.url}</link><enclosure url="${i.url}" length="${i.size}" type="application/x-nzb"/></item>`).join('')}</channel></rss>`;
 
 // An indexer on a random local port. `delayMs` holds every /api answer; `release` is its one row.
-function indexer({ delayMs = 0, release = null, nzb = null, status = () => 200, nzbStatus = 200 } = {}) {
+function indexer({ delayMs = 0, release = null, releases = null, nzb = null, status = () => 200, nzbStatus = 200 } = {}) {
   const sockets = new Set();
   const state = { hits: 0, delayMs };
+  const list = Array.isArray(releases) ? releases : (release ? [release] : []);
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x');
     const port = server.address().port;
@@ -47,13 +48,13 @@ function indexer({ delayMs = 0, release = null, nzb = null, status = () => 200, 
       const answer = () => {
         try {
           res.writeHead(code);
-          res.end(code === 200 ? rss(release ? [{ name: release, url: `http://127.0.0.1:${port}/nzb/0`, size: 5e9 }] : []) : 'busy');
+          res.end(code === 200 ? rss(list.map((name, idx) => ({ name, url: `http://127.0.0.1:${port}/nzb/${idx}`, size: 5e9 }))) : 'busy');
         } catch {}
       };
       if (state.delayMs > 0) setTimeout(answer, state.delayMs); else answer();
       return;
     }
-    if (u.pathname === '/nzb/0' && nzb) { state.nzbHits = (state.nzbHits || 0) + 1; res.writeHead(nzbStatus); return res.end(nzbStatus === 200 ? nzb : 'nope'); }
+    if (/^\/nzb\/\d+$/.test(u.pathname) && nzb) { state.nzbHits = (state.nzbHits || 0) + 1; res.writeHead(nzbStatus); return res.end(nzbStatus === 200 ? nzb : 'nope'); }
     res.writeHead(404); res.end();
   });
   server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
@@ -311,4 +312,21 @@ test('indexer health: NZB downloads that fail are counted per indexer with their
   assert.match(t.text, /NZB downloads failing: HTTP 510, 3 today/);
   assert.strictEqual(t.bad, true);
   assert.match(indexerHealthText({ searches: 0, nzbFailures: [{ code: 'HTTP 510', count: 2 }] }).text, /HTTP 510, 2 today/);
+});
+
+test('NZB indexer cooldown: HTTP 510 fast-skips subsequent NZBs on the dead indexer and falls through to healthy indexer', async () => {
+  const r = await rig([
+    { name: 'quota510', releases: ['Movie.2024.2160p.WEB-DL.H265-A', 'Movie.2024.2160p.WEB-DL.H265-B', 'Movie.2024.2160p.WEB-DL.H265-C'], nzbStatus: 510 },
+    { name: 'healthy', release: 'Movie.2024.1080p.WEB-DL.H264-OK' },
+  ]);
+  try {
+    const res = await r.pipeline.play({ q: 'Movie 2024' });
+    assert.ok(res && res.vf, 'play succeeds by falling through to healthy indexer');
+    assert.strictEqual(res.candidate.indexer, 'healthy');
+    assert.ok(r.servers[0].state.nzbHits <= 2,
+      `expected dead HTTP 510 indexer to cool down instead of retrying all 3 NZBs, got ${r.servers[0].state.nzbHits} hits`);
+    assert.ok(r.pipeline._nzbIndexerCooling('quota510'), 'HTTP 510 indexer should be in cooldown');
+  } finally {
+    await r.done();
+  }
 });
