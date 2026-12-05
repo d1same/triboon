@@ -137,6 +137,20 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-04, v3.6.28 — Samsung Tizen 6.5 (Chrome 85) CSS `inset` Compatibility & Consistent 1440px Smart TV Scaling:
+- What changed:
+  - **Chrome 85 / Samsung Tizen 6.5 Full-Screen Layer Fix (`web/index.html`, `test/tizen-client.test.js`, `test/phase4.test.js`, `test/wave4-music-audiobooks.test.js`):**
+    - Replaced all `76` CSS `inset:` shorthand declarations in `web/index.html` with explicit `top`/`right`/`bottom`/`left` longhands (fixing `#appLoader`, modals, overlays, player/OSD/guide/music/audiobooks layers collapsing to the top-left corner on Chrome 85 web engines where CSS `inset` is unsupported; `box-shadow: inset` untouched).
+    - Added a permanent Chrome 85 guard in `test/tizen-client.test.js` rejecting any `inset:` / `inset-inline:` / `inset-block:` declarations in `web/index.html`.
+  - **Consistent 1440px Canvas Across 1080p, 4K, and 8K Samsung/LG Smart TVs (`web/index.html`, `test/tizen-client.test.js`):**
+    - Fixed `applySmartTvViewportScale()` to measure `window.innerWidth` (falling back to `documentElement.clientWidth` / `screen.width` only when `0`) instead of `Math.max(window.innerWidth, window.screen.width)`. 4K Samsung TVs report `screen.width = 3840` on a `1920×1080` Tizen WebView, which previously doubled the viewport scale (`2.67×` instead of `1.33×`). Every 1080p, 4K, and 8K Samsung Tizen and LG webOS TV now scales uniformly onto the exact `1440×810` Android TV canvas. Android TV behaviour untouched.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,581 / 1,581 pass, 0 fail, 0 skipped** (including updated Tizen/Chrome-85 guards in `test/tizen-client.test.js`, `test/phase4.test.js`, and `test/wave4-music-audiobooks.test.js`).
+  - Tag-mode release contract + all 8 client alignment suites (`TRIBOON_RELEASE_TAG=v3.6.28`): **64 / 64 pass, 0 fail**.
+  - Syntax, whitespace & runtime smoke (`git diff --check`, `web/index.html` `3 / 3` inline `<script>` parse, isolated `/api/server` returning `version: 3.6.28`): **0 errors**.
+  - Gaps noted honestly: on-device Samsung Tizen 6.5 TV visual check will be verified immediately by the owner after server update; on-device Android ExoPlayer stress (no ADB device attached locally) and physical Windows GPU smokes were not newly re-run locally (no Android Java, server JS, or Windows Rust source changed beyond version bumps); full CI builds across Android/Windows/Docker/stores verified via GitHub Actions on tag `v3.6.28`.
+  - Version alignment: `package.json`, Android (`488` / `3.6.28`), Apple (`488` / `3.6.28`), Roku (`build_version=28`), Tizen (`3.6.28`), webOS (`3.6.28`), and Windows Tauri/Cargo (`3.6.28`) all aligned.
+
 2026-12-03, v3.6.27 — Dashboard Just Finished & Watch History Reliability, Jellyfin Roku Crash Fixes & Cross-Platform Jellyfin Door Audit:
 - What changed:
   - **Dashboard *Just finished* & Watch History (`server/watch-stats.js`, `server/backup.js`, `server/index.js`, `web/index.html`, `test/watch-stats.test.js`):**

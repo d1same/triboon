@@ -5152,7 +5152,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'web D-pad Down from player controls should open the episode strip for TV episode playback, then About on movies');
   assert.match(ui, /id="aboutBtn"[\s\S]+id="playerAbout"[\s\S]+function openPlayerAbout\(\) \{[\s\S]+function closePlayerAbout\(\)/,
     'VOD playback should expose a dedicated About chrome button and in-player About card');
-  assert.match(ui, /#playerAbout\{position:absolute;inset:0;z-index:8;display:flex[\s\S]+transition:opacity \.35s[\s\S]+rgba\(0,0,0,\.72\)[\s\S]+#playerAbout\.open\{opacity:1;pointer-events:none\}[\s\S]+#playerAbout\.open \.paCard\{pointer-events:auto\}/,
+  assert.match(ui, /#playerAbout\{position:absolute;top:0;right:0;bottom:0;left:0;z-index:8;display:flex[\s\S]+transition:opacity \.35s[\s\S]+rgba\(0,0,0,\.72\)[\s\S]+#playerAbout\.open\{opacity:1;pointer-events:none\}[\s\S]+#playerAbout\.open \.paCard\{pointer-events:auto\}/,
     'About should use the same black 0.35s fade as the player OSD, not a purple pop-in wash');
   assert.doesNotMatch(ui, /#player\.aboutOpen #osd\{opacity:0/,
     'web About must not hide the player controller bar');
@@ -5309,7 +5309,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'main app clock should not draw an icon before the time');
   assert.match(ui, /function appClockHtml\(d\) \{[\s\S]+return `<span>\$\{h\}:\$\{m\}<\/span><span class="ampm">\$\{ap\}<\/span>`;[\s\S]+function updateClocks\(\) \{[\s\S]+\$\('appClock'\)\.innerHTML = appClockHtml\(now\);/,
     'top app clock should render tight time and AM/PM spans while other clocks keep plain text');
-  assert.match(ui, /#screensaver\{position:fixed;inset:0;z-index:55[\s\S]+#ssTime\{font:900 clamp\(54px,8\.5vw,132px\)\/\.9 "Sora";letter-spacing:0\}[\s\S]+#ssDeck\{position:absolute;right:clamp\(22px,5vw,86px\)/,
+  assert.match(ui, /#screensaver\{position:fixed;top:0;right:0;bottom:0;left:0;z-index:55[\s\S]+#ssTime\{font:900 clamp\(54px,8\.5vw,132px\)\/\.9 "Sora";letter-spacing:0\}[\s\S]+#ssDeck\{position:absolute;right:clamp\(22px,5vw,86px\)/,
     'app screensaver should own a polished fullscreen visual layer with large time and art deck');
   assert.match(ui, /@media \(orientation:landscape\) and \(max-height:640px\)\{[\s\S]+#screensaver \.ssClock\{[\s\S]+#ssDeck\{[\s\S]+grid-template-columns:repeat\(3,minmax\(0,1fr\)\)[\s\S]+#ssDeck \.ssTile:nth-child\(n\+4\)\{display:none\}/,
     'landscape phones get a compact screensaver clock and a 3-poster row instead of a colliding TV deck');
@@ -9186,7 +9186,7 @@ test('v2.6.5: audiobook speed cache + audiobook D-pad parity with movies/TV', ()
   assert.match(ui, /function abRowMove\(cards, k\) \{[\s\S]+if \(k === 'ArrowDown'\)[\s\S]+rows\[ri \+ 1\]\.cards\[0\][\s\S]+if \(k === 'ArrowUp'\)[\s\S]+AB\.colMem\[ri - 1\]/,
     'audiobook browse DOWN lands at the start of the next row; UP restores the remembered column');
   // D-pad: the detail is a full-cover overlay ABOVE the rail (no overlap) + LEFT closes to the menu.
-  assert.match(ui, /#abDetail \{ position:fixed; inset:0; z-index:40;/,
+  assert.match(ui, /#abDetail \{ position:fixed; top:0; right:0; bottom:0; left:0; z-index:40;/,
     'the audiobook detail is a full-cover overlay above the rail (no rail seam)');
   assert.match(ui, /if \(k === 'ArrowLeft'\) \{ \$\('abDetail'\)\.classList\.remove\('open'\); updateAbMini\(\); enterRail\(\); \}/,
     'LEFT at the detail edge closes it and enters the rail');
@@ -9199,7 +9199,7 @@ test('v2.6.5: audiobook speed cache + audiobook D-pad parity with movies/TV', ()
   // page), and #abDetail clips residual horizontal overflow so only the inner .abRowScroll scrolls.
   assert.match(ui, /el\.style\.justifySelf = 'stretch';\s*el\.style\.width = '100%';/,
     'audiobook detail related-rows stretch to the track so they scroll internally, not the whole page');
-  assert.match(ui, /#abDetail \{ position:fixed; inset:0; z-index:40; background:var\(--ink\); overflow-x:hidden;/,
+  assert.match(ui, /#abDetail \{ position:fixed; top:0; right:0; bottom:0; left:0; z-index:40; background:var\(--ink\); overflow-x:hidden;/,
     'the audiobook detail clips horizontal overflow (no sideways page scroll on mobile)');
 });
 

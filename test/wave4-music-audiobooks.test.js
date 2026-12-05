@@ -967,11 +967,11 @@ test('v3.6.5 platform audit fixes & features: Android inset fix, server leaks/pe
   assert.ok(webSrc.includes('body.mobileShell:not(.tv) #prefs.mobileDetailOpen{padding-top:calc(12px + var(--safeT))!important}'));
   assert.ok(webSrc.includes('body.mobileShell:not(.tv).abMiniOpen #abScroll{padding-bottom:calc(92px + var(--safeB))!important}'));
   assert.ok(webSrc.includes('#abMini { position:fixed; left:calc(var(--rail) + var(--overscan)); right:0; bottom:0; z-index:42;'));
-  assert.ok(webSrc.includes('#abPlayer { position:fixed; inset:0; z-index:45;'));
+  assert.ok(webSrc.includes('#abPlayer { position:fixed; top:0; right:0; bottom:0; left:0; z-index:45;'));
   assert.ok(webSrc.includes('const stillPlayingThis = () => playReq === AB.playReq && !!AB.now;'));
   assert.match(webSrc, /if \(document\.visibilityState === 'hidden'\) return;\s*refreshRemoteTargets\(\)/);
   assert.ok(webSrc.includes('body.mobileShell:not(.tv) #abMini{-webkit-backdrop-filter:none;backdrop-filter:none}'));
-  assert.ok(webSrc.includes('body.tv .pcard.adultBlur .art::before{inset:-20%;filter:blur(22px)}'));
+  assert.ok(webSrc.includes('body.tv .pcard.adultBlur .art::before{top:-20%;right:-20%;bottom:-20%;left:-20%;filter:blur(22px)}'));
   assert.match(webSrc, /async function playChannel\([\s\S]+stopAllBackgroundAudio\(\);/);
   assert.match(webSrc, /async function openMultiViewFromGuide\([\s\S]+stopAllBackgroundAudio\(\);/);
 

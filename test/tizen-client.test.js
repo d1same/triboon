@@ -82,8 +82,13 @@ test('Samsung Tizen: connect shell and web/index.html wire Return (10009), remot
   assert.match(webHtml, /function rowSlideOk\(\) \{[\s\S]{0,160}if \(window\.__triboonTizen \|\| window\.__triboonWebOS\) return false;/);
   assert.match(webHtml, /#appLoader\.hide,#appLoader\.hide::before,#appLoader\.hide \*\{animation:none!important\}/);
   assert.match(webHtml, /function applyLiveCatRender\(\) \{[\s\S]*renderLiveTvBody\(\);[\s\S]*if \(S\.view === 'livetv' && S\.liveCatDpadMode && Number\.isFinite\(i\)\) focusLiveCategory\(i\);/);
-  // 5) Smart TVs (1920x1080 dpr=1) scale viewport to Android TV's exact 1440px 10-foot canvas.
+  // 5) Smart TVs (1920x1080 dpr=1) scale viewport to Android TV's exact 1440px 10-foot canvas
+  //    using innerWidth (never Math.max with screen.width, which double-zooms 4K Samsung TVs),
+  //    and web/index.html avoids CSS inset: shorthand (unsupported on Tizen 6.5 / Chrome 85).
   assert.match(webHtml, /function applySmartTvViewportScale\(\)[\s\S]*width=1440, initial-scale=\$\{scale\}/);
+  assert.doesNotMatch(webHtml, /function applySmartTvViewportScale\(\)[\s\S]{0,220}Math\.max\(window\.innerWidth/);
+  assert.doesNotMatch(webHtml, /(?:^|[\s;{"'`])inset(?:-block|-inline)?(?:-(?:start|end))?\s*:/im,
+    'web/index.html must use top/right/bottom/left longhands instead of CSS inset: for Samsung Tizen 6.5 (Chrome 85)');
   // 6) Cross-platform TV & page-navigation performance guards (Android TV, Shield, Fire TV, Tizen, webOS, Web)
   assert.match(webHtml, /body\.tv #colorBase,body\.tv #colorGlow\{contain:strict;mix-blend-mode:normal\}/);
   assert.match(webHtml, /function setRootVarIfChanged\(name, val\)/);

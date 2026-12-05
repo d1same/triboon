@@ -112,7 +112,7 @@ select option,select optgroup{background:var(--surface);color:var(--text)}
 
 /* ---------- living backdrop ---------- */
 /* A SMALLER image anchored to the top-right, soft-masked so it melts into the colorful base. */
-#backdrop{position:fixed;inset:0;z-index:0;transition:opacity .3s linear} /* scroll-fade (see wireBackdropScrollFade) */
+#backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:0;transition:opacity .3s linear} /* scroll-fade (see wireBackdropScrollFade) */
 #backdrop .layer{position:absolute;top:0;right:0;width:var(--bdW);height:var(--bdH);background-size:cover;background-position:center 20%;
   opacity:0;transition:opacity .7s ease;
   -webkit-mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.18) 12%,rgba(0,0,0,.55) 26%,rgba(0,0,0,.85) 40%,#000 54%,#000 100%),linear-gradient(180deg,#000 58%,rgba(0,0,0,.4) 82%,transparent 98%);
@@ -282,13 +282,13 @@ body{transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease} /* slow, cin
    still read as soft; the glow simply arrives with the art instead of chasing it. Desktop keeps
    the cinematic drift. */
 body.tv{transition:none}
-#colorBase{position:fixed;inset:0;z-index:0;pointer-events:none;
+#colorBase{position:fixed;top:0;right:0;bottom:0;left:0;z-index:0;pointer-events:none;
   transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease;
   background:radial-gradient(70% 70% at 12% 92%,rgba(var(--ambR),var(--ambG),var(--ambB),.20),transparent 60%),
              radial-gradient(55% 55% at 0% 100%,rgba(251,139,60,.16),transparent 70%),
              radial-gradient(50% 60% at 100% 0%,rgba(255,198,92,.10),transparent 60%)}
-#scrim{position:fixed;inset:0;z-index:2;pointer-events:none;background:var(--scrim)}
-#colorGlow{position:fixed;inset:0;z-index:3;pointer-events:none;mix-blend-mode:screen;opacity:.9;
+#scrim{position:fixed;top:0;right:0;bottom:0;left:0;z-index:2;pointer-events:none;background:var(--scrim)}
+#colorGlow{position:fixed;top:0;right:0;bottom:0;left:0;z-index:3;pointer-events:none;mix-blend-mode:screen;opacity:.9;
   transition:--ambR 2.2s ease,--ambG 2.2s ease,--ambB 2.2s ease;
   background:radial-gradient(45% 55% at 6% 96%,rgba(var(--ambR),var(--ambG),var(--ambB),.28),transparent 62%),
              radial-gradient(40% 45% at 30% 100%,rgba(251,139,60,.18),transparent 66%)}
@@ -503,7 +503,7 @@ body.tv #rail:hover,body.tv #rail.expanded,body.tv.railOpen #rail{
    our spatial nav owns every visible focus cue). */
 #grid:focus,#rows:focus,#discoverRows:focus,#chBody:focus,.detailScroll:focus,#personGrid:focus{outline:none}
 .focusable{outline:none;position:relative}
-.focusable::before{content:"";position:absolute;inset:-3px;border-radius:calc(var(--r) + 4px);padding:2px;
+.focusable::before{content:"";position:absolute;top:-3px;right:-3px;bottom:-3px;left:-3px;border-radius:calc(var(--r) + 4px);padding:2px;
   background:var(--grad);opacity:0;transition:opacity .15s;
   -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
 .focusable.focus::before,.focusable:focus-visible::before{opacity:1}
@@ -525,7 +525,7 @@ body.tv .card,body.tv .btn,body.tv .srcRow,body.tv .railBtn,body.tv .lcat,body.t
 /* Cover/card focus ring: the focus colour (decoupled from the brand accent), thicker, bigger lift. */
 body[data-spotlight]{--grad:var(--focus)}
 body[data-spotlight] .focusable.focus::before,
-body[data-spotlight] .focusable:focus-visible::before{padding:2.5px;inset:-3px}
+body[data-spotlight] .focusable:focus-visible::before{padding:2.5px;top:-3px;right:-3px;bottom:-3px;left:-3px}
 body[data-spotlight] .focusable.focus{transform:translateZ(0) scale(1.05)}
 /* ...but NOT dense IPTV-guide rows / channel cards: scaling a row full of logo images + text just
    blurs and misaligns them (the base themes already disable it — the spotlight scale above was
@@ -629,21 +629,21 @@ body.tv #winClientUpdate,
 body.tv #winServerUpdate{display:none!important}
 
 /* ---------- auth screens ---------- */
-#gateBackdrop{position:fixed;inset:0;z-index:44;display:none;overflow:hidden;background:var(--ink)}
+#gateBackdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:44;display:none;overflow:hidden;background:var(--ink)}
 body.authOpen #gateBackdrop{display:block}
-.gateBackdropLayer{position:absolute;inset:-4%;background-size:cover;background-position:center;opacity:0;filter:brightness(.58) saturate(1.1);transform:scale(1);transition:opacity 1.1s ease,transform 8s ease}
+.gateBackdropLayer{position:absolute;top:-4%;right:-4%;bottom:-4%;left:-4%;background-size:cover;background-position:center;opacity:0;filter:brightness(.58) saturate(1.1);transform:scale(1);transition:opacity 1.1s ease,transform 8s ease}
 .gateBackdropLayer.show{opacity:1;transform:scale(1.045)}
-#gateBackdrop::before{content:"";position:absolute;inset:0;z-index:2;background:linear-gradient(90deg,rgba(8,6,13,.96) 0%,rgba(8,6,13,.82) 27%,rgba(8,6,13,.42) 58%,rgba(8,6,13,.16) 100%),linear-gradient(0deg,rgba(8,6,13,.92) 0%,rgba(8,6,13,.2) 48%,rgba(8,6,13,.34) 100%)}
-#gateBackdrop::after{content:"";position:absolute;inset:0;z-index:3;background:radial-gradient(900px 520px at 20% 72%,rgba(251,82,124,.22),transparent 60%),radial-gradient(760px 440px at 88% 18%,rgba(251,139,60,.16),transparent 62%)}
+#gateBackdrop::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;z-index:2;background:linear-gradient(90deg,rgba(8,6,13,.96) 0%,rgba(8,6,13,.82) 27%,rgba(8,6,13,.42) 58%,rgba(8,6,13,.16) 100%),linear-gradient(0deg,rgba(8,6,13,.92) 0%,rgba(8,6,13,.2) 48%,rgba(8,6,13,.34) 100%)}
+#gateBackdrop::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;z-index:3;background:radial-gradient(900px 520px at 20% 72%,rgba(251,82,124,.22),transparent 60%),radial-gradient(760px 440px at 88% 18%,rgba(251,139,60,.16),transparent 62%)}
 #gatePosterStrip{position:absolute;right:clamp(26px,6vw,110px);bottom:clamp(28px,7vh,88px);z-index:4;display:grid;grid-template-columns:repeat(4,minmax(78px,9vw));gap:14px;transform:rotate(-2deg);opacity:.88;pointer-events:none}
 .gatePoster{aspect-ratio:2/3;border-radius:18px;background-size:cover;background-position:center;box-shadow:0 22px 50px rgba(0,0,0,.42);overflow:hidden}
 .gatePoster:nth-child(2n){transform:translateY(22px)}
 .gatePoster:nth-child(3n){transform:translateY(-12px)}
 #gateArtCaption{position:absolute;right:clamp(26px,6vw,110px);bottom:18px;z-index:5;max-width:min(520px,42vw);color:rgba(var(--fg),.74);font:750 12px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;text-align:right;text-shadow:0 2px 16px rgba(0,0,0,.55)}
-.gate{position:fixed;inset:0;z-index:50;display:none;place-items:center start;padding:clamp(28px,5vw,74px);background:transparent}
+.gate{position:fixed;top:0;right:0;bottom:0;left:0;z-index:50;display:none;place-items:center start;padding:clamp(28px,5vw,74px);background:transparent}
 .gate.open{display:grid}
 .gateCard{position:relative;z-index:1;width:min(480px,calc(100vw - 40px));margin-left:clamp(0px,7vw,126px);background:var(--panel);border:1px solid var(--line);border-radius:30px;padding:38px;box-shadow:0 28px 84px rgba(0,0,0,.48);backdrop-filter:blur(18px)}
-.gateCard::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:linear-gradient(145deg,rgba(255,255,255,.08),transparent 42%)}
+.gateCard::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;border-radius:inherit;pointer-events:none;background:linear-gradient(145deg,rgba(255,255,255,.08),transparent 42%)}
 .gateCard > *{position:relative;z-index:1}
 .gateCard .logoRow{display:block;width:min(280px,82%);height:82px;margin:0 0 12px;overflow:hidden}
 .gateCard .logoRow img{width:100%;height:auto;display:block;transform:translateY(-25%);filter:none}
@@ -697,7 +697,7 @@ body.authQr #gatePosterStrip,body.authQr #gateArtCaption{display:none}
 #liQrNew{margin-top:16px}
 #liQrNew[hidden]{display:none}
 /* The phone side: "Sign in on your TV?" after scanning (signed-in phone or browser). */
-#qcSheet{position:fixed;inset:0;z-index:120;display:none;place-items:center;padding:24px;background:#0B0A10}
+#qcSheet{position:fixed;top:0;right:0;bottom:0;left:0;z-index:120;display:none;place-items:center;padding:24px;background:#0B0A10}
 #qcSheet.open{display:grid}
 #qcSheet .qcSheetCard{width:min(420px,100%);text-align:left}
 #qcSheet h2{font:600 26px "Sora",system-ui,sans-serif;line-height:1.2;margin:0 0 10px;color:var(--text)}
@@ -761,7 +761,7 @@ body.authQr #gatePosterStrip,body.authQr #gateArtCaption{display:none}
 .profCard.focusable::before{display:none}
 
 /* ---------- home ---------- */
-#home{position:fixed;inset:0;z-index:5;display:none;flex-direction:column;justify-content:flex-end;padding:0 0 26px 116px;transition:opacity .3s}
+#home{position:fixed;top:0;right:0;bottom:0;left:0;z-index:5;display:none;flex-direction:column;justify-content:flex-end;padding:0 0 26px 116px;transition:opacity .3s}
 #home.show{display:flex}
 /* The hero floats CENTERED in the space between the top of the page and the first row,
    with a resolution-adaptive left indent — same alignment as page heads and backdrop info. */
@@ -852,7 +852,7 @@ body[data-light="1"] #player #pGuide{--fg:18,22,28}
 .pcard.focusable.focus{transform:translateZ(0) scale(1.05)}
 
 /* ---------- browse pages (Movies / TV / Search) ---------- */
-#browse{position:fixed;inset:0;z-index:6;display:none;flex-direction:column;padding:30px 50px 20px 116px}
+#browse{position:fixed;top:0;right:0;bottom:0;left:0;z-index:6;display:none;flex-direction:column;padding:30px 50px 20px 116px}
 #browse.open{display:flex}
 .browseHead{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px;flex-wrap:wrap}
 .browseHead h1{font:800 34px "Sora"}
@@ -862,7 +862,7 @@ body[data-light="1"] #player #pGuide{--fg:18,22,28}
 #discoverTitle,#browseTitle,#prefs>h1,#settings>h1{display:none}
 .filterBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .filterBar select{font:600 13px "Sora"} /* inherits the global dark select style */
-#filterMenu{position:fixed;inset:0;z-index:49;display:none;place-items:center;background:rgba(5,3,9,.72);backdrop-filter:blur(6px)}
+#filterMenu{position:fixed;top:0;right:0;bottom:0;left:0;z-index:49;display:none;place-items:center;background:rgba(5,3,9,.72);backdrop-filter:blur(6px)}
 #filterMenu.open{display:grid}
 #filterMenu .box{width:min(560px,86vw);max-height:82vh;display:flex;flex-direction:column;background:var(--panel);
   border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 30px 90px rgba(0,0,0,.58)}
@@ -897,21 +897,21 @@ body.tv #grid .card{min-height:calc(var(--poster) * 9 / 16)}
 #browse.noFilter .filterBar{display:none}
 
 /* ---------- discover ---------- */
-#discover{position:fixed;inset:0;z-index:6;display:none;flex-direction:column;padding:26px 0 20px 116px}
+#discover{position:fixed;top:0;right:0;bottom:0;left:0;z-index:6;display:none;flex-direction:column;padding:26px 0 20px 116px}
 #discover.open{display:flex}
 #discover h1{font:800 34px "Sora";padding-right:50px;margin-bottom:12px}
 #discoverRows{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:20px;padding-right:50px}
 .trailerCard{flex:0 0 300px}
 .trailerCard .art{aspect-ratio:16/9}
-.trailerCard .art::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at center,rgba(193,59,214,.0),rgba(11,8,18,.4))}
-.trailerCard .play{position:absolute;inset:0;display:grid;place-items:center;z-index:2}
+.trailerCard .art::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:radial-gradient(circle at center,rgba(193,59,214,.0),rgba(11,8,18,.4))}
+.trailerCard .play{position:absolute;top:0;right:0;bottom:0;left:0;display:grid;place-items:center;z-index:2}
 .trailerCard .play div{width:50px;height:50px;border-radius:50%;background:var(--btnPrimary);display:grid;place-items:center;color:var(--onAccent);box-shadow:0 8px 24px rgba(0,0,0,.5)}
 
 /* ---------- trailer modal ---------- */
-#trailer{position:fixed;inset:0;z-index:45;display:none;place-items:center;background:#050308;padding:28px;overflow:hidden;--trailerBackdrop:none}
-#trailer::before{content:"";position:absolute;inset:-70px;background-image:var(--trailerBackdrop);background-size:cover;background-position:center;filter:blur(34px) brightness(.72) saturate(1.2);transform:scale(1.12);opacity:.94}
+#trailer{position:fixed;top:0;right:0;bottom:0;left:0;z-index:45;display:none;place-items:center;background:#050308;padding:28px;overflow:hidden;--trailerBackdrop:none}
+#trailer::before{content:"";position:absolute;top:-70px;right:-70px;bottom:-70px;left:-70px;background-image:var(--trailerBackdrop);background-size:cover;background-position:center;filter:blur(34px) brightness(.72) saturate(1.2);transform:scale(1.12);opacity:.94}
 #trailer.open::before{animation:trailerDrift 28s ease-in-out infinite alternate}
-#trailer::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 50% 38%,rgba(7,5,11,.04),rgba(7,5,11,.3) 52%,rgba(7,5,11,.8) 100%),linear-gradient(180deg,rgba(5,3,9,.16),rgba(5,3,9,.72))}
+#trailer::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:radial-gradient(circle at 50% 38%,rgba(7,5,11,.04),rgba(7,5,11,.3) 52%,rgba(7,5,11,.8) 100%),linear-gradient(180deg,rgba(5,3,9,.16),rgba(5,3,9,.72))}
 @keyframes trailerDrift{from{transform:scale(1.12) translate3d(-1.2%,-.8%,0)}to{transform:scale(1.2) translate3d(1.4%,1%,0)}}
 #trailer.open{display:grid}
 .trailerShell{position:relative;z-index:1;width:min(96vw,calc((100vh - 150px) * 16 / 9));max-width:1500px;display:flex;flex-direction:column;gap:12px}
@@ -919,16 +919,16 @@ body.tv #grid .card{min-height:calc(var(--poster) * 9 / 16)}
 .trailerTitle{font:800 clamp(22px,2.6vw,36px)/1.08 "Sora";letter-spacing:-.02em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 8px 28px rgba(0,0,0,.55)}
 .trailerMeta{margin-top:6px;font:600 14px "Albert Sans";color:var(--amber);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .trailerStage{position:relative;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 34px 92px rgba(0,0,0,.72);aspect-ratio:16/9}
-#trailer .box{position:absolute;inset:0;background:#000}
+#trailer .box{position:absolute;top:0;right:0;bottom:0;left:0;background:#000}
 #trailer video{width:100%;height:100%;border:0;opacity:0;transition:opacity .22s ease;object-fit:contain;background:#000}
 #trailer.loaded video{opacity:1}
-.trailerLoading{position:absolute;inset:0;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(8,8,12,.72);color:rgba(var(--fg),.78);font:600 13px "Sora",system-ui,sans-serif;letter-spacing:.04em}
+.trailerLoading{position:absolute;top:0;right:0;bottom:0;left:0;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(8,8,12,.72);color:rgba(var(--fg),.78);font:600 13px "Sora",system-ui,sans-serif;letter-spacing:.04em}
 .trailerSpin{width:28px;height:28px;border-radius:50%;border:2.5px solid rgba(255,255,255,.16);border-top-color:#fff;animation:spin .8s linear infinite}
 #trailer.loaded .trailerLoading{opacity:0;pointer-events:none;transition:opacity .18s ease}
 .trailerUnmute{position:absolute;right:14px;top:14px;z-index:3;display:none;align-items:center;gap:7px;padding:8px 13px;border-radius:8px;background:rgba(20,22,27,.88);border:1px solid rgba(255,255,255,.16);color:#fff;font:600 12.5px "Albert Sans",system-ui,sans-serif;cursor:pointer}
 .trailerUnmute.show{display:inline-flex}
 .trailerUnmute:hover,.trailerUnmute.focus{background:var(--btnHover);color:var(--btnFocusText)}
-.trailerEnded{position:absolute;inset:0;z-index:3;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(8,8,12,.76);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.trailerEnded{position:absolute;top:0;right:0;bottom:0;left:0;z-index:3;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(8,8,12,.76);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 #trailer.ended .trailerEnded{display:flex}
 .trailerEnded p{font:600 16px "Sora",system-ui,sans-serif;color:var(--text)}
 .trailerQuality{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:4px;border:1px solid rgba(var(--fg),.34);font:600 11px/1.5 "JetBrains Mono",monospace;color:var(--text);vertical-align:1px}
@@ -966,7 +966,7 @@ body.tv .trailerCtl{min-height:46px;padding:10px 20px;font-size:14.5px}
 }
 
 /* ---------- detail page ---------- */
-#detail{position:fixed;inset:0;z-index:7;display:none;overflow-y:auto;padding:0 0 40px 116px}
+#detail{position:fixed;top:0;right:0;bottom:0;left:0;z-index:7;display:none;overflow-y:auto;padding:0 0 40px 116px}
 #detail.open{display:block}
 #detail .inner{max-width:1100px;padding-top:7vh}
 #detail .back{position:fixed;top:24px;left:104px;z-index:8;display:flex;align-items:center;gap:8px;
@@ -990,7 +990,7 @@ body.tv .trailerCtl{min-height:46px;padding:10px 20px;font-size:14.5px}
   -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--ctEpisodeCopy)}
 
 /* ---------- person page ---------- */
-#person{position:fixed;inset:0;z-index:8;display:none;overflow-y:auto;padding:30px 50px 40px 116px}
+#person{position:fixed;top:0;right:0;bottom:0;left:0;z-index:8;display:none;overflow-y:auto;padding:30px 50px 40px 116px}
 #person.open{display:block}
 .personWash{position:absolute;left:0;right:0;top:0;height:min(62vh,540px);pointer-events:none;z-index:0;
   background:
@@ -999,7 +999,7 @@ body.tv .trailerCtl{min-height:46px;padding:10px 20px;font-size:14.5px}
     radial-gradient(ellipse 42% 48% at 8% 78%, rgba(255,198,92,.16), transparent 58%),
     linear-gradient(180deg, rgba(11,8,18,.08) 0%, var(--ink) 88%);
   filter:blur(2px)}
-.personWash.hasPhoto::after{content:'';position:absolute;inset:-48px 0 auto;height:120%;
+.personWash.hasPhoto::after{content:'';position:absolute;top:-48px;right:0;bottom:auto;left:0;height:120%;
   background:var(--personPhoto) center 18%/cover no-repeat;filter:blur(56px) saturate(1.45);opacity:.42}
 #person > :not(.personWash){position:relative;z-index:1}
 body.personOpen #backdrop .layer{filter:blur(42px) saturate(1.25);transform:scale(1.14)}
@@ -1015,17 +1015,17 @@ body.personOpen #bdInfo{display:none!important}
 /* TMDB adult flag = hardcore. Same cover, super-blurred, clipped in an opaque frame
    so the edges are not a see-through halo. The sharp poster never paints. */
 .pcard.adultBlur .art{background-color:#d8d4de;background-size:0 0}
-.pcard.adultBlur .art::before{content:'';position:absolute;inset:-55%;
+.pcard.adultBlur .art::before{content:'';position:absolute;top:-55%;right:-55%;bottom:-55%;left:-55%;
   background-image:inherit;background-size:cover;background-position:center;
   filter:blur(52px);pointer-events:none}
-.pcard.adultBlur .art::after{content:'';position:absolute;inset:0;background:rgba(255,255,255,.16);pointer-events:none}
-body.tv .pcard.adultBlur .art::before{inset:-70%;filter:blur(90px)}
+.pcard.adultBlur .art::after{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(255,255,255,.16);pointer-events:none}
+body.tv .pcard.adultBlur .art::before{top:-70%;right:-70%;bottom:-70%;left:-70%;filter:blur(90px)}
 body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 .pcard.adultBlur .cap,.pcard.adultBlur .sub{filter:blur(8px);user-select:none}
 .pcard.adultBlur .badge,.pcard.adultBlur .wbadge{display:none}
 
 /* ---------- library + fix-match modals (shared chrome) ---------- */
-#libModal,#matchModal,#plotModal{position:fixed;inset:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#libModal,#matchModal,#plotModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
 #libModal.open,#matchModal.open,#plotModal.open{display:grid}
 #libModal .box,#matchModal .box{width:min(440px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
 #libModal h2,#matchModal h2{font:800 22px "Sora";margin-bottom:4px}
@@ -1033,7 +1033,7 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 #libModal label{display:block;font:700 11px "JetBrains Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px}
 #libModal input,#matchModal input{background:var(--field);border:1px solid var(--line);border-radius:12px;padding:12px 13px;color:var(--text);font:500 14px "Albert Sans";outline:none}
 #matchModal .box{width:min(520px,94vw)}
-#updateModal{position:fixed;inset:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#updateModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
 #updateModal.open{display:grid}
 #updateModal .box{width:min(420px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
 #updateModal h2{font:800 22px "Sora";margin-bottom:4px}
@@ -1048,7 +1048,7 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 #updateModal .modalBtns{display:flex;gap:12px;margin-top:24px;align-items:stretch}
 #updateModal .modalBtns .btn{min-height:48px}
 /* Account password & Add-profile dialogs: masked, in-page, above the profile picker gate (z-index 50). */
-#pwModal,#addProfileModal{position:fixed;inset:0;z-index:52;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#pwModal,#addProfileModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:52;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
 #pwModal.open,#addProfileModal.open{display:grid}
 #pwModal .box,#addProfileModal .box{width:min(420px,92vw);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px}
 #pwModal h2,#addProfileModal h2{font:800 22px "Sora";margin-bottom:4px}
@@ -1079,7 +1079,7 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 .epRow .thumb{flex:0 0 var(--thumb);aspect-ratio:16/9;border-radius:10px;background-size:cover;background-position:center;
   background-color:var(--raise);position:relative;overflow:hidden}
 .epRow .thumb .pb{position:absolute;left:0;bottom:0;height:3px;background:var(--grad)}
-.epRow .thumb .playIc{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .15s}
+.epRow .thumb .playIc{position:absolute;top:0;right:0;bottom:0;left:0;display:grid;place-items:center;opacity:0;transition:opacity .15s}
 .epRow:hover .thumb .playIc,.epRow.focus .thumb .playIc{opacity:1}
 .epRow .thumb .playIc div{width:44px;height:44px;border-radius:50%;background:var(--grad);display:grid;place-items:center;color:var(--onAccent)}
 .epRow .info{flex:1;min-width:0}
@@ -1097,7 +1097,7 @@ body.tv .pcard.adultBlur .art::after{background:rgba(255,255,255,.4)}
 #searchBar input:focus{border-color:var(--magenta)}
 
 /* ---------- sources drawer ---------- */
-#drawerScrim{position:fixed;inset:0;z-index:24;background:rgba(5,3,9,.55);opacity:0;pointer-events:none;transition:opacity .28s ease}
+#drawerScrim{position:fixed;top:0;right:0;bottom:0;left:0;z-index:24;background:rgba(5,3,9,.55);opacity:0;pointer-events:none;transition:opacity .28s ease}
 #drawerScrim.open{opacity:1;pointer-events:auto}
 #drawer{position:fixed;z-index:25;top:0;bottom:0;right:0;width:min(660px,92vw);background:var(--ink);
   border-left:1px solid rgba(255,255,255,.14);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
@@ -1221,12 +1221,12 @@ body.tv #backdrop .layer{
   mask-composite:add;
 }
 body.tv #backdrop .layer::after{
-  content:"";position:absolute;inset:0;pointer-events:none;
+  content:"";position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;
   background:linear-gradient(180deg,transparent 38%,rgba(11,8,18,.22) 62%,rgba(11,8,18,.62) 82%,var(--ink) 100%);
 }
 body.tv #backdrop .layer.show{animation:none}
 /* ---------- player ---------- */
-#player{position:fixed;inset:0;z-index:30;background:#000;display:none}
+#player{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:#000;display:none}
 #player.open{display:block}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
 #liveSplitVideo{display:none}
@@ -1235,7 +1235,7 @@ body.tv #backdrop .layer.show{animation:none}
 #player.live.splitMode #video,#player.live.splitMode #liveSplitVideo{position:relative;width:100%;height:100%;min-width:0;min-height:0;border-radius:12px;object-fit:contain;background:#000;box-shadow:0 0 0 1px rgba(255,255,255,.08),0 22px 70px rgba(0,0,0,.52)}
 #player.live.splitMode #liveSplitVideo{display:block}
 #player.live.splitMode #seekHold{display:none!important}
-#player.live.splitMode #liveSplitHud{position:absolute;inset:clamp(8px,1.1vw,16px);z-index:8;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(8px,1.1vw,16px);pointer-events:none}
+#player.live.splitMode #liveSplitHud{position:absolute;top:clamp(8px,1.1vw,16px);right:clamp(8px,1.1vw,16px);bottom:clamp(8px,1.1vw,16px);left:clamp(8px,1.1vw,16px);z-index:8;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(8px,1.1vw,16px);pointer-events:none}
 .liveSplitPane{position:relative;border-radius:12px;border:2px solid transparent;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);transition:border-color .15s ease,box-shadow .15s ease}
 .liveSplitPane.active{border-color:var(--focus);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),0 0 26px var(--artFocusGlow)}
 .liveSplitPane span{position:absolute;left:12px;top:12px;max-width:calc(100% - 24px);padding:6px 9px;border-radius:8px;background:rgba(5,3,9,.68);border:1px solid rgba(255,255,255,.10);font:800 10px "JetBrains Mono";letter-spacing:.08em;text-transform:uppercase;color:rgba(var(--fg),.78);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1265,7 +1265,7 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 #player:has(#osd:not(.hide)) #subOverlay{bottom:max(19%,calc(var(--safeB) + 12px))}
 #player:has(#osd:not(.hide)) #subOverlay{max-height:24vh}
 #subOverlay i{font-style:italic}
-#osd{position:absolute;inset:0;z-index:6;display:flex;flex-direction:column;justify-content:space-between;padding:clamp(22px,3vw,42px) clamp(24px,3.6vw,52px) clamp(50px,6.2vw,78px);transition:opacity .35s;
+#osd{position:absolute;top:0;right:0;bottom:0;left:0;z-index:6;display:flex;flex-direction:column;justify-content:space-between;padding:clamp(22px,3vw,42px) clamp(24px,3.6vw,52px) clamp(50px,6.2vw,78px);transition:opacity .35s;
   background:linear-gradient(180deg,rgba(0,0,0,.62),rgba(0,0,0,.24) 18%,transparent 32%)}
 #osd::after{content:"";position:absolute;left:0;right:0;bottom:0;height:min(42vh,380px);pointer-events:none;z-index:0;
   background:linear-gradient(180deg,rgba(0,0,0,0) 0%,rgba(0,0,0,.1) 32%,rgba(0,0,0,.28) 66%,rgba(0,0,0,.56) 100%)}
@@ -1340,7 +1340,7 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 #favBtn.on,#splitBtn.on{color:var(--amber);box-shadow:0 0 0 2px rgba(255,198,92,.35),0 10px 28px rgba(0,0,0,.18)}
 
 /* ---------- Live TV multiview ---------- */
-#multiView{position:fixed;inset:0;z-index:34;display:none;background:#030205;color:var(--text);overflow:hidden}
+#multiView{position:fixed;top:0;right:0;bottom:0;left:0;z-index:34;display:none;background:#030205;color:var(--text);overflow:hidden}
 #multiView.open{display:flex;flex-direction:column}
 .mvTop{height:56px;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:10px;padding:8px clamp(16px,2.4vw,36px);box-sizing:border-box;background:linear-gradient(180deg,rgba(5,3,9,.94),rgba(5,3,9,.62));border-bottom:1px solid rgba(var(--fg),.08)}
 .mvTitle{min-width:0;display:flex;align-items:center}
@@ -1364,7 +1364,7 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 .mvSlot.swapTarget{border-style:dashed}
 .mvSlot.swapTarget.active{border-color:rgba(255,198,92,.62);box-shadow:0 0 0 1px rgba(255,198,92,.18),0 18px 58px rgba(0,0,0,.46)}
 .mvSlot video{width:100%;height:100%;object-fit:contain;background:#000}
-.mvShade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.55),transparent 28%,transparent 62%,rgba(0,0,0,.62))}
+.mvShade{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.55),transparent 28%,transparent 62%,rgba(0,0,0,.62))}
 .mvLabel{position:absolute;left:12px;right:12px;top:12px;display:flex;align-items:center;gap:8px;min-width:0}
 .mvAudio{flex:0 0 auto;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:rgba(184,164,106,.92);color:#170b05;font:900 11px "JetBrains Mono";opacity:0}
 .mvSlot.active .mvAudio{opacity:1}
@@ -1407,7 +1407,7 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 #multiView.mvIdle .mvActions{opacity:0!important;pointer-events:none!important}
 #multiView.mvIdle .mvSlot.active,#multiView.mvIdle .mvSlot.active.filled{border-color:transparent;box-shadow:none}
 .mvGrid.fullscreen{display:block;position:relative}
-.mvGrid.fullscreen .mvSlot.visible{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
+.mvGrid.fullscreen .mvSlot.visible{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none}
 .mvGrid.fullscreen .mvSlot:not(.mvFull){display:none}
 .mvSlot.mvFull .mvActions{opacity:1;pointer-events:auto;transform:translateY(0)}
 .mvPicker{position:absolute;right:clamp(10px,1.4vw,22px);top:clamp(10px,1.4vw,22px);bottom:clamp(10px,1.4vw,22px);width:min(520px,calc(100vw - 30px));display:none;grid-template-rows:auto minmax(0,1fr);background:rgba(9,6,15,.96);border:1px solid rgba(var(--fg),.1);border-radius:14px;box-shadow:0 30px 90px rgba(0,0,0,.58);backdrop-filter:blur(16px);overflow:hidden}
@@ -1447,7 +1447,7 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 .playerEpCard{position:relative;flex:0 0 var(--playerThumb, var(--thumb));height:auto;border:0;border-radius:10px;overflow:visible;background:transparent;color:#fff;text-align:left;padding:0;box-shadow:none;transition:transform .16s ease,filter .16s ease,box-shadow .16s ease}
 .playerEpCard.focusable::before,.playerEpCard.focusable:focus-visible::before{display:none}
 .playerEpCard .peStill{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#16101f;background-image:var(--still);background-size:cover;background-position:center;filter:saturate(1.04);box-shadow:none}
-.playerEpCard .peStill::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(0,0,0,.08))}
+.playerEpCard .peStill::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(0,0,0,.08))}
 .playerEpCard .peMeta{display:flex;flex-direction:column;gap:1px;padding:3px 2px 0;min-height:38px}
 .playerEpCard .peTag{font:800 9.5px "JetBrains Mono";color:rgba(255,198,92,.9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .playerEpCard .peName{font:750 11.5px/1.14 "Albert Sans";color:rgba(var(--fg),.88);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1462,14 +1462,14 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 .playerEpCard.about .peStill::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;z-index:2;background:linear-gradient(180deg,#E35D8A,#F2B45C)}
 .playerEpCard .wbadge{top:6px;right:6px;width:22px;height:22px}
 .playerEpCard .wbadge svg{width:13px;height:13px}
-#playerAbout{position:absolute;inset:0;z-index:8;display:flex;align-items:flex-end;padding:clamp(32px,5vh,56px) clamp(48px,6vw,80px) clamp(148px,22vh,220px);opacity:0;pointer-events:none;transition:opacity .35s;
+#playerAbout{position:absolute;top:0;right:0;bottom:0;left:0;z-index:8;display:flex;align-items:flex-end;padding:clamp(32px,5vh,56px) clamp(48px,6vw,80px) clamp(148px,22vh,220px);opacity:0;pointer-events:none;transition:opacity .35s;
   background:linear-gradient(180deg,rgba(0,0,0,.72) 0%,rgba(0,0,0,.42) 28%,rgba(0,0,0,.36) 46%,rgba(0,0,0,.68) 78%,rgba(0,0,0,.90) 100%)}
 #playerAbout.open{opacity:1;pointer-events:none}
 #playerAbout.open .paCard{pointer-events:auto}
 .paCard{display:flex;gap:32px;width:min(1100px,94vw);max-width:min(1100px,94vw);align-items:flex-end}
 .paBody{min-width:0;flex:1 1 auto}
 .paPoster{flex:0 0 148px;width:148px;height:222px;border-radius:10px;background:#16101f center/cover no-repeat;box-shadow:0 22px 56px rgba(0,0,0,.62);position:relative}
-.paPoster::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;border-radius:10px 0 0 10px;background:linear-gradient(180deg,#E35D8A,#F2B45C)}
+.paPoster::before{content:"";position:absolute;top:0;right:auto;bottom:0;left:0;width:4px;border-radius:10px 0 0 10px;background:linear-gradient(180deg,#E35D8A,#F2B45C)}
 .paKicker{font:800 12px/1 "JetBrains Mono";letter-spacing:.16em;text-transform:uppercase;color:rgba(255,198,92,.88);margin-bottom:8px}
 .paTitle{font:800 clamp(36px,4.2vw,56px)/1.04 "Sora";letter-spacing:-.02em}
 .paSub{font:650 16px/1.3 "Albert Sans";color:rgba(255,198,92,.9);margin-top:8px;display:none}
@@ -1517,13 +1517,13 @@ body.tv .paCastNm{width:100%;font-size:11.5px}
 #appClock.show{display:flex}
 body.tv #appClock{min-width:132px;height:44px;font-size:20px}
 @media (max-width:600px){#appClock{top:12px;right:12px;min-width:100px;height:34px;padding:0 2px;font-size:14px}}
-#screensaver{position:fixed;inset:0;z-index:55;visibility:hidden;opacity:0;pointer-events:none;overflow:hidden;color:var(--text);
+#screensaver{position:fixed;top:0;right:0;bottom:0;left:0;z-index:55;visibility:hidden;opacity:0;pointer-events:none;overflow:hidden;color:var(--text);
   background:#050309;transition:opacity .55s ease,visibility .55s;contain:layout paint}
 #screensaver.show{visibility:visible;opacity:1;pointer-events:auto}
 body.screensaverOn{cursor:none}
-#screensaver .ssBg{position:absolute;inset:-5%;background-size:cover;background-position:center;filter:saturate(1.12) contrast(1.04);
+#screensaver .ssBg{position:absolute;top:-5%;right:-5%;bottom:-5%;left:-5%;background-size:cover;background-position:center;filter:saturate(1.12) contrast(1.04);
   transform:scale(1.04);animation:ssPan 28s ease-in-out infinite alternate}
-#screensaver .ssWash{position:absolute;inset:0;background:
+#screensaver .ssWash{position:absolute;top:0;right:0;bottom:0;left:0;background:
   linear-gradient(90deg,rgba(5,3,9,.92) 0%,rgba(5,3,9,.55) 45%,rgba(5,3,9,.16) 100%),
   linear-gradient(0deg,rgba(5,3,9,.94) 0%,rgba(5,3,9,.24) 48%,rgba(5,3,9,.7) 100%)}
 #screensaver .ssBrand{position:absolute;left:clamp(28px,5vw,86px);top:clamp(24px,5vh,58px);display:block;
@@ -1563,7 +1563,7 @@ body.screensaverOn{cursor:none}
   #ssDeck .ssTile{--ssY:0;--ssR:0deg;border-radius:10px}
   #ssDeck .ssTile:nth-child(n+4){display:none}
 }
-#vlcPanel{position:absolute;inset:0;z-index:40;display:none;place-items:center;background:rgba(0,0,0,.82);padding:24px;box-sizing:border-box}
+#vlcPanel{position:absolute;top:0;right:0;bottom:0;left:0;z-index:40;display:none;place-items:center;background:rgba(0,0,0,.82);padding:24px;box-sizing:border-box}
 #vlcPanel.show{display:grid}
 #vlcPanel .gateCard{text-align:center;margin-left:0;width:min(520px,calc(100vw - 48px))}
 body.tv #vlcCopy{display:none}
@@ -1577,7 +1577,7 @@ body.tv #vlcCopy{display:none}
 }
 #ipadRailToggle{display:none}
 body.iosTablet:not(.mobileShell):not(.tv) #ipadRailToggle{display:flex}
-#tvConnectMenu{position:fixed;inset:0;z-index:75;display:none;place-items:center;padding:20px;
+#tvConnectMenu{position:fixed;top:0;right:0;bottom:0;left:0;z-index:75;display:none;place-items:center;padding:20px;
   background:rgba(6,4,10,.72);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
 #tvConnectMenu.open{display:grid}
 #tvConnectMenu .tvcCard{width:min(420px,calc(100vw - 32px));max-height:min(76vh,540px);overflow:auto;
@@ -1621,7 +1621,7 @@ body[data-light="1"] #toast{background:rgba(248,249,252,.96);color:#14161A;borde
 body[data-light="1"] #toast .dot{background:#4B5565}
 
 /* ---------- settings ---------- */
-#settings,#prefs{position:fixed;inset:0;z-index:8;display:none;padding:50px 60px 60px 140px;overflow-y:auto}
+#settings,#prefs{position:fixed;top:0;right:0;bottom:0;left:0;z-index:8;display:none;padding:50px 60px 60px 140px;overflow-y:auto}
 #settings.open,#prefs.open{display:grid;grid-template-columns:minmax(196px,216px) minmax(0,1fr);gap:18px 24px;align-content:start}
 #settings h1,#prefs h1{font:800 34px "Sora";margin-bottom:6px}
 #settings .sub,#prefs .sub{color:rgba(var(--fg),.78);margin-bottom:22px}
@@ -1717,7 +1717,7 @@ body.tv #settings>.setGrid,body.tv #prefs>.setGrid{
     linear-gradient(160deg,#3a2248 0%,#16121c 55%,#4a2a22 100%);
   background-size:cover;background-position:center;
   box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),0 10px 24px rgba(0,0,0,.28)}
-.jfPoster img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
+.jfPoster img{position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;display:block;border-radius:inherit}
 .jfPoster img[hidden]{display:none!important}
 .jfPoster:hover{box-shadow:inset 0 0 0 1px rgba(255,255,255,.34),0 12px 28px rgba(0,0,0,.34)}
 .jfPoster:focus-visible{outline:2px solid var(--amber);outline-offset:3px}
@@ -2019,7 +2019,7 @@ body.tv #rows,body.tv #discoverRows,body.tv #grid,body.tv #personGrid{-webkit-ma
 #detail .back .backLbl,#person .back .backLbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 #detail .back:hover,#detail .back.focus,#person .back:hover,#person .back.focus{
   background:var(--btnHover);color:var(--btnFocusText)}
-.detailScroll{position:absolute;inset:0;overflow-y:auto;padding:0 var(--gut) 50px}
+.detailScroll{position:absolute;top:0;right:0;bottom:0;left:0;overflow-y:auto;padding:0 var(--gut) 50px}
 .detailHero{display:flex;gap:34px;align-items:flex-end;min-height:44vh;padding-top:5vh} /* tighter above the logo (owner call) */
 #dCrew{font:500 13.5px "Albert Sans";color:var(--muted);margin:-6px 0 34px} /* breathing room before the Play row (owner call) */
 #dCrew b{color:var(--text);font-weight:600;margin-right:6px}
@@ -2509,7 +2509,7 @@ body.mobileShell:not(.tv) #trailer{
   place-items:stretch;padding:12px 16px;background:#050308}
 body.mobileShell:not(.tv) #trailer::before,
 body.mobileShell:not(.tv) #trailer.open::before{
-  display:block!important;inset:0;opacity:.2!important;animation:none!important;
+  display:block!important;top:0;right:0;bottom:0;left:0;opacity:.2!important;animation:none!important;
   filter:blur(42px) brightness(.32);transform:none}
 body.mobileShell:not(.tv) #trailer::after{
   background:linear-gradient(90deg,rgba(5,3,9,.28),rgba(5,3,9,.7))}
@@ -2667,7 +2667,7 @@ body.iosPhone .qToggle button{height:38px;padding:0 12px}
   #guide .gCh img{width:24px;height:24px}
   #player.guideMode{--pipW:160px;--pipTop:14px;--pipLeft:14px}
   #player.guideMode #video{width:160px;left:14px;top:14px;border-radius:8px}
-  #player #pGuide{inset:0;width:auto;height:auto;border-radius:0;padding:14px}
+  #player #pGuide{top:0;right:0;bottom:0;left:0;width:auto;height:auto;border-radius:0;padding:14px}
   #pgTop{grid-template-columns:160px minmax(0,1fr);gap:14px;min-height:90px;margin-bottom:10px}
   #pgInfo .t{font-size:19px}
   #pgInfo .m,#pgInfo .n{font-size:11px;margin-top:5px}
@@ -2745,8 +2745,8 @@ body.iosPhone .qToggle button{height:38px;padding:0 12px}
 .spinner{width:46px;height:46px;border-radius:50%;border:3px solid rgba(var(--fg),.15);border-top-color:var(--coral);animation:spin .8s linear infinite}
 /* Boot splash (owner-approved 2026-08-06): WORDMARK on slow-breathing tinted ink + one hairline
    lane whose fill tracks REAL boot stages (splashStage). No ring/reel, no glow on the mark. */
-#appLoader{position:fixed;inset:0;z-index:80;display:grid;place-items:center;background:var(--ink);transition:opacity .4s ease;overflow:hidden}
-#appLoader::before{content:"";position:absolute;inset:-20%;
+#appLoader{position:fixed;top:0;right:0;bottom:0;left:0;z-index:80;display:grid;place-items:center;background:var(--ink);transition:opacity .4s ease;overflow:hidden}
+#appLoader::before{content:"";position:absolute;top:-20%;right:-20%;bottom:-20%;left:-20%;
   background:radial-gradient(46% 40% at 18% 78%,rgba(193,59,214,.16),transparent 68%),
              radial-gradient(42% 38% at 82% 22%,rgba(251,139,60,.13),transparent 68%);
   animation:splashTint 11s ease-in-out infinite alternate}
@@ -2789,9 +2789,9 @@ body.iosPhone .qToggle button{height:38px;padding:0 12px}
 #appLoader .bootLaneTrack{width:150px;height:2px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
 #appLoader .bootLaneTrack i{display:block;height:100%;width:12%;border-radius:999px;background:rgba(255,255,255,.5);
   transition:width 1.1s cubic-bezier(.25,.6,.35,1)}
-#playerLoader{position:absolute;inset:0;z-index:4;display:none;place-items:center;background:#000}
+#playerLoader{position:absolute;top:0;right:0;bottom:0;left:0;z-index:4;display:none;place-items:center;background:#000}
 #playerLoader.show{display:grid}
-#playerLoader .cover{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(10px) brightness(.42);transform:scale(1.03)}
+#playerLoader .cover{position:absolute;top:0;right:0;bottom:0;left:0;background-size:cover;background-position:center;filter:blur(10px) brightness(.42);transform:scale(1.03)}
 #playerLoader .lc{position:relative;display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;width:min(560px,calc(100vw - 64px));padding:0 24px}
 #playerLoader .loadMark{display:grid;place-items:center}
 #playerLoader .loadMark svg:not(.tbMark){display:none}
@@ -3305,7 +3305,7 @@ body:not(.tv):not(.mobileShell) #person{/* cover size comes from --poster, not a
 #chCatsBtn:hover,#chCatsBtn.focus{background:var(--btnHover);border-color:transparent}
 #chSearch:focus{border-color:var(--magenta)}
 #chGuideBtn:focus,#chMultiBtn:focus,#chCatsBtn:focus{outline:none;box-shadow:0 0 0 3px var(--focusSoft),0 12px 30px rgba(0,0,0,.24)}
-#catModal{position:fixed;inset:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#catModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
 #catModal.open{display:grid}
 #catModal .box{width:min(480px,92vw);max-height:84vh;display:flex;flex-direction:column;background:var(--panel);
   border:1px solid var(--line);border-radius:20px;padding:26px}
@@ -3448,7 +3448,7 @@ body.tv .liveGuideShell #guide,body.tv .liveGuideShell .guideTimeline{height:100
 #player .liveOnly{display:none}
 #player.live .liveOnly{display:grid}
 /* Bottom guide: inset like a TV overlay, still bounded to the lower third and cheap on Android TV. */
-#pGuide{position:absolute;inset:0;z-index:7;display:none;flex-direction:column;
+#pGuide{position:absolute;top:0;right:0;bottom:0;left:0;z-index:7;display:none;flex-direction:column;
   background:linear-gradient(180deg,var(--surface),var(--ink));
   backdrop-filter:blur(4px);border:0;border-radius:0;overflow:hidden;box-shadow:none;
   padding:clamp(14px,2.4vh,30px) clamp(16px,2.6vw,38px) clamp(16px,2.4vh,34px);
@@ -3567,7 +3567,7 @@ body.tv #pGuide .pgSearch{display:none}
 .liveBadge{font:700 9px "JetBrains Mono";color:#160a04;background:#ff5a5a;border-radius:6px;padding:3px 6px;letter-spacing:.1em}
 
 /* Preferences modal (all users). */
-#prefModal{position:fixed;inset:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
+#prefModal{position:fixed;top:0;right:0;bottom:0;left:0;z-index:48;display:none;place-items:center;background:rgba(5,3,9,.8);backdrop-filter:blur(6px)}
 #prefModal.open{display:grid}
 #prefModal .box{width:min(460px,92vw);max-height:86vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:26px}
 #prefModal h2{font:800 22px "Sora";margin-bottom:4px}
@@ -3902,7 +3902,7 @@ body[data-spotlight] .dashRecentItem.focusable.focus,body[data-spotlight] .dashR
 }
 
 /* ============ Music (YouTube Music) ============ */
-#music{position:fixed;inset:0;z-index:8;display:none;flex-direction:column;
+#music{position:fixed;top:0;right:0;bottom:0;left:0;z-index:8;display:none;flex-direction:column;
   left:calc(var(--rail) + var(--overscan))!important;padding:46px var(--gut) 0 var(--gut);overflow:hidden;
   transition:transform .26s cubic-bezier(.22,1,.36,1)}
 #music.open{display:flex}
@@ -3981,7 +3981,7 @@ body.tv #musicBrowse{padding-bottom:0}
   box-shadow:none;overflow:hidden;position:relative;transition:box-shadow .16s ease,filter .16s ease}
 .mCover.wide{aspect-ratio:16/9}
 .mCard:hover .mCover,.mCard:focus .mCover,.mCard.focus .mCover{box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45),0 14px 36px rgba(0,0,0,.34);filter:saturate(1.04)}
-.mCover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(0,0,0,.22));pointer-events:none}
+.mCover::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(0,0,0,.22));pointer-events:none}
 .mCover svg{width:28%;height:42%;opacity:.9;z-index:1}
 .mCover.hasImg svg{display:none}
 .mCover.hasImg::after{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.2))}
@@ -4016,7 +4016,7 @@ body.tv #musicList,body.tv #musicList.searchResults{padding-bottom:0}
 .mnQueue .musicRow.cur:hover,.mnQueue .musicRow.cur:focus,.mnQueue .musicRow.cur.focus{background:rgba(193,59,214,.24)}
 .musicRow .mThumb{width:46px;height:46px;border-radius:8px;background:#241934 center/cover no-repeat;flex:none;position:relative;overflow:hidden}
 .musicRow:hover .mThumb,.musicRow:focus .mThumb,.musicRow.focus .mThumb{box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45),0 10px 24px rgba(0,0,0,.28)}
-.musicRow .mThumb .mEq{position:absolute;inset:0;display:none;place-items:center;background:rgba(11,8,18,.5)}
+.musicRow .mThumb .mEq{position:absolute;top:0;right:0;bottom:0;left:0;display:none;place-items:center;background:rgba(11,8,18,.5)}
 .musicRow.cur .mThumb .mEq{display:grid}
 .musicRow .mBody{min-width:0;flex:1}
 .musicRow .mT{font:600 15px "Albert Sans";overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -4029,7 +4029,7 @@ body.tv #musicList,body.tv #musicList.searchResults{padding-bottom:0}
 .mSearchHead{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:6px 2px 0;color:var(--muted);font:800 11px "JetBrains Mono";letter-spacing:.16em;text-transform:uppercase}
 .mSearchHead span:last-child{font:700 12px "Albert Sans";letter-spacing:0;text-transform:none}
 .mArtistHit{min-height:132px;padding:16px;gap:18px;background:linear-gradient(135deg,rgba(193,59,214,.20),rgba(251,139,60,.12));border:1px solid rgba(255,255,255,.08);overflow:hidden;position:relative}
-.mArtistHit::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 90% 15%,rgba(255,198,92,.22),transparent 34%);pointer-events:none}
+.mArtistHit::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:radial-gradient(circle at 90% 15%,rgba(255,198,92,.22),transparent 34%);pointer-events:none}
 .mArtistHit:hover,.mArtistHit:focus,.mArtistHit.focus{background:linear-gradient(135deg,rgba(193,59,214,.20),rgba(251,139,60,.12));border-color:rgba(255,255,255,.08);box-shadow:none}
 .mArtistArt{width:104px;height:104px;border-radius:8px;background:#241934 center/cover no-repeat;box-shadow:0 16px 34px rgba(0,0,0,.34),inset 0 0 0 1px rgba(255,255,255,.08);flex:none;position:relative;z-index:1}
 .mArtistHit:hover .mArtistArt,.mArtistHit:focus .mArtistArt,.mArtistHit.focus .mArtistArt{box-shadow:0 0 0 1px var(--focusSoft),0 4px 12px rgba(0,0,0,.45),0 16px 36px rgba(0,0,0,.34)}
@@ -4081,7 +4081,7 @@ body.tv .mSearchSongs .musicRow .mA{font-size:var(--ctMusicSearchMeta)}
 body.musicPaused .mEq i{animation-play-state:paused}
 
 /* Full-screen now-playing page. Queue starts compact (hidden). */
-#musicNow{position:fixed;inset:0;z-index:70;display:none;flex-direction:column;align-items:center;background:var(--ink);overflow:hidden}
+#musicNow{position:fixed;top:0;right:0;bottom:0;left:0;z-index:70;display:none;flex-direction:column;align-items:center;background:var(--ink);overflow:hidden}
 #musicNow.open{display:flex}
 /* Phone burger lives at the same corner as Back. Hide it while this page is open. */
 body:has(#musicNow.open) #burger,
@@ -4090,9 +4090,9 @@ body:has(#trailer.open) #burger,
 body:has(#abPlayer.open) #burger{display:none!important}
 body:has(#abDetail.open) #burger{display:none!important}
 body:has(:is(#filterMenu,#catModal,#libModal,#matchModal,#plotModal,#updateModal,#prefModal).open) #burger{display:none!important}
-#musicNow .mnBg{position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(60px) brightness(.4);transform:scale(1.18);opacity:.7}
+#musicNow .mnBg{position:absolute;top:0;right:0;bottom:0;left:0;background-size:cover;background-position:center;filter:blur(60px) brightness(.4);transform:scale(1.18);opacity:.7}
 #musicNow.open .mnBg{animation:mnDrift 28s ease-in-out infinite alternate}
-#musicNow::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,8,18,.5),rgba(11,8,18,.85))}
+#musicNow::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;background:linear-gradient(180deg,rgba(11,8,18,.5),rgba(11,8,18,.85))}
 @keyframes mnDrift{from{transform:scale(1.18) translate3d(-1.4%,-1%,0)}to{transform:scale(1.26) translate3d(1.6%,1.2%,0)}}
 @keyframes mnFloat{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 @keyframes mnPop{from{transform:scale(.92);opacity:.55}to{transform:scale(1);opacity:1}}
@@ -5323,7 +5323,7 @@ body.mobileShell:not(.tv) #musicNow .mnBg,
 body.mobileShell:not(.tv) .abPbg,
 body.mobileShell:not(.tv) .abDbg{filter:brightness(.36);transform:none}
 body.mobileShell:not(.tv) #abMini{-webkit-backdrop-filter:none;backdrop-filter:none}
-body.tv .pcard.adultBlur .art::before{inset:-20%;filter:blur(22px)}
+body.tv .pcard.adultBlur .art::before{top:-20%;right:-20%;bottom:-20%;left:-20%;filter:blur(22px)}
 /* Chapter-based Skip Intro / Recap / Credits pill inside #player. */
 #skipChapBtn{position:absolute;right:28px;bottom:232px;z-index:8;display:none;align-items:center;gap:8px;
   height:40px;padding:0 18px;border:1px solid rgba(255,255,255,.22);border-radius:999px;cursor:pointer;
@@ -5919,7 +5919,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
 <style id="abStyles">
 /* Full-page section, positioned exactly like #music: offset by the rail, gutter padding, shifts
    right when the menu expands (see the body.railOpen rule). */
-#audiobooks { position:fixed; inset:0; z-index:8; display:none; flex-direction:column;
+#audiobooks { position:fixed; top:0; right:0; bottom:0; left:0; z-index:8; display:none; flex-direction:column;
   left:calc(var(--rail) + var(--overscan)); padding:46px var(--gut) 0 var(--gut); overflow-y:auto;
   transition:transform .26s cubic-bezier(.22,1,.36,1); }
 #audiobooks.open { display:flex; }
@@ -6032,16 +6032,16 @@ body.mobileShell:not(.tv) #abScroll { display:block; flex:1 1 auto; min-height:0
    The player is an immersive full-screen overlay (like the video player / music now-playing). */
 /* Full-cover overlay (like #abPlayer) ABOVE the rail — no rail seam/overlap. It was left:var(--rail)
    z-index:9, so the z-index:22 rail expanded over the detail's left side. */
-#abDetail { position:fixed; inset:0; z-index:40; background:var(--ink); overflow-x:hidden; overflow-y:auto;
+#abDetail { position:fixed; top:0; right:0; bottom:0; left:0; z-index:40; background:var(--ink); overflow-x:hidden; overflow-y:auto;
   display:none; transition:transform .26s cubic-bezier(.22,1,.36,1); }
-#abPlayer { position:fixed; inset:0; z-index:45; background:var(--ink); overflow-y:auto; display:none; }
+#abPlayer { position:fixed; top:0; right:0; bottom:0; left:0; z-index:45; background:var(--ink); overflow-y:auto; display:none; }
 #abDetail.open, #abPlayer.open { display:block; }
 /* Blurred-cover backdrop behind the player + detail — mirrors the music now-playing page (.mnBg). */
-.abPbg, .abDbg { position:absolute; inset:0; z-index:0; background-size:cover; background-position:center;
+.abPbg, .abDbg { position:absolute; top:0; right:0; bottom:0; left:0; z-index:0; background-size:cover; background-position:center;
   filter:blur(60px) brightness(.42); transform:scale(1.2); pointer-events:none; }
 .abPbg { opacity:.75; }
 .abDbg { opacity:.5; } /* gentler on the reading-heavy detail page */
-.abPbg::after, .abDbg::after { content:''; position:absolute; inset:0;
+.abPbg::after, .abDbg::after { content:''; position:absolute; top:0; right:0; bottom:0; left:0;
   background:linear-gradient(180deg,rgba(15,16,21,.45),rgba(15,16,21,.82)); }
 body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* per-frame blur is brutal on the Shield GPU */
 .abBack { position:absolute; top:calc(16px + var(--safeT)); left:calc(16px + var(--safeL)); z-index:2; background:var(--soft); border:0;
@@ -7638,13 +7638,14 @@ const $ = (id) => document.getElementById(id);
 // remote owns volume; the app is permanently fullscreen) and prefers direct play.
 if (/TriboonTV/.test(navigator.userAgent)) document.body.classList.add('tv');
 if (/TriboonAndroid/.test(navigator.userAgent)) document.body.classList.add('androidApp');
-// Native 1080p/4K Smart TVs (Samsung Tizen, LG webOS) report 1920x1080 dpr=1 CSS pixels,
-// whereas Android TV scales its WebView to 1440 CSS px (MainActivity.java: setInitialScale).
-// Match Android TV's exact 1440px 10-foot canvas via the viewport meta tag so buttons, left-rail
-// icons, guides, and cover cards share the same crisp proportions without CSS zoom bugs.
+// Native 1080p/4K Smart TVs (Samsung Tizen, LG webOS) run web apps in a 1920x1080 dpr=1
+// WebView, whereas Android TV scales its WebView to 1440 CSS px (MainActivity.java: setInitialScale).
+// Match Android TV's exact 1440px 10-foot canvas using the WebView's own innerWidth (never
+// Math.max with screen.width — 4K Samsung TVs report screen.width=3840 on a 1920px WebView,
+// which doubled the scale to 2.67x).
 function applySmartTvViewportScale() {
   try {
-    const rawW = Math.max(window.innerWidth || 0, (window.screen && window.screen.width) || 0);
+    const rawW = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || (window.screen && window.screen.width) || 0;
     if (rawW >= 1600) {
       const scale = +(rawW / 1440).toFixed(4);
       const vp = document.querySelector('meta[name="viewport"]');
