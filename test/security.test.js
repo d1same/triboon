@@ -257,6 +257,53 @@ test('security: role separation — user tokens cannot reach admin routes', asyn
   assert.strictEqual((await httpJson(srv.port, 'GET', '/api/libraries/search?q=x', null, user)).status, 200, 'users can search their libraries');
 });
 
+test('server update status route reads ?fresh=1 via ctx.url.searchParams without throwing', async () => {
+  const https = require('node:https');
+  const { EventEmitter } = require('node:events');
+  const selfUpdate = require('../server/self-update');
+  const origGet = https.get;
+  let httpsCalls = 0;
+  selfUpdate.resetSelfUpdateStateForTest();
+  https.get = (parsed, _opts, cb) => {
+    httpsCalls += 1;
+    const req = new EventEmitter();
+    req.destroy = () => {};
+    process.nextTick(() => {
+      const res = new EventEmitter();
+      res.resume = () => {};
+      if (String(parsed).endsWith('/releases/latest')) {
+        res.statusCode = 302;
+        res.headers = { location: 'https://github.com/d1same/triboon/releases/tag/v99.0.0' };
+        cb(res);
+      } else {
+        res.statusCode = 200;
+        res.headers = {};
+        cb(res);
+        process.nextTick(() => res.emit('end'));
+      }
+    });
+    return req;
+  };
+  try {
+    const r1 = await httpJson(srv.port, 'GET', '/api/server/update', null, admin);
+    assert.strictEqual(r1.status, 200, 'admin GET /api/server/update returns 200');
+    assert.strictEqual(r1.json.latestVersion, '99.0.0');
+    assert.strictEqual(httpsCalls, 2);
+
+    const r2 = await httpJson(srv.port, 'GET', '/api/server/update', null, admin);
+    assert.strictEqual(r2.status, 200, 'cached GET /api/server/update returns 200');
+    assert.strictEqual(httpsCalls, 2, 'cached request avoids hitting GitHub again');
+
+    const r3 = await httpJson(srv.port, 'GET', '/api/server/update?fresh=1', null, admin);
+    assert.strictEqual(r3.status, 200, 'admin GET /api/server/update?fresh=1 returns 200');
+    assert.strictEqual(r3.json.latestVersion, '99.0.0');
+    assert.strictEqual(httpsCalls, 4, '?fresh=1 bypasses cache and re-fetches');
+  } finally {
+    https.get = origGet;
+    selfUpdate.resetSelfUpdateStateForTest();
+  }
+});
+
 test('security: ?t= session tokens are rejected on non-stream routes; /api/status fingerprint is admin-only', async () => {
   // (1) A session token authenticates via the Authorization header but NEVER via the ?t= URL
   // query on a user/admin route (where it would leak into logs/referer/history). ?t= is honored
