@@ -160,13 +160,13 @@ for **this device**. Do not point the app at a versioned APK or installer URL,
 because then every release would require a new in-app link or Downloader
 shortcode.
 
-- Android shows only the APK update. Windows client/server buttons stay hidden.
-- Windows (desktop client or a Windows browser) shows the Windows app, and the
-  Windows server for admins. The Android APK button stays hidden.
-- Mac/Linux browsers keep the APK download. Windows installers stay hidden.
+- Android shows only the APK update in **Preferences → Profile & Pins → App updates**. The Windows app button stays hidden.
+- Windows (desktop client or a Windows browser) shows only the Windows app update in **Preferences → Profile & Pins → App updates**. The Android APK button stays hidden.
+- Mac/Linux browsers keep the APK download in **App updates**. Windows installers stay hidden.
+- **Server updates live in one single admin-only panel:** **Server settings → Status → Server update** (`#serverUpdatePanel`). Packaged Windows Server installs update in place via `triboon-app.tar.gz` under the signed Node runtime (with `Triboon-Windows-Server.exe` fallback when needed), Docker shows the GHCR pull command, and source checkouts show `git pull`.
 - The Windows desktop client downloads the official installer, checks it
-  against `SHA256SUMS.txt`, then opens the normal NSIS installer UI. The
-  Windows server installer is the same flow. Neither path is silent.
+  against `SHA256SUMS.txt`, then opens the normal NSIS installer UI. Neither
+  installer path is silent.
 
 The Android shell pins that link to the official `d1same/triboon` repository.
 Before it opens Package Installer, it parses the downloaded APK and requires

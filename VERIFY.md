@@ -137,6 +137,30 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-05, v3.6.29 — Roku Issue #89 Seasons/Episodes Fix, Issue #87 Self-Update Fix & Single Server Update Location, Android Seekbar Live Sync & 4K Pause-Resume Speedup, webOS Opaque Store Icons:
+- What changed:
+  - **Roku Issue #89 (`clients/roku/components/MainScene.brs`, `test/roku-client.test.js`):**
+    - Added a 280 ms post-selection `OK` bubble guard (`m.suppressNextOk` / `markListSelectionGuard()`) across `MarkupGrid` and list selection callbacks so pressing `OK` on a TV show in TV Shows or Local TV Shows never bubbles into Detail's focused `Play S1 E1` button.
+    - Allowed `handleTmdbDetail`, `handleTmdbSeason`, `handleLocalTmdbDetail`, and `handleLocalShowEpisodes` to continue populating seasons/episodes across `detail`/`player` view transitions (with ID/season staleness guards).
+  - **Issue #87 & Consolidated Server Update UI (`server/index.js`, `web/index.html`, `docs-app-updates.md`, `test/self-update.test.js`, `test/phase4.test.js`):**
+    - Fixed `GET /api/server/update` HTTP 500 (`ctx.q.get('fresh')` → `ctx.url.searchParams.get('fresh')`).
+    - Consolidated all server updates into **Server settings → Status → Server update** (`#serverUpdatePanel`), removing the duplicate `#winServerUpdate` button from **My settings → Profile & Pins → App updates** (strictly client app updates now).
+    - Auto-refreshed `loadServerUpdateStatus(false)` when switching to **Server settings → Status**, fixed `.btn[hidden]{display:none!important}` so hidden update action buttons stay hidden, and styled `#srvUpdateStatus.updateAvail`.
+  - **Android ExoPlayer Seekbar & 4K Pause-to-Resume (`android/app/src/main/java/app/triboon/tv/MainActivity.java`, `server/transcode.js`, `web/index.html`, `test/phase4.test.js`):**
+    - Fixed frozen seekbar until focus by syncing `updateNativeChrome()` + `invalidate()` immediately inside `showNativeChrome()`, restarting `startNativeProgress()` in `onResume()` / `resumeNativeVideoInPlace()` after `onStop()`, revealing chrome before updating in `nativeSeekBy()`, exposing `nativePendingServerSeekMs` in `nativeDisplayPositionMs()`, raising seekbar precision to `NATIVE_SEEK_MAX = 10000` (ms math), and clearing `nativeUserSeeking` on release.
+    - Cut 4K pause-to-resume latency by streaming early-exit + `-probesize 1000000 -analyzeduration 500000` in `ffprobeKeyframeAtOrAfter`/`ffprobeKeyframeAtOrBefore`, pre-seeding `_remuxStartCache` + adding a `1.8s` hurry cap in `forwardRemuxResumeSec()` to eliminate the redundant second `ffprobe`, raising the 4K remux in-place wake window (`NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS = 2200L`), and lowering 4K ExoPlayer `rebufferMs` (`8000/7000ms` → `3000/3500ms`) and `startMs` (`1800/2200ms` → `1400/1800ms`) while preserving full steady-state deep buffering.
+  - **LG webOS Store QA Icons (`clients/webos/appinfo.json`, `clients/webos/icon-*.png`, `clients/webos/store-icon-400.png`, `test/webos-client.test.js`):**
+    - Updated `iconColor` to `#161020` and enforced 24-bit opaque RGB icons (no alpha transparency) for LG Seller Lounge QA pretest.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,586 / 1,586 pass, 0 fail, 0 skipped**.
+  - Tag-mode release contract + all client alignment suites (`TRIBOON_RELEASE_TAG=v3.6.29`): verified post-bump.
+  - Android Gradle (`gradlew.bat --no-daemon lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`0` lint/test/compile errors).
+  - Live physical Roku 4 (`10.1.20.48`): verified TV Shows `MarkupGrid` → Detail (Seasons 1–8 / 1–5 + episode stills, `0` premature `/api/play`) + Season 2 switching with 4 live framebuffer screenshots.
+  - Live browser visual QA (`127.0.0.1:17789` / `17790` isolated preview): verified **Profile & Pins → App updates** (no `#winServerUpdate`) and **Server settings → Status → Server update** (both live source-checkout and packaged Windows Server update-available states, `0` console errors).
+  - Real 4K `3840×2160` MKV HTTP Range benchmark: remux resume probe cut from `116.13 MB` / `502 ms` (2 probes) → `30.00 MB` / `146 ms` (1 early-exit probe + cache hit, **−74.2% data / 3.4× faster**).
+  - Gaps noted honestly: no local ADB Android TV/phone device attached (`SkipAndroidStress`) and physical Windows GPU/HDR smokes were not re-run locally; full CI builds across Android/Windows/Docker/stores verified via GitHub Actions on tag `v3.6.29`.
+  - Version alignment: `package.json`, Android (`489` / `3.6.29`), Apple (`489` / `3.6.29`), Roku (`build_version=29`), Tizen (`3.6.29`), webOS (`3.6.29`), and Windows Tauri/Cargo (`3.6.29`) all aligned.
+
 2026-12-04, v3.6.28 — Samsung Tizen 6.5 (Chrome 85) CSS `inset` Compatibility & Consistent 1440px Smart TV Scaling:
 - What changed:
   - **Chrome 85 / Samsung Tizen 6.5 Full-Screen Layer Fix (`web/index.html`, `test/tizen-client.test.js`, `test/phase4.test.js`, `test/wave4-music-audiobooks.test.js`):**

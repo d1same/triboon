@@ -604,3 +604,27 @@ test('Roku Issue #88 guard: server advertises hlsTs and Roku detects pre-v3.6.11
   // Account browseStatus positioned above browseRows so it does not overlap row titles
   assert.match(xml, /id="browseStatus"[^>]*translation="\[144, 224\]"/);
 });
+
+test('Roku Issue #89 guard: MarkupGrid OK selection does not bubble into Detail Play S1 E1 and seasons/episodes survive player transitions', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+
+  // Guard state & helper initialized in MainScene
+  assert.match(brs, /m\.suppressNextOk = false/);
+  assert.match(brs, /m\.suppressOkTimer = CreateObject\("roTimespan"\)/);
+  assert.match(brs, /sub markListSelectionGuard\(\)/);
+
+  // Every grid/list item-selection handler arms the guard before changing view or focus
+  assert.match(brs, /sub onBrowseGridItemSelected\(\)[\s\S]{0,360}markListSelectionGuard\(\)/);
+  assert.match(brs, /sub onBrowseItemSelected\(\)[\s\S]{0,360}markListSelectionGuard\(\)/);
+  assert.match(brs, /sub onSeasonTabSelected\(\)[\s\S]{0,220}markListSelectionGuard\(\)/);
+  assert.match(brs, /sub onEpisodeItemSelected\(\)[\s\S]{0,220}markListSelectionGuard\(\)/);
+  assert.match(brs, /sub onLiveGuideRowSelected\(\)[\s\S]{0,360}markListSelectionGuard\(\)/);
+
+  // onKeyEvent swallows a bubbled OK press within the short transition window and clears on any other key
+  assert.match(brs, /function onKeyEvent\(key as String, press as Boolean\) as Boolean[\s\S]{0,700}if key = "OK"[\s\S]{0,260}m\.suppressOkTimer\.TotalMilliseconds\(\) < 280[\s\S]{0,60}return true/);
+
+  // Async detail/season/local-episode handlers still populate seasonTabs & episodeRows even if activeView became player
+  assert.match(brs, /sub handleTmdbDetail\(res as Object\)\s*\r?\n\s*if \(m\.activeView <> "detail" and m\.activeView <> "player"\)/);
+  assert.match(brs, /sub handleTmdbSeason\(res as Object\)\s*\r?\n\s*if \(m\.activeView <> "detail" and m\.activeView <> "player"\)/);
+  assert.match(brs, /sub handleLocalShowEpisodes\(res as Object\)\s*\r?\n\s*if \(m\.activeView <> "detail" and m\.activeView <> "player"\)/);
+});

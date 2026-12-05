@@ -30,6 +30,11 @@ test('LG webOS client: appinfo.json matches package.json version and enforces TV
   assert.deepStrictEqual(pngSize('clients/webos/icon-80.png'), { width: 80, height: 80 });
   assert.deepStrictEqual(pngSize('clients/webos/icon-130.png'), { width: 130, height: 130 });
   assert.deepStrictEqual(pngSize('clients/webos/store-icon-400.png'), { width: 400, height: 400 });
+  assert.strictEqual(info.iconColor.toLowerCase(), '#161020', 'appinfo.json iconColor matches flat icon background & LG Seller Lounge tile color');
+  for (const rel of ['clients/webos/icon-80.png', 'clients/webos/icon-130.png', 'clients/webos/store-icon-400.png']) {
+    const buf = fs.readFileSync(path.join(root, rel));
+    assert.strictEqual(buf[25], 2, `${rel} must be 24-bit opaque RGB (no alpha transparency for LG QA pretest)`);
+  }
   assert.deepStrictEqual(pngSize('clients/webos/splash-1920x1080.png'), { width: 1920, height: 1080 });
   assert.ok(fs.existsSync(path.join(root, 'clients/webos/WEBOS_STORE_LISTING.md')));
 });

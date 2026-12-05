@@ -621,12 +621,11 @@ body[data-spotlight] .themeChoice:focus-visible .themeName,
 body[data-spotlight] .themeChoice:hover .themeTone,
 body[data-spotlight] .themeChoice.focus .themeTone,
 body[data-spotlight] .themeChoice:focus-visible .themeTone{color:var(--btnFocusText)}
-#apkUpdateStatus.updateAvail{color:var(--amber);font-weight:600}
+#apkUpdateStatus.updateAvail,#srvUpdateStatus.updateAvail{color:var(--amber);font-weight:600}
+.btn[hidden]{display:none!important}
 body.windowsDesktop #apkUpdate,
 body.androidApp #winClientUpdate,
-body.androidApp #winServerUpdate,
-body.tv #winClientUpdate,
-body.tv #winServerUpdate{display:none!important}
+body.tv #winClientUpdate{display:none!important}
 
 /* ---------- auth screens ---------- */
 #gateBackdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:44;display:none;overflow:hidden;background:var(--ink)}
@@ -6533,7 +6532,6 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <div class="field" id="appUpdateActions" style="display:flex;flex-wrap:wrap;gap:8px">
         <button class="btn primary focusable" id="apkUpdate">Update Android app</button>
         <button class="btn primary focusable" id="winClientUpdate" style="display:none">Update Windows app</button>
-        <button class="btn ghost focusable" id="winServerUpdate" style="display:none">Update Windows server</button>
       </div>
       <div class="hint" id="apkUpdateStatus">Current app: checking...</div>
     </div>
@@ -20032,13 +20030,30 @@ function forwardRemuxResumeSec(p, at) {
   if (!p || currentPlayerKind(p) !== 'remux' || !p.remuxUrl || !(t > 0)) return Promise.resolve(t);
   const m = String(p.remuxUrl).match(/\/api\/remux\/(\w+)\?t=([^&]+)/);
   if (!m) return Promise.resolve(t);
-  return fetch(`/api/keyframe/${m[1]}?at=${t}&t=${m[2]}`)
-    .then((r) => r.json())
-    .then((body) => {
-      const kf = body && body.k;
-      return Number.isFinite(kf) && kf > t + 0.05 ? kf : t;
-    })
-    .catch(() => t);
+  // Bounded wait: never stall a 4K remux resume for the full 8s server ffprobe timeout,
+  // and seed _remuxStartCache when a keyframe is found so tryNativeVideoPlayer does not
+  // immediately fire a second ffprobe (?before=1) for the exact same keyframe.
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (v) => { if (settled) return; settled = true; clearTimeout(hurry); resolve(v); };
+    const hurry = setTimeout(() => done(t), 1800);
+    fetch(`/api/keyframe/${m[1]}?at=${t}&t=${m[2]}`)
+      .then((r) => r.json())
+      .then((body) => {
+        const kf = body && body.k;
+        if (Number.isFinite(kf) && kf > t + 0.05) {
+          const rounded = Math.round(kf * 1000) / 1000;
+          const anchored = Math.round((rounded + 0.002) * 1000) / 1000;
+          const cacheKey = `${m[1]}:${Math.round(rounded * 1000)}`;
+          if (_remuxStartCache.size > 300) _remuxStartCache.delete(_remuxStartCache.keys().next().value);
+          _remuxStartCache.set(cacheKey, anchored);
+          done(rounded);
+          return;
+        }
+        done(t);
+      })
+      .catch(() => done(t));
+  });
 }
 // Where a copy-remux asked to start at `seconds` REALLY starts. ffmpeg can only cut a copied
 // picture on a keyframe: asked for 12:30 it starts at the keyframe before it (12:27) and stamps
@@ -33520,13 +33535,11 @@ function syncAppUpdateButtons() {
   const msStoreWin = isMicrosoftStoreWindowsShell();
   const apple = isAppleAppShell();
   const windows = isWindowsHost();
-  const admin = typeof isAdminShell === 'function' ? isAdminShell() : !!(S.user && S.user.role === 'admin');
   const managedStore = apple || playAndroid || amazonAndroid || webosTv || tizenTv || msStoreWin;
   const showApk = !managedStore && (android || !windows);
   const showWin = !managedStore && windows && !android;
   if ($('apkUpdate')) $('apkUpdate').style.display = showApk ? '' : 'none';
   if ($('winClientUpdate')) $('winClientUpdate').style.display = showWin ? '' : 'none';
-  if ($('winServerUpdate')) $('winServerUpdate').style.display = (showWin && admin) ? '' : 'none';
   const copy = $('appUpdateCopy');
   if (copy) {
     if (apple) copy.textContent = 'Triboon for iPhone & iPad updates through TestFlight or the App Store.';
@@ -33536,7 +33549,7 @@ function syncAppUpdateButtons() {
     else if (tizenTv) copy.textContent = 'Triboon for Samsung TV updates through Samsung Apps.';
     else if (msStoreWin) copy.textContent = 'Triboon updates automatically through the Microsoft Store.';
     else if (android) copy.textContent = 'Install the latest Triboon app — one build runs on both Android TV and phone.';
-    else if (showWin) copy.textContent = 'Install the latest Windows app or server from the same GitHub release.';
+    else if (showWin) copy.textContent = 'Install the latest Triboon Windows app from the latest GitHub release.';
     else copy.textContent = 'Download the latest Triboon Android app.';
   }
 }
@@ -33597,8 +33610,6 @@ async function renderAppUpdateBox() {
     : ' Stable APK links always point to the newest release.';
   status.textContent = (updateAvailable ? `⬆ Update available: ${latestVer}. ` : '')
     + `${current ? 'Current: ' + current + '.' : 'Current version unknown.'}${latest}${stableHint}`;
-  const isAdmin = typeof isAdminShell === 'function' ? isAdminShell() : !!(S.user && S.user.role === 'admin');
-  if (isAdmin && typeof loadServerUpdateStatus === 'function') loadServerUpdateStatus(false);
 }
 async function loadServerUpdateStatus(fresh = false) {
   const stEl = $('srvUpdateStatus');
@@ -33621,6 +33632,7 @@ async function loadServerUpdateStatus(fresh = false) {
     }
     if (exeBtn) {
       const showExe = (info.supported && info.updateAvailable && !info.bundleAvailable)
+        || !!info.runtimeUpdateAvailable
         || info.reason === 'read-only-install'
         || (isWindowsHost() && info.reason === 'not-packaged-service' && info.updateAvailable);
       exeBtn.hidden = !showExe;
@@ -34295,6 +34307,7 @@ function activateAccountTab(b) {
   if (b.classList.contains('on') && visible) {
     syncPrefMobileHeader(b);
     if (!isSrv && key === 'dash') loadWatchDashboard();
+    if (isSrv && key === 'server') loadServerUpdateStatus(false);
     if (isSrv && key === 'activity') { refreshActivity(); startActivityLive(); }
     if (isSrv && key === 'users' && S.userPeekId) loadUserPeek();
     if (!S._prefsMenuLanding) openMobilePrefsDetail(b);
@@ -34311,6 +34324,7 @@ function activateAccountTab(b) {
   if (!isSrv && key === 'profiles') renderAppUpdateBox();
   if (!isSrv && key === 'connect') { renderTraktBox(); renderYtmBox(); }
   if (isSrv && !S._srvSettingsLoaded) { S._srvSettingsLoaded = true; refreshSettings(); }
+  if (isSrv && key === 'server') loadServerUpdateStatus(false);
   if (isSrv && key === 'activity') { refreshActivity(); startActivityLive(); }
   else stopActivityLive();
   if (isSrv && key === 'logs') loadPlaybackStory();
@@ -38924,14 +38938,6 @@ wireSectionRailDpad('settings', 'setTabs', 'data-stab');
 $('activityRefresh').addEventListener('click', () => refreshActivity({ force: true }));
 $('apkUpdate').addEventListener('click', () => openApkUpdate()); // one universal APK (triboon.apk)
 $('winClientUpdate').addEventListener('click', () => openWindowsUpdate(WIN_CLIENT_URL));
-$('winServerUpdate').addEventListener('click', () => {
-  const info = S._serverUpdateInfo;
-  if (info && info.supported && info.bundleAvailable && info.updateAvailable) {
-    runInPlaceServerUpdate();
-    return;
-  }
-  openWindowsUpdate(WIN_SERVER_URL);
-});
 if ($('srvUpdateCheckBtn')) $('srvUpdateCheckBtn').addEventListener('click', () => loadServerUpdateStatus(true));
 if ($('srvUpdateNowBtn')) $('srvUpdateNowBtn').addEventListener('click', () => runInPlaceServerUpdate());
 if ($('srvUpdateExeBtn')) $('srvUpdateExeBtn').addEventListener('click', () => openWindowsUpdate(WIN_SERVER_URL));

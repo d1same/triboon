@@ -49,23 +49,38 @@ function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000 } = {
     const fp = detectFfprobe();
     if (!fp || !(targetSec > 0)) return resolve(targetSec > 0 ? targetSec : 0);
     // Demux-only packet scan (no software video frame decode): orders of magnitude faster on 4K HEVC.
-    const args = ['-v', 'error', '-read_intervals', `${targetSec}%+10`,
+    // Stream-parse stdout and kill ffprobe the instant the first keyframe >= targetSec arrives so a
+    // 4K remux resume pulls only ~1-3s instead of reading all 10s (~100MB) over NNTP.
+    const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
+      '-read_intervals', `${targetSec}%+10`,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    let out = '', done = false;
+    let pending = '', done = false;
+    let best = Infinity;
     const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
-    const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(targetSec); }, timeoutMs);
+    const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(best !== Infinity ? best : targetSec); }, timeoutMs);
     if (killer.unref) killer.unref();
-    p.stdout.on('data', (d) => { out += d; });
-    p.on('error', () => finish(targetSec));
-    p.on('close', () => {
-      let best = Infinity;
-      for (const line of out.split(/\r?\n/)) {
-        const parts = line.split(',');
-        if (parts.length >= 2 && !String(parts[1]).includes('K')) continue;
-        const t = parseFloat(parts[0]);
-        if (Number.isFinite(t) && t >= targetSec && t < best) best = t; // next keyframe at or after the drop, never the one before it
+    const scanLine = (line) => {
+      if (done || !line) return;
+      const parts = line.split(',');
+      if (parts.length >= 2 && !String(parts[1]).includes('K')) return;
+      const t = parseFloat(parts[0]);
+      if (Number.isFinite(t) && t >= targetSec && t < best) {
+        best = t; // next keyframe at or after the drop, never the one before it
+        try { p.kill('SIGKILL'); } catch {}
+        finish(best);
       }
+    };
+    p.stdout.on('data', (d) => {
+      if (done) return;
+      pending += d.toString();
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop() || '';
+      for (const line of lines) scanLine(line);
+    });
+    p.on('error', () => finish(best !== Infinity ? best : targetSec));
+    p.on('close', () => {
+      if (pending) scanLine(pending);
       finish(best !== Infinity ? best : targetSec);
     });
   });
@@ -83,23 +98,38 @@ function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000 } = 
     const fp = detectFfprobe();
     if (!fp || !(targetSec > 0)) return resolve(null);
     const from = Math.max(0, targetSec - 10);
-    const args = ['-v', 'error', '-read_intervals', `${from}%${targetSec}`,
+    const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
+      '-read_intervals', `${from}%${targetSec}`,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
-    let out = '', done = false;
+    let pending = '', done = false;
+    let best = null;
     const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
-    const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(null); }, timeoutMs);
+    const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(best); }, timeoutMs);
     if (killer.unref) killer.unref();
-    p.stdout.on('data', (d) => { out += d; });
-    p.on('error', () => finish(null));
-    p.on('close', () => {
-      let best = null;
-      for (const line of out.split(/\r?\n/)) {
-        const parts = line.split(',');
-        if (parts.length >= 2 && !String(parts[1]).includes('K')) continue;
-        const t = parseFloat(parts[0]);
-        if (Number.isFinite(t) && t <= targetSec + 0.01 && (best === null || t > best)) best = Math.max(0, t);
+    const scanLine = (line) => {
+      if (done || !line) return;
+      const parts = line.split(',');
+      const t = parseFloat(parts[0]);
+      if (!Number.isFinite(t)) return;
+      if (t > targetSec + 0.05 && best !== null) {
+        try { p.kill('SIGKILL'); } catch {}
+        finish(best);
+        return;
       }
+      if (parts.length >= 2 && !String(parts[1]).includes('K')) return;
+      if (t <= targetSec + 0.01 && (best === null || t > best)) best = Math.max(0, t);
+    };
+    p.stdout.on('data', (d) => {
+      if (done) return;
+      pending += d.toString();
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop() || '';
+      for (const line of lines) scanLine(line);
+    });
+    p.on('error', () => finish(best));
+    p.on('close', () => {
+      if (pending) scanLine(pending);
       finish(best);
     });
   });

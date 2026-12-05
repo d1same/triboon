@@ -381,7 +381,9 @@ public class MainActivity extends Activity {
     private long nativeSubtitleSlipLogAt;
     private boolean nativeHasWyzieSubtitle;
     private boolean nativeLiveStarted;
+    private static final int NATIVE_SEEK_MAX = 10000;
     private boolean nativeUserSeeking;
+    private boolean nativeProgressRunning;
     private long nativePendingTouchSeekMs = -1L;
     private String nativeLastSubtitleText;
     private int nativeLastSubtitleVisibility = -1;
@@ -459,7 +461,10 @@ public class MainActivity extends Activity {
     // reader immediately. Hold 320ms (same as web nudgeSeek) and remount only the last target.
     private static final long NATIVE_SERVER_SEEK_DEBOUNCE_MS = 320L;
     // Leftover remux should play immediately. If Play does not start, remount the same file.
+    // Heavy 4K HEVC/DV + HDMI surround audio re-sync can legitimately take ~1.0-1.8s on wake,
+    // so give 4K extra headroom before killing a healthy in-place resume into a full remount.
     private static final long NATIVE_REMUX_INPLACE_RESUME_MS = 900L;
+    private static final long NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS = 2200L;
     // A phone call pauses for a minute or two. The downloaded leftover still looks
     // healthy, then stutters every second on a dead connection. Start the same file fresh.
     private static final long NATIVE_LONG_PAUSE_REMOUNT_MS = 45000L;
@@ -618,6 +623,12 @@ public class MainActivity extends Activity {
             try { startCastDiscovery(); } catch (Throwable ignored) {}
         }
         scheduleTvFocusRecovery("resume");
+        if (nativePlayerOpen() && nativePlayer != null && !nativeProgressRunning) {
+            startNativeProgress();
+            if (nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE) {
+                scheduleNativeChromeHide();
+            }
+        }
         // Returned from granting "install unknown apps"? Continue the update the user already started,
         // so they never have to press Update a second time.
         if (pendingUpdateUrl != null
@@ -3907,7 +3918,7 @@ public class MainActivity extends Activity {
         seekRow.addView(nativeElapsed, new LinearLayout.LayoutParams(dp(56), dp(28)));
 
         nativeSeek = new SeekBar(this);
-        nativeSeek.setMax(1000);
+        nativeSeek.setMax(NATIVE_SEEK_MAX);
         nativeSeek.setFocusable(true);
         nativeSeek.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
         nativeSeek.setPadding(dp(4), 0, dp(4), 0);
@@ -3918,7 +3929,7 @@ public class MainActivity extends Activity {
                 if (!fromUser || nativePlayer == null) return;
                 long d = nativeDurationMs();
                 if (d <= 0 || d == C.TIME_UNSET) return;
-                long targetMs = (d * progress) / 1000;
+                long targetMs = (d * progress) / NATIVE_SEEK_MAX;
                 nativePendingTouchSeekMs = targetMs;
                 if (nativeElapsed != null) nativeElapsed.setText(fmtNative(targetMs / 1000));
                 if (nativeEndsAt != null && !"live".equals(nativeMode)) {
@@ -5756,6 +5767,21 @@ public class MainActivity extends Activity {
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         nativeChrome.setVisibility(View.VISIBLE);
         nativeTop.setVisibility(View.VISIBLE);
+        // Sync seekbar, times, and play state immediately on reveal — updateNativeChrome skips
+        // hidden ticks, so without this the bar opened stale until the next tick or seekbar focus.
+        updateNativeChrome();
+        if (nativeSeek != null && nativeSeek.getVisibility() == View.VISIBLE) {
+            if (nativeSeek.getWidth() == 0) {
+                nativeSeek.post(() -> {
+                    if (nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE) {
+                        updateNativeChrome();
+                        nativeSeek.invalidate();
+                    }
+                });
+            } else {
+                nativeSeek.invalidate();
+            }
+        }
         setNativeSubtitleLift(true);
         updateNativeUpNextPosition();
         if (focusPlay && nativePlayBtn != null && !nativeSheetOpen()) nativePlayBtn.requestFocus();
@@ -5900,6 +5926,9 @@ public class MainActivity extends Activity {
 
     private long nativeDisplayPositionMs() {
         if (nativePlayer == null) return 0L;
+        if (nativePendingServerSeekMs >= 0L && nativeServerSeekMode()) {
+            return nativePendingServerSeekMs;
+        }
         if (nativeSeekHoldDisplayMs > 0L && (nativeQuietSeekHoldPlay || nativePlayer.getPlaybackState() != Player.STATE_READY)) {
             return nativeSeekHoldDisplayMs;
         }
@@ -6009,8 +6038,8 @@ public class MainActivity extends Activity {
         long target = Math.max(0, nativeDisplayPositionMs() + deltaMs);
         if (d > 0 && d != C.TIME_UNSET) target = Math.min(d, target);
         nativeSeekToDisplayPosition(target);
-        updateNativeChrome();
         showNativeChrome(false);
+        updateNativeChrome();
     }
 
     private void nativeSeekToDisplayPosition(long displayMs) {
@@ -6140,6 +6169,7 @@ public class MainActivity extends Activity {
             return;
         }
         hideNativeLoading();
+        if (nativePlayerOpen() && !nativeProgressRunning) startNativeProgress();
         nativeVideoErrorNotified = false;
         nativeVideoUnhealthySinceMs = 0L;
         long now = SystemClock.elapsedRealtime();
@@ -6176,11 +6206,14 @@ public class MainActivity extends Activity {
                 remountNativeRemuxAtResume();
                 return;
             }
+            long inPlaceResumeMs = nativeLikelyHeavyVod()
+                    ? NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS
+                    : NATIVE_REMUX_INPLACE_RESUME_MS;
             nativeUserPausedAtMs = 0L;
-            nativeResumeGraceUntilMs = now + NATIVE_REMUX_INPLACE_RESUME_MS;
+            nativeResumeGraceUntilMs = now + inPlaceResumeMs;
             nativeSeekHandler.removeCallbacks(nativeRemuxInPlaceResumeCheck);
             nativePlayer.play();
-            nativeSeekHandler.postDelayed(nativeRemuxInPlaceResumeCheck, NATIVE_REMUX_INPLACE_RESUME_MS);
+            nativeSeekHandler.postDelayed(nativeRemuxInPlaceResumeCheck, inPlaceResumeMs);
             return;
         }
         nativeUserPausedAtMs = 0L;
@@ -7031,20 +7064,31 @@ public class MainActivity extends Activity {
         if (nativePlayer == null || nativeSeek == null || nativeTime == null) return;
         if (nativeChrome != null && nativeChrome.getVisibility() != View.VISIBLE) return;
         updateNativeCastButton();
-        long pos = nativePosSeconds();
-        long dur = nativeDurSeconds();
+        long posMs = nativeDisplayPositionMs();
+        long durMs = nativeDurationMs();
+        long pos = posMs / 1000L;
+        long dur = durMs > 0 && durMs != C.TIME_UNSET ? durMs / 1000L : 0L;
         boolean isLive = "live".equals(nativeMode);
         boolean canSeek = !isLive && nativeCanSeekVod();
         if (!nativeUserSeeking) {
-            nativeSeek.setEnabled(canSeek);
-            nativeSeek.setVisibility(isLive ? View.GONE : View.VISIBLE);
-            nativeSeek.setProgress(!isLive && dur > 0 ? (int) Math.min(1000, Math.max(0, (pos * 1000) / dur)) : 0);
+            if (nativeSeek.isEnabled() != canSeek) nativeSeek.setEnabled(canSeek);
+            int seekVis = isLive ? View.GONE : View.VISIBLE;
+            if (nativeSeek.getVisibility() != seekVis) nativeSeek.setVisibility(seekVis);
+            int progress = !isLive && durMs > 0 && durMs != C.TIME_UNSET
+                    ? (int) Math.min(NATIVE_SEEK_MAX, Math.max(0L, (posMs * NATIVE_SEEK_MAX) / durMs))
+                    : 0;
+            if (nativeSeek.getProgress() != progress) {
+                nativeSeek.setProgress(progress);
+                nativeSeek.invalidate();
+            }
         }
         // Lighter stretch ahead of the thumb. ExoPlayer already knows this; stats show it as
         // "Ns ahead". Primary progress stays the watched point. Secondary is the loaded end.
         int loaded = isLive ? 0 : nativeBufferedSeekProgress();
         if (loaded < nativeSeek.getProgress()) loaded = nativeSeek.getProgress();
-        nativeSeek.setSecondaryProgress(loaded);
+        if (nativeSeek.getSecondaryProgress() != loaded) {
+            nativeSeek.setSecondaryProgress(loaded);
+        }
         boolean isVideo = "video".equals(nativeMode);
         if (nativeGuideBtn != null) nativeGuideBtn.setVisibility(View.VISIBLE);
         if (nativeAboutBtn != null) nativeAboutBtn.setVisibility(isLive || !nativeAboutAvailable ? View.GONE : View.VISIBLE);
@@ -7384,8 +7428,8 @@ public class MainActivity extends Activity {
         boolean heavyVod = video && nativeLikelyHeavyVod();
         int minMs = video ? (conservative ? (heavyVod ? 14000 : 5000) : (heavyVod ? 22000 : 5000)) : (conservative ? 8000 : 4000);
         int maxMs = video ? (conservative ? (heavyVod ? 75000 : 30000) : (heavyVod ? 120000 : 75000)) : 60000;
-        int startMs = video ? (conservative ? (heavyVod ? 2200 : 1200) : (heavyVod ? 1800 : 900)) : (conservative ? 1800 : 700);
-        int rebufferMs = video ? (conservative ? (heavyVod ? 7000 : 3000) : (heavyVod ? 8000 : 1800)) : (conservative ? 3500 : 1800);
+        int startMs = video ? (conservative ? (heavyVod ? 1800 : 1200) : (heavyVod ? 1400 : 900)) : (conservative ? 1800 : 700);
+        int rebufferMs = video ? (conservative ? (heavyVod ? 3500 : 3000) : (heavyVod ? 3000 : 1800)) : (conservative ? 3500 : 1800);
         // Buffer the player holds is DERIVED from the owner's "read-ahead goal" (Settings →
         // Streaming performance) for THIS resolution: goalSec × the file's real bitrate, CLAMPED to
         // a safe share of THIS device's RAM. So a 300 s goal gives a deep buffer on a Shield while a
@@ -9634,7 +9678,7 @@ public class MainActivity extends Activity {
         return track;
     }
 
-    // 0–1000 on the same clock as the thumb. Remux playback adds the file start
+    // 0–NATIVE_SEEK_MAX on the same clock as the thumb. Remux playback adds the file start
     // offset, because ExoPlayer's buffer is measured from the remux, not the movie.
     private int nativeBufferedSeekProgress() {
         if (nativePlayer == null) return 0;
@@ -9643,7 +9687,7 @@ public class MainActivity extends Activity {
         long buf = nativePlayer.getBufferedPosition();
         if (buf == C.TIME_UNSET || buf < 0L) return 0;
         long displayBufMs = Math.max(nativeDisplayPositionMs(), nativeStartOffsetMs + buf);
-        return (int) Math.min(1000L, Math.max(0L, (displayBufMs * 1000L) / durMs));
+        return (int) Math.min(NATIVE_SEEK_MAX, Math.max(0L, (displayBufMs * NATIVE_SEEK_MAX) / durMs));
     }
 
     private long nativeBandwidthEstimate() {
@@ -9864,9 +9908,13 @@ public class MainActivity extends Activity {
 
     private void startNativeProgress() {
         nativeProgress.removeCallbacksAndMessages(null);
+        nativeProgressRunning = true;
         nativeProgress.post(new Runnable() {
             @Override public void run() {
-                if (!nativePlayerOpen()) return;
+                if (!nativePlayerOpen()) {
+                    nativeProgressRunning = false;
+                    return;
+                }
                 applyNativeStartSeekIfReady();
                 updateNativeChrome();
                 updateNativeLiveWatchdog();
@@ -10048,6 +10096,9 @@ public class MainActivity extends Activity {
 
     private void releaseNativePlayer(boolean notifyClosed, boolean preserveGuideMode, boolean keepLoading) {
         nativeProgress.removeCallbacksAndMessages(null);
+        nativeProgressRunning = false;
+        nativeUserSeeking = false;
+        nativePendingTouchSeekMs = -1L;
         nativeToastHandler.removeCallbacks(nativeHideToast);
         if (nativeToastView != null) nativeToastView.setVisibility(View.GONE);
         nativeSubtitleHandler.removeCallbacksAndMessages(null);
@@ -11245,6 +11296,7 @@ public class MainActivity extends Activity {
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
         if (!inPip) {
             nativeProgress.removeCallbacksAndMessages(null);
+            nativeProgressRunning = false;
             if (nativePlayer != null) {
                 if ("video".equals(nativeMode) && !nativePercentResumePending) {
                     rememberNativeVideoPosition();

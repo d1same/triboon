@@ -4615,18 +4615,21 @@ test('Android native player: direct source and native chrome stay out of the web
   });
   assert.match(ui, /b\.setAttribute\('aria-pressed', name === cur \? 'true' : 'false'\)[\s\S]+syncChoiceButtons\('#themePick \.themeChoice,#themePickSet \.themeChoice'/,
     'theme cards should expose and update pressed state with the same selected-button sync');
-  // One universal APK runs on TV and phone. Windows shows the official client/server
-  // installers instead. Never keep the retired tv/mobile APK names.
-  assert.ok(ui.includes('id="apkUpdate"') && ui.includes('id="winClientUpdate"') && ui.includes('id="winServerUpdate"')
+  // One universal APK runs on TV and phone. Windows shows the desktop client update in
+  // Preferences -> App updates; server updates live in one single admin panel under
+  // Server settings -> Status -> Server update (#serverUpdatePanel). Never keep retired tv/mobile APK names.
+  assert.ok(ui.includes('id="apkUpdate"') && ui.includes('id="winClientUpdate"')
+    && !ui.includes('id="winServerUpdate"')
+    && ui.includes('id="serverUpdatePanel"') && ui.includes('id="srvUpdateNowBtn"') && ui.includes('id="srvUpdateExeBtn"')
     && !ui.includes('id="apkTvUpdate"') && !ui.includes('id="apkMobileUpdate"')
     && ui.includes('releases/latest/download/triboon.apk')
     && ui.includes('releases/latest/download/Triboon-Windows-Client.exe')
     && ui.includes('releases/latest/download/Triboon-Windows-Server.exe')
     && !ui.includes('releases/latest/download/triboon-tv.apk')
     && !ui.includes('releases/latest/download/triboon-mobile.apk'),
-    'Preferences should expose one Android APK button plus Windows client/server buttons');
-  assert.match(ui, /function syncAppUpdateButtons\(\) \{[\s\S]+isAndroidAppShell\(\)[\s\S]+isWindowsHost\(\)[\s\S]+apkUpdate[\s\S]+winClientUpdate[\s\S]+winServerUpdate/,
-    'Android hides Windows installers and Windows hides the APK');
+    'App updates should expose client app buttons only, with server updates consolidated under Server settings -> Status');
+  assert.match(ui, /function syncAppUpdateButtons\(\) \{[\s\S]+isAndroidAppShell\(\)[\s\S]+isWindowsHost\(\)[\s\S]+apkUpdate[\s\S]+winClientUpdate/,
+    'Android hides Windows app update and Windows hides the APK');
   {
     const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
     assert.match(server, /windowsClientUrl: 'https:\/\/github\.com\/d1same\/triboon\/releases\/latest\/download\/Triboon-Windows-Client\.exe'/,
@@ -9546,7 +9549,6 @@ test('app updates: Android, Windows, and other browsers each see only their own 
     const els = {
       apkUpdate: { style: { display: '' } },
       winClientUpdate: { style: { display: 'none' } },
-      winServerUpdate: { style: { display: 'none' } },
       appUpdateCopy: { textContent: '' },
     };
     const sandbox = {
@@ -9560,37 +9562,36 @@ test('app updates: Android, Windows, and other browsers each see only their own 
     return {
       apk: els.apkUpdate.style.display !== 'none',
       win: els.winClientUpdate.style.display !== 'none',
-      server: els.winServerUpdate.style.display !== 'none',
       kind: sandbox.nativeAppUpdateKind(),
     };
   }
 
   const androidTv = visibility({ ua: 'Mozilla/5.0 Linux Android 12 TriboonTV' });
-  assert.deepStrictEqual(androidTv, { apk: true, win: false, server: false, kind: 'android' },
+  assert.deepStrictEqual(androidTv, { apk: true, win: false, kind: 'android' },
     'Android TV still shows only the APK');
 
   const androidPhone = visibility({ ua: 'Mozilla/5.0 Linux Android 14 TriboonAndroid' });
-  assert.deepStrictEqual(androidPhone, { apk: true, win: false, server: false, kind: 'android' },
+  assert.deepStrictEqual(androidPhone, { apk: true, win: false, kind: 'android' },
     'Android phone still shows only the APK');
 
   const androidOnWindowsWords = visibility({ ua: 'Mozilla/5.0 Windows NT 10.0 TriboonTV' });
-  assert.deepStrictEqual(androidOnWindowsWords, { apk: true, win: false, server: false, kind: 'android' },
+  assert.deepStrictEqual(androidOnWindowsWords, { apk: true, win: false, kind: 'android' },
     'an Android shell wins even if the UA also says Windows');
 
   const winClient = visibility({ ua: 'Mozilla/5.0 Windows NT 10.0', windowsBridge: true, admin: true });
-  assert.deepStrictEqual(winClient, { apk: false, win: true, server: true, kind: 'windows' },
-    'Windows client shows the Windows app and, for admins, the server');
+  assert.deepStrictEqual(winClient, { apk: false, win: true, kind: 'windows' },
+    'Windows client shows only the Windows app update (server updates live in Server -> Status)');
 
   const winUser = visibility({ ua: 'Mozilla/5.0 Windows NT 10.0', windowsBridge: true, admin: false });
-  assert.deepStrictEqual(winUser, { apk: false, win: true, server: false, kind: 'windows' },
-    'a non-admin Windows user does not see the server installer');
+  assert.deepStrictEqual(winUser, { apk: false, win: true, kind: 'windows' },
+    'Windows user sees only the Windows app update');
 
   const mac = visibility({ ua: 'Mozilla/5.0 Macintosh Intel Mac OS X 14' });
-  assert.deepStrictEqual(mac, { apk: true, win: false, server: false, kind: '' },
+  assert.deepStrictEqual(mac, { apk: true, win: false, kind: '' },
     'a Mac browser keeps the APK download and hides Windows installers');
 
   const linux = visibility({ ua: 'Mozilla/5.0 X11 Linux x86_64' });
-  assert.deepStrictEqual(linux, { apk: true, win: false, server: false, kind: '' },
+  assert.deepStrictEqual(linux, { apk: true, win: false, kind: '' },
     'a Linux browser keeps the APK download and hides Windows installers');
 });
 
@@ -13632,4 +13633,65 @@ test('Audit Round 2 (Batches A-C): Server/Docker, Web UI perf/UX, and Android me
   assert.match(ui, /window\.TriboonTV\.showNativeToast\(/);
   assert.match(ui, /if \(!\(e && e\.status === 404\)\) return '';/);
   assert.match(ui, /function closePerson\(\) \{[\s\S]{0,360}pg\.innerHTML = '';/);
+});
+
+test('v3.6.29: Android ExoPlayer seekbar stays live without needing focus and recovers after onStop', () => {
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(android, /private void showNativeChrome\(boolean focusPlay\) \{[\s\S]+nativeChrome\.setVisibility\(View\.VISIBLE\);[\s\S]+updateNativeChrome\(\);[\s\S]+nativeSeek\.invalidate\(\);/,
+    'showNativeChrome must paint fresh seekbar progress immediately instead of revealing a stale bar until focus/next tick');
+  assert.match(android, /protected void onResume\(\) \{[\s\S]+if \(nativePlayerOpen\(\) && nativePlayer != null && !nativeProgressRunning\) \{\s*startNativeProgress\(\);/,
+    'onResume must restart the 1s nativeProgress loop after onStop clears it');
+  assert.match(android, /private void resumeNativeVideoInPlace\(\) \{[\s\S]+if \(nativePlayerOpen\(\) && !nativeProgressRunning\) startNativeProgress\(\);/,
+    'resuming playback in place must ensure the progress loop is running');
+  assert.match(android, /nativeSeekToDisplayPosition\(target\);\s*showNativeChrome\(false\);\s*updateNativeChrome\(\);/,
+    'nativeSeekBy must reveal chrome before updating it so updateNativeChrome does not early-return on GONE chrome');
+  assert.match(android, /if \(nativePendingServerSeekMs >= 0L && nativeServerSeekMode\(\)\) \{\s*return nativePendingServerSeekMs;/,
+    'remux/transcode server-seek debounce must immediately reflect the pending seek position on the seekbar');
+  assert.match(android, /private static final int NATIVE_SEEK_MAX = 10000;[\s\S]+nativeSeek\.setMax\(NATIVE_SEEK_MAX\);[\s\S]+\(posMs \* NATIVE_SEEK_MAX\) \/ durMs/,
+    'nativeSeek uses millisecond-precision 10,000-step granularity so long movies advance smoothly every second');
+  assert.match(android, /nativeProgressRunning = false;\s*nativeUserSeeking = false;\s*nativePendingTouchSeekMs = -1L;/,
+    'releaseNativePlayer must clear nativeProgressRunning and nativeUserSeeking so no interrupted touch can freeze the next video');
+});
+
+test('v3.6.29: Android 4K pause-to-resume avoids double ffprobe waterfall, tight 900ms 4K killer, and 8s rebuffer stall', async () => {
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const transcode = fs.readFileSync(path.join(__dirname, '..', 'server', 'transcode.js'), 'utf8');
+
+  // 1) Android LoadControl: 4K rebuffer wait must stay snappy (~3-3.5s, not 7-8s = 60-100MB)
+  assert.match(android, /int startMs = video \? \(conservative \? \(heavyVod \? 1800 : 1200\) : \(heavyVod \? 1400 : 900\)\) : \(conservative \? 1800 : 700\);/,
+    '4K startup buffer stays tight (1.4s / 1.8s conservative)');
+  assert.match(android, /int rebufferMs = video \? \(conservative \? \(heavyVod \? 3500 : 3000\) : \(heavyVod \? 3000 : 1800\)\) : \(conservative \? 3500 : 1800\);/,
+    '4K rebuffer wait stays bounded at 3.0-3.5s so pause/resume recovery does not stall for 8s');
+
+  // 2) Android 4K remux in-place resume gets 2.2s wake headroom instead of killing at 900ms
+  assert.match(android, /private static final long NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS = 2200L;/,
+    'heavy 4K remux in-place resume timeout gives MediaCodec/HDMI passthrough room to wake');
+  assert.match(android, /long inPlaceResumeMs = nativeLikelyHeavyVod\(\)\s*\?\s*NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS\s*:\s*NATIVE_REMUX_INPLACE_RESUME_MS;[\s\S]+nativePlayer\.play\(\);\s*nativeSeekHandler\.postDelayed\(nativeRemuxInPlaceResumeCheck, inPlaceResumeMs\);/,
+    'resumeNativeVideoInPlace uses the 4K headroom before triggering a full remount');
+
+  // 3) Server ffprobe keyframe helpers stream-parse stdout and kill ffprobe early on hit
+  assert.match(transcode, /function ffprobeKeyframeAtOrAfter\([\s\S]+p\.stdout\.on\('data'[\s\S]+p\.kill\('SIGKILL'\);\s*\}\s*catch\s*\{\}\s*finish\(best\);/,
+    'ffprobeKeyframeAtOrAfter stops immediately once the first keyframe >= targetSec prints');
+  assert.match(transcode, /function ffprobeKeyframeAtOrBefore\([\s\S]+if \(t > targetSec \+ 0\.05 && best !== null\) \{\s*try \{ p\.kill\('SIGKILL'\); \}/,
+    'ffprobeKeyframeAtOrBefore stops reading once packets pass targetSec');
+
+  // 4) Web forwardRemuxResumeSec seeds _remuxStartCache so remuxKeyframeStart skips ffprobe #2
+  const start = ui.indexOf('function forwardRemuxResumeSec');
+  const end = ui.indexOf('function withRemuxStart', start);
+  const src = ui.slice(start, end);
+  let fetchCount = 0;
+  const { forwardRemuxResumeSec, remuxKeyframeStart } = new Function('S', 'currentPlayerKind', 'fetch',
+    `${src}\nreturn { forwardRemuxResumeSec, remuxKeyframeStart };`)(
+      { playing: null }, () => 'remux', async (url) => {
+        fetchCount++;
+        return { json: async () => ({ k: 124.5, exact: true, url }) };
+      });
+  const p = { remuxUrl: '/api/remux/m1?t=tok' };
+  const kf = await forwardRemuxResumeSec(p, 120);
+  assert.strictEqual(kf, 124.5, 'forwardRemuxResumeSec resolves the next keyframe');
+  assert.strictEqual(fetchCount, 1, 'only one /api/keyframe fetch ran');
+  const cachedStart = remuxKeyframeStart(p, kf);
+  assert.strictEqual(cachedStart, 124.502, 'remuxKeyframeStart hits _remuxStartCache synchronously with +2ms anchor');
+  assert.strictEqual(fetchCount, 1, 'no second ffprobe (?before=1) fired after forwardRemuxResumeSec');
 });

@@ -55,6 +55,8 @@ sub init()
     m.videoSwitching = false
     m.playSeq = 0
     m.activePlaySeq = 0
+    m.suppressNextOk = false
+    m.suppressOkTimer = CreateObject("roTimespan")
     m.epgReqKey = ""
     m.liveEpgCache = {}
     m.liveGroups = []
@@ -1116,8 +1118,17 @@ sub handlePendingDeepLink()
     end if
 end sub
 
+sub markListSelectionGuard()
+    m.suppressNextOk = true
+    if m.suppressOkTimer <> invalid then m.suppressOkTimer.Mark()
+end sub
+
 sub showView(name as String)
+    prevView = m.activeView
     m.activeView = name
+    if prevView <> name and (name = "detail" or name = "player")
+        markListSelectionGuard()
+    end if
     m.connectView.visible = (name = "connect")
     m.loginView.visible = (name = "login")
     m.profileView.visible = (name = "profiles")
@@ -3857,6 +3868,7 @@ sub onLiveGuideRowSelected()
     if idx < 0 or idx >= m.liveGuideList.content.getChildCount() then return
     nd = m.liveGuideList.content.getChild(idx)
     if nd = invalid then return
+    markListSelectionGuard()
     m.liveChannelPos = idx
     rawTitle = nd.title
     if nd.HasField("rawName") and nd.rawName <> invalid and nd.rawName.ToStr() <> ""
@@ -4135,7 +4147,10 @@ sub onBrowseItemSelected()
     row = m.browseRows.content.getChild(sel[0])
     if row = invalid then return
     item = row.getChild(sel[1])
-    if item <> invalid then openBrowseItem(item)
+    if item <> invalid
+        markListSelectionGuard()
+        openBrowseItem(item)
+    end if
 end sub
 
 sub onBrowseGridItemSelected()
@@ -4143,7 +4158,10 @@ sub onBrowseGridItemSelected()
     idx = m.browseGrid.itemSelected
     if idx < 0 or idx >= m.browseGrid.content.getChildCount() then return
     item = m.browseGrid.content.getChild(idx)
-    if item <> invalid then openBrowseItem(item)
+    if item <> invalid
+        markListSelectionGuard()
+        openBrowseItem(item)
+    end if
 end sub
 
 sub openBrowseItem(item as Object)
@@ -4640,6 +4658,7 @@ sub onDetailExtraSelected()
     it = row.getChild(sel[1])
     if it = invalid then return
     if it.HasField("itemKind") and it.itemKind = "tmdb"
+        markListSelectionGuard()
         rawT = it.title
         if it.HasField("rawTitle") and it.rawTitle <> invalid and it.rawTitle <> "" then rawT = it.rawTitle.ToStr()
         openTmdbDetail(it, rawT)
@@ -4699,8 +4718,9 @@ sub handleTrailerResolve(res as Object)
 end sub
 
 sub handleTmdbDetail(res as Object)
-    if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid then return
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "tmdb" or not res.ok or res.data = invalid then return
     d = res.data
+    if d.id <> invalid and m.detailContext.tmdbId <> invalid and Int(Val(d.id.ToStr())) <> m.detailContext.tmdbId then return
     if d.overview <> invalid and d.overview.ToStr() <> ""
         m.detailContext.overview = d.overview.ToStr()
         setFormattedDescription(m.detailOverview, d.overview.ToStr(), 50, 4)
@@ -4851,6 +4871,7 @@ sub onSeasonTabSelected()
     if m.seasonTabs = invalid then return
     sel = m.seasonTabs.rowItemSelected
     if sel = invalid or sel.Count() < 2 then return
+    markListSelectionGuard()
     selectSeasonByIndex(sel[1])
     if m.episodeRows <> invalid and m.episodeRows.visible
         m.episodeRows.setFocus(true)
@@ -4898,11 +4919,12 @@ sub updateLocalShowButtons()
 end sub
 
 sub handleTmdbSeason(res as Object)
-    if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid or res.data.episodes = invalid then return
-    root = CreateObject("roSGNode", "ContentNode")
-    row = root.createChild("ContentNode")
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "tmdb" or m.detailContext.mediaType <> "tv" or not res.ok or res.data = invalid or res.data.episodes = invalid then return
     seaNum = 1
     if m.detailContext.activeSeason <> invalid then seaNum = Int(Val(m.detailContext.activeSeason.ToStr()))
+    if res.data.season_number <> invalid and Int(Val(res.data.season_number.ToStr())) <> seaNum then return
+    root = CreateObject("roSGNode", "ContentNode")
+    row = root.createChild("ContentNode")
     row.title = "Season " + seaNum.ToStr() + " (" + res.data.episodes.Count().ToStr() + " Episodes)"
     for each ep in res.data.episodes
         n = row.createChild("ContentNode")
@@ -5045,7 +5067,7 @@ sub openLocalShowDetail(item as Object, rawTitle as String)
 end sub
 
 sub handleLocalTmdbDetail(res as Object)
-    if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid then return
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or not res.ok or res.data = invalid then return
     if m.detailContext.kind <> "local_movie" and m.detailContext.kind <> "local_show" then return
     d = res.data
     if d.overview <> invalid and d.overview.ToStr().Trim() <> ""
@@ -5067,7 +5089,7 @@ sub handleLocalTmdbDetail(res as Object)
 end sub
 
 sub handleLocalShowEpisodes(res as Object)
-    if m.activeView <> "detail" or m.detailContext = invalid or not res.ok or res.data = invalid or res.data.items = invalid then return
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "local_show" or not res.ok or res.data = invalid or res.data.items = invalid then return
     if res.data.show <> invalid
         sh = res.data.show
         if sh.overview <> invalid and sh.overview.ToStr().Trim() <> "" and (m.detailContext.overview = invalid or m.detailContext.overview = "")
@@ -5435,6 +5457,7 @@ end sub
 sub onEpisodeItemSelected()
     sel = m.episodeRows.rowItemSelected
     if sel = invalid or sel.Count() < 2 then return
+    markListSelectionGuard()
     playEpisodeNodeAt(sel[0], sel[1])
 end sub
 
@@ -7012,6 +7035,22 @@ end sub
 
 function onKeyEvent(key as String, press as Boolean) as Boolean
     if not press then return false
+
+    ' Roku MarkupGrid / MarkupList fire itemSelected synchronously inside OK before
+    ' returning from onKeyEvent. When itemSelected switches views/focus (e.g. TV Shows
+    ' grid -> Detail Play S1 E1), the same OK press bubbles up here and would auto-play
+    ' Episode 1 immediately (Issue #89). Swallow a bubbled OK within 280 ms while
+    ' letting any other key clear the guard immediately.
+    if key = "OK"
+        if m.suppressNextOk = true
+            m.suppressNextOk = false
+            if m.suppressOkTimer <> invalid and m.suppressOkTimer.TotalMilliseconds() < 280
+                return true
+            end if
+        end if
+    else
+        m.suppressNextOk = false
+    end if
 
     if m.menuEditorOpen
         if key = "left"

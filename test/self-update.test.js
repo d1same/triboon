@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 
 const selfUpdate = require('../server/self-update');
+const { bootServer, setupAdmin, httpJson } = require('./helpers');
 
 const REPO_ROOT = path.join(__dirname, '..');
 
@@ -278,4 +279,31 @@ test('self-update: rejects SHA-256 mismatch, syntax error, downgrade, and incomp
     fs.rmSync(dir, { recursive: true, force: true });
     selfUpdate.resetSelfUpdateStateForTest();
   }
+});
+
+test('self-update HTTP route: GET /api/server/update and ?fresh=1 answer 200 without ctx.q crash (Issue #87)', async () => {
+  const srv = await bootServer();
+  try {
+    const admin = await setupAdmin(srv.port);
+    const res1 = await httpJson(srv.port, 'GET', '/api/server/update', null, admin);
+    assert.strictEqual(res1.status, 200, `expected 200, got ${res1.status}: ${JSON.stringify(res1.json)}`);
+    assert.strictEqual(typeof res1.json.supported, 'boolean');
+    assert.strictEqual(typeof res1.json.currentVersion, 'string');
+    assert.strictEqual(res1.json.error, undefined);
+
+    const res2 = await httpJson(srv.port, 'GET', '/api/server/update?fresh=1', null, admin);
+    assert.strictEqual(res2.status, 200, `expected 200 on ?fresh=1, got ${res2.status}: ${JSON.stringify(res2.json)}`);
+    assert.strictEqual(res2.json.currentVersion, res1.json.currentVersion);
+  } finally {
+    await srv.shutdown();
+  }
+});
+
+test('self-update UI contract: server updates live in one single panel under Server -> Status', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.ok(!ui.includes('id="winServerUpdate"'), 'Preferences -> App updates must not duplicate a second Windows server update button');
+  assert.ok(ui.includes('id="serverUpdatePanel"'), 'Server -> Status must host the single authoritative Server update panel');
+  assert.match(ui, /#apkUpdateStatus\.updateAvail,#srvUpdateStatus\.updateAvail\{/, 'server update availability hint shares the amber highlight style');
+  assert.match(ui, /\.btn\[hidden\]\{display:none!important\}/, 'hidden buttons like #srvUpdateNowBtn and #srvUpdateExeBtn actually hide over .btn display:inline-flex');
+  assert.match(ui, /if \(isSrv && key === 'server'\) loadServerUpdateStatus\(false\);/, 'switching to Server -> Status refreshes server update status automatically');
 });

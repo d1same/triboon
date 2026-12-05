@@ -8263,7 +8263,7 @@ const H = {
   // pure JS/web files under the already-signed node.exe so Windows Smart App Control never blocks it.
   serverUpdateStatus: async (ctx) => {
     try {
-      const fresh = ctx.q.get('fresh') === '1';
+      const fresh = !!(ctx.url && ctx.url.searchParams && ctx.url.searchParams.get('fresh') === '1');
       send(ctx.res, 200, await selfUpdate.checkForServerUpdate({ fresh }));
     } catch (e) {
       send(ctx.res, 500, { error: e.message || 'server update check failed' });
