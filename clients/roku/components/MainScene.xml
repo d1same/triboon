@@ -344,6 +344,74 @@
                 </Group>
             </Group>
 
+            <!-- Quiet Graphite Live Search — Native MiniKeyboard + Live Suggestions + Live Poster Grid -->
+            <Group id="searchView" visible="false" translation="[112, 0]">
+                <Rectangle width="1808" height="1080" color="0x0E0F13FF" />
+
+                <!-- Top Header -->
+                <Rectangle width="10" height="10" translation="[20, 34]" color="0xC13BD6FF" />
+                <Label id="searchHeader" text="SEARCH" translation="[40, 26]" width="420" color="0xA2A6B3FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
+                </Label>
+                <Label id="searchHint" text="LEFT Menu   •   RIGHT Suggestions &amp; Results   •   * Clear" translation="[804, 26]" width="980" horizAlign="right" color="0xA2A6B3FF">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="18" />
+                </Label>
+                <Label id="searchStatus" text="Type 2+ letters for live suggestions and results." translation="[20, 58]" width="1764" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+                </Label>
+                <Rectangle width="1764" height="1" translation="[20, 102]" color="0xEDEFF31A" />
+
+                <!-- Left Pane: Native Roku MiniKeyboard (Voice + D-pad typing with live text updates) -->
+                <Group translation="[20, 118]">
+                    <Rectangle width="588" height="908" color="0x131419FF" />
+                    <Label text="TYPE TO SEARCH" translation="[24, 14]" width="540" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Rectangle width="540" height="1" translation="[24, 46]" color="0xEDEFF318" />
+                    <MiniKeyboard id="searchKeyboard" translation="[24, 62]" showTextEditBox="true" />
+                    <Label id="searchKeyTip" text="Tip: Use Roku voice button or type just 2-3 letters, then press RIGHT to pick a suggestion." translation="[24, 756]" width="540" height="120" wrap="true" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="19" />
+                    </Label>
+                </Group>
+
+                <!-- Middle Pane: Live Suggestions List -->
+                <Group translation="[624, 118]">
+                    <Rectangle width="392" height="908" color="0x131419FF" />
+                    <Label id="searchSuggestHeader" text="SUGGESTIONS" translation="[18, 14]" width="356" color="0xC13BD6FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Rectangle width="356" height="1" translation="[18, 46]" color="0xEDEFF318" />
+                    <Label id="searchSuggestEmpty" text="Matching movies, TV shows, local files &amp; channels appear here as you type." translation="[18, 72]" width="356" height="160" wrap="true" color="0x8E929EFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="20" />
+                    </Label>
+                    <MarkupList id="searchSuggestList" translation="[12, 58]"
+                                itemComponentName="SearchSuggestItem"
+                                itemSize="[368, 58]"
+                                itemSpacing="[0, 4]"
+                                numRows="13"
+                                drawFocusFeedback="false"
+                                vertFocusAnimationStyle="floatingFocus" />
+                </Group>
+
+                <!-- Right Pane: Live Poster Results Grid (3x2 PosterItem cards) -->
+                <Group translation="[1032, 118]">
+                    <Rectangle width="752" height="908" color="0x111217FF" />
+                    <Label id="searchResultsHeader" text="POPULAR &amp; TRENDING" translation="[18, 14]" width="716" color="0x8E929EFF" ellipsizeOnBoundary="true">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="16" />
+                    </Label>
+                    <Rectangle width="716" height="1" translation="[18, 46]" color="0xEDEFF318" />
+                    <Label id="searchResultsEmpty" text="" translation="[18, 76]" width="716" height="100" wrap="true" color="0x8E929EFF" visible="false">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="22" />
+                    </Label>
+                    <MarkupGrid id="searchResultsGrid" translation="[14, 58]"
+                                itemComponentName="PosterItem"
+                                numColumns="3" numRows="2"
+                                itemSize="[240, 376]" itemSpacing="[2, 12]"
+                                drawFocusFeedback="false"
+                                vertFocusAnimationStyle="fixedFocus" />
+                </Group>
+            </Group>
+
             <!-- Collapsible Left Icon Rail / Glass Drawer (YouTube TV / Netflix style) -->
             <Group id="navBar" focusable="true" translation="[0, 0]">
                 <Poster id="sidebarBgCollapsed" uri="pkg:/images/ui/sidebar-collapsed.png" width="112" height="1080" visible="true" />
@@ -747,6 +815,7 @@
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
         <Timer id="hudTickTimer" repeat="true" duration="1.0" />
         <Timer id="heroBackdropTimer" repeat="false" duration="0.14" />
+        <Timer id="searchDebounceTimer" repeat="false" duration="0.32" />
         <ChannelStore id="channelStore" />
     </children>
 

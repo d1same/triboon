@@ -44,6 +44,11 @@ sub init()
     m.calendarTvQueue = []
     m.calendarTvActive = 0
     m.searchCache = {}
+    m.searchSuggestItems = []
+    m.searchTrendingCache = invalid
+    m.searchLastFocusZone = "keyboard"
+    m.searchDraft = ""
+    m.searchReqQuery = ""
     m.homeLibsMeta = []
     m.librariesMeta = []
     m.menuPrefs = invalid
@@ -200,6 +205,18 @@ sub bindNodes()
     m.liveGuideStatus = m.top.findNode("liveGuideStatus")
     m.liveCatList = m.top.findNode("liveCatList")
     m.liveGuideList = m.top.findNode("liveGuideList")
+    m.searchView = m.top.findNode("searchView")
+    m.searchHeader = m.top.findNode("searchHeader")
+    m.searchHint = m.top.findNode("searchHint")
+    m.searchStatus = m.top.findNode("searchStatus")
+    m.searchKeyboard = m.top.findNode("searchKeyboard")
+    m.searchKeyTip = m.top.findNode("searchKeyTip")
+    m.searchSuggestHeader = m.top.findNode("searchSuggestHeader")
+    m.searchSuggestEmpty = m.top.findNode("searchSuggestEmpty")
+    m.searchSuggestList = m.top.findNode("searchSuggestList")
+    m.searchResultsHeader = m.top.findNode("searchResultsHeader")
+    m.searchResultsEmpty = m.top.findNode("searchResultsEmpty")
+    m.searchResultsGrid = m.top.findNode("searchResultsGrid")
 
     m.detailView = m.top.findNode("detailView")
     m.detailBackdrop = m.top.findNode("detailBackdrop")
@@ -278,6 +295,7 @@ sub bindNodes()
     m.watchSaveTimer = m.top.findNode("watchSaveTimer")
     m.hudTickTimer = m.top.findNode("hudTickTimer")
     m.heroBackdropTimer = m.top.findNode("heroBackdropTimer")
+    m.searchDebounceTimer = m.top.findNode("searchDebounceTimer")
     m.channelStore = m.top.findNode("channelStore")
     m.menuEditorOverlay = m.top.findNode("menuEditorOverlay")
     m.menuEditorList = m.top.findNode("menuEditorList")
@@ -330,6 +348,25 @@ sub setupControls()
     if m.liveGuideList <> invalid
         m.liveGuideList.observeField("itemFocused", "onLiveGuideRowFocused")
         m.liveGuideList.observeField("itemSelected", "onLiveGuideRowSelected")
+    end if
+    if m.searchSuggestList <> invalid
+        m.searchSuggestList.observeField("itemFocused", "onSearchSuggestFocused")
+        m.searchSuggestList.observeField("itemSelected", "onSearchSuggestSelected")
+    end if
+    if m.searchResultsGrid <> invalid
+        m.searchResultsGrid.observeField("itemFocused", "onSearchResultFocused")
+        m.searchResultsGrid.observeField("itemSelected", "onSearchResultSelected")
+    end if
+    if m.searchKeyboard <> invalid
+        if m.searchKeyboard.textEditBox <> invalid
+            m.searchKeyboard.textEditBox.hintText = "Search movies, TV, local & Live..."
+            m.searchKeyboard.textEditBox.maxTextLength = 60
+            m.searchKeyboard.textEditBox.width = 540
+        end if
+        m.searchKeyboard.observeField("text", "onSearchKeyboardTextChanged")
+    end if
+    if m.searchDebounceTimer <> invalid
+        m.searchDebounceTimer.observeField("fire", "onSearchDebounceTick")
     end if
     if m.seasonTabs <> invalid
         m.seasonTabs.observeField("rowItemSelected", "onSeasonTabSelected")
@@ -1192,6 +1229,7 @@ sub showView(name as String)
         updateNavBarVisuals(false)
         if m.activeTab = "livetv" and m.liveGuideView <> invalid
             m.liveGuideView.visible = true
+            if m.searchView <> invalid then m.searchView.visible = false
             m.browseRows.visible = false
             if m.browseGrid <> invalid then m.browseGrid.visible = false
             if m.liveGuideList <> invalid and m.liveGuideList.content <> invalid and m.liveGuideList.content.getChildCount() > 0
@@ -1199,8 +1237,16 @@ sub showView(name as String)
             else if m.liveCatList <> invalid
                 m.liveCatList.setFocus(true)
             end if
+        else if m.activeTab = "search" and m.searchView <> invalid
+            if m.liveGuideView <> invalid then m.liveGuideView.visible = false
+            m.searchView.visible = true
+            m.browseRows.visible = false
+            if m.browseGrid <> invalid then m.browseGrid.visible = false
+            if m.browseFilterBar <> invalid then m.browseFilterBar.visible = false
+            focusActiveBrowseContent()
         else
             if m.liveGuideView <> invalid then m.liveGuideView.visible = false
+            if m.searchView <> invalid then m.searchView.visible = false
             useGrid = isGridTabKey(m.activeTab)
             m.browseRows.visible = not useGrid
             if m.browseGrid <> invalid then m.browseGrid.visible = useGrid
@@ -1246,7 +1292,7 @@ function isCancellableTabTaskTag(tag as String) as Boolean
     if Left(tag, 8) = "cal_tab_" or Left(tag, 7) = "cal_tv_" then return true
     if Left(tag, 9) = "lib_view_" or Left(tag, 8) = "lib_row_" then return true
     if Left(tag, 11) = "iptv_guide_" or tag = "iptv_epg" or tag = "iptv_channels" then return true
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" then return true
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "search_trending" or tag = "iptv_channels_search" then return true
     if Left(tag, 7) = "movies_" or Left(tag, 3) = "tv_" then return true
     return false
 end function
@@ -1281,6 +1327,12 @@ sub clearUserSessionCaches()
     m.discoverTabCache = {}
     m.calendarTabCache = {}
     m.searchCache = {}
+    m.searchSuggestItems = []
+    m.searchTrendingCache = invalid
+    m.searchDraft = ""
+    m.searchReqQuery = ""
+    m.lastSearchQuery = ""
+    if m.searchKeyboard <> invalid then m.searchKeyboard.text = ""
     m.detailContext = invalid
     m.lastLiveChannel = invalid
 end sub
@@ -1395,6 +1447,8 @@ sub onApiResponse(event as Object)
         handleWatchRemove(res)
     else if tag = "search_multi" or tag = "search_local"
         handleSearchResults(tag, res)
+    else if tag = "search_trending"
+        handleSearchTrending(res)
     else if tag = "tmdb_detail"
         handleTmdbDetail(res)
     else if tag = "local_tmdb_detail"
@@ -1672,6 +1726,17 @@ sub focusActiveBrowseContent()
         end if
         return
     end if
+    if m.activeTab = "search" and m.searchView <> invalid
+        if m.searchLastFocusZone = "results" and m.searchResultsGrid <> invalid and m.searchResultsGrid.content <> invalid and m.searchResultsGrid.content.getChildCount() > 0
+            m.searchResultsGrid.setFocus(true)
+        else if m.searchLastFocusZone = "suggest" and m.searchSuggestList <> invalid and m.searchSuggestItems <> invalid and m.searchSuggestItems.Count() > 0
+            m.searchSuggestList.setFocus(true)
+        else if m.searchKeyboard <> invalid
+            m.searchLastFocusZone = "keyboard"
+            m.searchKeyboard.setFocus(true)
+        end if
+        return
+    end if
     if isGridTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
         m.browseGrid.setFocus(true)
     else if m.browseRows <> invalid
@@ -1725,17 +1790,24 @@ sub loadTab(tabKey as String)
         m.browseBackdrop.uri = ""
     end if
     isLiveTab = (tabKey = "livetv")
+    isSearchTab = (tabKey = "search")
     isCatalogTab = isCatalogTabKey(tabKey)
     isGridTab = isGridTabKey(tabKey)
     if m.liveGuideView <> invalid
         m.liveGuideView.visible = isLiveTab
     end if
+    if m.searchView <> invalid
+        m.searchView.visible = isSearchTab
+    end if
+    if not isSearchTab and m.searchDebounceTimer <> invalid
+        m.searchDebounceTimer.control = "stop"
+    end if
     if m.browseFilterBar <> invalid
         m.browseFilterBar.visible = isCatalogTab
     end if
-    m.browseRows.visible = (not isLiveTab and not isGridTab)
+    m.browseRows.visible = (not isLiveTab and not isSearchTab and not isGridTab)
     if m.browseGrid <> invalid
-        m.browseGrid.visible = (not isLiveTab and isGridTab)
+        m.browseGrid.visible = (not isLiveTab and not isSearchTab and isGridTab)
         if isCatalogTab
             m.browseGrid.translation = [128, 292]
         else
@@ -1801,8 +1873,25 @@ sub loadTab(tabKey as String)
         if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = "Loading channels..."
         apiRequest("iptv_channels", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
     else if tabKey = "search"
-        m.browseStatus.text = "Search movies, TV shows, local/Persian files & Live TV channels."
-        openKeyboardDialog("search_query", "Search Triboon", "Movies, TV shows, local/Persian files, or Live TV channels", m.lastSearchQuery, false)
+        m.browseStatus.text = ""
+        m.searchLastFocusZone = "keyboard"
+        if m.searchTrendingCache = invalid
+            apiRequest("search_trending", "GET", "/api/tmdb/trending/all/day", invalid, true, 12)
+        end if
+        if m.liveAllChannels = invalid or m.liveAllChannels.Count() = 0
+            apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
+        end if
+        curQ = ""
+        if m.searchKeyboard <> invalid then curQ = m.searchKeyboard.text.Trim()
+        if Len(curQ) >= 2
+            m.searchDraft = curQ
+            triggerLiveSearch(curQ)
+        else
+            renderSearchEmptyState()
+        end if
+        if m.activeView = "browse" and m.searchKeyboard <> invalid
+            m.searchKeyboard.setFocus(true)
+        end if
     else if tabKey = "account"
         renderAccountTab()
     end if
@@ -3895,8 +3984,158 @@ sub handleSearchIptvChannels(res as Object)
     end if
 end sub
 
-sub handleSearchResults(tag as String, res as Object)
+sub handleSearchTrending(res as Object)
+    if res <> invalid and res.ok and res.data <> invalid and res.data.results <> invalid
+        m.searchTrendingCache = res.data
+    end if
+    if m.activeTab = "search" and Len(m.searchDraft.Trim()) < 2
+        renderSearchEmptyState()
+    end if
+end sub
+
+sub renderSearchEmptyState()
     if m.activeTab <> "search" then return
+    m.searchSuggestItems = []
+    if m.searchSuggestList <> invalid then m.searchSuggestList.content = invalid
+    if m.searchSuggestHeader <> invalid then m.searchSuggestHeader.text = "SUGGESTIONS"
+    if m.searchSuggestEmpty <> invalid
+        m.searchSuggestEmpty.text = "Matching movies, TV shows, local files & channels appear here as you type."
+        m.searchSuggestEmpty.visible = true
+    end if
+    if m.searchStatus <> invalid
+        m.searchStatus.text = "Type 2+ letters for live suggestions and results."
+    end if
+    if m.searchResultsHeader <> invalid then m.searchResultsHeader.text = "POPULAR & TRENDING"
+    if m.searchResultsEmpty <> invalid then m.searchResultsEmpty.visible = false
+    if m.searchResultsGrid <> invalid
+        gRoot = CreateObject("roSGNode", "ContentNode")
+        if m.searchTrendingCache <> invalid and m.searchTrendingCache.results <> invalid
+            seenT = {}
+            addedT = 0
+            for each it in m.searchTrendingCache.results
+                mt = ""
+                if it <> invalid and it.media_type <> invalid then mt = LCase(it.media_type.ToStr())
+                if mt <> "movie" and mt <> "tv" then continue for
+                if appendTmdbItemToParent(gRoot, it, mt, "all", seenT)
+                    addedT = addedT + 1
+                    if addedT >= 18 then exit for
+                end if
+            end for
+        end if
+        m.searchResultsGrid.content = gRoot
+    end if
+end sub
+
+sub onSearchKeyboardTextChanged()
+    if m.searchKeyboard = invalid then return
+    q = m.searchKeyboard.text.Trim()
+    m.searchDraft = q
+    if m.activeTab <> "search" then return
+    if Len(q) < 2
+        if m.searchDebounceTimer <> invalid then m.searchDebounceTimer.control = "stop"
+        m.lastSearchQuery = ""
+        m.searchReqQuery = ""
+        m.searchCache = {}
+        renderSearchEmptyState()
+        return
+    end if
+    renderInstantSearchPreview(q)
+    if m.searchDebounceTimer <> invalid
+        m.searchDebounceTimer.control = "stop"
+        m.searchDebounceTimer.control = "start"
+    end if
+end sub
+
+sub onSearchDebounceTick()
+    if m.activeTab <> "search" then return
+    q = m.searchDraft.Trim()
+    if Len(q) < 2 then return
+    triggerLiveSearch(q)
+end sub
+
+sub triggerLiveSearch(q as String)
+    m.lastSearchQuery = q
+    m.searchReqQuery = q
+    m.searchCache = {}
+    if m.searchStatus <> invalid
+        m.searchStatus.text = "Searching movies, shows, local files & channels for """ + TriboonFormatText(q) + """..."
+    end if
+    qEnc = q.EncodeUriComponent()
+    apiRequest("search_local", "GET", "/api/libraries/search?q=" + qEnc, invalid, true, 12)
+    apiRequest("search_multi", "GET", "/api/tmdb/search/multi?query=" + qEnc, invalid, true, 12)
+    if m.liveAllChannels = invalid or m.liveAllChannels.Count() = 0
+        apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
+    end if
+end sub
+
+sub renderInstantSearchPreview(q as String)
+    if m.activeTab <> "search" or Len(q) < 2 then return
+    qLow = LCase(q)
+    tmpParent = CreateObject("roSGNode", "ContentNode")
+    seenInst = {}
+    entries = []
+    if m.searchTrendingCache <> invalid and m.searchTrendingCache.results <> invalid
+        for each it in m.searchTrendingCache.results
+            if it = invalid then continue for
+            mt = ""
+            if it.media_type <> invalid then mt = LCase(it.media_type.ToStr())
+            if mt <> "movie" and mt <> "tv" then continue for
+            tRaw = ""
+            if it.title <> invalid then tRaw = it.title.ToStr()
+            if tRaw = "" and it.name <> invalid then tRaw = it.name.ToStr()
+            if tRaw = "" or Instr(1, LCase(tRaw), qLow) = 0 then continue for
+            beforeCnt = tmpParent.getChildCount()
+            if appendTmdbItemToParent(tmpParent, it, mt, "all", seenInst) and tmpParent.getChildCount() > beforeCnt
+                nd = tmpParent.getChild(beforeCnt)
+                tagLbl = "Movie"
+                if mt = "tv" then tagLbl = "TV"
+                entries.Push({
+                    node: nd,
+                    rank: TriboonSearchMatchRank(tRaw, q),
+                    title: TriboonFormatText(tRaw),
+                    meta: TriboonFormatSuggestMeta(nd.year, tagLbl),
+                    label: TriboonFormatSuggestLabel(tRaw, nd.year, tagLbl)
+                })
+                if entries.Count() >= 8 then exit for
+            end if
+        end for
+    end if
+    if entries.Count() > 0 and m.searchSuggestList <> invalid
+        sortSearchEntriesDesc(entries)
+        sRoot = CreateObject("roSGNode", "ContentNode")
+        m.searchSuggestItems = []
+        for each e in entries
+            sNode = sRoot.createChild("ContentNode")
+            sNode.title = e.title
+            sNode.addFields({ subLabel: e.meta })
+            m.searchSuggestItems.Push(e.node)
+        end for
+        m.searchSuggestList.content = sRoot
+        if m.searchSuggestEmpty <> invalid then m.searchSuggestEmpty.visible = false
+        if m.searchSuggestHeader <> invalid then m.searchSuggestHeader.text = "SUGGESTIONS (" + entries.Count().ToStr() + ")"
+    end if
+    if m.searchStatus <> invalid
+        m.searchStatus.text = "Searching for """ + TriboonFormatText(q) + """..."
+    end if
+end sub
+
+sub sortSearchEntriesDesc(entries as Object)
+    n = entries.Count()
+    if n < 2 then return
+    for i = 1 to n - 1
+        cur = entries[i]
+        j = i - 1
+        while j >= 0 and entries[j].rank < cur.rank
+            entries[j + 1] = entries[j]
+            j = j - 1
+        end while
+        entries[j + 1] = cur
+    end for
+end sub
+
+sub handleSearchResults(tag as String, res as Object)
+    if m.activeTab <> "search" or Len(m.searchDraft.Trim()) < 2 then return
+    if m.searchReqQuery <> m.lastSearchQuery then return
     if res.ok and res.data <> invalid
         m.searchCache[tag] = res.data
     else
@@ -3907,77 +4146,240 @@ end sub
 
 sub renderUnifiedSearchResults()
     if m.activeTab <> "search" then return
-    root = CreateObject("roSGNode", "ContentNode")
-
-    ' 1. Local Libraries & Media Files (Persian movies/shows, local files)
-    if m.searchCache.DoesExist("search_local") and m.searchCache["search_local"].items <> invalid and m.searchCache["search_local"].items.Count() > 0
-        addLocalItemsRow(root, { id: "", name: "Local Libraries & Files" }, m.searchCache["search_local"].items)
+    if Len(m.lastSearchQuery.Trim()) < 2
+        renderSearchEmptyState()
+        return
     end if
 
-    ' 2 & 3. Split TMDB multi-search into Movies and TV Shows rows
-    if m.searchCache.DoesExist("search_multi") and m.searchCache["search_multi"].results <> invalid
-        moviesOnly = []
-        tvOnly = []
-        for each item in m.searchCache["search_multi"].results
-            mt = ""
-            if item.media_type <> invalid then mt = LCase(item.media_type.ToStr())
-            if mt = "movie"
-                moviesOnly.Push(item)
-            else if mt = "tv"
-                tvOnly.Push(item)
+    q = m.lastSearchQuery.Trim()
+    tmpParent = CreateObject("roSGNode", "ContentNode")
+    entries = []
+    seenTmdb = {}
+    seenKey = {}
+
+    ' 1. Local Libraries & Files (Persian movies/shows, local files)
+    if m.searchCache.DoesExist("search_local") and m.searchCache["search_local"].items <> invalid and m.searchCache["search_local"].items.Count() > 0
+        locMeta = { id: "", name: "Local Libraries & Files" }
+        for each it in m.searchCache["search_local"].items
+            if it = invalid then continue for
+            beforeCnt = tmpParent.getChildCount()
+            appendLocalItemToParent(tmpParent, locMeta, it, "Local Libraries & Files")
+            if tmpParent.getChildCount() > beforeCnt
+                nd = tmpParent.getChild(beforeCnt)
+                rawT = nd.title
+                if nd.HasField("rawTitle") and nd.rawTitle <> invalid and nd.rawTitle.ToStr() <> "" then rawT = nd.rawTitle.ToStr()
+                dk = "local:" + LCase(rawT)
+                if not seenKey.DoesExist(dk)
+                    seenKey[dk] = true
+                    locTag = "Local"
+                    if nd.HasField("localKind") and nd.localKind = "show" then locTag = "Local TV"
+                    rk = TriboonSearchMatchRank(rawT, q) + 4
+                    entries.Push({
+                        node: nd,
+                        rank: rk,
+                        title: TriboonFormatText(rawT),
+                        meta: TriboonFormatSuggestMeta(nd.year, locTag),
+                        label: TriboonFormatSuggestLabel(rawT, nd.year, locTag)
+                    })
+                end if
             end if
         end for
-        if moviesOnly.Count() > 0 then addTmdbRow(root, "Movies", { results: moviesOnly }, "movie")
-        if tvOnly.Count() > 0 then addTmdbRow(root, "TV Shows", { results: tvOnly }, "tv")
     end if
 
-    ' 4. Matching Live TV Channels across all channels
-    if m.lastSearchQuery <> "" and m.liveAllChannels <> invalid and m.liveAllChannels.Count() > 0
-        qLow = LCase(m.lastSearchQuery)
-        chanMatches = []
+    ' 2. TMDB multi-search (Movies + TV Shows)
+    if m.searchCache.DoesExist("search_multi") and m.searchCache["search_multi"].results <> invalid
+        for each item in m.searchCache["search_multi"].results
+            if item = invalid then continue for
+            mt = ""
+            if item.media_type <> invalid then mt = LCase(item.media_type.ToStr())
+            if mt <> "movie" and mt <> "tv" then continue for
+            beforeCnt = tmpParent.getChildCount()
+            if appendTmdbItemToParent(tmpParent, item, mt, "all", seenTmdb) and tmpParent.getChildCount() > beforeCnt
+                nd = tmpParent.getChild(beforeCnt)
+                rawT = nd.title
+                if nd.HasField("rawTitle") and nd.rawTitle <> invalid and nd.rawTitle.ToStr() <> "" then rawT = nd.rawTitle.ToStr()
+                tagLbl = "Movie"
+                if mt = "tv" then tagLbl = "TV"
+                rk = TriboonSearchMatchRank(rawT, q)
+                entries.Push({
+                    node: nd,
+                    rank: rk,
+                    title: TriboonFormatText(rawT),
+                    meta: TriboonFormatSuggestMeta(nd.year, tagLbl),
+                    label: TriboonFormatSuggestLabel(rawT, nd.year, tagLbl)
+                })
+            end if
+        end for
+    end if
+
+    ' 3. Matching Live TV Channels across all channels
+    if q <> "" and m.liveAllChannels <> invalid and m.liveAllChannels.Count() > 0
+        qLow = LCase(q)
+        liveAdded = 0
         for each ch in m.liveAllChannels
             nm = ""
             gp = ""
             if ch.name <> invalid then nm = LCase(ch.name.ToStr())
             if ch.group <> invalid then gp = LCase(ch.group.ToStr())
             if Instr(1, nm, qLow) > 0 or Instr(1, gp, qLow) > 0
-                chanMatches.Push(ch)
-                if chanMatches.Count() >= 30 then exit for
-            end if
-        end for
-        if chanMatches.Count() > 0
-            chRow = root.createChild("ContentNode")
-            chRow.title = "Live TV Channels"
-            for each ch in chanMatches
-                nd = chRow.createChild("ContentNode")
                 rawName = "Channel"
                 if ch.name <> invalid and ch.name.ToStr() <> "" then rawName = ch.name.ToStr()
-                nd.title = TriboonFormatText(rawName)
-                if ch.logo <> invalid and ch.logo.ToStr() <> ""
-                    nd.HDPosterUrl = TriboonResolveUrl(m.serverUrl, ch.logo)
+                dk = "live:" + LCase(rawName)
+                if not seenKey.DoesExist(dk)
+                    seenKey[dk] = true
+                    nd = tmpParent.createChild("ContentNode")
+                    nd.title = TriboonFormatText(rawName)
+                    if ch.logo <> invalid and ch.logo.ToStr() <> ""
+                        nd.HDPosterUrl = TriboonResolveUrl(m.serverUrl, ch.logo)
+                    end if
+                    grpLbl = "Live TV Channels"
+                    if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then grpLbl = ch.group.ToStr().Trim()
+                    chIdx = 0
+                    if ch.idx <> invalid then chIdx = Int(Val(ch.idx.ToStr()))
+                    chId = ""
+                    if ch.id <> invalid then chId = ch.id.ToStr()
+                    nd.addFields({
+                        itemKind: "livetv",
+                        rawTitle: rawName,
+                        groupName: grpLbl,
+                        channelIdx: chIdx,
+                        channelId: chId,
+                        progress: 0.0
+                    })
+                    rk = TriboonSearchMatchRank(rawName, q) - 6
+                    entries.Push({
+                        node: nd,
+                        rank: rk,
+                        title: TriboonFormatText(rawName),
+                        meta: TriboonFormatSuggestMeta(0, "Live TV"),
+                        label: TriboonFormatSuggestLabel(rawName, 0, "Live TV")
+                    })
+                    liveAdded = liveAdded + 1
+                    if liveAdded >= 12 then exit for
                 end if
-                grpLbl = "Live TV"
-                if ch.group <> invalid and ch.group.ToStr().Trim() <> "" then grpLbl = ch.group.ToStr().Trim()
-                nd.addFields({
-                    itemKind: "livetv",
-                    rawTitle: rawName,
-                    groupName: grpLbl,
-                    channelIdx: Int(Val(ch.idx.ToStr())),
-                    channelId: ch.id.ToStr(),
-                    progress: 0.0
-                })
-            end for
-        end if
+            end if
+        end for
     end if
 
-    if root.getChildCount() = 0
-        m.browseRows.content = root
-        if m.searchCache.DoesExist("search_local") and m.searchCache.DoesExist("search_multi")
-            m.browseStatus.text = "No matching movies, shows, local files, or channels found. Press * to search again."
+    sortSearchEntriesDesc(entries)
+
+    sRoot = CreateObject("roSGNode", "ContentNode")
+    gRoot = CreateObject("roSGNode", "ContentNode")
+    m.searchSuggestItems = []
+    sugCount = 0
+    gridCount = 0
+    for each e in entries
+        if sugCount < 13
+            sNode = sRoot.createChild("ContentNode")
+            sNode.title = e.title
+            sNode.addFields({ subLabel: e.meta })
+            m.searchSuggestItems.Push(e.node)
+            sugCount = sugCount + 1
+        end if
+        if gridCount < 36
+            gRoot.appendChild(e.node)
+            gridCount = gridCount + 1
+        end if
+    end for
+
+    if m.searchSuggestList <> invalid then m.searchSuggestList.content = sRoot
+    if m.searchResultsGrid <> invalid then m.searchResultsGrid.content = gRoot
+
+    if entries.Count() = 0
+        if m.searchSuggestHeader <> invalid then m.searchSuggestHeader.text = "SUGGESTIONS"
+        if m.searchResultsHeader <> invalid then m.searchResultsHeader.text = "RESULTS"
+        bothDone = m.searchCache.DoesExist("search_local") and m.searchCache.DoesExist("search_multi")
+        if bothDone
+            if m.searchSuggestEmpty <> invalid
+                m.searchSuggestEmpty.text = "No suggestions for """ + TriboonFormatText(q) + """."
+                m.searchSuggestEmpty.visible = true
+            end if
+            if m.searchResultsEmpty <> invalid
+                m.searchResultsEmpty.text = "No matching movies, TV shows, local files, or channels found. Press * to clear."
+                m.searchResultsEmpty.visible = true
+            end if
+            if m.searchStatus <> invalid
+                m.searchStatus.text = "No matches for """ + TriboonFormatText(q) + """   •   Press * to clear"
+            end if
         end if
     else
-        m.browseStatus.text = "Results for """ + TriboonFormatText(m.lastSearchQuery) + """   •   Press * for New Search"
-        setBrowseContent(root)
+        if m.searchSuggestEmpty <> invalid then m.searchSuggestEmpty.visible = (sugCount = 0)
+        if m.searchResultsEmpty <> invalid then m.searchResultsEmpty.visible = false
+        if m.searchSuggestHeader <> invalid then m.searchSuggestHeader.text = "SUGGESTIONS (" + sugCount.ToStr() + ")"
+        if m.searchResultsHeader <> invalid then m.searchResultsHeader.text = "RESULTS (" + gridCount.ToStr() + ")"
+        if m.searchStatus <> invalid
+            m.searchStatus.text = "Matches for """ + TriboonFormatText(q) + """ (" + entries.Count().ToStr() + ")   •   RIGHT to pick a suggestion or poster"
+        end if
+    end if
+end sub
+
+sub onSearchSuggestFocused()
+    if m.searchSuggestList = invalid or m.searchSuggestItems = invalid then return
+    idx = m.searchSuggestList.itemFocused
+    if idx < 0 or idx >= m.searchSuggestItems.Count() then return
+    m.searchLastFocusZone = "suggest"
+    item = m.searchSuggestItems[idx]
+    if item = invalid then return
+    rawT = item.title
+    if item.HasField("rawTitle") and item.rawTitle <> invalid and item.rawTitle.ToStr() <> "" then rawT = item.rawTitle.ToStr()
+    kindStr = ""
+    if item.HasField("itemKind") and item.itemKind = "tmdb" and item.HasField("mediaType")
+        if item.mediaType = "tv" then kindStr = "TV Series" else kindStr = "Movie"
+    else if item.HasField("itemKind") and item.itemKind = "local"
+        kindStr = "Local Library"
+    else if item.HasField("itemKind") and item.itemKind = "livetv"
+        kindStr = "Live TV"
+    end if
+    yrStr = ""
+    if item.HasField("year") and item.year <> invalid and Int(Val(item.year.ToStr())) > 1900
+        yrStr = " (" + Int(Val(item.year.ToStr())).ToStr() + ")"
+    end if
+    if m.searchStatus <> invalid
+        infoTxt = TriboonFormatText(rawT) + yrStr
+        if kindStr <> "" then infoTxt = infoTxt + "  •  " + kindStr
+        m.searchStatus.text = infoTxt + "   •   OK Open   •   RIGHT Posters"
+    end if
+end sub
+
+sub onSearchSuggestSelected()
+    if m.searchSuggestList = invalid or m.searchSuggestItems = invalid then return
+    idx = m.searchSuggestList.itemSelected
+    if idx < 0 or idx >= m.searchSuggestItems.Count() then return
+    item = m.searchSuggestItems[idx]
+    if item <> invalid
+        m.searchLastFocusZone = "suggest"
+        markListSelectionGuard()
+        openBrowseItem(item)
+    end if
+end sub
+
+sub onSearchResultFocused()
+    if m.searchResultsGrid = invalid or m.searchResultsGrid.content = invalid then return
+    idx = m.searchResultsGrid.itemFocused
+    if idx < 0 or idx >= m.searchResultsGrid.content.getChildCount() then return
+    m.searchLastFocusZone = "results"
+    item = m.searchResultsGrid.content.getChild(idx)
+    if item = invalid then return
+    rawT = item.title
+    if item.HasField("rawTitle") and item.rawTitle <> invalid and item.rawTitle.ToStr() <> "" then rawT = item.rawTitle.ToStr()
+    yrStr = ""
+    if item.HasField("year") and item.year <> invalid and Int(Val(item.year.ToStr())) > 1900
+        yrStr = " (" + Int(Val(item.year.ToStr())).ToStr() + ")"
+    end if
+    if m.searchStatus <> invalid
+        m.searchStatus.text = TriboonFormatText(rawT) + yrStr + "   •   OK Open   •   LEFT Suggestions"
+    end if
+end sub
+
+sub onSearchResultSelected()
+    if m.searchResultsGrid = invalid or m.searchResultsGrid.content = invalid then return
+    idx = m.searchResultsGrid.itemSelected
+    if idx < 0 or idx >= m.searchResultsGrid.content.getChildCount() then return
+    item = m.searchResultsGrid.content.getChild(idx)
+    if item <> invalid
+        m.searchLastFocusZone = "results"
+        markListSelectionGuard()
+        openBrowseItem(item)
     end if
 end sub
 
@@ -6504,14 +6906,11 @@ sub onKeyboardDialogButton()
         applyLiveChannelSearch(inputVal)
     else if m.keyboardPurpose = "search_query"
         if inputVal <> ""
-            m.lastSearchQuery = inputVal
-            m.searchCache = {}
-            m.browseStatus.text = "Searching movies, shows, local files & channels for """ + TriboonFormatText(inputVal) + """..."
-            qEnc = inputVal.EncodeUriComponent()
-            apiRequest("search_local", "GET", "/api/libraries/search?q=" + qEnc, invalid, true, 12)
-            apiRequest("search_multi", "GET", "/api/tmdb/search/multi?query=" + qEnc, invalid, true, 12)
-            if m.liveAllChannels = invalid or m.liveAllChannels.Count() = 0
-                apiRequest("iptv_channels_search", "GET", "/api/iptv/channels?lean=1" + iptvProfileParam(), invalid, true, 15)
+            if m.searchKeyboard <> invalid
+                m.searchKeyboard.text = inputVal
+            else
+                m.searchDraft = inputVal
+                triggerLiveSearch(inputVal)
             end if
         end if
     end if
@@ -6648,7 +7047,11 @@ sub openContextOptionsMenu()
     end if
 
     if m.activeView = "browse" and m.activeTab = "search"
-        openKeyboardDialog("search_query", "Search Triboon", "Movies, TV shows, local/Persian files, or Live TV channels", m.lastSearchQuery, false)
+        if m.searchKeyboard <> invalid
+            m.searchKeyboard.text = ""
+            m.searchLastFocusZone = "keyboard"
+            m.searchKeyboard.setFocus(true)
+        end if
         return
     end if
 
@@ -7243,6 +7646,48 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 end if
                 return true
             end if
+        else if m.activeTab = "search" and m.searchKeyboard <> invalid and m.searchKeyboard.isInFocusChain()
+            if key = "left"
+                m.navBar.setFocus(true)
+                updateNavBarVisuals(true)
+                return true
+            else if key = "right"
+                if m.searchSuggestList <> invalid and m.searchSuggestItems <> invalid and m.searchSuggestItems.Count() > 0
+                    m.searchLastFocusZone = "suggest"
+                    m.searchSuggestList.setFocus(true)
+                    return true
+                else if m.searchResultsGrid <> invalid and m.searchResultsGrid.content <> invalid and m.searchResultsGrid.content.getChildCount() > 0
+                    m.searchLastFocusZone = "results"
+                    m.searchResultsGrid.setFocus(true)
+                    return true
+                end if
+            end if
+        else if m.activeTab = "search" and m.searchSuggestList <> invalid and m.searchSuggestList.isInFocusChain()
+            if key = "left"
+                m.searchLastFocusZone = "keyboard"
+                if m.searchKeyboard <> invalid then m.searchKeyboard.setFocus(true)
+                return true
+            else if key = "right"
+                if m.searchResultsGrid <> invalid and m.searchResultsGrid.content <> invalid and m.searchResultsGrid.content.getChildCount() > 0
+                    m.searchLastFocusZone = "results"
+                    m.searchResultsGrid.setFocus(true)
+                    return true
+                end if
+            end if
+        else if m.activeTab = "search" and m.searchResultsGrid <> invalid and m.searchResultsGrid.isInFocusChain()
+            if key = "left"
+                if m.searchSuggestList <> invalid and m.searchSuggestItems <> invalid and m.searchSuggestItems.Count() > 0
+                    m.searchLastFocusZone = "suggest"
+                    m.searchSuggestList.setFocus(true)
+                else if m.searchKeyboard <> invalid
+                    m.searchLastFocusZone = "keyboard"
+                    m.searchKeyboard.setFocus(true)
+                else
+                    m.navBar.setFocus(true)
+                    updateNavBarVisuals(true)
+                end if
+                return true
+            end if
         else if m.browseFilterBar <> invalid and m.browseFilterBar.isInFocusChain()
             if key = "left"
                 if m.filterBtnIdx > 0
@@ -7444,6 +7889,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if m.activeView = "browse" and m.activeTab = "livetv" and m.liveGuideList <> invalid and m.liveGuideList.isInFocusChain() and m.liveCatList <> invalid
             m.liveCatList.setFocus(true)
+            return true
+        else if m.activeView = "browse" and m.activeTab = "search" and m.searchKeyboard <> invalid and ((m.searchSuggestList <> invalid and m.searchSuggestList.isInFocusChain()) or (m.searchResultsGrid <> invalid and m.searchResultsGrid.isInFocusChain()))
+            m.searchLastFocusZone = "keyboard"
+            m.searchKeyboard.setFocus(true)
             return true
         else if m.activeView = "browse" and m.activeTab <> "home"
             loadTab("home")

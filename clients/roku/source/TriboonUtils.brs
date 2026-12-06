@@ -933,3 +933,44 @@ function TriboonMovieComingSoonInfo(detailObj as Dynamic) as Object
     end if
     return out
 end function
+
+function TriboonSearchMatchRank(titleRaw as Dynamic, queryRaw as String) as Integer
+    if titleRaw = invalid then return 0
+    t = LCase(titleRaw.ToStr().Trim())
+    q = LCase(queryRaw.Trim())
+    if t = "" or q = "" then return 0
+    if t = q then return 100
+    if Left(t, Len(q)) = q then return 88
+    stripped = t
+    if Left(stripped, 4) = "the "
+        stripped = Mid(stripped, 5)
+    else if Left(stripped, 2) = "a "
+        stripped = Mid(stripped, 3)
+    else if Left(stripped, 3) = "an "
+        stripped = Mid(stripped, 4)
+    end if
+    if Left(stripped, Len(q)) = q then return 80
+    if Instr(1, t, " " + q) > 0 or Instr(1, t, ": " + q) > 0 or Instr(1, t, "-" + q) > 0 then return 68
+    if Instr(1, t, q) > 0 then return 48
+    return 18
+end function
+
+function TriboonFormatSuggestMeta(yearVal as Dynamic, kindTag as String) as String
+    metaParts = []
+    yr = 0
+    if yearVal <> invalid then yr = Int(Val(yearVal.ToStr()))
+    if yr > 1900 and yr < 2100 then metaParts.Push(yr.ToStr())
+    if kindTag <> "" then metaParts.Push(kindTag)
+    return metaParts.Join(" · ")
+end function
+
+function TriboonFormatSuggestLabel(titleRaw as Dynamic, yearVal as Dynamic, kindTag as String) as String
+    t = ""
+    if titleRaw <> invalid then t = titleRaw.ToStr().Trim()
+    if t = "" then return ""
+    if Len(t) > 30 then t = Left(t, 28).Trim() + "..."
+    meta = TriboonFormatSuggestMeta(yearVal, kindTag)
+    suffix = ""
+    if meta <> "" then suffix = "  (" + meta + ")"
+    return TriboonFormatText(t) + suffix
+end function

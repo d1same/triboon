@@ -778,3 +778,53 @@ test('Roku Issue #89 follow-up integration: failed /api/play and /api/playback-i
     fs.rmSync(tmpMedia, { recursive: true, force: true });
   }
 });
+
+test('Roku Issue #90: inline live Search with native MiniKeyboard, ranked suggestions, and live poster grid', () => {
+  const xml = read('clients/roku/components/MainScene.xml');
+  const brs = read('clients/roku/components/MainScene.brs');
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const sugXml = read('clients/roku/components/SearchSuggestItem.xml');
+  const sugBrs = read('clients/roku/components/SearchSuggestItem.brs');
+
+  // 1. MainScene.xml declares inline 3-pane Quiet Graphite searchView (MiniKeyboard + Suggestions + Posters)
+  assert.match(xml, /<Group id="searchView"[^>]*visible="false"/);
+  assert.match(xml, /<MiniKeyboard id="searchKeyboard"[^>]*showTextEditBox="true"/);
+  assert.match(xml, /<MarkupList id="searchSuggestList"[^>]*itemComponentName="SearchSuggestItem"/);
+  assert.match(xml, /<MarkupGrid id="searchResultsGrid"[^>]*itemComponentName="PosterItem"[^>]*vertFocusAnimationStyle="fixedFocus"/);
+  assert.match(xml, /<Timer id="searchDebounceTimer"[^>]*repeat="false"/);
+
+  // 2. SearchSuggestItem renders clean two-column title + metadata tag with Quiet Graphite focus bar
+  assert.match(sugXml, /<Label id="sugTitle"/);
+  assert.match(sugXml, /<Label id="sugMeta"/);
+  assert.match(sugXml, /<Rectangle id="sugAccent"/);
+  assert.match(sugBrs, /it\.HasField\("subLabel"\)/);
+  assert.match(sugBrs, /m\.sugBg\.color = "0xEDEFF3FF"/);
+
+  // 3. Pure ranking & formatting helpers exist in TriboonUtils.brs
+  assert.match(utils, /function TriboonSearchMatchRank\(/);
+  assert.match(utils, /function TriboonFormatSuggestMeta\(/);
+  assert.match(utils, /function TriboonFormatSuggestLabel\(/);
+
+  // 4. MainScene.brs opens inline searchView (no blocking modal keyboard), debounces live typing,
+  //    ranks Local + TMDB + Live TV safely (null-guarding ch.idx/ch.id), and preserves Issue #89 selection guard
+  assert.match(brs, /isSearchTab = \(tabKey = "search"\)[\s\S]{0,260}m\.searchView\.visible = isSearchTab/);
+  assert.match(brs, /else if tabKey = "search"[\s\S]{0,900}m\.searchKeyboard\.setFocus\(true\)/);
+  assert.doesNotMatch(brs, /else if tabKey = "search"[\s\S]{0,400}openKeyboardDialog\("search_query"/);
+  assert.match(brs, /m\.searchKeyboard\.observeField\("text", "onSearchKeyboardTextChanged"\)/);
+  assert.match(brs, /m\.searchDebounceTimer\.observeField\("fire", "onSearchDebounceTick"\)/);
+  assert.match(brs, /sub onSearchKeyboardTextChanged\(\)[\s\S]{0,900}renderInstantSearchPreview\(q\)/);
+  assert.match(brs, /sub onSearchDebounceTick\(\)[\s\S]{0,400}triggerLiveSearch\(q\)/);
+  assert.match(brs, /sub triggerLiveSearch\(q as String\)[\s\S]{0,600}\/api\/libraries\/search\?q=/);
+  assert.match(brs, /sub triggerLiveSearch\(q as String\)[\s\S]{0,800}\/api\/tmdb\/search\/multi\?query=/);
+  assert.match(brs, /if ch\.idx <> invalid then chIdx = Int\(Val\(ch\.idx\.ToStr\(\)\)\)/);
+  assert.match(brs, /if ch\.id <> invalid then chId = ch\.id\.ToStr\(\)/);
+  assert.match(brs, /sub onSearchSuggestSelected\(\)[\s\S]{0,400}markListSelectionGuard\(\)[\s\S]{0,120}openBrowseItem\(item\)/);
+  assert.match(brs, /sub onSearchResultSelected\(\)[\s\S]{0,400}markListSelectionGuard\(\)[\s\S]{0,120}openBrowseItem\(item\)/);
+
+  // 5. D-pad transitions across Keyboard <-> Suggestions <-> Poster Grid <-> Sidebar + Back & * Clear
+  assert.match(brs, /if m\.activeTab = "search" and m\.searchView <> invalid[\s\S]{0,600}m\.searchResultsGrid\.setFocus\(true\)/);
+  assert.match(brs, /m\.searchLastFocusZone = "suggest"[\s\S]{0,120}m\.searchSuggestList\.setFocus\(true\)/);
+  assert.match(brs, /m\.searchLastFocusZone = "results"[\s\S]{0,120}m\.searchResultsGrid\.setFocus\(true\)/);
+  assert.match(brs, /m\.activeTab = "search" and m\.searchKeyboard <> invalid and \(\(m\.searchSuggestList[\s\S]{0,260}m\.searchKeyboard\.setFocus\(true\)/);
+  assert.match(brs, /m\.searchKeyboard\.text = ""[\s\S]{0,160}m\.searchKeyboard\.setFocus\(true\)/);
+});
