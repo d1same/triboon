@@ -196,6 +196,33 @@ function releaseNamedAudioDirectOk(name, caps = {}) {
   return true;
 }
 
+// Video codecs that cannot be stream-copied cleanly into Roku/TV MPEG-TS HLS segments:
+// older 2000s TV rips (XviD/DivX MPEG-4 ASP, VC-1, MPEG-2), web codecs (VP8/VP9/AV1),
+// 10-bit H.264 (Hi10P — Roku hardware H.264 decoders are 8-bit only), or HEVC on H.264-only boxes.
+const TS_UNSAFE_CODECS = new Set([
+  'mpeg4', 'msmpeg4v1', 'msmpeg4v2', 'msmpeg4v3',
+  'vc1', 'wmv1', 'wmv2', 'wmv3',
+  'vp8', 'vp9', 'av1',
+  'mpeg2video', 'mpeg1video', 'theora', 'flv1', 'h263',
+]);
+const TS_UNSAFE_NAME_RE = /\b(?:xvid|divx|vc-?1|vp9|av1|hi10p?|mpeg2)\b|\.avi$/i;
+function tsVideoCopyUnsafe(videoTrack, name = '', caps = {}) {
+  if (videoTrack && typeof videoTrack === 'object') {
+    const codec = String(videoTrack.codec || '').trim().toLowerCase();
+    if (codec) {
+      if (TS_UNSAFE_CODECS.has(codec)) return true;
+      if ((codec === 'h264' || codec === 'avc' || codec === 'avc1') && Number(videoTrack.bitDepth) >= 10) return true;
+      if ((codec === 'hevc' || codec === 'h265' || codec === 'hvc1' || codec === 'hev1') && caps && caps.hevc === false) return true;
+      if (codec === 'h264' || codec === 'avc' || codec === 'avc1' || codec === 'hevc' || codec === 'h265' || codec === 'hvc1' || codec === 'hev1') return false;
+    }
+  }
+  const s = String(name || '');
+  if (!s) return false;
+  if (TS_UNSAFE_NAME_RE.test(s)) return true;
+  if (caps && caps.hevc === false && /\b(?:hevc|[xh]\.?265)\b/i.test(s)) return true;
+  return false;
+}
+
 function encoderIsHardware(enc = detectEncoder()) {
   return !!(enc && enc.hardware);
 }
@@ -769,6 +796,9 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
   // from the start kept until the watch is over (unless TRIBOON_HLS_MAX_SEGMENTS caps /tmp).
   const args = [
     '-hide_banner', '-loglevel', 'error',
+    // Cap input probing for MPEG-TS HLS (Roku/TV) so startup doesn't download 5 MB / 5 s
+    // of media before emitting the first TS segment (still generous for multi-audio MKVs).
+    ...(isTs ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
     ...vaapiPre,
     ...seekArgs,
     '-i', streamUrl,
@@ -1072,4 +1102,4 @@ function probeCacheKey(name, size) {
   return `p2|${label}|${bytes}`;
 }
 
-module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
+module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };

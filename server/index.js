@@ -57,7 +57,7 @@ const {
   applyBackup,
   MAX_UPLOAD_BYTES: BACKUP_MAX_BYTES,
 } = require('./backup');
-const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
+const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn: spawnResumePad } = require('child_process');
 let resumePadReady = null;
 function ensureResumePad() {
@@ -6719,7 +6719,7 @@ function libraryItemByIndex(libId, idx) {
 // The client kinds a page may name (anything else is dropped: it lands in the log).
 function playbackClientKind(v) {
   const s = String(v || '').toLowerCase();
-  return s === 'web' || s === 'android' || s === 'windows' ? s : '';
+  return (s === 'web' || s === 'android' || s === 'windows' || s === 'roku' || s === 'webos' || s === 'tizen' || s === 'apple' || s === 'amazon') ? s : '';
 }
 function sameLibraryItems(prev, next) {
   if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length || !next.length) return false;
@@ -8699,9 +8699,15 @@ const H = {
       // A maturity denial outranks a pipeline failure: a restricted profile must see "restricted",
       // not a generic playback error, whichever settled first (and it never leaks a source either way).
       if (!(await maturityAllowed)) return maturityBlockedResponse(ctx);
-      debug.fail('play', `could not start ${body && body.q || '-'} — ${playFailDetail(e)}`);
-      debug.issue(`could not start — "${body && body.q || 'playback'}" — reason: ${playFailDetail(e)}`);
+      const failDetail = playFailDetail(e);
+      debug.fail('play', `could not start ${body && body.q || '-'} — ${failDetail}`);
+      debug.issue(`could not start — "${body && body.q || 'playback'}" — reason: ${failDetail}`);
       debug.log('play', `fail q=${body && body.q || '-'} ${e.message || 'error'}`);
+      const failEpTag = (body && body.mediaType === 'tv' && body.season != null && body.ep != null)
+        ? ` S${String(body.season).padStart(2, '0')}E${String(body.ep).padStart(2, '0')}` : '';
+      const failTitle = `${(body && body.q) || 'Playback'}${failEpTag}`;
+      const failClient = playbackClientKind(body && body.client);
+      story.note(ctx.user.id, `fail-${Date.now().toString(36)}`, `play failed${failClient ? ` [${failClient}]` : ''} — reason: ${failDetail}`, { title: failTitle });
       if (ctx.res.writableEnded || ctx.res.destroyed) return;
       send(ctx.res, 502, { error: e.message, summary: e.summary, attempts: e.attempts || [] });
     }
@@ -11991,7 +11997,14 @@ Object.assign(H, {
     }
     const r = localMountFor(ctx, ctx.m[1], ctx.m[2], body.caps || {}, body || {});
     if (r.error) return send(ctx.res, r.status || 404, { error: r.error });
-    send(ctx.res, 200, mountPayload(r.vf, ctx.user.id, { local: true }));
+    const localClient = playbackClientKind(body && body.client);
+    const localSid = `local-${r.vf.id}`;
+    story.bindMount(r.vf.id, ctx.user.id, localSid, {
+      title: r.vf._q || r.vf.name,
+      file: r.vf.name,
+      text: `play local${localClient ? ` [${localClient}]` : ''} file=${r.vf.name}`,
+    });
+    send(ctx.res, 200, mountPayload(r.vf, ctx.user.id, { local: true, sessionId: localSid }));
   },
 
   // Generated video thumbnail (one frame, scaled to 480w) for library items without art.
@@ -13844,36 +13857,54 @@ Object.assign(H, {
     const segExt = tsSegments ? 'ts' : 'm4s';
     const segMatchRe = tsSegments ? /seg\d+\.ts/g : /seg\d+\.m4s/g;
     const segTestRe = tsSegments ? /seg\d+\.ts/ : /seg\d+\.m4s/;
-    const transcodeVideo = (!jellyfinPlaylist || tsSegments) && ctx.url.searchParams.get('transcode') === '1';
+    const explicitTranscode = (!jellyfinPlaylist || tsSegments) && ctx.url.searchParams.get('transcode') === '1';
     const reqHeight = parseInt(ctx.url.searchParams.get('height') || '1080', 10) || 1080;
     const height = LADDER[reqHeight] ? reqHeight : 1080;
-    if (transcodeVideo) {
-      if (!videoTranscodeEnabled()) {
-        return send(ctx.res, 403, { error: 'video transcoding is disabled on this server; Direct Play and audio remux remain available' });
-      }
-      if (ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false) {
-        return send(ctx.res, 403, { error: 'transcoding is disabled for this account' });
-      }
-      const is4kHls = /\b(2160p|4k|uhd)\b/i.test(`${vf.name || ''} ${vf._releaseName || ''}`)
-        || ((vf._tracks && vf._tracks.video && vf._tracks.video[0])
-          && ((vf._tracks.video[0].height || 0) >= 1600 || (vf._tracks.video[0].width || 0) >= 3200));
-      if (is4kHls && !canTranscode4k()) {
-        return send(ctx.res, 403, { error: '4K transcode needs a GPU encoder on this server' });
-      }
-      if (!detectEncoder()) return send(ctx.res, 503, { error: 'no H.264 encoder available' });
-    }
     const sessionStart = startSeconds;
     const askedDur = Math.min(10 * 3600, Math.max(0, parseFloat(ctx.url.searchParams.get('dur') || '') || 0));
     const probedDur = vf._tracks && Number(vf._tracks.duration) > 0 ? Math.min(10 * 3600, Number(vf._tracks.duration)) : 0;
     const knownDur = Math.max(askedDur, probedDur);
-
-    // Per-mount HLS sessions, keyed by (start,audio,variant) so a seek or quality change spins up its own window.
-    vf._hls = vf._hls || new Map();
     // One millisecond value for the session key AND the rewritten segment query, so a list and its
     // segments meet the same session. A floored key let two starts inside one second share a window
     // that began up to a second early (SUBG-1). sessionStart itself still goes to ffmpeg unchanged.
     const startKey = Math.round(sessionStart * 1000) / 1000;
-    const key = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : (transcodeVideo ? `tc${height}` : 'roll')}${tsSegments ? ':ts' : ''}`;
+    const is4kHls = /\b(2160p|4k|uhd)\b/i.test(`${vf.name || ''} ${vf._releaseName || ''}`)
+      || ((vf._tracks && vf._tracks.video && vf._tracks.video[0])
+        && ((vf._tracks.video[0].height || 0) >= 1600 || (vf._tracks.video[0].width || 0) >= 3200));
+    const userAllowsTranscode = !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
+    const copyKey = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : 'roll'}${tsSegments ? ':ts' : ''}`;
+    // Auto-transcode video on MPEG-TS HLS when the source codec (e.g. XviD/MPEG-4, VC-1, VP9, AV1,
+    // MPEG-2, Hi10P 10-bit H.264, or HEVC on an H.264-only device) cannot be stream-copied into Roku
+    // MPEG-TS — avoiding a 20s stall on Candidate 0 before falling back. Never bifurcate an already-open
+    // copy session mid-stream.
+    const autoPromotedTs = !explicitTranscode && tsSegments && !fileReq
+      && !(vf._hls && vf._hls.has(copyKey))
+      && tsVideoCopyUnsafe(vf._tracks && vf._tracks.video && vf._tracks.video[0], `${vf._releaseName || ''} ${vf.name || ''}`, vf._caps || {})
+      && videoTranscodeEnabled() && userAllowsTranscode && (!is4kHls || canTranscode4k()) && !!detectEncoder();
+    const transcodeVideo = explicitTranscode || autoPromotedTs;
+    if (transcodeVideo) {
+      if (!videoTranscodeEnabled()) {
+        story.noteMount(vf.id, 'hls refused — video transcoding is disabled on this server');
+        return send(ctx.res, 403, { error: 'video transcoding is disabled on this server; Direct Play and audio remux remain available' });
+      }
+      if (!userAllowsTranscode) {
+        story.noteMount(vf.id, 'hls refused — transcoding is disabled for this account');
+        return send(ctx.res, 403, { error: 'transcoding is disabled for this account' });
+      }
+      if (is4kHls && !canTranscode4k()) {
+        story.noteMount(vf.id, 'hls refused — 4K transcode needs a GPU encoder on this server');
+        return send(ctx.res, 403, { error: '4K transcode needs a GPU encoder on this server' });
+      }
+      if (!detectEncoder()) {
+        story.noteMount(vf.id, 'hls refused — no H.264 encoder available');
+        return send(ctx.res, 503, { error: 'no H.264 encoder available' });
+      }
+    }
+
+    // Per-mount HLS sessions, keyed by (start,audio,variant) so a seek or quality change spins up its own window.
+    vf._hls = vf._hls || new Map();
+    const variantKey = jellyfinPlaylist ? (transcodeVideo ? `vod-tc${height}` : 'vod') : (transcodeVideo ? `tc${height}` : 'roll');
+    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}`;
 
     // --- segment / init request: serve the file from the session dir with Range + CORS.
     if (fileReq) {
@@ -13897,7 +13928,13 @@ Object.assign(H, {
         stat = await ensureHlsSegment(sess, parseInt(fileReq.slice(3), 10), ctx.req);
         if (ctx.req.destroyed || ctx.req.aborted) return;
       }
-      if (!stat || !stat.size) return send(ctx.res, 404, { error: 'segment not found' });
+      if (!stat || !stat.size) {
+        if (/^seg\d+\.(?:m4s|ts)$/.test(fileReq)) {
+          debug.fail('hls', `${vf.id} segment 404 ${fileReq} (exited=${sess.exited} code=${sess.exitCode})`);
+          story.noteMount(vf.id, `hls segment 404 ${fileReq}${sess.exited ? ` (ffmpeg exit ${sess.exitCode})` : ''}`);
+        }
+        return send(ctx.res, 404, { error: 'segment not found' });
+      }
       const type = fileReq.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl'
         : (fileReq.endsWith('.ts') ? 'video/mp2t' : (fileReq.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment'));
       const total = stat.size;
@@ -13948,6 +13985,7 @@ Object.assign(H, {
         if (hlsWillEncodeVideo) {
           if (!tryAcquireVideoTranscodeSlot()) {
             fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
+            story.noteMount(vf.id, 'hls refused — server transcode limit reached');
             return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
           }
           acquiredHlsSlot = true;
@@ -13956,8 +13994,9 @@ Object.assign(H, {
         // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
         // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
         try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
-        catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); return send(ctx.res, 503, { error: e.message }); }
+        catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); story.noteMount(vf.id, `hls spawn failed — ${e.message}`); return send(ctx.res, 503, { error: e.message }); }
         if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
+        story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : 'copy'} audio=${transcodeAudio ? 'stereo-aac' : 'copy'} start=${Math.round(sessionStart)}s`);
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
           audioTrack, transcodeAudio, transcodeVideo, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, encodeAt: 0,
@@ -14033,7 +14072,13 @@ Object.assign(H, {
         // with the card, or with the pieces already made.
         if (!tsSegments && jellyfinPlaylist && sessionStart < 1 && i >= 8 && realPieces < minPieces) break;
         if (!tsSegments && jellyfinPlaylist && sessionStart < 1 && sess.loadHold && realPieces < minPieces) break;
-        if (tsSegments && realPieces >= 1 && i >= 25) break;
+        // Roku MPEG-TS HLS: copy-remux cuts on source GOP keyframes (often 5-10s), so waiting for 3
+        // GOPs or 2.5s extra stalled startup. Return immediately once >= 4s of real TS media is ready
+        // (1 GOP on typical TV/movie MKVs) or after 800ms once the first segment has closed.
+        if (tsSegments && realPieces >= 1) {
+          const realSec = [...(raw.matchAll(/^#EXTINF:([0-9.]+),/gm))].reduce((s, m) => s + (Number(m[1]) || 0), 0);
+          if (realSec >= 4 || i >= 8) break;
+        }
       } catch {}
       if (sess.exited && (!raw || !/#EXTINF:/.test(raw))) break;
       if (i + 1 < waitTicks) await new Promise((r) => setTimeout(r, 100));
@@ -14047,12 +14092,20 @@ Object.assign(H, {
         sess.loadHold = Math.min(40, (sess.loadHold || 0) + 2);
         raw = loadingHoldPlaylist(sess.loadHold);
       } else if (!raw || !/#EXTINF:/.test(raw)) {
+        const hlsReason = sess.exited ? `ffmpeg exited ${sess.exitCode} before first segment` : `timed out waiting for first segment (${Math.round((Date.now() - sess.createdAt) / 1000)}s)`;
+        debug.fail('hls', `${vf.id} playlist 504 (${tsSegments ? 'ts' : 'fmp4'} ${transcodeVideo ? 'transcode' : 'copy'}): ${hlsReason}`);
+        story.noteMount(vf.id, `hls playlist 504 (${tsSegments ? 'ts' : 'fmp4'} ${transcodeVideo ? 'transcode' : 'copy'}) — ${hlsReason}`);
         return send(ctx.res, 504, { error: 'HLS playlist not ready' });
       }
     } else if (!raw || !/#EXTINF:/.test(raw)) {
       // No picture piece yet. Still answer, with the clock filled, so the phone
       // does not get "not ready" and give up. The picture joins the next list.
-      if (!resume || tsSegments) return send(ctx.res, 504, { error: 'HLS playlist not ready' });
+      if (!resume || tsSegments) {
+        const hlsReason = sess.exited ? `ffmpeg exited ${sess.exitCode} before first segment` : `timed out waiting for first segment (${Math.round((Date.now() - sess.createdAt) / 1000)}s)`;
+        debug.fail('hls', `${vf.id} playlist 504 (${tsSegments ? 'ts' : 'fmp4'} ${transcodeVideo ? 'transcode' : 'copy'}): ${hlsReason}`);
+        story.noteMount(vf.id, `hls playlist 504 (${tsSegments ? 'ts' : 'fmp4'} ${transcodeVideo ? 'transcode' : 'copy'}) — ${hlsReason}`);
+        return send(ctx.res, 504, { error: 'HLS playlist not ready' });
+      }
       raw = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-INDEPENDENT-SEGMENTS\n';
     }
     // Resume: the picture already starts at the saved minute. Fill the clock
@@ -14070,9 +14123,15 @@ Object.assign(H, {
     // movie, and a drag asks for that minute instead of stopping early.
     // iOS keeps the short rolling list and must not get this.
     if (jellyfinPlaylist && (sess.duration || knownDur) >= 1 && /seg\d+\.m4s/.test(raw)) raw = fullTimelinePlaylist(raw, sess.duration || knownDur, 2);
-    if (tsSegments && jellyfinPlaylist && /seg\d+\.ts/.test(raw)) {
+    // Only synthesize fixed-2s fullTimelinePlaylist for MPEG-TS when video is transcoded (forced 2s
+    // keyframes). Copy-remux TS cuts on source GOP keyframes (often 5-10s); synthesizing fake 2s
+    // segments causes Roku PTS/EXTINF mismatches, target-duration violations, and 404s near EOF.
+    if (tsSegments && jellyfinPlaylist && sess.transcodeVideo && /seg\d+\.ts/.test(raw)) {
       const tsDur = sessionStart >= 1 ? Math.max(0, (sess.duration || knownDur) - sessionStart) : (sess.duration || knownDur);
       if (tsDur >= 1) raw = fullTimelinePlaylist(raw, tsDur, 2, segExt);
+    }
+    if (tsSegments && jellyfinPlaylist && !sess.transcodeVideo && !/#EXT-X-ENDLIST/.test(raw) && !/#EXT-X-PLAYLIST-TYPE:/.test(raw) && /#EXT-X-MEDIA-SEQUENCE:0\b/.test(raw)) {
+      raw = raw.replace(/(#EXTM3U\r?\n)/, '$1#EXT-X-PLAYLIST-TYPE:EVENT\n');
     }
     // The first answer was the Loading card. Keep those same pieces, then the
     // movie. Swapping piece 0 for the movie is the desktop "loading failed" dialog.

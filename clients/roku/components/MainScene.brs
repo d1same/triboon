@@ -55,6 +55,7 @@ sub init()
     m.videoSwitching = false
     m.playSeq = 0
     m.activePlaySeq = 0
+    m.issueSeq = 0
     m.suppressNextOk = false
     m.suppressOkTimer = CreateObject("roTimespan")
     m.epgReqKey = ""
@@ -1402,6 +1403,8 @@ sub onApiResponse(event as Object)
         handleTmdbSeason(res)
     else if tag = "play_vod"
         handlePlayVodResponse(res)
+    else if tag = "play_stop" or Left(tag, 11) = "roku_issue_"
+        ' Fire-and-forget playback stop / diagnostic beacon.
     end if
 end sub
 
@@ -5623,9 +5626,44 @@ function friendlyRokuError(raw as Dynamic, fallback as String) as String
     return s
 end function
 
+function currentVodCandidateLabel() as String
+    if m.vodCandidates = invalid or m.vodCandidates.Count() = 0 then return "none"
+    idx = m.vodCandidateIdx
+    if idx < 0 or idx >= m.vodCandidates.Count() then idx = m.vodCandidates.Count() - 1
+    cand = m.vodCandidates[idx]
+    lbl = "stream"
+    if cand <> invalid then lbl = TriboonVodCandidateLabel(cand.url, cand.streamFormat)
+    return lbl + " (" + (idx + 1).ToStr() + "/" + m.vodCandidates.Count().ToStr() + ")"
+end function
+
+sub reportRokuPlaybackIssue(kind as String, detail as String)
+    if m.serverUrl = "" or m.authToken = "" then return
+    payload = {
+        kind: kind,
+        client: "roku",
+        detail: detail
+    }
+    if m.playContext <> invalid
+        if m.playContext.title <> invalid and m.playContext.title <> "" then payload.title = m.playContext.title
+        if m.playContext.fileName <> invalid and m.playContext.fileName <> "" then payload.file = m.playContext.fileName
+        if m.playContext.sessionId <> invalid and m.playContext.sessionId <> "" then payload.sessionId = m.playContext.sessionId
+    end if
+    if m.videoPlayer <> invalid and m.playContext <> invalid and m.playContext.kind = "vod"
+        offSec = 0
+        if m.playContext.hlsOffsetSec <> invalid then offSec = m.playContext.hlsOffsetSec
+        curSec = Int(m.videoPlayer.position) + offSec
+        if curSec > 0 then payload.at = formatClockSec(curSec)
+    end if
+    m.issueSeq = (m.issueSeq + 1) mod 8
+    apiRequest("roku_issue_" + m.issueSeq.ToStr(), "POST", "/api/playback-issue", payload, true, 8)
+end sub
+
 sub handlePlayVodResponse(res as Object)
     if m.playContext = invalid or m.playContext.playSeq <> m.activePlaySeq then return
     if not res.ok or res.data = invalid
+        if res.status <> 401
+            reportRokuPlaybackIssue("source", "api/play failed status=" + res.status.ToStr() + " err=" + res.error)
+        end if
         errMsg = friendlyRokuError(res.error, "Playback could not start.")
         if m.activeView = "player"
             stopPlayerAndReturn()
@@ -5634,6 +5672,14 @@ sub handlePlayVodResponse(res as Object)
         if m.activeView = "browse" then m.browseStatus.text = errMsg
         return
     end if
+    if res.data.sessionId <> invalid and res.data.sessionId.ToStr() <> ""
+        m.playContext.sessionId = res.data.sessionId.ToStr()
+    end if
+    if res.data.name <> invalid and res.data.name.ToStr() <> ""
+        m.playContext.fileName = res.data.name.ToStr()
+    else if res.data.candidate <> invalid and res.data.candidate.name <> invalid
+        m.playContext.fileName = res.data.candidate.name.ToStr()
+    end if
     startSec = 0
     if m.playContext <> invalid then startSec = m.playContext.startSec
     allowHlsTs = true
@@ -5641,6 +5687,7 @@ sub handlePlayVodResponse(res as Object)
     m.vodCandidates = TriboonOrderedVodStreams(m.serverUrl, res.data, startSec, allowHlsTs)
     m.vodCandidateIdx = 0
     if m.vodCandidates.Count() = 0
+        reportRokuPlaybackIssue("source", "api/play returned no playable stream candidates")
         errMsg = friendlyRokuError("no playable", "This title isn't playable right now.")
         if m.activeView = "player"
             stopPlayerAndReturn()
@@ -5656,8 +5703,12 @@ sub handlePlayVodResponse(res as Object)
     if res.data.streamToken <> invalid then m.playContext.streamToken = res.data.streamToken.ToStr()
     m.playContext.subtitleBase = ""
     if res.data.subtitleBase <> invalid then m.playContext.subtitleBase = res.data.subtitleBase.ToStr()
+    ' Defer /api/tracks (ffprobe) until playback starts so it does not compete with /api/hls (ffmpeg)
+    ' for initial Usenet/disk reads during startup.
+    m.playContext.tracksUrl = ""
+    m.playContext.tracksFetched = false
     if res.data.tracksUrl <> invalid and res.data.tracksUrl.ToStr() <> ""
-        apiRequest("play_tracks_" + m.activePlaySeq.ToStr(), "GET", res.data.tracksUrl.ToStr(), invalid, true, 12)
+        m.playContext.tracksUrl = res.data.tracksUrl.ToStr()
     end if
     cand = m.vodCandidates[0]
     startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, startSec)
@@ -6217,6 +6268,10 @@ sub onVideoStateChanged()
         m.videoSwitching = false
         m.videoHasPlayed = true
         hidePlaybackSpinner()
+        if m.playContext <> invalid and m.playContext.kind = "vod" and m.playContext.tracksFetched <> true and m.playContext.tracksUrl <> invalid and m.playContext.tracksUrl <> ""
+            m.playContext.tracksFetched = true
+            apiRequest("play_tracks_" + m.activePlaySeq.ToStr(), "GET", m.playContext.tracksUrl, invalid, true, 12)
+        end if
         if m.playContext <> invalid and m.playContext.kind = "livetv"
             ' Keep Live TV channel banner up briefly then auto-hide via hudTickTimer
             showPlayerHud()
@@ -6229,26 +6284,46 @@ sub onVideoStateChanged()
         m.playerStatus.text = "Paused"
         showPlayerHud()
     else if st = "finished"
-        if m.videoSwitching = true or m.videoHasPlayed <> true or m.videoPlayer.errorCode <> 0
+        if m.videoSwitching = true
             return
         end if
-        ' Guard against unexpected mid-stream finish (never wipe Continue Watching or bounce silently)
+        ' Guard against unexpected early/unplayed finish (never hang on spinner, wipe Continue Watching,
+        ' or silently bounce back to the detail page when a stream finishes with 0s/short duration).
         playDur = m.videoPlayer.duration
         playPos = m.videoPlayer.position
-        if m.playContext <> invalid and m.playContext.kind = "vod" and playDur > 60 and playPos < (playDur - 30)
+        errCode = m.videoPlayer.errorCode
+        isPrematureFinish = (m.videoHasPlayed <> true) or (errCode <> 0)
+        if not isPrematureFinish and m.playContext <> invalid and m.playContext.kind = "vod"
+            if playDur <= 60 and playPos < 45
+                isPrematureFinish = true
+            else if playDur > 60 and playPos < (playDur - 30)
+                isPrematureFinish = true
+            end if
+        end if
+        if isPrematureFinish and m.playContext <> invalid and m.playContext.kind = "vod"
+            candLbl = currentVodCandidateLabel()
+            reportRokuPlaybackIssue("end", "premature finish " + candLbl + " played=" + m.videoHasPlayed.ToStr() + " err=" + errCode.ToStr() + " pos=" + Int(playPos).ToStr() + "s dur=" + Int(playDur).ToStr() + "s")
             m.vodCandidateIdx = m.vodCandidateIdx + 1
             if m.vodCandidateIdx < m.vodCandidates.Count()
                 cand = m.vodCandidates[m.vodCandidateIdx]
                 m.playerStatus.text = "Reconnecting stream..."
-                resumeAt = Int(playPos)
-                if m.playContext.hlsOffsetSec <> invalid then resumeAt = resumeAt + m.playContext.hlsOffsetSec
-                if resumeAt < m.playContext.startSec then resumeAt = m.playContext.startSec
+                resumeAt = m.playContext.startSec
+                if m.videoHasPlayed
+                    offsetSec = 0
+                    if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
+                    curPos = Int(playPos) + offsetSec
+                    if curPos > resumeAt then resumeAt = curPos
+                end if
                 startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, resumeAt)
                 return
             end if
-            saveWatchProgress(false)
+            if m.videoHasPlayed then saveWatchProgress(false)
+            hidePlaybackSpinner()
             m.playerStatus.text = "Stream ended unexpectedly. Press Back to return."
             m.playerOverlay.visible = true
+            return
+        end if
+        if m.videoHasPlayed <> true or errCode <> 0
             return
         end if
         saveWatchProgress(true)
@@ -6259,6 +6334,11 @@ sub onVideoStateChanged()
         stopPlayerAndReturn()
     else if st = "error"
         if m.videoSwitching = true then return
+        errCode = m.videoPlayer.errorCode
+        errMsg = ""
+        if m.videoPlayer.errorMsg <> invalid and m.videoPlayer.errorMsg <> ""
+            errMsg = m.videoPlayer.errorMsg.ToStr()
+        end if
         if m.playContext <> invalid and m.playContext.kind = "livetv"
             m.liveCandidateIdx = m.liveCandidateIdx + 1
             if m.liveCandidateIdx < m.liveCandidates.Count()
@@ -6268,8 +6348,11 @@ sub onVideoStateChanged()
                 return
             end if
         else if m.playContext <> invalid and m.playContext.kind = "vod"
-            m.vodCandidateIdx = m.vodCandidateIdx + 1
-            if m.vodCandidateIdx < m.vodCandidates.Count()
+            candLbl = currentVodCandidateLabel()
+            nextIdx = m.vodCandidateIdx + 1
+            if nextIdx < m.vodCandidates.Count()
+                reportRokuPlaybackIssue("source", "video error " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg + " played=" + m.videoHasPlayed.ToStr() + " -> fallback")
+                m.vodCandidateIdx = nextIdx
                 cand = m.vodCandidates[m.vodCandidateIdx]
                 m.playerStatus.text = "Optimizing stream for Roku..."
                 resumeAt = m.playContext.startSec
@@ -6282,10 +6365,11 @@ sub onVideoStateChanged()
                 startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, resumeAt)
                 return
             end if
+            reportRokuPlaybackIssue("crash", "all candidates failed; last " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg)
         end if
         errDetail = ""
-        if m.videoPlayer.errorMsg <> invalid and m.videoPlayer.errorMsg <> ""
-            errDetail = " (" + m.videoPlayer.errorMsg.ToStr() + ")"
+        if errMsg <> ""
+            errDetail = " (" + errMsg + ")"
         end if
         hidePlaybackSpinner()
         m.playerStatus.text = "Playback could not continue" + errDetail + ". Press Back to return."
@@ -6334,6 +6418,11 @@ sub stopPlayerAndReturn()
     m.videoSwitching = false
     m.videoHasPlayed = false
     m.watchSaveTimer.control = "stop"
+    if m.playContext <> invalid and m.playContext.sessionId <> invalid and m.playContext.sessionId <> ""
+        stopSid = m.playContext.sessionId
+        m.playContext.sessionId = ""
+        apiRequest("play_stop", "POST", "/api/play/stop", { sessionId: stopSid, client: "roku" }, true, 8)
+    end if
     hidePlaybackSpinner()
     hidePlayerHud()
     m.videoPlayer.control = "stop"

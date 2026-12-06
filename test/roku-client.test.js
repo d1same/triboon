@@ -628,3 +628,153 @@ test('Roku Issue #89 guard: MarkupGrid OK selection does not bubble into Detail 
   assert.match(brs, /sub handleTmdbSeason\(res as Object\)\s*\r?\n\s*if \(m\.activeView <> "detail" and m\.activeView <> "player"\)/);
   assert.match(brs, /sub handleLocalShowEpisodes\(res as Object\)\s*\r?\n\s*if \(m\.activeView <> "detail" and m\.activeView <> "player"\)/);
 });
+
+test('Roku Issue #89 follow-up: fast TS HLS startup, codec auto-transcode, premature-finish guard, and end-to-end failure logs', () => {
+  const { tsVideoCopyUnsafe } = require('../server/transcode');
+  const transcodeSrc = read('server/transcode.js');
+  const serverSrc = read('server/index.js');
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const brs = read('clients/roku/components/MainScene.brs');
+
+  // 1. tsVideoCopyUnsafe keeps standard 8-bit H.264 & supported HEVC on zero-CPU copy
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'h264', bitDepth: 8 }, 'CSI.S01E01.1080p.WEB-DL.x264.mkv', { hevc: true }), false);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'hevc', bitDepth: 10 }, 'Supernatural.S15E01.2160p.HEVC.mkv', { hevc: true }), false);
+  assert.strictEqual(tsVideoCopyUnsafe(null, 'Supernatural.S01E01.1080p.BluRay.x264.mkv', { hevc: true }), false);
+
+  // 2. tsVideoCopyUnsafe flags legacy/non-Roku-TS codecs (XviD/MPEG-4, VC-1, VP9, AV1, MPEG-2, Hi10P, unsupported HEVC)
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'mpeg4', bitDepth: 8 }, 'CSI.S01E01.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'vc1', bitDepth: 8 }, 'CSI.S02E05.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'vp9', bitDepth: 8 }, 'Show.S01E01.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'av1', bitDepth: 8 }, 'Show.S01E01.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'mpeg2video', bitDepth: 8 }, 'Show.S01E01.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'h264', bitDepth: 10 }, 'Anime.S01E01.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe({ codec: 'hevc', bitDepth: 10 }, 'Show.S01E01.mkv', { hevc: false }), true);
+  assert.strictEqual(tsVideoCopyUnsafe(null, 'CSI.S01E01.DVDRip.XviD-FOO.avi', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe(null, 'Supernatural.S01E01.Hi10P.mkv', { hevc: true }), true);
+  assert.strictEqual(tsVideoCopyUnsafe(null, 'Show.S01E01.x265.mkv', { hevc: false }), true);
+
+  // 3. Server MPEG-TS HLS: bounded probesize/analyzeduration, separate vod-tc session key, fast first-GOP return,
+  //    EVENT playlist for copy-remux TS (no fake 2s segments on 5-10s GOPs), and story logging for failures
+  assert.match(transcodeSrc, /isTs \? \['-analyzeduration', '1000000', '-probesize', '2000000'\] : \[\]/);
+  assert.match(serverSrc, /const variantKey = jellyfinPlaylist \? \(transcodeVideo \? `vod-tc\$\{height\}` : 'vod'\) : \(transcodeVideo \? `tc\$\{height\}` : 'roll'\);/);
+  assert.match(serverSrc, /if \(tsSegments && realPieces >= 1\) \{[\s\S]{0,220}if \(realSec >= 4 \|\| i >= 8\) break;/);
+  assert.match(serverSrc, /if \(tsSegments && jellyfinPlaylist && sess\.transcodeVideo && \/seg\\d\+\\\.ts\/\.test\(raw\)\)/);
+  assert.match(serverSrc, /#EXT-X-PLAYLIST-TYPE:EVENT\\n/);
+  assert.match(serverSrc, /story\.note\(ctx\.user\.id, `fail-\$\{Date\.now\(\)\.toString\(36\)\}`/);
+  assert.match(serverSrc, /story\.noteMount\(vf\.id, `hls start fmt=/);
+  assert.match(serverSrc, /story\.noteMount\(vf\.id, `hls playlist 504/);
+
+  // 4. Roku client: VOD transcode Candidate 1, deferred /api/tracks until playing, premature-finish guard
+  //    covers unplayed and short/unprobed durations, /api/playback-issue telemetry, and /api/play/stop cleanup
+  assert.match(utils, /vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts/);
+  assert.match(utils, /function TriboonVodCandidateLabel\(/);
+  assert.match(brs, /sub reportRokuPlaybackIssue\(/);
+  assert.match(brs, /"\/api\/playback-issue"/);
+  assert.match(brs, /"\/api\/play\/stop"/);
+  assert.match(brs, /if playDur <= 60 and playPos < 45/);
+  assert.match(brs, /isPrematureFinish = \(m\.videoHasPlayed <> true\) or \(errCode <> 0\)/);
+  assert.match(brs, /else if st = "playing"[\s\S]{0,420}"play_tracks_" \+ m\.activePlaySeq\.ToStr\(\)/);
+});
+
+test('Roku Issue #89 follow-up integration: failed /api/play and /api/playback-issue appear in playback story, and copy-remux TS HLS serves EVENT playlist quickly', async () => {
+  const os = require('node:os');
+  const http = require('node:http');
+  const { execFileSync } = require('node:child_process');
+  const { bootServer, setupAdmin, httpJson } = require('./helpers');
+  const { detectFfmpeg } = require('../server/transcode');
+
+  const srv = await bootServer();
+  const tmpMedia = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-roku-hls-'));
+  try {
+    const admin = await setupAdmin(srv.port);
+
+    // 1. Failed /api/play (no indexers/providers) must now appear in Settings -> Server settings -> Logs (/api/playback-story)
+    const playFail = await httpJson(srv.port, 'POST', '/api/play', {
+      q: 'CSI: Crime Scene Investigation',
+      mediaType: 'tv',
+      season: 1,
+      ep: 5,
+      client: 'roku',
+    }, admin);
+    assert.strictEqual(playFail.status, 502);
+
+    // 2. Roku client error beacon (/api/playback-issue) must also appear in /api/playback-story
+    const issueRes = await httpJson(srv.port, 'POST', '/api/playback-issue', {
+      kind: 'source',
+      client: 'roku',
+      title: 'Supernatural S01E02',
+      detail: 'video error hls-vod-ts (1/5) code=-5 msg=timeout -> fallback',
+    }, admin);
+    assert.strictEqual(issueRes.status, 204);
+
+    const story1 = await httpJson(srv.port, 'GET', '/api/playback-story', null, admin);
+    assert.strictEqual(story1.status, 200);
+    assert.match(story1.json.text, /CSI: Crime Scene Investigation S01E05/);
+    assert.match(story1.json.text, /play failed \[roku\]/);
+    assert.match(story1.json.text, /Supernatural S01E02.*\[roku\].*hls-vod-ts/);
+
+    // 3. Real 6-second 5s-GOP H.264/AAC MKV -> local library -> Roku copy-remux MPEG-TS HLS
+    const ff = detectFfmpeg();
+    if (ff) {
+      const clip = path.join(tmpMedia, 'TestShow.S01E01.mkv');
+      execFileSync(ff.path, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=25:duration=6',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '125', '-keyint_min', '125', '-sc_threshold', '0',
+        '-c:a', 'aac', '-b:a', '128k',
+        clip,
+      ], { timeout: 20000, windowsHide: true });
+
+      const { LibraryDb } = require('../server/library-db');
+      const libAdd = await httpJson(srv.port, 'POST', '/api/libraries', { name: 'RokuTest', path: tmpMedia, kind: 'movie' }, admin);
+      assert.strictEqual(libAdd.status, 200);
+      const libId = libAdd.json.id;
+      const catalog = new LibraryDb(process.env.TRIBOON_DATA);
+      catalog.replaceLibrary(libId, Date.now(), [{ idx: 0, kind: 'movie', title: 'TestShow S01E01', year: 2024, file: clip, size: fs.statSync(clip).size }]);
+      catalog.close();
+
+      const locPlay = await httpJson(srv.port, 'POST', `/api/local/${libId}/0/play`, {
+        client: 'roku',
+        caps: { mkv: false, mp4: true, h264: true, hevc: true, aac: true, ac3: false, eac3: false, dts: false, hls: true },
+      }, admin);
+      assert.strictEqual(locPlay.status, 200);
+      assert.ok(locPlay.json.hlsUrl, 'local play exposes hlsUrl');
+
+      const t0 = Date.now();
+      const hlsRes = await new Promise((resolve, reject) => {
+        http.get(`http://127.0.0.1:${srv.port}${locPlay.json.hlsUrl}&vod=1&noPad=1&audioSafe=1&fmt=ts`, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+        }).on('error', reject);
+      });
+      const elapsedMs = Date.now() - t0;
+      assert.strictEqual(hlsRes.status, 200, `Roku TS HLS returned ${hlsRes.status}: ${hlsRes.body}`);
+      assert.match(String(hlsRes.headers['content-type'] || ''), /mpegurl/i);
+      assert.match(hlsRes.body, /#EXT-X-START:TIME-OFFSET=0,PRECISE=YES/);
+      assert.match(hlsRes.body, /seg00000\.ts/);
+      assert.ok(elapsedMs < 8000, `Roku TS HLS playlist should arrive rapidly (took ${elapsedMs}ms)`);
+
+      const segMatch = hlsRes.body.match(/https?:\/\/[^\r\n]+seg00000\.ts[^\r\n]*/);
+      assert.ok(segMatch, 'playlist contains full segment URL for seg00000.ts');
+      const segUrl = new URL(segMatch[0]);
+      const segRes = await new Promise((resolve, reject) => {
+        http.get(`http://127.0.0.1:${srv.port}${segUrl.pathname}${segUrl.search}`, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, buf: Buffer.concat(chunks) }));
+        }).on('error', reject);
+      });
+      assert.strictEqual(segRes.status, 200);
+      assert.strictEqual(segRes.headers['content-type'], 'video/mp2t');
+      assert.ok(segRes.buf.length > 188 && segRes.buf[0] === 0x47, 'seg00000.ts starts with MPEG-TS 0x47 sync byte');
+
+      const story2 = await httpJson(srv.port, 'GET', '/api/playback-story', null, admin);
+      assert.match(story2.json.text, /hls start fmt=ts mode=copy audio=stereo-aac/);
+    }
+  } finally {
+    await srv.shutdown();
+    fs.rmSync(tmpMedia, { recursive: true, force: true });
+  }
+});

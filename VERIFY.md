@@ -137,6 +137,26 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-06, v3.6.30 — Roku Issue #89 Follow-Up: Faster MPEG-TS HLS Startup, Legacy Codec Auto-Transcode, Premature-Finish Recovery, and End-to-End Roku/Server Failure Logging:
+- What changed:
+  - **Server MPEG-TS HLS Startup, Codec Safety & Failure Logging (`server/transcode.js`, `server/index.js`, `test/roku-client.test.js`):**
+    - Added bounded `-analyzeduration 1000000 -probesize 2000000` on `spawnHls` when `segmentType === 'mpegts'` (2.5×–5× faster ffmpeg open than default 5 MB / 5 s probing).
+    - Added `tsVideoCopyUnsafe(videoTrack, name, caps)` to auto-promote non-Roku-TS-copyable codecs (`mpeg4`/XviD/DivX, `vc1`, `vp8`/`vp9`, `av1`, `mpeg2video`, 10-bit H.264 Hi10P, or HEVC on H.264-only boxes) to H.264 TS transcode on the first attempt instead of stalling 20 s on `-c:v copy` (keeping standard 8-bit H.264 and supported HEVC on zero-CPU copy, and never bifurcating an already-open copy session).
+    - Fixed `/api/hls` session key collision (`vod-tc<height>:ts` vs `vod:ts`), cut copy-remux TS startup wait to return immediately once ≥ 4 s of real TS media (1 typical MKV GOP) or 800 ms after segment 0 closes, and stopped synthesizing fake 2 s `fullTimelinePlaylist` segments onto variable-GOP copy-remux TS (keeping an accurate RFC 8216 `#EXT-X-PLAYLIST-TYPE:EVENT` list for copy-remux TS while preserving `fullTimelinePlaylist` for fixed-2 s transcoded TS and fMP4).
+    - Expanded `playbackClientKind` to include `'roku'`, `'webos'`, `'tizen'`, `'apple'`, `'amazon'`; logged failed `/api/play` attempts, `/api/local/:lib/:idx/play` mounts, and `/api/hls` start / `504` / `404` / `403` / `503` events directly into `story` (**Settings → Server settings → Logs**).
+  - **Roku Client Playback Guards & Diagnostics (`clients/roku/components/MainScene.brs`, `clients/roku/source/TriboonUtils.brs`, `test/roku-client.test.js`):**
+    - Deferred `/api/tracks` (`ffprobe`) until `st = "playing"` so it no longer competes with `/api/hls` (`ffmpeg`) for initial Usenet startup articles.
+    - Upgraded Roku HLS Candidate 1 to full `vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts` (20 s wait + full VOD timeline).
+    - Tightened `st = "finished"` premature-finish guard so unplayed (`videoHasPlayed = false`) or short/unprobed (`playDur <= 60 and playPos < 45`) finishes fall back to the next candidate instead of hanging on `"Buffering..."`, falsely marking watched, or bouncing silently to the series page.
+    - Added `reportRokuPlaybackIssue` (`POST /api/playback-issue`, sanitized via `TriboonVodCandidateLabel`, zero tokens/URLs) for `/api/play` failures, `Video` errors/fallbacks, and premature finishes, plus `POST /api/play/stop` cleanup in `stopPlayerAndReturn()`.
+- Automated & live verification:
+  - Full Node suite (`npm.cmd test`): **1,588 / 1,588 pass, 0 fail, 0 skipped** (including new behavioral integration test verifying failed `/api/play` + Roku `/api/playback-issue` visibility in `/api/playback-story` and live 5 s-GOP MKV → Roku copy-remux MPEG-TS HLS `200`/`video/mp2t` `0x47` sync byte).
+  - Tag-mode release contract + all 8 client alignment suites (`TRIBOON_RELEASE_TAG=v3.6.30`): **56 / 56 pass, 0 fail**.
+  - Isolated `/api/server` startup smoke (`v3.6.30`, `hlsTs: true`) and `git diff --check`: **0 errors**.
+  - Physical Roku 4 hardware compile/launch & signing (`node clients/roku/scripts/package-roku.js --no-open`): compiled `Triboon` in 282 ms, `AppLaunchComplete` in 1,787 ms, zero BrightScript warnings/errors; signed `dist/roku/Triboon-Roku-v3.6.30.pkg` (`781.8 KB`, Dev ID `862b63973d1bca2bd11401e0c62b9b24770778bc`).
+  - Gaps noted honestly: Android/Windows native source files did not change beyond version bumps (full Android APK/AAB, Windows installers/MSIX, webOS IPK, Tizen WGT, and multi-arch GHCR container built & verified by GitHub Actions on tag `v3.6.30`); on-device ADB/Windows GPU/household live smokes not newly re-run locally.
+  - Version alignment: `package.json`, Android (`490` / `3.6.30`), Apple (`490` / `3.6.30`), Roku (`build_version=30`), Tizen (`3.6.30`), webOS (`3.6.30`), and Windows Tauri/Cargo (`3.6.30`) all aligned.
+
 2026-12-05, v3.6.29 — Roku Issue #89 Seasons/Episodes Fix, Issue #87 Self-Update Fix & Single Server Update Location, Android Seekbar Live Sync & 4K Pause-Resume Speedup, webOS Opaque Store Icons:
 - What changed:
   - **Roku Issue #89 (`clients/roku/components/MainScene.brs`, `test/roku-client.test.js`):**

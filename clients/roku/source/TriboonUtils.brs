@@ -656,7 +656,7 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         startQ = ""
         if startSec > 1 then startQ = "&start=" + startSec.ToStr()
         TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + startQ, "hls")
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "transcode=1&height=1080&audioSafe=1&fmt=ts" + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts" + startQ, "hls")
         TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + startQ, "hls")
     end if
 
@@ -737,6 +737,24 @@ sub TriboonAppendLiveCandidate(list as Object, baseOrigin as String, rawUrl as D
     end for
     list.Push({ url: resolved, streamFormat: fmt })
 end sub
+
+function TriboonVodCandidateLabel(rawUrl as Dynamic, streamFormat as String) as String
+    u = ""
+    if rawUrl <> invalid then u = LCase(rawUrl.ToStr())
+    if Instr(1, u, "/api/hls/") > 0
+        if Instr(1, u, "transcode=1") > 0 then return "hls-tc-ts"
+        if Instr(1, u, "vod=1") > 0 and Instr(1, u, "fmt=ts") > 0 then return "hls-vod-ts"
+        if Instr(1, u, "fmt=ts") > 0 then return "hls-roll-ts"
+        return "hls-fmp4"
+    else if Instr(1, u, "/api/remux/") > 0
+        return "remux-mp4"
+    else if Instr(1, u, "/api/transcode/") > 0
+        return "transcode-mp4"
+    else if Instr(1, u, "/api/stream/") > 0
+        return "direct-" + streamFormat
+    end if
+    return streamFormat
+end function
 
 function TriboonRegRead(key as String) as String
     sec = CreateObject("roRegistrySection", "TriboonAuth")
