@@ -148,7 +148,7 @@ photos come from TMDB.
 - **Windows**: a native player app built on libmpv with hardware decoding
   (direct NSIS installer and Microsoft Store MSIX), plus a separate one-click
   server installer.
-- **Apple iOS / tvOS, Roku, LG webOS, and Samsung Tizen**: dedicated native and
+- **Apple iOS / tvOS, [Roku Channel Store](https://channelstore.roku.com/details/c1521958c602d3a247dad15053907a58:6f4d2aa905550b8881e87ed853708d73/triboon), LG webOS, and Samsung Tizen**: dedicated native and
   smart-TV client packages plus optional Jellyfin app compatibility (Swiftfin,
   Infuse, Roku, Samsung, LG).
 
@@ -241,18 +241,24 @@ an unsigned `.exe`. Each release also keeps versioned copies
 (`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`,
 `triboon-app-vX.Y.Z.tar.gz`).
 
-### Android
+### Android & Fire TV
 
-One APK for Android TV, phones, and tablets. The newest one is always here:
+- **Amazon Fire TV (Amazon Appstore):** https://www.amazon.com/dp/B0GZGF3LSG
+- **Google Play Closed Testing (Android TV, phones & tablets — automatic Play updates):**
+  1. Join the tester group first: https://groups.google.com/g/triboon-testers
+  2. Opt in & install on Google Play: https://play.google.com/apps/testing/app.triboon.tv
+  *(If switching from the direct GitHub APK, uninstall the sideloaded APK first.)*
+- **Direct Universal APK (Android TV, phones, tablets & Fire TV):**
 
 ```text
 https://github.com/d1same/triboon/releases/latest/download/triboon.apk
 ```
 
 Install it, enter your server address, and sign in. On a TV you can sign in by
-scanning the QR code with your phone. When a new release is out, the app
-offers the update itself. Each release also keeps `triboon-vX.Y.Z.apk`; see
-[`docs-app-updates.md`](docs-app-updates.md) for how updates work.
+scanning the QR code with your phone. When a new release is out, direct APK
+installs offer verified one-click updates in-app. Each release also keeps
+`triboon-vX.Y.Z.apk`; see [`docs-app-updates.md`](docs-app-updates.md) for how
+updates work.
 
 ### Plain Node
 
