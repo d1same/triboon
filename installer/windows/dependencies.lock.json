@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-10-22",
+  "resolvedAt": "2026-12-07",
   "artifacts": {
     "node": {
-      "version": "v24.22.1",
-      "fileName": "node-v24.22.1-win-x64.zip",
-      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip",
-      "sha256": "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5",
-      "checksumSource": "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt"
+      "version": "v24.23.0",
+      "fileName": "node-v24.23.0-win-x64.zip",
+      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip",
+      "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772",
+      "checksumSource": "https://nodejs.org/dist/v24.23.0/SHASUMS256.txt"
     },
     "winsw": {
       "version": "v2.12.0",
@@ -23,11 +23,11 @@
       "checksumSource": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip.sha256"
     },
     "ytDlp": {
-      "version": "2026.07.04",
-      "fileName": "yt-dlp-2026.07.04.exe",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/yt-dlp.exe",
-      "sha256": "52fe3c26dcf71fbdc85b528589020bb0b8e383155cfa81b64dd447bbe35e24b8",
-      "checksumSource": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.07.04/SHA2-256SUMS"
+      "version": "2026.12.06",
+      "fileName": "yt-dlp-2026.12.06.exe",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
+      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+      "checksumSource": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/SHA2-256SUMS"
     },
     "alass": {
       "version": "v2.0.0",

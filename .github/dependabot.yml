@@ -6,6 +6,10 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # Keep Triboon on Node 24 Active LTS; allow node:24-alpine security/patch digest updates automatically.
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gradle
     directory: /android
     schedule: { interval: weekly }

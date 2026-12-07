@@ -1,9 +1,9 @@
-FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53
+FROM node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
 WORKDIR /app
 
 ARG TARGETARCH
-ARG YTDLP_VERSION=2026.07.04
-ARG YTDLP_SHA256=495be29ff4d9d4e9be7eabdfef225221e5d5282e77f2f505abc6dca80349f3fd
+ARG YTDLP_VERSION=2026.12.06
+ARG YTDLP_SHA256=72dc239eb5d7706361f166198753981d5353ef2d44672d0a5034a57ce595b26d
 ARG ALASS_VERSION=v2.0.0
 ARG ALASS_SHA256=7bd0b9ae7e035d3ba940eacffb21243614df36231d47f21f0b4ce42001ab7fcd
 
@@ -14,7 +14,7 @@ ARG ALASS_SHA256=7bd0b9ae7e035d3ba940eacffb21243614df36231d47f21f0b4ce42001ab7fc
 # gcompat lets the prebuilt (glibc x86_64) alass binary run on Alpine/musl (amd64 only;
 # arm64 skips the x86_64 ELF cleanly so it never fails with ENOEXEC at runtime).
 RUN apk add --no-cache ffmpeg su-exec python3 py3-pip \
- && python3 -m pip install --no-cache-dir --break-system-packages ytmusicapi==1.12.1 \
+ && python3 -m pip install --no-cache-dir --break-system-packages ytmusicapi==1.12.4 \
  && wget -qO /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" \
  && echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
  && chmod +x /usr/local/bin/yt-dlp \

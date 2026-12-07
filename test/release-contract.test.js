@@ -427,7 +427,29 @@ test('release contract: Docker downloads are pinned, verified, and carry license
   assert.doesNotMatch(dockerfile, /^\s*COPY\s+\.\s/m,
     'the public image never copies the whole workspace');
   assert.match(read('LICENSE'), /^MIT License$/m);
-  assert.match(read('THIRD-PARTY-NOTICES.md'), /yt-dlp \| 2026\.07\.04/);
+  const notices = read('THIRD-PARTY-NOTICES.md');
+  const ytdlpVer = dockerfile.match(/^ARG YTDLP_VERSION=(\S+)$/m)[1];
+  const ytmusicVer = dockerfile.match(/ytmusicapi==([0-9.]+)/)[1];
+  assert.ok(notices.includes(`| yt-dlp | ${ytdlpVer} |`), `THIRD-PARTY-NOTICES.md matches Dockerfile yt-dlp ${ytdlpVer}`);
+  assert.ok(notices.includes(`| ytmusicapi | ${ytmusicVer} |`), `THIRD-PARTY-NOTICES.md matches Dockerfile ytmusicapi ${ytmusicVer}`);
+  const winLock = JSON.parse(read('installer/windows/dependencies.lock.json'));
+  assert.strictEqual(winLock.artifacts.ytDlp.version, ytdlpVer, 'Windows dependencies.lock.json yt-dlp matches Dockerfile');
+  const dependabot = read('.github/dependabot.yml');
+  assert.match(dependabot, /dependency-name:\s*"node"[\s\S]{0,120}version-update:semver-major/,
+    'Dependabot ignores major Node bumps so node:24-alpine LTS security digests still update cleanly');
+  const checker = require('../scripts/check-runtime-updates.js');
+  assert.strictEqual(checker.isSameMajor('v24.22.1', 'v24.23.0'), true);
+  assert.strictEqual(checker.isSameMajor('v24.23.0', 'v25.0.0'), false);
+  const pins = checker.readCurrentPins();
+  assert.strictEqual(pins.dockerYtdlpVersion, ytdlpVer);
+  assert.strictEqual(pins.winYtdlpVersion, ytdlpVer);
+  const planned = checker.planUpdates(pins, {
+    node24: { version: 'v25.0.0', security: false },
+    dockerNodeDigest: pins.dockerNodeDigest,
+    ytdlp: { version: pins.dockerYtdlpVersion },
+    ytmusicapi: { version: '2.0.0' },
+  });
+  assert.deepStrictEqual(planned, [], 'runtime checker refuses major bumps automatically');
 
   const windowsInstaller = read('installer/windows/build-installer.ps1');
   assert.match(windowsInstaller, /THIRD-PARTY-NOTICES\.md/,
