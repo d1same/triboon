@@ -142,8 +142,8 @@ photos come from TMDB.
 
 - **Web** in any modern browser at `http://<server>:7777`.
 - **Android TV, Amazon Fire TV, and Android phones/tablets**: one universal APK
-  (plus dedicated Google Play AAB and Amazon Appstore builds). Native
-  Media3/ExoPlayer handles 4K, HDR, surround sound, Live TV surfing, and
+  (plus dedicated Google Play AAB and [Amazon Appstore](https://www.amazon.com/dp/B0GZGF3LSG)
+  builds). Native Media3/ExoPlayer handles 4K, HDR, surround sound, Live TV surfing, and
   lock-screen audio controls.
 - **Windows**: a native player app built on libmpv with hardware decoding
   (direct NSIS installer and Microsoft Store MSIX), plus a separate one-click

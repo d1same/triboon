@@ -43,8 +43,11 @@ test('Amazon Fire TV shell: MainActivity and web UI exclude GMS Cast, hide Audio
   const java = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
   assert.doesNotMatch(java, /com\.google\.android\.gms|androidx\.mediarouter|androidx\.appcompat/);
   assert.match(java, /BuildConfig\.AMAZON_DISTRIBUTION \? "amazon" :/);
+  assert.match(java, /private static final String AMAZON_APPSTORE_ASIN = "B0GZGF3LSG";/);
   assert.match(java, /private void openAmazonAppstoreListing\(\)/);
-  assert.match(java, /amzn:\/\/apps\/android\?p=/);
+  assert.match(java, /amzn:\/\/apps\/android\?asin=" \+ AMAZON_APPSTORE_ASIN/);
+  assert.match(java, /https:\/\/www\.amazon\.com\/gp\/mas\/dl\/android\?asin=" \+ AMAZON_APPSTORE_ASIN/);
+  assert.doesNotMatch(java, /amzn:\/\/apps\/android\?p=/);
   assert.match(java, /if \(BuildConfig\.AMAZON_DISTRIBUTION\)\s*\{\s*openAmazonAppstoreListing\(\);\s*return;\s*\}/);
   assert.match(java, /if \(BuildConfig\.AMAZON_DISTRIBUTION\)\s*\{\s*return null;\s*\}/);
 

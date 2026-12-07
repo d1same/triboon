@@ -957,16 +957,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Canonical Amazon Appstore ASIN for Triboon (Fire TV / Fire OS). Using `asin=` avoids
+    // "App not Found" on Fire TV clients where `p=<package>` lookup is unavailable.
+    private static final String AMAZON_APPSTORE_ASIN = "B0GZGF3LSG";
+
     private void openAmazonAppstoreListing() {
-        String pkg = getPackageName();
         try {
-            Intent amzn = new Intent(Intent.ACTION_VIEW, Uri.parse("amzn://apps/android?p=" + pkg));
+            Intent amzn = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("amzn://apps/android?asin=" + AMAZON_APPSTORE_ASIN));
             amzn.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(amzn);
         } catch (Exception ignored) {
             try {
                 Intent web = new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://www.amazon.com/gp/mas/dl/android?p=" + pkg));
+                        Uri.parse("https://www.amazon.com/gp/mas/dl/android?asin=" + AMAZON_APPSTORE_ASIN));
                 web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(web);
             } catch (Exception e) {

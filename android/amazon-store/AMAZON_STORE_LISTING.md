@@ -6,7 +6,7 @@ Triboon builds a dedicated, lightweight **Amazon Appstore APK** (`app.triboon.tv
 - Strips `android.permission.REQUEST_INSTALL_PACKAGES` and `FileProvider` (`.updateprovider`) from the merged manifest (`android/app/src/amazonRelease/AndroidManifest.xml`).
 - Strips Google Cast manifest metadata (`com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME`) and disables Google Cast at runtime so Fire OS devices without Google Play Services never initialize GMS.
 - Sets `BuildConfig.AMAZON_DISTRIBUTION = true`, exposing `"distribution": "amazon"` to `web/index.html`.
-- Suppresses GitHub `.apk` download buttons and routes updates through the Amazon Appstore (`amzn://apps/android?p=app.triboon.tv`).
+- Suppresses GitHub `.apk` download buttons and routes updates through the Amazon Appstore (`amzn://apps/android?asin=B0GZGF3LSG`, web fallback `https://www.amazon.com/gp/mas/dl/android?asin=B0GZGF3LSG`, public listing `https://www.amazon.com/dp/B0GZGF3LSG`).
 - Keeps `android.software.leanback` (`required="false"`), `android.hardware.touchscreen` (`required="false"`), `LEANBACK_LAUNCHER`, `LAUNCHER`, and full Fire TV remote D-pad / Back / Media button navigation.
 
 ---
