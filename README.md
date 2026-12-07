@@ -232,13 +232,12 @@ SHA-256-verified app bundle (`triboon-app.tar.gz`) without running a new `.exe`.
 It connects to your Triboon server and plays with libmpv, using the graphics
 card (NVIDIA, AMD, or Intel) when it can and the CPU when it cannot.
 
-Free code signing for official Windows release builds is provided by
-[SignPath.io](https://signpath.io/), certificate by
-[SignPath Foundation](https://signpath.org/) (onboarding in progress; see our
-[Code Signing Policy](SECURITY.md#code-signing-policy)). Until signing is active
-on a release, Windows SmartScreen may warn on first run of the direct `.exe`
-installers — choose **More info → Run anyway** (or use the Microsoft Store app
-above for the client). Each release also keeps versioned copies
+Direct Windows `.exe` installers are currently unsigned, so Windows SmartScreen
+may show a warning on first run — choose **More info → Run anyway** (or use the
+Microsoft Store app above for the desktop client). Packaged Windows Server
+installs update in place from **Settings → Server settings → Status → Server
+update** via the checksum-verified `triboon-app.tar.gz` bundle without running
+an unsigned `.exe`. Each release also keeps versioned copies
 (`Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Client-vX.Y.Z.exe`,
 `triboon-app-vX.Y.Z.tar.gz`).
 

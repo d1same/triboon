@@ -23,11 +23,9 @@ dependency lock) so packaged Windows Server installs can self-update in place
 from **Settings → Status → Server update** under the already-signed `node.exe`
 runtime without running an unsigned `.exe` installer (avoiding Windows 11 Smart
 App Control blocks). The two Windows `.exe` links distinguish the self-hosted
-server from the desktop viewing client; both support automated SignPath
-Foundation Authenticode signing in CI once `SIGNPATH_API_TOKEN`,
-`SIGNPATH_ORGANIZATION_ID`, and `SIGNPATH_PROJECT_SLUG` are configured in
-repository settings, and must not be described as signed until those secrets are
-active.
+server from the desktop viewing client; both direct `.exe` installers are
+currently unsigned (use the Microsoft Store listing for a store-signed Windows
+desktop client).
 
 ## Release Asset Names
 

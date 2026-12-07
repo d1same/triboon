@@ -35,19 +35,9 @@ trusted LAN before exposing the service, and use a trusted HTTPS reverse proxy
 or VPN for remote access. Protect and back up the persistent `/data` directory:
 application settings are encrypted, but that is not whole-volume encryption.
 
-## Code Signing Policy
+## Privacy
 
-Free code signing is provided by [SignPath.io](https://signpath.io/),
-certificate by [SignPath Foundation](https://signpath.org/), when configured for
-official GitHub Actions release builds.
-
-- **Scope:** Only immutable release artifacts built on GitHub-hosted runners
-  from tagged commits on `main` (`vX.Y.Z`) in `d1same/triboon` are eligible for
-  signing (`Triboon-Windows-Server-vX.Y.Z.exe` and
-  `Triboon-Windows-Client-vX.Y.Z.exe`).
-- **Team roles:** Repository maintainers (`@d1same`) act as committers,
-  reviewers, and signing approvers for the `d1same/triboon` project.
-- **Privacy:** Triboon is self-hosted and sends zero analytics, crash reports,
-  or telemetry to the maintainer or any third party. Network requests only reach
-  user-configured providers, metadata/subtitle APIs, or explicit update checks
-  against `github.com/d1same/triboon`.
+Triboon is self-hosted and sends zero analytics, crash reports, or telemetry to
+the maintainer or any third party. Network requests only reach user-configured
+providers, metadata/subtitle APIs, or explicit update checks against
+`github.com/d1same/triboon`.
