@@ -188,7 +188,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full Node suite (`npm.cmd test`): **1,586 / 1,586 pass, 0 fail, 0 skipped**.
   - Tag-mode release contract + all client alignment suites (`TRIBOON_RELEASE_TAG=v3.6.29`): verified post-bump.
   - Android Gradle (`gradlew.bat --no-daemon lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`0` lint/test/compile errors).
-  - Live physical Roku 4 (`10.1.20.48`): verified TV Shows `MarkupGrid` → Detail (Seasons 1–8 / 1–5 + episode stills, `0` premature `/api/play`) + Season 2 switching with 4 live framebuffer screenshots.
+  - Live physical Roku 4 (local LAN): verified TV Shows `MarkupGrid` → Detail (Seasons 1–8 / 1–5 + episode stills, `0` premature `/api/play`) + Season 2 switching with 4 live framebuffer screenshots.
   - Live browser visual QA (`127.0.0.1:17789` / `17790` isolated preview): verified **Profile & Pins → App updates** (no `#winServerUpdate`) and **Server settings → Status → Server update** (both live source-checkout and packaged Windows Server update-available states, `0` console errors).
   - Real 4K `3840×2160` MKV HTTP Range benchmark: remux resume probe cut from `116.13 MB` / `502 ms` (2 probes) → `30.00 MB` / `146 ms` (1 early-exit probe + cache hit, **−74.2% data / 3.4× faster**).
   - Gaps noted honestly: no local ADB Android TV/phone device attached (`SkipAndroidStress`) and physical Windows GPU/HDR smokes were not re-run locally; full CI builds across Android/Windows/Docker/stores verified via GitHub Actions on tag `v3.6.29`.

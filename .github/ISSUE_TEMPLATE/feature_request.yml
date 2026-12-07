@@ -1,0 +1,58 @@
+name: Feature request
+description: Suggest a new feature or improvement for Triboon
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Triboon! Use this form to propose a new
+        feature or improvement. Do not include credentials, API keys, provider
+        URLs, private media names, or personal data.
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Which app or area is this for?
+      options:
+        - Web browser
+        - Roku
+        - Android TV
+        - Amazon Fire TV
+        - Android phone or tablet
+        - Windows app
+        - Apple TV / iPhone / iPad
+        - LG webOS
+        - Samsung Tizen
+        - Windows server
+        - Docker or Unraid
+        - Server / API
+        - All platforms
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like added or improved?
+      description: Describe the feature clearly and how you expect it to work.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why is this useful?
+      description: Share the problem or workflow this helps with (for example, remote navigation, playback speed, library browsing, or Live TV).
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context or examples
+      description: Optional mockups, screenshots, or comparisons with another Triboon client (redact any private URLs or personal details).
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: I removed any credentials, tokens, provider URLs, cookies, NZBs, and personal media information.
+          required: true

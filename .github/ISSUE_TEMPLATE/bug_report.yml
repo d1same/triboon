@@ -1,6 +1,7 @@
 name: Bug report
 description: Report a reproducible, non-sensitive Triboon problem
 title: "[Bug]: "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
@@ -23,11 +24,17 @@ body:
       label: Where does it happen?
       options:
         - Web browser
+        - Roku
         - Android TV
+        - Amazon Fire TV
         - Android phone or tablet
+        - Windows app
+        - Apple TV / iPhone / iPad
+        - LG webOS
+        - Samsung Tizen
         - Windows server
         - Docker or Unraid
-        - Server/API
+        - Server / API
         - Other
     validations:
       required: true
