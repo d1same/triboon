@@ -10,7 +10,6 @@ const API_BASE = `${DEVCENTER_RESOURCE}/v1.0/my/applications`;
 
 const ACTIVE_CERT_STATES = new Set([
   'CommitStarted',
-  'CommitFailed',
   'PreProcessing',
   'Certification',
   'Release',
@@ -135,6 +134,9 @@ async function publishMsix(opts) {
     if (isActiveCertificationState(st)) {
       console.log(`::notice::Microsoft Store submission ${pending.id} is currently in "${st}". Microsoft only allows one active submission at a time; skipping upload until certification finishes.`);
       return { skipped: true, reason: st, submissionId: pending.id };
+    }
+    if (st === 'CommitFailed' && pendSub.json && pendSub.json.statusDetails) {
+      console.log(`Previous submission ${pending.id} CommitFailed details: ${JSON.stringify(pendSub.json.statusDetails)}`);
     }
     console.log(`Deleting existing draft submission ${pending.id} (status=${st || 'PendingCommit'}) before creating fresh clone...`);
     const delRes = await fetchJson(`${API_BASE}/${appId}/submissions/${pending.id}`, {

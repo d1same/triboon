@@ -66,6 +66,7 @@ test('Microsoft Store API uploader: builds Entra token params, marks old package
   assert.strictEqual(uploader.isActiveCertificationState('Certification'), true);
   assert.strictEqual(uploader.isActiveCertificationState('PreProcessing'), true);
   assert.strictEqual(uploader.isActiveCertificationState('PendingCommit'), false);
+  assert.strictEqual(uploader.isActiveCertificationState('CommitFailed'), false);
 
   const next = uploader.prepareSubmissionPayload({
     id: 'sub-2',
