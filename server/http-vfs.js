@@ -86,7 +86,8 @@ async function openUpstreamRequest(rawUrl, { method = 'GET', headers = {}, timeo
         const nextHeaders = { ...headers };
         if (!sameOrigin) {
           for (const k of Object.keys(nextHeaders)) {
-            if (k.toLowerCase() === 'authorization') delete nextHeaders[k];
+            const kl = k.toLowerCase();
+            if (kl === 'authorization' || kl === 'cookie' || kl === 'proxy-authorization') delete nextHeaders[k];
           }
         }
         openUpstreamRequest(nextUrl, {
@@ -209,6 +210,8 @@ class HttpRangeVfs {
       const { req, res } = opened;
       this._activeReqs.add(req);
       let reusable = false;
+      const bodyTimer = setTimeout(() => { try { req.destroy(new Error('warmTail body timeout')); } catch {} }, 15000);
+      if (bodyTimer.unref) bodyTimer.unref();
       try {
         if (this._closed || ctrl.signal.aborted || res.statusCode !== 206) return null;
         const parts = [];
@@ -232,6 +235,7 @@ class HttpRangeVfs {
       } catch {
         return null;
       } finally {
+        clearTimeout(bodyTimer);
         this._activeReqs.delete(req);
         if (this._tailWarmCtrl === ctrl) this._tailWarmCtrl = null;
         if (reusable) {
@@ -341,15 +345,21 @@ class HttpRangeVfs {
           const cap = Math.min(headWant, this.size);
           const parts = [];
           let got = 0;
-          for await (const rawChunk of res) {
-            if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
-            const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-            const remain = cap - got;
-            if (remain <= 0) break;
-            const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
-            parts.push(slice);
-            got += slice.length;
-            if (got >= cap) break;
+          const bodyTimer = setTimeout(() => { try { req.destroy(new Error('probe body timeout')); } catch {} }, 15000);
+          if (bodyTimer.unref) bodyTimer.unref();
+          try {
+            for await (const rawChunk of res) {
+              if (this._closed || (signal && signal.aborted)) throw abortErr(signal);
+              const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+              const remain = cap - got;
+              if (remain <= 0) break;
+              const slice = chunk.length > remain ? chunk.subarray(0, remain) : chunk;
+              parts.push(slice);
+              got += slice.length;
+              if (got >= cap) break;
+            }
+          } finally {
+            clearTimeout(bodyTimer);
           }
           if (got > 0 && !this._closed) {
             this._headBuf = parts.length === 1 ? parts[0] : Buffer.concat(parts, got);

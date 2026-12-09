@@ -31,12 +31,18 @@ function scopedMapKey(nzbXml, opts = {}) {
 }
 
 const MAX_MEM_MAPS = 128;
+const MAX_DISK_MAPS = 512;
+const MAX_DISK_BYTES = 64 * 1024 * 1024;
 
 class MountMapStore {
-  constructor(dir, maxMem = MAX_MEM_MAPS) {
+  constructor(dir, maxMem = MAX_MEM_MAPS, { maxFiles = MAX_DISK_MAPS, maxBytes = MAX_DISK_BYTES } = {}) {
     this.dir = dir;
     this.maxMem = Math.max(8, Number(maxMem) || MAX_MEM_MAPS);
+    this.maxFiles = Math.max(16, Number(maxFiles) || MAX_DISK_MAPS);
+    this.maxBytes = Math.max(1024 * 1024, Number(maxBytes) || MAX_DISK_BYTES);
     this.mem = new Map();
+    this._tmpSeq = 0;
+    this._pruning = false;
   }
 
   _remember(key, val) {
@@ -80,11 +86,45 @@ class MountMapStore {
     const clean = { ...record };
     delete clean.password;
     this._remember(key, clean);
+    const payload = JSON.stringify(clean);
+    if (Buffer.byteLength(payload) > this.maxBytes) return;
     fs.promises.mkdir(this.dir, { recursive: true }).then(() => {
       const dest = path.join(this.dir, key);
-      const tmp = dest + '.tmp';
-      return fs.promises.writeFile(tmp, JSON.stringify(clean)).then(() => fs.promises.rename(tmp, dest));
+      const tmp = `${dest}.${process.pid}.${++this._tmpSeq}.tmp`;
+      return fs.promises.writeFile(tmp, payload)
+        .then(() => fs.promises.rename(tmp, dest))
+        .catch((err) => fs.promises.rm(tmp, { force: true }).catch(() => {}).then(() => { throw err; }))
+        .then(() => this._pruneDisk());
     }).catch(() => {});
+  }
+
+  async _pruneDisk() {
+    if (this._pruning || !this.dir) return;
+    this._pruning = true;
+    try {
+      const names = await fs.promises.readdir(this.dir);
+      const files = [];
+      let total = 0;
+      for (const name of names) {
+        if (!/^[a-f0-9]{64}$/.test(name)) continue;
+        try {
+          const st = await fs.promises.stat(path.join(this.dir, name));
+          files.push({ name, size: st.size, at: st.mtimeMs });
+          total += st.size;
+        } catch {}
+      }
+      if (files.length <= this.maxFiles && total <= this.maxBytes) return;
+      files.sort((a, b) => a.at - b.at);
+      let count = files.length;
+      for (const f of files) {
+        if (count <= this.maxFiles && total <= this.maxBytes) break;
+        if (count <= 1) break;
+        await fs.promises.rm(path.join(this.dir, f.name), { force: true }).catch(() => {});
+        count--;
+        total = Math.max(0, total - f.size);
+      }
+    } catch {}
+    finally { this._pruning = false; }
   }
 }
 
@@ -95,7 +135,9 @@ function getMountMap() {
 }
 
 function configureMountMap(dir) {
-  active = dir ? new MountMapStore(dir) : null;
+  if (!dir) { active = null; return null; }
+  if (active && active.dir === dir) return active;
+  active = new MountMapStore(dir);
   return active;
 }
 

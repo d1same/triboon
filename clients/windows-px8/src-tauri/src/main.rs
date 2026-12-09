@@ -211,7 +211,7 @@ fn validate_server_reachable(server: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let endpoint = format!("{server}/api/server");
-    let output = Command::new("curl.exe")
+    let output = Command::new(update::system32_program("curl.exe"))
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "--silent",
@@ -446,7 +446,9 @@ fn windows_install_app_update(
     if is_ms_store_package() {
         #[cfg(target_os = "windows")]
         {
-            let _ = std::process::Command::new("explorer.exe")
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows"));
+            let explorer = std::path::PathBuf::from(root).join("explorer.exe");
+            let _ = std::process::Command::new(explorer)
                 .arg("ms-windows-store://pdp/?ProductId=9N12LTV21B88")
                 .spawn();
         }
@@ -472,7 +474,7 @@ fn bridge_script() -> &'static str {
             "appVersion": app_version_payload(),
         });
         format!(
-            "Object.defineProperty(window,'__TRIBOON_WINDOWS_BOOTSTRAP__',{{value:Object.freeze({bootstrap}),configurable:false,writable:false}});\n{}",
+            "if(!('__TRIBOON_WINDOWS_BOOTSTRAP__' in window))Object.defineProperty(window,'__TRIBOON_WINDOWS_BOOTSTRAP__',{{value:Object.freeze({bootstrap}),configurable:false,writable:false}});\n{}",
             include_str!("../../ui/bridge.js")
         )
     })
@@ -490,7 +492,7 @@ fn bridge_init_script(saved_origin: Option<&str>) -> Option<String> {
     }
     let origin_json = serde_json::to_string(origin).ok()?;
     Some(format!(
-        "(function(){{if(location.origin!=={origin_json})return;\n{}\n}})();",
+        "(function(){{if(location.origin!=={origin_json})return;if(window!==window.top)return;\n{}\n}})();",
         bridge_script()
     ))
 }

@@ -60,7 +60,10 @@ fn notify_catalog(app: &AppHandle, ok: bool, msg: &str) {
         msg_json
     );
     if let Some(main) = app.get_webview_window(CONNECT_WINDOW_LABEL) {
-        let _ = main.eval(script);
+        let state = app.state::<crate::AppState>();
+        if crate::require_catalog_origin(&main, &state).is_ok() {
+            let _ = main.eval(script);
+        }
     }
 }
 
@@ -83,15 +86,21 @@ fn end_update() {
 
 pub(crate) fn start_windows_update(app: AppHandle, url: String, filename: &'static str) -> Result<(), String> {
     begin_update()?;
+    struct UpdateGuard;
+    impl Drop for UpdateGuard {
+        fn drop(&mut self) {
+            end_update();
+        }
+    }
     std::thread::Builder::new()
         .name("triboon-win-update".into())
         .spawn(move || {
+            let _guard = UpdateGuard;
             let result = run_windows_update(&url, filename);
             match result {
                 Ok(()) => notify_catalog(&app, true, "Installer opened"),
                 Err(err) => notify_catalog(&app, false, &err),
             }
-            end_update();
         })
         .map_err(|e| {
             end_update();
@@ -124,13 +133,13 @@ fn run_windows_update(url: &str, filename: &str) -> Result<(), String> {
     let sums = download_text(&sums_url)?;
     let expected = sha256_for_file(&sums, filename)
         .ok_or_else(|| "release checksum is missing".to_string())?;
-    download_file(&installer_url, &dest)?;
+    download_file(&installer_url, &dest, MAX_UPDATE_BYTES)?;
     verify_installer(&dest, &expected)?;
     launch_installer(&dest)
 }
 
 #[cfg(target_os = "windows")]
-fn system32_program(name: &str) -> std::path::PathBuf {
+pub(crate) fn system32_program(name: &str) -> std::path::PathBuf {
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from("C:\\Windows"));
     std::path::PathBuf::from(root).join("System32").join(name)
 }
@@ -187,12 +196,15 @@ fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command
 }
 
 #[cfg(target_os = "windows")]
-fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
+fn download_file(url: &str, dest: &std::path::Path, max_bytes: u64) -> Result<(), String> {
     use std::fs;
     let _ = fs::remove_file(dest);
+    let max_bytes_str = max_bytes.to_string();
     let status = hidden_command(system32_program("curl.exe"))
         .args([
             "-fL",
+            "--max-redirs",
+            "5",
             "--proto",
             "=https",
             "--proto-redir",
@@ -206,7 +218,7 @@ fn download_file(url: &str, dest: &std::path::Path) -> Result<(), String> {
             "--max-time",
             "600",
             "--max-filesize",
-            &MAX_UPDATE_BYTES.to_string(),
+            &max_bytes_str,
             "-o",
         ])
         .arg(dest)
@@ -227,7 +239,7 @@ fn download_text(url: &str) -> Result<String, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    download_file(url, &dest)?;
+    download_file(url, &dest, 64 * 1024)?;
     let text = fs::read_to_string(&dest).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(dest);
     Ok(text)

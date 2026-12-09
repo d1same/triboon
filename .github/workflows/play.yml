@@ -6,11 +6,11 @@ on:
       build_signed:
         description: 'Build signed Play Store AAB (requires release environment signing secrets)'
         type: boolean
-        default: true
+        default: false
       publish_to_play:
         description: 'Auto-upload signed AAB to Google Play Console (requires GOOGLE_PLAY_SERVICE_ACCOUNT_JSON secret)'
         type: boolean
-        default: true
+        default: false
       track:
         description: 'Google Play release track'
         type: choice

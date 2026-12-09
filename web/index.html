@@ -7813,6 +7813,7 @@ function applySmartTvViewportScale() {
       if (res === 'exit') {
         try {
           if (window.webOS && typeof window.webOS.platformBack === 'function') window.webOS.platformBack();
+          else if (window.PalmSystem && typeof window.PalmSystem.platformBack === 'function') window.PalmSystem.platformBack();
           else window.close();
         } catch {}
       }
@@ -16460,6 +16461,7 @@ function cleanupLiveMse(slot = 'main') {
   // "AbortError: BodyStreamBuffer was aborted" — an unhandled rejection in the console on every
   // Live TV close. Expected on teardown; swallow it.
   try { const c = st.reader && st.reader.cancel(); if (c && typeof c.catch === 'function') c.catch(() => {}); } catch {}
+  try { if (st.ms && st.ms.readyState === 'open') st.ms.endOfStream(); } catch {}
   if (st.objectUrl) {
     setTimeout(() => { try { URL.revokeObjectURL(st.objectUrl); } catch {} }, 0);
   }
@@ -17534,7 +17536,7 @@ function renderMultiViewPicker() {
       // every row was noise; a channel logo reads far more professionally.
       const logoUrl = safeUrl(ch._logo || ch.logo);
       const logo = logoUrl
-        ? `<img class="mvChLogo" src="${esc(logoUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+        ? `<img class="mvChLogo" src="${logoUrl}" alt="" loading="lazy" referrerpolicy="no-referrer">`
         : '<span class="mvChLogo mvChLogoOff"></span>';
       const np = liveNameParts(ch.title || ch.name || 'Live TV'); // 3.5.1 guide C: short name + tags
       btn.innerHTML = `${logo}<span class="mvChName">${esc(np.name)}</span>${liveTagsHtml(np.tags)}`;
@@ -17928,8 +17930,7 @@ function closeMultiView(opts = {}) {
   }
   S.view = targetView;
   requestAnimationFrame(() => {
-    if (S.view === 'livetv') focusContent();
-    else if (S.view === 'home') focusContent();
+    if (S.view === targetView) focusContent();
   });
 }
 function moveMultiViewFocus(dx, dy) {
@@ -21221,10 +21222,11 @@ function maybeHoldPlaybackAcrossRestart(p = S.playing) {
 function stopVodServerWatch() {
   if (S._vodServerWatchT) { clearInterval(S._vodServerWatchT); S._vodServerWatchT = null; }
 }
-function fetchWithTimeout(url, ms) {
+function fetchWithTimeout(url, ms, opts = {}) {
   const ctl = typeof AbortController === 'function' ? new AbortController() : null;
   const t = ctl ? setTimeout(() => { try { ctl.abort(); } catch {} }, ms) : null;
-  return fetch(url, ctl ? { signal: ctl.signal } : undefined).finally(() => { if (t) clearTimeout(t); });
+  const init = ctl ? { ...opts, signal: ctl.signal } : (opts && Object.keys(opts).length ? opts : undefined);
+  return fetch(url, init).finally(() => { if (t) clearTimeout(t); });
 }
 function startVodServerWatch() {
   stopVodServerWatch();
@@ -25545,11 +25547,13 @@ function applySubShiftToCues(tt, shift) {
   const n = +(shift || 0);
   if (!tt || !tt.cues) return;
   for (const c of [...tt.cues]) {
-    const prev = +(c._subShifted || 0);
-    const delta = +(n - prev).toFixed(1);
-    if (!delta) continue;
-    c.startTime = Math.max(0, c.startTime + delta);
-    c.endTime = Math.max(0.1, c.endTime + delta);
+    if (c._subOrigStart === undefined) {
+      c._subOrigStart = c.startTime;
+      c._subOrigEnd = c.endTime;
+    }
+    if (+(c._subShifted || 0) === n) continue;
+    c.startTime = Math.max(0, +(c._subOrigStart + n).toFixed(3));
+    c.endTime = Math.max(c.startTime + 0.1, +(c._subOrigEnd + n).toFixed(3));
     c._subShifted = n;
   }
 }
@@ -25817,6 +25821,7 @@ function startFileSideSubtitles(p, rel, seq) {
 function applySubtitleTrack() {
   const v = $('video'); const p = S.playing; if (!p) return;
   const seq = (p._subSeq || 0) + 1; p._subSeq = seq;
+  p._subArmTries = 0;
   if (p._subBlobUrl) {
     try { URL.revokeObjectURL(p._subBlobUrl); } catch {}
     p._subBlobUrl = '';
@@ -34168,8 +34173,9 @@ async function startGoogleMusicSignIn(box) {
   stopYtmGooglePoll();
   try {
     const r = await api('/api/music/google/start', { method: 'POST', body: {} });
+    const safeGoogleUrl = safeRawUrl(r.url) || 'https://www.google.com/device';
     box.innerHTML = `<div style="text-align:center;padding:8px 0">
-      <div class="hint" style="margin-bottom:8px">Open <a class="focusable" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--amber);font-weight:700">${esc(r.url)}</a> on your phone or computer and enter:</div>
+      <div class="hint" style="margin-bottom:8px">Open <a class="focusable" href="${esc(safeGoogleUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--amber);font-weight:700">${esc(safeGoogleUrl)}</a> on your phone or computer and enter:</div>
       <div style="font:800 32px 'JetBrains Mono',monospace;letter-spacing:.16em;color:var(--text);margin:6px 0">${esc(r.userCode)}</div>
       <div class="hint" id="ytmGoogleMsg" style="margin-top:8px">Waiting for Google sign-in approval…</div>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:12px">
@@ -34179,7 +34185,7 @@ async function startGoogleMusicSignIn(box) {
       </div>
     </div>`;
     const openBtn = box.querySelector('#ytmGoogleOpen');
-    if (openBtn) openBtn.addEventListener('click', () => window.open(r.url, '_blank', 'noopener'));
+    if (openBtn) openBtn.addEventListener('click', () => window.open(safeGoogleUrl, '_blank', 'noopener'));
     const cancelBtn = box.querySelector('#ytmGoogleCancel');
     if (cancelBtn) cancelBtn.addEventListener('click', () => { stopYtmGooglePoll(); renderYtmBox(); });
     let polling = false;
@@ -37465,7 +37471,7 @@ async function refreshSettings(opts = {}) {
       <div class="kv"><span>Indexers</span><span>${st.indexers}</span></div>
       <div class="kv"><span>Debrid</span><span>${st.debrid ? `${st.debrid} active · server-proxied` : 'not configured'}</span></div>
       <div class="kv"><span>TMDB</span><span>${st.tmdb ? 'connected (server-side key)' : 'not configured'}</span></div>
-      <div class="kv"><span>ffmpeg (remux)</span><span>${st.ffmpeg ? st.ffmpeg.replace('ffmpeg version ', '').slice(0, 28) : 'not found — direct play & VLC only'}</span></div>
+      <div class="kv"><span>ffmpeg (remux)</span><span>${st.ffmpeg ? esc(st.ffmpeg.replace('ffmpeg version ', '').slice(0, 28)) : 'not found — direct play & VLC only'}</span></div>
       <div class="kv"><span>H.264 encoder</span><span>${st.encoder ? esc(st.encoder) + (st.encoderHardware ? ' · GPU' : ' · software CPU') : 'none — transcode off'}</span></div>
       <div class="kv"><span>yt-dlp (music)</span><span>${st.ytdlp ? esc(st.ytdlp) + ' — Music enabled' : 'not found — Music tab hidden'}</span></div>
       <div class="kv"><span>Subtitle sync</span><span>${(S.serverInfo && S.serverInfo.subSync) ? 'alass active — non-matched subtitles auto-sync' : 'alass not found — subtitles served unsynced (no auto-sync)'}</span></div>
@@ -43173,14 +43179,16 @@ function versionReloadBusy() {
 }
 async function checkServerVersionForReload() {
   const st = S._versionReload;
-  if (!st || st.reloading) return;
+  if (!st || st.reloading || st.checking) return;
+  st.checking = true;
   let info = null;
   try {
     const r = typeof fetchWithTimeout === 'function'
-      ? await fetchWithTimeout('/api/server', 5000)
+      ? await fetchWithTimeout('/api/server', 5000, { cache: 'no-store' })
       : await fetch('/api/server', { cache: 'no-store' });
     if (r.ok) info = await r.json();
   } catch {}
+  finally { st.checking = false; }
   if (!info) return;
   let store = null;
   try { store = window.sessionStorage; } catch {}
@@ -43708,7 +43716,19 @@ function renderAbGrid(items) {
     cards[i].addEventListener('click', () => openAbDetail(it.asin, it));
   });
 }
-function abEsc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function abEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function abBmKey(asin) { return typeof profilePrefKey === 'function' ? profilePrefKey('ab_bm_' + asin) : ('ab_bm_' + asin); }
+function abLoadBookmarks(asin) {
+  try {
+    const k = abBmKey(asin);
+    const raw = localStorage.getItem(k) ?? (k !== ('ab_bm_' + asin) ? localStorage.getItem('ab_bm_' + asin) : null);
+    const parsed = JSON.parse(raw || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+function abSaveBookmarks(asin, arr) {
+  try { localStorage.setItem(abBmKey(asin), JSON.stringify(arr)); } catch {}
+}
 
 async function openAbDetail(asin, fallback) {
   const reqId = (AB.detailReq = (AB.detailReq || 0) + 1);
@@ -43758,8 +43778,8 @@ async function openAbDetail(asin, fallback) {
       <div class="abChapList${expandChaps ? '' : ' collapsed'}" id="abChapListEl">${chapters.map((c, i) =>
         `<button class="abChap focusable${i === activeChapIdx ? ' playing' : ''}" data-ci="${i}"><span class="abChapTitle">${abEsc(c.title)}</span><span class="abChapT">${abFmt(c.startMs / 1000)}</span></button>`).join('')}</div>
     </div>` : '';
-  // Bookmarks saved from the player (localStorage per ASIN). Jump resumes at the saved spot; ✕ deletes.
-  const bms = JSON.parse(localStorage.getItem('ab_bm_' + asin) || '[]');
+  // Bookmarks saved from the player (localStorage per profile + ASIN). Jump resumes at the saved spot; ✕ deletes.
+  const bms = abLoadBookmarks(asin);
   const bmHtml = bms.length ? `<div class="abChaps abBms">
       <div class="abChapsHead" style="margin-bottom:10px">Bookmarks <span class="abChapsN">${bms.length}</span></div>
       <div class="abChapList">${bms.map((b, i) =>
@@ -43885,8 +43905,8 @@ async function openAbDetail(asin, fallback) {
   }));
   $('abDwrap').querySelectorAll('.abBmDel').forEach((el) => el.addEventListener('click', (e) => {
     e.stopPropagation();
-    const arr = JSON.parse(localStorage.getItem('ab_bm_' + asin) || '[]');
-    arr.splice(+el.dataset.bi, 1); localStorage.setItem('ab_bm_' + asin, JSON.stringify(arr));
+    const arr = abLoadBookmarks(asin);
+    arr.splice(+el.dataset.bi, 1); abSaveBookmarks(asin, arr);
     openAbDetail(asin, fallback); // re-render the detail so the bookmarks section updates
   }));
   abLoadRelated(book, fallback, reqId, asin); // lazily add "Rest of the series" + "More by this author" rows
@@ -44373,15 +44393,14 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
   });
   $('abBookmark').addEventListener('click', () => {
     const n = AB.now; if (!n || !n.asin) return;
-    const k = 'ab_bm_' + n.asin;
-    const list = JSON.parse(localStorage.getItem(k) || '[]');
+    const list = abLoadBookmarks(n.asin);
     // Label the bookmark by its chapter/part so it's meaningful in the detail-page Bookmarks list.
     // Multi-file: store the track index + in-track offset (audio.currentTime resets per track); single
     // M4B: store the absolute file position and the current chapter title.
     const label = n.multi ? (typeof abTrackLabel === 'function' ? abTrackLabel(n.trackIdx) : ('Part ' + (n.trackIdx + 1)))
       : (n.curChap >= 0 && n.chapters[n.curChap] ? n.chapters[n.curChap].title : '');
     list.push({ pos: Math.floor(audio.currentTime), track: n.multi ? n.trackIdx : null, label, at: Date.now() });
-    localStorage.setItem(k, JSON.stringify(list));
+    abSaveBookmarks(n.asin, list);
     toast('Bookmarked at ' + abFmt(audio.currentTime));
     const btn = $('abBookmark'); btn.classList.add('on'); setTimeout(() => btn && btn.classList.remove('on'), 700);
   });

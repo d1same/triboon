@@ -6,6 +6,7 @@
 
 const MAX_PLAYS = 8;
 const MAX_EVENTS = 160;
+const MAX_MOUNTS = 256;
 const OPEN_MS = 3 * 60 * 60 * 1000;
 
 const byUser = new Map();
@@ -77,7 +78,14 @@ function note(uid, sessionId, text, opts = {}) {
 
 function bindMount(mountId, uid, sessionId, opts = {}) {
   if (!mountId || !uid || !sessionId) return;
-  byMount.set(String(mountId), { uid, sessionId });
+  const k = String(mountId);
+  byMount.delete(k);
+  byMount.set(k, { uid, sessionId });
+  while (byMount.size > MAX_MOUNTS) {
+    const oldest = byMount.keys().next().value;
+    if (oldest === undefined) break;
+    byMount.delete(oldest);
+  }
   if (opts.text) note(uid, sessionId, opts.text, opts);
   else touchPlay(uid, sessionId, opts.title);
 }
@@ -90,9 +98,10 @@ function noteMount(mountId, text, opts = {}) {
 
 // A provider refusal has no session of its own. Attach it to the play
 // that is on screen, not to every old episode still in memory.
-function noteOpen(text) {
+function noteOpen(text, uid = null) {
   const now = Date.now();
-  for (const list of byUser.values()) {
+  const lists = uid ? [byUser.get(uid)].filter(Boolean) : [...byUser.values()];
+  for (const list of lists) {
     let best = null;
     for (const play of list) {
       if (play.stopped) continue;

@@ -191,6 +191,10 @@ class LibraryDb {
       if (r && r.changes) {
         const hit = this._searchCache.get(libId);
         if (hit) hit.scannedAt = scannedAt;
+        const gh = this._genreCache.get(libId);
+        if (gh) gh.scannedAt = scannedAt;
+        const fh = this._facetCache.get(libId);
+        if (fh) fh.scannedAt = scannedAt;
       }
       return !!(r && r.changes);
     } catch (e) { this.error = e; return false; }
@@ -198,13 +202,13 @@ class LibraryDb {
 
   replaceLibrary(libId, scannedAt, items = []) {
     if (!this.available || !this.db) return false;
-    const insert = this.db.prepare(`
+    try {
+      const insert = this.db.prepare(`
       INSERT INTO library_items
       (lib_id, idx, kind, show_idx, tmdb_id, season, episode, title, title_key, year, rating,
        added_at, file, art_file, dir, genres, payload, item_key)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    try {
       this.db.exec('BEGIN IMMEDIATE');
       this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
       this.db.prepare('INSERT OR REPLACE INTO library_meta (lib_id, scanned_at) VALUES (?, ?)')
@@ -244,17 +248,30 @@ class LibraryDb {
     }
   }
 
+  libraryIds() {
+    if (!this.available || !this.db) return [];
+    try {
+      return this.db.prepare('SELECT lib_id FROM library_meta').all().map((r) => r && r.lib_id).filter(Boolean);
+    } catch { return []; }
+  }
+
   deleteLibrary(libId) {
     if (!this.available || !this.db) return false;
     try {
+      this.db.exec('BEGIN IMMEDIATE');
       this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
       this.db.prepare('DELETE FROM library_meta WHERE lib_id = ?').run(libId);
+      this.db.exec('COMMIT');
       this._genreCache.delete(libId);
       this._facetCache.delete(libId);
       this._searchCache.delete(libId);
       this.checkpoint();
       return true;
-    } catch (e) { this.error = e; return false; }
+    } catch (e) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      this.error = e;
+      return false;
+    }
   }
 
   item(libId, idx) {
@@ -486,7 +503,7 @@ class LibraryDb {
         const like = `%${query.replace(/[%_]/g, '')}%`;
         args.push(like, like);
       }
-      const letter = String(starts || '').trim().toLowerCase();
+      const letter = String(starts || '').trim().toLowerCase().replace(/[%_]/g, '');
       if (letter) {
         where += ` AND (
           CASE

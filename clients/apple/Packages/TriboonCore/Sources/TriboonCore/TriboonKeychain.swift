@@ -10,15 +10,22 @@ public enum TriboonKeychain {
     public static func save(_ value: String, forKey key: String, service: String = defaultService) {
         #if canImport(Security)
         guard let data = value.data(using: .utf8) else { return }
-        delete(forKey: key, service: service)
-        let query: [String: Any] = [
+        let lookup: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
+        ]
+        let attrs: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        SecItemAdd(query as CFDictionary, nil)
+        let status = SecItemUpdate(lookup as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = lookup
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
         #endif
     }
 

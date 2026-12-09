@@ -435,6 +435,8 @@ final class TVAppState: ObservableObject {
         UserDefaults.standard.set(clamped, forKey: Self.screensaverMinKey)
     }
 
+    private var pendingDeepLinkURL: URL?
+
     func handleDeepLink(_ url: URL) {
         guard url.scheme?.lowercased() == "triboon",
               url.host?.lowercased() == "title" else { return }
@@ -442,15 +444,31 @@ final class TVAppState: ObservableObject {
         guard parts.count >= 2,
               (parts[0] == "movie" || parts[0] == "tv"),
               let tmdbId = Int(parts[1]), tmdbId > 0 else { return }
+        if !isSessionReady || needsProfilePick || api == nil {
+            pendingDeepLinkURL = url
+            return
+        }
         let kind = parts[0]
         Task { @MainActor [weak self] in
             guard let self, let api = self.api, self.isSessionReady, !self.needsProfilePick else { return }
-            if let loaded = try? await api.fetchTMDBDetail(mediaType: kind, tmdbId: tmdbId) {
+            do {
+                let loaded = try await api.fetchTMDBDetail(mediaType: kind, tmdbId: tmdbId)
                 self.deepLinkTitle = loaded
-            } else {
+            } catch TriboonAPIError.serverError(let code, _) where code == 401 || code == 403 {
+                // Respect parental/maturity or auth restriction instead of opening a stub card.
+                return
+            } catch TriboonAPIError.unauthorized {
+                return
+            } catch {
                 self.deepLinkTitle = TMDBTitle(id: tmdbId, mediaType: kind, title: kind == "movie" ? "Title" : nil, name: kind == "tv" ? "Series" : nil)
             }
         }
+    }
+
+    func replayPendingDeepLink() {
+        guard let url = pendingDeepLinkURL, isSessionReady, !needsProfilePick else { return }
+        pendingDeepLinkURL = nil
+        handleDeepLink(url)
     }
 
     func loadAdminUsersAndInvites() async {
@@ -573,6 +591,7 @@ final class TVAppState: ObservableObject {
         pinError = nil
         UserDefaults.standard.set(id, forKey: Self.profileKey)
         loadRecentSearchesForActiveProfile()
+        replayPendingDeepLink()
         homeRefreshTask = Task { @MainActor [weak self] in
             await self?.refreshHome()
         }
@@ -849,6 +868,7 @@ final class TVAppState: ObservableObject {
             loadRecentSearchesForActiveProfile()
             needsProfilePick = false
             isSessionReady = true
+            replayPendingDeepLink()
             startPresenceLoop()
             await refreshHome()
         } catch TriboonAPIError.unauthorized {
@@ -1219,6 +1239,9 @@ final class TVAppState: ObservableObject {
                 }
             } else {
                 iptvFavoriteChannels.removeAll { $0.idx == existing.idx }
+            }
+            if let visPos = iptvVisibleChannels.firstIndex(where: { $0.idx == existing.idx }) {
+                iptvVisibleChannels[visPos] = updated
             }
         } catch {
             showError(for: error)
@@ -2042,7 +2065,7 @@ final class TVAppState: ObservableObject {
         playback.loadSidecarSubtitles(from: url, timeout: 45)
     }
 
-    func disableSubtitles() {
+    func disableSubtitles(clearAVTrack: Bool = true) {
         subAutoSyncTask?.cancel()
         subAutoSyncTask = nil
         isSyncingSubtitles = false
@@ -2051,7 +2074,9 @@ final class TVAppState: ObservableObject {
         activeSubtitleLabel = "Off"
         subtitleOffsetSeconds = 0
         playback.clearSidecarSubtitles()
-        Task { await playback.selectSubtitleTrack(id: nil) }
+        if clearAVTrack {
+            Task { await playback.selectSubtitleTrack(id: nil) }
+        }
     }
 
     func selectServerAudioTrack(_ track: ProbedAudioTrack) {

@@ -50,6 +50,8 @@ async function walkRar4Volume(vol, volIdx) {
       if (flags & 0x0080) { headersEncrypted = true; break; } // -hp: everything after is encrypted
       off += hsize;
     } else if (type === 0x74) { // file header
+      const minNeed = (flags & 0x100) ? 40 : 32;
+      if (hsize < minNeed) throw new Error(`rar4: truncated file header size at ${off}`);
       const h = await vol.readAt(off, hsize);
       if (h.length < hsize) throw new Error(`rar4: truncated file header at ${off}`);
       // Layout after the 7-byte base: PACK u32(7) UNP u32(11) HOST u8(15) CRC u32(16)

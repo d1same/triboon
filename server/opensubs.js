@@ -100,7 +100,7 @@ function request(method, url, { key, bearer, body, timeoutMs = 10000, deadlineMs
         const allowAuth = noDowngrade && (sameOrigin || (next.protocol === 'https:' && subtitleDownloadNeedsAuth(next.href, url)));
         const redirectKey = key && allowAuth ? key : undefined;
         const redirectBearer = bearer && allowAuth ? bearer : undefined;
-        if (redirectKey && !next.searchParams.has('key')) next.searchParams.set('key', redirectKey);
+        if (redirectKey && !next.searchParams.has('key') && subtitleDownloadNeedsAuth(next.href, url)) next.searchParams.set('key', redirectKey);
         const keepBody = res.statusCode === 307 || res.statusCode === 308;
         const nextMethod = (!keepBody && (res.statusCode === 301 || res.statusCode === 302 || res.statusCode === 303)) ? 'GET' : method;
         return request(nextMethod, next.href,

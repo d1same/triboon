@@ -267,13 +267,21 @@ function inspectBackup(rawBackup, passphrase) {
 function saveSafetySnapshot({ store, auth, settings, dataDir, appVersion }) {
   try {
     const dir = path.join(dataDir || store.dir, 'backups');
-    fs.mkdirSync(dir, { recursive: true });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const allScopes = { settings: true, users: true, watch: true, libraries: true };
     const secretPass = String(auth.secret || crypto.randomBytes(16).toString('hex')).slice(0, 64);
     const snap = createBackup({ store, auth, settings, appVersion, scopes: allScopes, passphrase: secretPass });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const name = `pre-import-${stamp}.triboon-backup`;
     fs.writeFileSync(path.join(dir, name), JSON.stringify(snap.backup), { mode: 0o600 });
+    try {
+      const snaps = fs.readdirSync(dir)
+        .filter((f) => /^pre-import-.+\.triboon-backup$/.test(f))
+        .sort();
+      for (const old of snaps.slice(0, Math.max(0, snaps.length - 5))) {
+        try { fs.unlinkSync(path.join(dir, old)); } catch {}
+      }
+    } catch {}
     return name;
   } catch {
     return null;
@@ -281,13 +289,16 @@ function saveSafetySnapshot({ store, auth, settings, dataDir, appVersion }) {
 }
 
 function applyBackup({ store, auth, settings, dataDir, appVersion = '0.0.0', rawBackup, passphrase, scopes, onApplied }) {
+  if (store && store.freezeCriticalWrites) {
+    throw Object.assign(new Error('Server is in safe mode (secret unavailable); resolve storage before restoring a backup'), { status: 503 });
+  }
   const payload = decryptPayload(rawBackup, passphrase);
   const reqScopes = normalizeScopes(scopes, { defaultAll: true });
   const available = {
     settings: isPlainObject(payload.data.settings),
     users: isPlainObject(payload.data.users) && Array.isArray(payload.data.users.list),
     watch: WATCH_TABLES.some(([t]) => payload.data[t] !== undefined),
-    libraries: payload.data.libraries !== undefined,
+    libraries: isPlainObject(payload.data.libraries) && Array.isArray(payload.data.libraries.list),
   };
   const toRestore = {
     settings: reqScopes.settings && available.settings,
@@ -322,7 +333,7 @@ function applyBackup({ store, auth, settings, dataDir, appVersion = '0.0.0', raw
   }
   if (toRestore.watch) {
     for (const [table, fallback] of WATCH_TABLES) {
-      if (payload.data[table] !== undefined) {
+      if (payload.data[table] !== undefined && isPlainObject(payload.data[table])) {
         store.write(table, payload.data[table] ?? fallback);
         writtenTables.push(table);
       }

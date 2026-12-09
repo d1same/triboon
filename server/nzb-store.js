@@ -33,6 +33,7 @@ class NzbStore {
       return xml;
     } catch {
       this.index.delete(key);
+      this.bytes = Math.max(0, this.bytes - (rec.bytes || 0));
       return null;
     }
   }
@@ -44,14 +45,20 @@ class NzbStore {
   }
 
   async _write(key, xml) {
+    const bytes = Buffer.byteLength(xml);
+    if (bytes > this.maxBytes) return;
     await fs.promises.mkdir(this.dir, { recursive: true });
     const dest = path.join(this.dir, key);
-    const tmp = dest + '.tmp';
-    await fs.promises.writeFile(tmp, xml);
-    await fs.promises.rename(tmp, dest);
+    const tmp = `${dest}.${process.pid}.${(this._tmpSeq = (this._tmpSeq || 0) + 1)}.tmp`;
+    try {
+      await fs.promises.writeFile(tmp, xml);
+      await fs.promises.rename(tmp, dest);
+    } catch (e) {
+      await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
     const prior = this.index.get(key);
     if (prior) this.bytes -= prior.bytes;
-    const bytes = Buffer.byteLength(xml);
     this.index.set(key, { bytes, at: Date.now() });
     this.bytes += bytes;
     await this._evict();
@@ -102,7 +109,9 @@ function getNzbStore() {
 }
 
 function configureNzbStore(dir) {
-  active = dir ? new NzbStore(dir) : null;
+  if (!dir) { active = null; return null; }
+  if (active && active.dir === dir) return active;
+  active = new NzbStore(dir);
   return active;
 }
 

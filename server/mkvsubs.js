@@ -263,6 +263,7 @@ class MkvSubtitleTap {
         }
         const idx = track >= 0 ? this.textIndex(track) : -1;
         if (idx < 0) {
+          if (!Number.isFinite(sz.value)) { cur.sync = true; take(1); continue; }
           take(hl); const avail = buf.length - p; const n = Math.min(sz.value, avail);
           take(n); if (n < sz.value) { cur.skip = sz.value - n; break; }
           continue;

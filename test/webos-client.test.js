@@ -44,6 +44,7 @@ test('LG webOS client: server-url helper validates origins, blocks unsafe scheme
   assert.strictEqual(webosUrl.normalizeServerUrl('192.168.1.50'), 'http://192.168.1.50:7777');
   assert.strictEqual(webosUrl.normalizeServerUrl('media.local'), 'http://media.local:7777');
   assert.strictEqual(webosUrl.normalizeServerUrl('media.local:7777'), 'http://media.local:7777');
+  assert.strictEqual(webosUrl.normalizeServerUrl('nas:7777'), 'http://nas:7777');
   assert.strictEqual(webosUrl.normalizeServerUrl('https://tv.example.com/some/path?x=1'), 'https://tv.example.com');
   assert.strictEqual(webosUrl.normalizeServerUrl('javascript:alert(1)'), '');
   assert.strictEqual(webosUrl.normalizeServerUrl('file:///etc/passwd'), '');

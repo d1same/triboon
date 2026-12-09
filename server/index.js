@@ -2343,6 +2343,7 @@ function sanitizeIptvFfmpegError(err) {
 }
 function sendIptvNativeError(res, status, reason) {
   const code = status >= 400 && status < 600 ? status : 502;
+  const headerReason = String(reason || '').replace(/[^\x20-\x7e]/g, '-').slice(0, 160);
   const body = JSON.stringify({ error: reason });
   res.writeHead(code, {
     'content-type': 'application/json',
@@ -2350,7 +2351,7 @@ function sendIptvNativeError(res, status, reason) {
     'cache-control': 'no-store',
     connection: 'close',
     'x-content-type-options': 'nosniff',
-    'x-triboon-iptv-error': reason,
+    'x-triboon-iptv-error': headerReason,
   });
   res.end(body);
 }
@@ -2840,7 +2841,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
     slot.done(reason);
     // The opener died before the upstream went live — any viewers QUEUED on the hub would hang
     // forever; give them a retryable error (their players re-request and one becomes the opener).
-    hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting — retry'); });
+    hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting - retry'); });
     ctx.req.off('close', onClientClose);
     ctx.req.off('aborted', onClientClose);
     ctx.res.off('close', onClientClose);
@@ -3216,6 +3217,38 @@ async function resolveIptvRemuxRedirect(rawTarget, maxHops = 5) {
   }
   throw new Error('too many live stream redirects');
 }
+async function resolveIptvRemuxRedirectFor(rawTarget, { maxHops = 5, personal = false } = {}) {
+  if (!personal) return resolveIptvRemuxRedirect(rawTarget, maxHops);
+  let current = String(rawTarget || '').trim();
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const pin = await validateAndPinIptvUrl(current, 'Live stream URL', { personal: true });
+    const u = new URL(pin.href);
+    const lib = u.protocol === 'https:' ? https : http;
+    const next = await new Promise((resolve, reject) => {
+      const req = lib.request(u, {
+        method: 'GET',
+        headers: { 'user-agent': IPTV_NATIVE_PROXY_UA, accept: '*/*', connection: 'close' },
+        agent: false,
+        ...(pin && typeof pin.lookup === 'function' ? { lookup: pin.lookup } : {}),
+      }, (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          resolve(new URL(res.headers.location, u).href);
+          return;
+        }
+        req.destroy();
+        resolve('');
+      });
+      req.on('error', reject);
+      req.setTimeout(2500, () => req.destroy(new Error('live remux redirect probe timeout')));
+      req.end();
+    });
+    if (!next) return current;
+    current = next;
+  }
+  throw new Error('too many live stream redirects');
+}
 let iptvRefreshing = false;
 let iptvWarmRunning = false;
 let iptvWarmTimer = null;
@@ -3303,6 +3336,7 @@ async function fetchXtreamM3uChannelsForPlayback(s, key, reason) {
   for (let uaIndex = 0; uaIndex < IPTV_PLAYBACK_USER_AGENTS.length; uaIndex++) {
     try {
       list = await fetchM3uChannelsStream(xtreamM3uPlaylistUrl(s), {
+        personal: !!(s && s.ownerUserId),
         maxChannels: 20000,
         timeoutMs: 15000,
         deadlineMs: 90000,
@@ -3593,7 +3627,7 @@ function fetchM3uChannelsStream(playlistUrl, opts = {}) {
   if (!['http:', 'https:'].includes(u.protocol)) return Promise.reject(new Error('invalid m3u playlist protocol'));
   let validated = null;
   return Promise.resolve()
-    .then(() => validateAndPinIptvUrl(playlistUrl, 'M3U playlist URL'))
+    .then(() => validateAndPinIptvUrl(playlistUrl, 'M3U playlist URL', { personal: !!opts.personal }))
     .then((v) => { validated = v; })
     .then(() => new Promise((resolve, reject) => {
     const channels = [];
@@ -3700,6 +3734,7 @@ async function fetchIptvChannels(s, key) {
           try {
             const r = await fetchUrlExt(u, iptvFetchOptions(xtreamPanelFetchOptions({
               ...opts,
+              personal: !!(s && s.ownerUserId),
               headers: { ...(opts && opts.headers ? opts.headers : {}), 'user-agent': iptvPlaybackUserAgent(uaIndex) },
             })));
             if ((r.status || 0) >= 400) {
@@ -3759,7 +3794,7 @@ async function fetchIptvChannels(s, key) {
   } else if (s.iptvUrl) {
     // Real-world playlists can exceed 500MB because providers mix live, FAST, VOD, and
     // series in one file. Stream-parse and stop at the channel cap instead of buffering it.
-    channels = await fetchM3uChannelsStream(s.iptvUrl, { maxChannels: 20000 });
+    channels = await fetchM3uChannelsStream(s.iptvUrl, { maxChannels: 20000, personal: !!(s && s.ownerUserId) });
   }
   channels = scopeIptvChannels(s, channels);
   if (!channels.length) {
@@ -3910,6 +3945,7 @@ async function fetchXmltvFresh(s, key = epgSourceKey(s), sourceChannels = null, 
   if (!xmltvUrl) return null;
   assertXmltvFetchCurrent(s, key, generation, signal);
   const r = await fetchUrlExt(xmltvUrl, iptvFetchOptions({
+    personal: !!(s && s.ownerUserId),
     timeoutMs: 20000, deadlineMs: 90000, maxBytes: 128 * 1024 * 1024, signal,
   }));
   assertXmltvFetchCurrent(s, key, generation, signal);
@@ -4084,7 +4120,7 @@ async function fetchXtreamEpgAction(s, ch, limit, action, timeouts = {}) {
   const u = `${base}/player_api.php?username=${encodeURIComponent(s.xtUser || '')}&password=${encodeURIComponent(s.xtPass || '')}&action=${action}&stream_id=${ch.xtreamId}&limit=${Math.max(2, Math.min(48, limit))}`;
   let r;
   try {
-    r = await fetchUrlExt(u, iptvFetchOptions({ timeoutMs: timeouts.timeoutMs || 8000, deadlineMs: timeouts.deadlineMs || 15000, maxBytes: 2 * 1024 * 1024 }));
+    r = await fetchUrlExt(u, iptvFetchOptions({ personal: !!(s && s.ownerUserId), timeoutMs: timeouts.timeoutMs || 8000, deadlineMs: timeouts.deadlineMs || 15000, maxBytes: 2 * 1024 * 1024 }));
   } catch (e) {
     throw new Error(`action=${action} host=${iptvSafeHost(s.xtHost)} failed: ${sanitizeIptvLogError(e)}`);
   }
@@ -5450,6 +5486,10 @@ function requestedAudioTrack(ctx, vf) {
 function repositionHls(sess, index) {
   return new Promise((resolve) => {
     if (!sess || sess.closed) return resolve();
+    if (typeof sess.releaseSlot === 'function') {
+      try { sess.releaseSlot(); } catch {}
+      sess.releaseSlot = null;
+    }
     try { if (sess.ff) sess.ff.kill('SIGKILL'); } catch {}
     const step = sess.segmentTime || 2;
     const start = (sess.sessionStart || 0) + index * step;
@@ -5496,7 +5536,7 @@ function repositionHls(sess, index) {
       try { ff.kill('SIGKILL'); } catch {}
       return resolve();
     }
-    if (acquiredSlot) trackVideoTranscodeProcess(ff);
+    if (acquiredSlot) sess.releaseSlot = trackVideoTranscodeProcess(ff);
     sess.ff = ff;
     sess.encodeAt = index;
     let err = '';
@@ -5561,8 +5601,27 @@ async function hlsSegmentListed(sess, name) {
 function closeHlsSession(sess) {
   if (!sess) return;
   sess.closed = true;
-  try { if (sess.ff) sess.ff.kill('SIGKILL'); } catch {}
-  try { if (sess.dir) fs.promises.rm(sess.dir, { recursive: true, force: true }).catch(() => {}); } catch {}
+  if (typeof sess.releaseSlot === 'function') {
+    try { sess.releaseSlot(); } catch {}
+    sess.releaseSlot = null;
+  }
+  const ff = sess.ff;
+  const dir = sess.dir;
+  const rmDir = () => {
+    if (!dir) return;
+    fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+  };
+  if (ff && typeof ff.once === 'function' && ff.exitCode === null && ff.signalCode === null) {
+    let cleaned = false;
+    const cleanup = () => { if (cleaned) return; cleaned = true; clearTimeout(fb); rmDir(); };
+    const fb = setTimeout(cleanup, 1500);
+    if (fb.unref) fb.unref();
+    ff.once('close', cleanup);
+    try { ff.kill('SIGKILL'); } catch { cleanup(); }
+  } else {
+    try { if (ff) ff.kill('SIGKILL'); } catch {}
+    rmDir();
+  }
 }
 // Tear down every HLS session on a mount (called on mount eviction so temp segments don't leak).
 function closeMountHls(vf) {
@@ -8287,8 +8346,11 @@ const H = {
   },
 
   password: async (ctx) => {
+    const key = `pinset:${ctx.user.id}`;
+    if (throttled(ctx, key, { max: 5, windowMs: 60000, lockMs: 60000 })) return;
+    if (ctx.user.role === 'admin' && !profileCanUseAdmin(ctx.user, ctx)) return send(ctx.res, 403, { error: 'admin profile required' });
     const { oldPassword, newPassword } = await readJson(ctx.req);
-    try { auth.changePassword(ctx.user.id, oldPassword, newPassword); send(ctx.res, 200, { ok: true }); }
+    try { auth.changePassword(ctx.user.id, oldPassword, newPassword); limiter.clear(key); send(ctx.res, 200, { ok: true }); }
     catch (e) { send(ctx.res, 400, { error: e.message }); }
   },
 
@@ -8439,6 +8501,14 @@ const H = {
       // profile ever reused the id.
       const prefix = `${ctx.user.id}:${ctx.m[1]}:`;
       store.update('watch', {}, (all) => {
+        for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
+        return all;
+      });
+      store.update('prefs', {}, (all) => {
+        delete all[`${ctx.user.id}:${ctx.m[1]}`];
+        return all;
+      });
+      store.update('watchOrphans', {}, (all) => {
         for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
         return all;
       });
@@ -8750,13 +8820,15 @@ const H = {
     // A stall line without the usenet picture cannot be explained later. Add
     // the per-account line counts (host + numbers only, never credentials).
     const lines = (kind === 'buffer' || kind === 'seek' || kind === 'drop' || kind === 'source') ? usenetLinesSnapshot() : '';
-    const line = `${allowed[kind]}${howLong}${where} — "${name}"${who}${client ? ` [${client}]` : ''} — reason: ${reason}${lines ? ` — lines: ${lines}` : ''}`;
+    const baseLine = `${allowed[kind]}${howLong}${where} — "${name}"${who}${client ? ` [${client}]` : ''} — reason: ${reason}`;
+    const logLine = `${baseLine}${lines ? ` — lines: ${lines}` : ''}`;
+    const storyLine = (lines && profileCanUseAdmin(ctx.user, ctx)) ? logLine : baseLine;
     // A crashed player or a JavaScript error in the app is a failure, not play-by-play:
     // it is written even with debug logging off (deduped a minute at a time).
-    if (kind === 'ui' || kind === 'crash') debug.fail(kind === 'ui' ? 'ui' : 'player', `${clip(body.device, 40) || 'client'}: ${line}`);
-    debug.issue(line);
-    if (sessionId) story.note(ctx.user.id, sessionId, line, { title, at, file });
-    else story.noteOpen(line);
+    if (kind === 'ui' || kind === 'crash') debug.fail(kind === 'ui' ? 'ui' : 'player', `${clip(body.device, 40) || 'client'}: ${logLine}`);
+    debug.issue(logLine);
+    if (sessionId) story.note(ctx.user.id, sessionId, storyLine, { title, at, file });
+    else story.noteOpen(storyLine, ctx.user.id);
     send(ctx.res, 204);
   },
 
@@ -10295,7 +10367,7 @@ const H = {
         if (codeNum && !wrote && overallRemaining() <= 0) return finishLiveStartupTimeout(target);
         if (codeNum && !wrote && !providerRejected && !target.redirectResolved && !target.redirectProbeFailed && shouldResolveIptvRemuxRedirect(err) && !ctx.res.destroyed && startupRemaining() > 1500) {
           try {
-            const redirectUrl = await resolveIptvRemuxRedirect(target.url);
+            const redirectUrl = await resolveIptvRemuxRedirectFor(target.url, { maxHops: 5, personal: isPersonalIptv });
             if (redirectUrl && redirectUrl !== target.url && !ctx.res.destroyed) {
               const redirected = { ...target, url: redirectUrl, label: target.label ? `${target.label} redirect` : 'redirect', redirectResolved: true };
               const redirectHls = hlsFriendly || iptvRemuxTargetLikelyHls(redirected);
@@ -10394,7 +10466,7 @@ const H = {
         leaveHub('remux fallback');
         cleanup();
         if (openedHub && hub && !hub.closed && hub.state === 'starting') {
-          hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting — retry'); });
+          hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting - retry'); });
         }
         console.error(`[iptv ts-pipe] "${ch.name}" ${reason} — falling back to URL remux`);
         onFail();
@@ -10484,7 +10556,7 @@ const H = {
             // gone with it, so the hub can never go live. Fail it and take it out of the share map,
             // or every later viewer of this channel joins a hub that never starts (brief 113, P1-3).
             if (openedHub && hub && !hub.closed && hub.state === 'starting') {
-              hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting — retry'); });
+              hub.failAll((res) => { if (!res.headersSent && !res.destroyed) sendIptvNativeError(res, 503, 'live stream restarting - retry'); });
             }
             try { if (!ctx.res.destroyed && !ctx.res.writableEnded) ctx.res.destroy(); } catch {}
           },
@@ -10611,12 +10683,24 @@ const H = {
   watchlistToggle: async (ctx) => {
     const b = await readJson(ctx.req);
     if (!b.key) return send(ctx.res, 400, { error: 'key required' });
-    b.key = canonicalLocalWatchKey(String(b.key), b.meta);
+    const rawKey = String(b.key).trim().slice(0, 200);
+    if (!rawKey) return send(ctx.res, 400, { error: 'key required' });
+    b.key = canonicalLocalWatchKey(rawKey, b.meta);
     const k = `${ctx.user.id}:${b.key}`;
+    const prefix = `${ctx.user.id}:`;
     let on;
     store.update('watchlist', {}, (all) => {
       if (b.on === false || (b.on === undefined && all[k])) { delete all[k]; on = false; }
-      else { all[k] = { meta: b.meta || {}, addedAt: nextStamp() }; on = true; }
+      else {
+        const cleanMeta = sanitizeStoredMediaMeta(clientWatchMeta(b.meta));
+        all[k] = { meta: cleanMeta, addedAt: nextStamp() };
+        on = true;
+        const mine = Object.entries(all).filter(([key]) => key.startsWith(prefix));
+        if (mine.length > 5000) {
+          mine.sort((a, b2) => (Number(a[1] && a[1].addedAt) || 0) - (Number(b2[1] && b2[1].addedAt) || 0));
+          for (const [oldK] of mine.slice(0, mine.length - 5000)) delete all[oldK];
+        }
+      }
       return all;
     });
     if (trakt.status(ctx.user.id).linked) trakt.watchlist(ctx.user.id, b.key, on); // fire-and-forget
@@ -13358,6 +13442,14 @@ Object.assign(H, {
           if (restored.watch) {
             try { debridMemory.reload(); } catch {}
           }
+          if (restored.libraries && libraryDb.available) {
+            try {
+              const keep = new Set((store.read('libraries', { list: [] }).list || []).map((l) => l && l.id).filter(Boolean));
+              for (const id of libraryDb.libraryIds()) {
+                if (!keep.has(id)) libraryDb.deleteLibrary(id);
+              }
+            } catch {}
+          }
         },
       });
       send(ctx.res, 200, res);
@@ -13422,9 +13514,18 @@ Object.assign(H, {
     const uid = ctx.m[1];
     if (uid === ctx.user.id) return send(ctx.res, 400, { error: 'you cannot delete your own account' });
     try {
+      const targetUser = auth.getUser(uid);
+      const targetProfiles = Array.isArray(targetUser && targetUser.profiles) ? targetUser.profiles.map((p) => p && p.id).filter(Boolean) : [];
       const r = auth.deleteUser(uid);
+      for (const pid of targetProfiles) {
+        await fs.promises.rm(avatarFilePath(uid, pid), { force: true }).catch(() => {});
+      }
       const prefix = uid + ':';
       store.update('watch', {}, (all) => {
+        for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
+        return all;
+      });
+      store.update('watchOrphans', {}, (all) => {
         for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
         return all;
       });
@@ -13450,6 +13551,25 @@ Object.assign(H, {
         }
         return doc;
       });
+      try {
+        dropCookieFile(uid);
+        ytGooglePending.delete(uid);
+        const curSet = settings.peek();
+        if ((curSet.ytCookies && Object.hasOwn(curSet.ytCookies, uid))
+            || (curSet.ytGoogleTokens && Object.hasOwn(curSet.ytGoogleTokens, uid))
+            || (curSet.ytCookieIssues && Object.hasOwn(curSet.ytCookieIssues, uid))) {
+          const ytCookies = { ...(curSet.ytCookies || {}) };
+          const ytGoogleTokens = { ...(curSet.ytGoogleTokens || {}) };
+          const ytCookieIssues = { ...(curSet.ytCookieIssues || {}) };
+          delete ytCookies[uid];
+          delete ytGoogleTokens[uid];
+          delete ytCookieIssues[uid];
+          settings.set({ ytCookies, ytGoogleTokens, ytCookieIssues });
+        }
+      } catch {}
+      for (const [k, row] of activitySessions) { if (row && row.userId === uid) activitySessions.delete(k); }
+      for (const [k, row] of presenceSessions) { if (row && row.userId === uid) presenceSessions.delete(k); }
+      for (const [k, row] of remoteCommands) { if (row && row.userId === uid) remoteCommands.delete(k); }
       if (trakt.status(uid).linked) trakt.unlink(uid);
       traktSyncRetryAfter.delete(uid);
       send(ctx.res, 200, r);
@@ -13467,6 +13587,7 @@ Object.assign(H, {
     send(ctx.res, 200, auth.qcPoll(ctx.m[1]));
   },
   qcApprove: async (ctx) => {
+    if (throttled(ctx, `qcapprove:${ctx.user.id}`, { max: 10, windowMs: 60000, lockMs: 60000 })) return;
     try { send(ctx.res, 200, auth.qcApprove(ctx.m[1], ctx.user.id)); }
     catch (e) { send(ctx.res, 400, { error: e.message }); }
   },
@@ -14001,12 +14122,12 @@ Object.assign(H, {
         // Apple native AVPlayer (vcopy=1) also keeps event segments with -c:v copy and 5.1 surround unless audioSafe=1.
         try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: forceAudioSafe, outDir: dir, segmentTime: 2, holdSegments: holdSegs, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
         catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); story.noteMount(vf.id, `hls spawn failed — ${e.message}`); return send(ctx.res, 503, { error: e.message }); }
-        if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
+        const releaseHlsSlot = acquiredHlsSlot ? trackVideoTranscodeProcess(ff) : null;
         story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : (appleCopyVod ? 'vcopy' : 'copy')} audio=${transcodeAudio ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy'} start=${Math.round(sessionStart)}s`);
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
           audioTrack, transcodeAudio, transcodeVideo, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, encodeAt: 0,
-          duration: knownDur, exited: false, exitCode: null, closed: false,
+          duration: knownDur, exited: false, exitCode: null, closed: false, releaseSlot: releaseHlsSlot,
         };
         let err = '';
         ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
@@ -15994,7 +16115,7 @@ async function jellyfinPlay(ctx, body) {
       const allowedLibIds = jellyfinLocalLibraries(ctx).map((lib) => lib.id);
       const localHit = libraryDb.findByTmdb(body.tmdbId, body.mediaType, allowedLibIds, body.season, body.ep);
       if (localHit) {
-        const localPlayed = jellyfinLocalPlay(ctx, localHit.libId, localHit.idx);
+        const localPlayed = await jellyfinLocalPlay(ctx, localHit.libId, localHit.idx);
         if (localPlayed && localPlayed.status === 200) return localPlayed;
       }
     }
@@ -16006,6 +16127,8 @@ function jellyfinPrepare(ctx, body) {
   if (process.env.TRIBOON_SKIP_USENET === '1') return;
   if (!body || !body.q || !ctx || !ctx.user) return;
   return (async () => {
+    const jfMatLevel = profileLevelFor(ctx.user, body.profileId, ctx);
+    if (jfMatLevel < 4 && !(await maturityAllowsPlay(jfMatLevel, body.tmdbId, body.mediaType).catch(() => jfMatLevel > 2))) return;
     const spec = { ...body };
     Object.assign(spec, await catalogFactsFor(spec.year, spec.tmdbId, spec.mediaType, spec.season, spec.ep));
     const allow4k = settings.peek().jellyfinAllow4k === true && spec.allow4k === true;
@@ -16290,7 +16413,7 @@ async function jellyfinSubtitleBody(ctx, mountId, streamIndex) {
 function jellyfinLocalLibraries(ctx) {
   return store.read('libraries', { list: [] }).list
     .filter((lib) => lib && lib.id && lib.path)
-    .filter((lib) => !(lib.users && lib.users.length && ctx.user && ctx.user.role !== 'admin' && !lib.users.includes(ctx.user.id)))
+    .filter((lib) => !(lib.users && lib.users.length && ctx && ctx.user && ctx.user.role !== 'admin' && !lib.users.includes(ctx.user.id)))
     .map((lib) => ({ id: String(lib.id), name: String(lib.name || 'Library').slice(0, 40), kind: lib.kind || 'movie' }));
 }
 
@@ -16340,9 +16463,13 @@ function jellyfinLocalOne(ctx, libId, idx) {
   return jellyfinUnboundItem(item);
 }
 
-function jellyfinLocalPlay(ctx, libId, idx) {
+async function jellyfinLocalPlay(ctx, libId, idx) {
   const found = localLibraryItemFor(ctx, libId, idx);
   if (found.error) return { status: found.status || 404, body: { error: found.error } };
+  const jfMatLevel = profileLevelFor(ctx.user, null, ctx);
+  if (jfMatLevel < 4 && !(await localItemMaturityAllowed(jfMatLevel, libId, found.item))) {
+    return { status: 403, body: { error: 'restricted' } };
+  }
   const mounted = localMountFor(ctx, libId, idx, {}, {});
   if (mounted.error) return { status: mounted.status || 404, body: { error: mounted.error } };
   return {
@@ -16678,9 +16805,11 @@ async function jellyfinLiveChannels(ctx) {
   try { state = await ensureIptvChannelStateForUser(ctx.user); } catch { return []; }
   const favs = new Set((store.read('iptvfavs', {})[ctx.user.id]) || []);
   const hiddenGroups = ctx.user.role === 'admin' ? null : new Set(s.iptvHiddenGroups || []);
+  const hideAdult = accountMaturityCapOf(ctx.user) < 4;
   const out = [];
   for (const ch of (state && state.channels) || []) {
     if (!ch || (hiddenGroups && hiddenGroups.size && iptvGroupHiddenGlobally(ch, hiddenGroups))) continue;
+    if (hideAdult && isAdultIptvChannel(ch)) continue;
     const nativeMime = ch.nativeMime || iptvNativeMime(ch.nativeUrl || ch.url);
     out.push({
       idx: ch.idx,
@@ -17150,13 +17279,15 @@ const server = http.createServer(async (req, res) => {
     try { const s = fs.statSync(full); if (s.isFile()) sst = s; } catch {}
     if (sst) {
       const etag = `W/"${sst.size}-${Math.round(sst.mtimeMs)}"`;
-      const headers = { 'content-type': MIME[path.extname(full)] || 'application/octet-stream',
+      const extLower = path.extname(full).toLowerCase();
+      const isHtml = extLower === '.html';
+      const headers = { 'content-type': MIME[extLower] || 'application/octet-stream',
         'x-content-type-options': 'nosniff', etag };
       // Without an explicit policy, Chrome/WebView HEURISTICALLY caches index.html — the TV
       // app then runs a stale UI for days after a deploy. Revalidate on every load (cheap on
       // LAN; the page is one file) so every client always runs the UI the server ships.
-      headers['cache-control'] = full.endsWith('.html') ? 'no-cache' : 'private, max-age=3600';
-      if (full.endsWith('.html')) {
+      headers['cache-control'] = isHtml ? 'no-cache' : 'private, max-age=3600';
+      if (isHtml) {
         // Jellyfin's page loads its own bundles and posters from the catalog host.
         // Triboon's page stays locked down.
         headers['content-security-policy'] = webRoot !== WEB_DIR
@@ -17435,9 +17566,13 @@ async function shutdown() {
   if (pool) { pool.close(); pool = null; }
   for (const old of retiredPools.keys()) { try { old.close(); } catch {} }
   retiredPools.clear();
+  try {
+    const segDisk = getSegmentDisk();
+    if (segDisk && segDisk.enabled) await segDisk.flush({ saveIndex: true });
+  } catch {}
   libraryDb.close();
-  store.close();
   await store.settled();
+  store.close();
   return new Promise((r) => {
     server.close(r);
     // Drop idle keep-alive sockets immediately so graceful shutdown / restarts never stall for keepAliveTimeout.

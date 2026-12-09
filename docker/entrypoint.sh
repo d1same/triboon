@@ -8,9 +8,9 @@ set -e
 PUID="${PUID:-99}"
 PGID="${PGID:-100}"
 UMASK="${UMASK:-022}"
+umask "$UMASK"
 
 if [ "$(id -u)" = "0" ]; then
-  umask "$UMASK"
 
   if ! getent group "$PGID" >/dev/null 2>&1; then
     addgroup -g "$PGID" triboon

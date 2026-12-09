@@ -134,6 +134,10 @@ class Store {
   // Mutate-in-place helper: mutator receives the current doc, return value is persisted.
   update(table, fallback, mutator) {
     const cur = this.read(table, fallback);
+    if (this.unreadable.has(table)) {
+      try { console.error(`[store] refusing update on unreadable '${table}' — protecting intact file on disk.`); } catch {}
+      return cur;
+    }
     const next = mutator(cur) ?? cur;
     return this.write(table, next);
   }
@@ -210,10 +214,12 @@ class Store {
         }
         // Stage 2: the rename. If a newer synchronous flush already landed on disk while Stage 1
         // was awaiting, discard the older temp file instead of clobbering newer durable bytes.
+        let stage2Ran = false;
         if (tmpWritten && (this._syncWrites.get(table) || 0) !== syncWrites) {
           this._unlinkTmp(tmp);
           ok = true;
         } else if (tmpWritten) {
+          stage2Ran = true;
           try {
             await fs.promises.rename(tmp, file);
             fs.promises.chmod(file, 0o600).catch(() => {});
@@ -236,7 +242,9 @@ class Store {
         }
         if (ok) { this._lastFlushAt.set(table, Date.now()); this._noteFlushRecovered(); }
         // A sync flush ran during Stage 2's rename, so ensure the newer sync state is on disk.
-        if ((this._syncWrites.get(table) || 0) !== syncWrites) this._writeTableSync(table);
+        if (stage2Ran && (this._syncWrites.get(table) || 0) !== syncWrites) {
+          if (!this._writeTableSync(table)) this.dirty.add(table);
+        }
       }
     } finally {
       this._flushingAsync = false;
@@ -282,7 +290,9 @@ class Store {
 
   _writeTableSync(table) {
     this._syncWrites.set(table, (this._syncWrites.get(table) || 0) + 1);
-    const json = JSON.stringify(this.cache.get(table), null, 0);
+    let json;
+    try { json = JSON.stringify(this.cache.get(table), null, 0); }
+    catch (serErr) { this.lastFlushError = serErr; return false; }
     const file = this._file(table);
     const tmp = this._tmpFile(file);
     // Stage 1: the temp copy. A failure here (full disk) must not touch the live file: the old

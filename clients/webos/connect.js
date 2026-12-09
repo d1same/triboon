@@ -235,11 +235,12 @@
       .concat(cancelBtn && !cancelBtn.hidden ? [cancelBtn] : [])
       .concat(retryBtn.hidden ? [] : [retryBtn])
       .filter((el) => el && !el.disabled);
+    if (!focusables.length) return;
     const idx = focusables.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || code === 40) {
+    if (e.key === 'ArrowDown' || code === 40 || (document.activeElement !== input && (e.key === 'ArrowRight' || code === 39))) {
       e.preventDefault();
       focusables[Math.min(focusables.length - 1, idx < 0 ? 0 : idx + 1)].focus();
-    } else if (e.key === 'ArrowUp' || code === 38) {
+    } else if (e.key === 'ArrowUp' || code === 38 || (document.activeElement !== input && (e.key === 'ArrowLeft' || code === 37))) {
       e.preventDefault();
       focusables[Math.max(0, idx < 0 ? 0 : idx - 1)].focus();
     }

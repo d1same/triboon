@@ -49,10 +49,19 @@ class SegmentDiskCache {
   }
 
   configure({ dir, enabled, maxBytes } = {}) {
-    if (dir) this.dir = dir;
+    if (dir && dir !== this.dir) {
+      this.dir = dir;
+      this._loaded = false;
+      this.index.clear();
+      this.bytes = 0;
+    }
+    const shrunk = maxBytes > 0 && Math.floor(maxBytes) < this.maxBytes;
     if (maxBytes > 0) this.maxBytes = Math.floor(maxBytes);
     this.enabled = enabled === true && !!this.dir;
     if (!this.enabled) this._clearTimers();
+    else if (shrunk && this._loaded && this.bytes > this.maxBytes) {
+      this._evict().then(() => this._scheduleIndex()).catch(() => {});
+    }
   }
 
   stats() {
@@ -166,7 +175,9 @@ class SegmentDiskCache {
     this._clearTimers();
     this.queue = [];
     this.queuedBytes = 0;
+    if (this._loading) { try { await this._loading; } catch {} }
     if (this._flushing) { try { await this._flushing; } catch {} }
+    if (this._savingIndex) { try { await this._savingIndex; } catch {} }
     this.index.clear();
     this.bytes = 0;
     this._loaded = true;
@@ -181,6 +192,7 @@ class SegmentDiskCache {
   }
 
   async _load() {
+    const gen = this._gen || 0;
     this.index.clear();
     this.bytes = 0;
     if (!this.dir) {
@@ -189,10 +201,11 @@ class SegmentDiskCache {
     }
     try {
       const raw = await fs.promises.readFile(path.join(this.dir, 'index.json'), 'utf8');
+      if (gen !== (this._gen || 0)) return;
       const parsed = JSON.parse(raw);
       const entries = parsed && parsed.entries ? parsed.entries : {};
       for (const [key, rec] of Object.entries(entries)) {
-        if (!rec || !(rec.bytes > 0)) continue;
+        if (!/^[a-f0-9]{64}$/.test(key) || !rec || !(rec.bytes > 0)) continue;
         this.index.set(key, {
           bytes: rec.bytes,
           crc: Number.isInteger(rec.crc) ? rec.crc >>> 0 : null,
@@ -208,7 +221,7 @@ class SegmentDiskCache {
     } catch {
       // Missing index is a cold closet.
     }
-    this._loaded = true;
+    if (gen === (this._gen || 0)) this._loaded = true;
   }
 
   async _flushNow({ saveIndex = false } = {}) {
@@ -226,12 +239,14 @@ class SegmentDiskCache {
     await fs.promises.mkdir(this.dir, { recursive: true });
     for (const job of jobs) {
       if (gen !== (this._gen || 0)) return;
+      let tmp = null;
       try {
         const dest = this._blobPath(job.key);
         await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-        const tmp = dest + '.tmp';
+        tmp = `${dest}.${process.pid}.${(this._tmpSeq = (this._tmpSeq || 0) + 1)}.tmp`;
         await fs.promises.writeFile(tmp, job.buf);
         await fs.promises.rename(tmp, dest);
+        tmp = null;
         const prior = this.index.get(job.key);
         if (prior) {
           this.bytes -= prior.bytes;
@@ -251,6 +266,7 @@ class SegmentDiskCache {
         this.bytes += job.buf.length;
         this.writes++;
       } catch {
+        if (tmp) await fs.promises.rm(tmp, { force: true }).catch(() => {});
         // A failed copy must not stall Play. The article stays in RAM.
       }
     }
@@ -292,19 +308,33 @@ class SegmentDiskCache {
     try { await fs.promises.rm(this._blobPath(key), { force: true }); } catch {}
   }
 
-  async _saveIndex() {
-    if (!this.dir) return;
-    const entries = {};
-    for (const [key, rec] of this.index) entries[key] = rec;
-    const dest = path.join(this.dir, 'index.json');
-    const tmp = `${dest}.${process.pid}.${(this._tmpSeq = (this._tmpSeq || 0) + 1)}.tmp`;
-    try {
-      await fs.promises.mkdir(this.dir, { recursive: true });
-      await fs.promises.writeFile(tmp, JSON.stringify({ v: 1, entries }));
-      await fs.promises.rename(tmp, dest);
-    } catch {
-      try { await fs.promises.rm(tmp, { force: true }); } catch {}
-    }
+  _saveIndex() {
+    if (!this.dir) return Promise.resolve();
+    const run = async () => {
+      const gen = this._gen || 0;
+      const entries = {};
+      for (const [key, rec] of this.index) entries[key] = rec;
+      const dest = path.join(this.dir, 'index.json');
+      const tmp = `${dest}.${process.pid}.${(this._tmpSeq = (this._tmpSeq || 0) + 1)}.tmp`;
+      try {
+        await fs.promises.mkdir(this.dir, { recursive: true });
+        if (gen !== (this._gen || 0)) return;
+        await fs.promises.writeFile(tmp, JSON.stringify({ v: 1, entries }));
+        if (gen !== (this._gen || 0)) {
+          await fs.promises.rm(tmp, { force: true }).catch(() => {});
+          return;
+        }
+        await fs.promises.rename(tmp, dest);
+      } catch {
+        try { await fs.promises.rm(tmp, { force: true }); } catch {}
+      }
+    };
+    const prev = this._savingIndex || Promise.resolve();
+    const next = prev.catch(() => {}).then(run);
+    this._savingIndex = next.finally(() => {
+      if (this._savingIndex === next) this._savingIndex = null;
+    });
+    return this._savingIndex;
   }
 
   _blobPath(key) {

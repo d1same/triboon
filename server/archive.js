@@ -548,6 +548,7 @@ class ArchiveVirtualFile {
   async triage(sampleCount = 6) {
     const all = [];
     for (const v of this.vols) for (const s of v.segments) all.push(s);
+    if (!all.length) return this.health;
     const idxs = new Set([0, all.length - 1]);
     while (idxs.size < Math.min(sampleCount, all.length)) {
       idxs.add(Math.floor(Math.random() * all.length));

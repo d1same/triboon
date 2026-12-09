@@ -307,7 +307,7 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
     const cur = (it.key && next.byKey.get(it.key)) || it;
     return { key: watchKeyOf(cur), item: cur };
   };
-  const put = (doc, fromFull, toFull, row, stamp) => {
+  const put = (doc, fromFull, toFull, row, stamp, skipDelete = false) => {
     const have = doc[toFull];
     let meta = stamp ? { ...(row.meta || {}), ...stamp } : row.meta;
     // A row that lands on a catalog key carries that catalog id in its meta, as rows saved there by
@@ -335,7 +335,7 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
     else if (have && !keepMoved && replay(have, row)) keepMoved = true;
     if (keepMoved) doc[toFull] = moved;
     else stats.merged++;
-    if (fromFull !== toFull) delete doc[fromFull];
+    if (!skipDelete && fromFull !== toFull) delete doc[fromFull];
     stats.moved++;
     note({ from: fromFull, to: toFull });
   };
@@ -346,6 +346,8 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
     note({ from: fullKey, parked: table, reason });
   };
   const walk = (table, doc, split) => {
+    const stagedMoves = [];
+    const stagedParks = [];
     for (const fullKey of Object.keys(doc || {})) {
       const row = doc[fullKey];
       if (!row) continue;
@@ -359,7 +361,7 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
         // (another item's stamp, a Usenet release as its source, a Trakt import) or its user cannot
         // see this library.
         if (/^tmdb:/i.test(key) && (!rowFromCopy(row, mv.item) || !userSees(prefix.split(':')[0]))) continue;
-        put(doc, fullKey, prefix + mv.to, row, stampFor(mv.item, libId));
+        stagedMoves.push({ fromFull: fullKey, toFull: prefix + mv.to, row, stamp: stampFor(mv.item, libId) });
         continue;
       }
       const lk = parseLocalKey(key);
@@ -370,8 +372,21 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
       stats.legacy++;
       const owner = resolveLegacyRow(row, lk.pos, prev);
       const target = targetFor(owner);
-      if (target && target.key) put(doc, fullKey, prefix + target.key, row, stampFor(target.item, libId));
-      else park(table, doc, fullKey, row, 'unconfirmed');
+      if (target && target.key) {
+        stagedMoves.push({ fromFull: fullKey, toFull: prefix + target.key, row, stamp: stampFor(target.item, libId) });
+      } else {
+        stagedParks.push({ fullKey, row });
+      }
+    }
+    // Two-pass apply prevents swap/chain clobbering (A -> B and B -> A in the same scan).
+    for (const m of stagedMoves) {
+      if (m.fromFull !== m.toFull) delete doc[m.fromFull];
+    }
+    for (const m of stagedMoves) {
+      put(doc, m.fromFull, m.toFull, m.row, m.stamp, true);
+    }
+    for (const pk of stagedParks) {
+      park(table, doc, pk.fullKey, pk.row, 'unconfirmed');
     }
   };
   // watch keys: <uid>:<profile>:<key>; watchlist keys: <uid>:<key>. Ids hold no ':'.

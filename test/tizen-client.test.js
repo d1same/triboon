@@ -21,6 +21,7 @@ test('Samsung Tizen: server URL normalization and validation reject unsafe schem
   assert.strictEqual(urlHelper.normalizeServerUrl('192.168.1.50'), 'http://192.168.1.50:7777');
   assert.strictEqual(urlHelper.normalizeServerUrl('media.local'), 'http://media.local:7777');
   assert.strictEqual(urlHelper.normalizeServerUrl('media.local:7777'), 'http://media.local:7777');
+  assert.strictEqual(urlHelper.normalizeServerUrl('nas:7777'), 'http://nas:7777');
   assert.strictEqual(urlHelper.normalizeServerUrl('https://tv.example.com/foo'), 'https://tv.example.com');
   assert.strictEqual(urlHelper.normalizeServerUrl('javascript:alert(1)'), '');
   assert.strictEqual(urlHelper.normalizeServerUrl('file:///etc/passwd'), '');

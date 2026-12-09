@@ -452,11 +452,18 @@ fn send_mdns_queries(sockets: &[UdpSocket], store: &MdnsRecords, asked_srv: &mut
     }
 }
 
-fn recv_mdns(sockets: &[UdpSocket], store: &mut MdnsRecords) {
+fn recv_mdns(sockets: &[UdpSocket], store: &mut MdnsRecords, deadline: Instant) {
     let mut buf = [0u8; 2048];
+    let mut packets = 0usize;
     for socket in sockets {
-        while let Ok((len, _)) = socket.recv_from(&mut buf) {
-            ingest_mdns(store, &buf[..len]);
+        while packets < 256 && Instant::now() < deadline {
+            match socket.recv_from(&mut buf) {
+                Ok((len, _)) => {
+                    packets += 1;
+                    ingest_mdns(store, &buf[..len]);
+                }
+                Err(_) => break,
+            }
         }
     }
 }
@@ -551,7 +558,7 @@ pub fn discover(timeout: Duration) -> Vec<CastDevice> {
                 send_mdns_queries(&sockets, &store, &mut asked_srv, &mut asked_a);
                 next_query = Instant::now() + Duration::from_millis(350);
             }
-            recv_mdns(&sockets, &mut store);
+            recv_mdns(&sockets, &mut store, deadline);
             if !devices_from_mdns(&store).is_empty() {
                 let hit = *first_hit.get_or_insert_with(Instant::now);
                 if Instant::now().saturating_duration_since(hit) >= Duration::from_millis(250) {
@@ -559,7 +566,7 @@ pub fn discover(timeout: Duration) -> Vec<CastDevice> {
                 }
             }
         }
-        recv_mdns(&sockets, &mut store);
+        recv_mdns(&sockets, &mut store, Instant::now() + Duration::from_millis(120));
     }
     let mut by_id: HashMap<String, CastDevice> = HashMap::new();
     for device in devices_from_mdns(&store) {
@@ -936,8 +943,8 @@ mod session {
             json!({"type":"GET_STATUS","requestId": request_id}),
         )?;
         request_id += 1;
-        let mut transport = wait_for_transport(&mut tls, app_id, Duration::from_secs(4))?;
-        if transport.is_empty() {
+        let mut transport = wait_for_transport(&mut tls, app_id, Duration::from_secs(4), &stop)?;
+        if transport.is_empty() && !stop.load(Ordering::SeqCst) {
             write_json(
                 &mut tls,
                 "sender-0",
@@ -946,7 +953,10 @@ mod session {
                 json!({"type":"LAUNCH","appId": app_id, "requestId": request_id}),
             )?;
             request_id += 1;
-            transport = wait_for_transport(&mut tls, app_id, Duration::from_secs(10))?;
+            transport = wait_for_transport(&mut tls, app_id, Duration::from_secs(10), &stop)?;
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Ok(());
         }
         if transport.is_empty() {
             return Err(format!("{name} did not start the Cast receiver"));
@@ -980,7 +990,7 @@ mod session {
                 }
             }),
         )?;
-        let loaded = wait_for_media(&mut tls, Duration::from_secs(12))?;
+        let loaded = wait_for_media(&mut tls, Duration::from_secs(12), &stop)?;
         on_status(CastStatus {
             connected: true,
             position: if loaded.0 > 0.0 {
@@ -1000,13 +1010,24 @@ mod session {
         let mut last_ping = Instant::now();
         while !stop.load(Ordering::SeqCst) {
             if last_ping.elapsed() >= Duration::from_secs(5) {
-                let _ = write_json(
+                if write_json(
                     &mut tls,
                     "sender-0",
                     "receiver-0",
                     CAST_NAMESPACE_HEARTBEAT,
                     json!({"type":"PING"}),
-                );
+                )
+                .is_err()
+                {
+                    on_status(CastStatus {
+                        connected: false,
+                        position: 0.0,
+                        duration: 0.0,
+                        state: "idle".into(),
+                        device: name.to_string(),
+                    });
+                    break;
+                }
                 last_ping = Instant::now();
             }
             match read_message(&mut tls) {
@@ -1124,9 +1145,10 @@ mod session {
         stream: &mut S,
         app_id: &str,
         timeout: Duration,
+        stop: &AtomicBool,
     ) -> Result<String, String> {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
             match read_message(stream) {
                 Ok(Some(message)) => {
                     if message.namespace == CAST_NAMESPACE_HEARTBEAT
@@ -1154,9 +1176,10 @@ mod session {
     fn wait_for_media<S: Read + Write>(
         stream: &mut S,
         timeout: Duration,
+        stop: &AtomicBool,
     ) -> Result<(f64, f64), String> {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !stop.load(Ordering::SeqCst) {
             match read_message(stream) {
                 Ok(Some(message)) => {
                     if message.namespace == CAST_NAMESPACE_HEARTBEAT
@@ -1170,9 +1193,10 @@ mod session {
                             json!({"type":"PONG"}),
                         );
                     }
-                    if message.payload.contains("LOAD_FAILED")
-                        || message.payload.contains("INVALID_REQUEST")
-                    {
+                    let msg_type = serde_json::from_str::<Value>(&message.payload)
+                        .ok()
+                        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_string));
+                    if matches!(msg_type.as_deref(), Some("LOAD_FAILED") | Some("INVALID_REQUEST")) {
                         return Err("the TV could not load this title".into());
                     }
                     if let Some((position, duration, state)) = parse_media_status(&message.payload)
@@ -1181,7 +1205,7 @@ mod session {
                             return Ok((position, duration));
                         }
                     }
-                    if message.payload.contains("MEDIA_STATUS") {
+                    if msg_type.as_deref() == Some("MEDIA_STATUS") {
                         return Ok((0.0, 0.0));
                     }
                 }

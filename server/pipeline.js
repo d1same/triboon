@@ -2754,9 +2754,15 @@ class Pipeline {
         return;
       }
       const prepared = this._findTitlePreparedReady(params, policy);
-      if (prepared && prepared.candidate && prepared.candidate.pickKey === next.pickKey) return;
+      if (prepared && prepared.candidate && prepared.candidate.pickKey === next.pickKey) {
+        if (!this.mounts.has(res.vf.id) && typeof res.vf.close === 'function') { try { res.vf.close(); } catch {} }
+        return;
+      }
       // The byte check can prove the file damaged while its warm-up is still mounting.
-      if (this._diedForTitle(params, next) === 'damaged') return;
+      if (this._diedForTitle(params, next) === 'damaged') {
+        if (!this.mounts.has(res.vf.id) && typeof res.vf.close === 'function') { try { res.vf.close(); } catch {} }
+        return;
+      }
       res.vf._touched = Date.now();
       if (!mountHasActivePlayback(res.vf)) res.vf._preparedOnly = true;
       if (next.name) res.vf._releaseName = next.name;
@@ -4921,6 +4927,7 @@ class Pipeline {
         : vf.tags.includes('unmappable') ? 'unmappable'
         : 'unsupported';
       recordSelectionVerdict('unstreamable', { streamClass, tags: vf.tags });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: `unstreamable: ${vf.tags.join(',')}`, vf };
     }
 
@@ -4929,6 +4936,7 @@ class Pipeline {
     // picks too — some releases keep Sample/ alongside the movie RARs.
     if (/\bsample\b/i.test(vf.name || '')) {
       recordSelectionVerdict('unstreamable', { streamClass: 'sample' });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: `sample file picked (${vf.name})`, vf };
     }
 
@@ -4936,6 +4944,7 @@ class Pipeline {
     // merely matched the title+author. Streaming one as audio errors on start → "source lost".
     if (mountOpts.audiobook && isNonAudioAudiobookMount(vf)) {
       this._recordVerdict(candidate, 'unstreamable', { streamClass: 'not-audio' });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: `not an audiobook — non-audio file (${vf.name})`, vf };
     }
 
@@ -4950,6 +4959,7 @@ class Pipeline {
       Number(vf.size) || 0, vf.name || candidate.name || '', Number(candidate.sizeBytes) || 0);
     if (stub) {
       recordSelectionVerdict('unstreamable', { streamClass: 'stub', sizeGb: +((Number(vf.size) || 0) / 1e9).toFixed(3) });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: stub, vf };
     }
 
@@ -4959,6 +4969,7 @@ class Pipeline {
     if (typeof vf.deadPieceCount === 'function' && vf.deadPieceCount() > 0) {
       this.metrics.healthGateBlocked++;
       recordSelectionVerdict('blocked', { streamClass: vf.container === 'flat' ? 'flat' : vf.method });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: 'health: blocked', vf };
     }
 
@@ -5002,6 +5013,7 @@ class Pipeline {
     } else if (gate && gate.verdict === 'blocked') {
       this.metrics.healthGateBlocked++;
       recordSelectionVerdict('blocked', { streamClass });
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
       return { fail: 'health: blocked', vf };
     } else if (gate) {
       this.metrics.healthGateResults++;
@@ -5930,7 +5942,7 @@ class Pipeline {
           r.cleanupParent();
           if (i !== winnerIndex) {
             if (r.controller && !r.controller.signal.aborted) r.controller.abort();
-            if (r.vf && typeof r.vf.close === 'function') {
+            if (r.vf && !this.mounts.has(r.vf.id) && typeof r.vf.close === 'function') {
               try { r.vf.close(); } catch {}
             }
           }

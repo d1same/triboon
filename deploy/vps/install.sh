@@ -69,11 +69,30 @@ if [ -z "${SECRET}" ]; then
   fi
 fi
 
+# Validate DOMAIN to prevent .env / Caddyfile injection
+if ! printf '%s' "${DOMAIN}" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'; then
+  echo "Invalid TRIBOON_DOMAIN: ${DOMAIN}" >&2
+  exit 1
+fi
+
+SETUP_TOKEN="${TRIBOON_SETUP_TOKEN:-}"
+if [ -z "${SETUP_TOKEN}" ] && [ -f "${INSTALL_DIR}/.env" ]; then
+  SETUP_TOKEN="$(grep -E '^TRIBOON_SETUP_TOKEN=' "${INSTALL_DIR}/.env" | head -n1 | cut -d= -f2- || true)"
+fi
+if [ -z "${SETUP_TOKEN}" ]; then
+  if command -v openssl >/dev/null 2>&1; then
+    SETUP_TOKEN="$(openssl rand -hex 16)"
+  else
+    SETUP_TOKEN="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+  fi
+fi
+
 umask 077
 cat > "${INSTALL_DIR}/.env" <<EOF
 TRIBOON_DOMAIN=${DOMAIN}
 TRIBOON_TAG=${IMAGE_TAG}
 TRIBOON_SECRET=${SECRET}
+TRIBOON_SETUP_TOKEN=${SETUP_TOKEN}
 TZ=${TZ:-UTC}
 EOF
 chmod 600 "${INSTALL_DIR}/.env"
@@ -93,6 +112,12 @@ fi
 if command -v ufw >/dev/null 2>&1; then
   echo "==> Ensuring firewall allows SSH (22), HTTP (80), and HTTPS (443)..."
   ufw allow 22/tcp >/dev/null 2>&1 || true
+  if [ -n "${SSH_CONNECTION:-}" ]; then
+    active_ssh_port="$(printf '%s' "${SSH_CONNECTION}" | awk '{print $4}')"
+    if printf '%s' "${active_ssh_port}" | grep -Eq '^[0-9]+$' && [ "${active_ssh_port}" -ge 1 ] && [ "${active_ssh_port}" -le 65535 ] && [ "${active_ssh_port}" != "22" ]; then
+      ufw allow "${active_ssh_port}/tcp" >/dev/null 2>&1 || true
+    fi
+  fi
   ufw allow 80/tcp >/dev/null 2>&1 || true
   ufw allow 443/tcp >/dev/null 2>&1 || true
   ufw allow 443/udp >/dev/null 2>&1 || true
@@ -135,6 +160,10 @@ case "$cmd" in
       echo "Usage: triboon-ctl domain tv.yourdomain.com" >&2
       exit 1
     fi
+    if ! printf '%s' "$new_dom" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$'; then
+      echo "Invalid domain: $new_dom" >&2
+      exit 1
+    fi
     sed -i "s|^TRIBOON_DOMAIN=.*|TRIBOON_DOMAIN=${new_dom}|" "${DIR}/.env"
     docker compose up -d --force-recreate caddy
     echo "Updated HTTPS domain to: https://${new_dom}"
@@ -175,6 +204,7 @@ echo ""
 echo "================================================================"
 echo "  Triboon is LIVE!"
 echo "  Open: https://${DOMAIN}"
+echo "  First-run Setup Token: ${SETUP_TOKEN}"
 echo ""
 echo "  Finish first-run admin setup in your browser (takes ~1 minute)."
 echo "  Manage anytime with: triboon-ctl {status|logs|update|backup|domain}"

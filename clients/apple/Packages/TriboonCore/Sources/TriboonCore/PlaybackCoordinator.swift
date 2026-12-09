@@ -655,7 +655,8 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
                 req.setValue("text/vtt, text/plain, */*", forHTTPHeaderField: "Accept")
                 let (data, response) = try await TriboonAPIClient.defaultAPISession.data(for: req)
-                guard !Task.isCancelled,
+                if Task.isCancelled { return }
+                guard data.count <= 5 * 1024 * 1024,
                       let http = response as? HTTPURLResponse,
                       (200..<300).contains(http.statusCode),
                       let text = String(data: data, encoding: .utf8) else {
@@ -674,7 +675,10 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                     self.updateActiveSubtitleCue(at: self.currentTitleSeconds())
                     onMetadata?(syncHeader, shiftMs)
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                if Task.isCancelled || (error as NSError).code == NSURLErrorCancelled { return }
                 await MainActor.run { onMetadata?("error", nil) }
             }
         }

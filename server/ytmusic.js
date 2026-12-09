@@ -494,7 +494,7 @@ function runYtMusicApiRawNow(action, body, { timeoutMs = 12000 } = {}) {
     p.on('close', (code) => {
       clearTimeout(killer);
       if (timedOut) return reject(new Error('ytmusicapi timed out'));
-      if (code !== 0) return reject(new Error(String(err || `ytmusicapi exit ${code}`).trim()));
+      if (code !== 0) return reject(new Error(require('./debug').redact(String(err || `ytmusicapi exit ${code}`)).trim()));
       try { resolve(JSON.parse(out)); } catch { reject(new Error('ytmusicapi returned invalid JSON')); }
     });
     p.stdin.on('error', () => {});
@@ -572,7 +572,7 @@ async function watchQueue(id, { limit = 25, priority = 0 } = {}) {
 const _lyricsCache = new Map();
 const LYRICS_TTL_MS = 30 * 60 * 1000;
 function lyricsCacheKey(id, cookiesPath) {
-  return `${id}:${cookiesPath ? 'linked' : 'public'}`;
+  return streamCacheKey(id, cookiesPath);
 }
 async function trackLyrics(id, { cookiesPath, priority = 0 } = {}) {
   if (!/^[\w-]{11}$/.test(String(id || ''))) throw new Error('bad track id');
@@ -1240,7 +1240,7 @@ async function googleRateSong(accessToken, videoId, liked = true) {
     throw new Error(detail);
   }
   for (const [k, v] of _lyricsCache) {
-    if (k.endsWith('|' + videoId) && v && v.val) v.val.liked = !!liked;
+    if (k.startsWith(videoId + '|') && v && v.value) v.value.liked = !!liked;
   }
   return { ok: true, liked: !!liked };
 }

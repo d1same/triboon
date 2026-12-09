@@ -17,6 +17,7 @@ services:
       - PORT=7777
       - TRIBOON_DATA=/data
       - TRIBOON_SECRET=${TRIBOON_SECRET:?TRIBOON_SECRET must be set in .env}
+      - TRIBOON_SETUP_TOKEN=${TRIBOON_SETUP_TOKEN:-}
       - TRIBOON_TRUST_PROXY=1
       - TZ=${TZ:-UTC}
       # Optional VPS CPU & /tmp guardrails (home/Unraid leave these unset).

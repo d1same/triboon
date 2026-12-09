@@ -658,6 +658,10 @@ class Auth {
 
   importUsersFromBackup(doc) {
     this.validateUsersForBackup(doc);
+    const prevEpochs = new Map();
+    for (const u of (this._users().list || [])) {
+      if (u && u.id) prevEpochs.set(u.id, Number(u.sessionEpoch) || 0);
+    }
     const next = structuredClone(doc);
     for (const u of next.list) {
       if (u && u.totp && typeof u.totp.plainSecret === 'string' && u.totp.plainSecret) {
@@ -667,7 +671,8 @@ class Auth {
         // Cannot verify a foreign server's encrypted blob; drop instead of locking admin out.
         delete u.totp;
       }
-      u.sessionEpoch = (Number(u.sessionEpoch) || 0) + 1;
+      const prev = (u && u.id && prevEpochs.get(u.id)) || 0;
+      u.sessionEpoch = Math.max(Number(u.sessionEpoch) || 0, prev) + 1;
     }
     this._saveUsers(next);
     this.store.flush(['users']);
@@ -903,6 +908,14 @@ class Auth {
 
   // ---- Quick Connect (TV enters a code, phone approves) ----
   qcCreate(deviceName = 'TV', ttlMs = QC_TTL_MS) {
+    if (this.quickConnect.size >= 1000) {
+      this.sweepQuickConnect();
+      while (this.quickConnect.size >= 1000) {
+        const oldest = this.quickConnect.keys().next().value;
+        if (oldest === undefined) break;
+        this.quickConnect.delete(oldest);
+      }
+    }
     let code;
     do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (this.quickConnect.has(code));
     const secret = crypto.randomBytes(16).toString('hex');
@@ -922,8 +935,12 @@ class Auth {
   qcFindBySecret(secret) {
     const want = String(secret || '');
     if (!want) return null;
+    const wantBuf = Buffer.from(want);
     for (const [code, e] of this.quickConnect) {
-      if (e.secret === want) return this._qcGet(code) ? code : null;
+      const curBuf = Buffer.from(String(e.secret || ''));
+      if (curBuf.length === wantBuf.length && crypto.timingSafeEqual(curBuf, wantBuf)) {
+        return this._qcGet(code) ? code : null;
+      }
     }
     return null;
   }

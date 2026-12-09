@@ -839,7 +839,7 @@ public class MainActivity extends Activity {
         if (h.isEmpty()) return false;
         if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
         if (isAndroidLoopbackAlias(h)) return true;
-        if (h.indexOf('.') < 0) return true; // short LAN names like "triboon" or "nas".
+        if (h.indexOf('.') < 0 && !h.matches("[0-9]+") && !h.startsWith("0x")) return true; // short LAN names like "triboon" or "nas".
         if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home.arpa")) return true;
         if (!hostLooksLiteral(h)) return false;
         try {
@@ -905,7 +905,8 @@ public class MainActivity extends Activity {
 
     private boolean isAndroidLoopbackAlias(String host) {
         if (host == null) return false;
-        String h = host.toLowerCase(Locale.US);
+        String h = host.trim().toLowerCase(Locale.US);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
         return "localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h) || "10.0.2.2".equals(h);
     }
 
@@ -1038,7 +1039,7 @@ public class MainActivity extends Activity {
         // Already downloaded this session? Go straight to the installer — if the install prompt didn't
         // surface the first time, a re-press installs instantly instead of downloading all over again.
         if (cachedUpdateApk != null && cachedUpdateApk.isFile()
-                && cachedUpdateApk.length() > 100000 && verifyDownloadedUpdate(cachedUpdateApk)) {
+                && cachedUpdateApk.length() > 100000) {
             launchApkInstall(cachedUpdateApk);
             return;
         }
@@ -1343,6 +1344,7 @@ public class MainActivity extends Activity {
                 return e;
             }
             warmNativeFallbackPin(j.optString("fallbackUrl", ""), "primary fallback");
+            warmNativeFallbackPin(j.optString("subtitleUrl", ""), "subtitle");
             org.json.JSONArray fallbacks = j.optJSONArray("fallbacks");
             if (fallbacks != null) {
                 for (int i = 0; i < fallbacks.length(); i++) {
@@ -6104,7 +6106,9 @@ public class MainActivity extends Activity {
 
     private static String jsQuote(String s) {
         if (s == null || s.isEmpty()) return "''";
-        return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'";
+        return org.json.JSONObject.quote(s)
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
     }
 
     // Our own pause calls set nativePauseCause. Anything else uses ExoPlayer's reason,
@@ -6553,12 +6557,14 @@ public class MainActivity extends Activity {
         nativePlayerView.setVisibility(View.VISIBLE);
         setNativeSubtitleLift(false);
         if (nativeSubtitleOverlay != null) nativeSubtitleOverlay.setVisibility(View.GONE);
-        web.setVisibility(View.VISIBLE);
-        if (!alreadyGuideMode) web.requestFocus();
-        else web.postDelayed(() -> {
-            if (nativeGuideMode && web != null) web.requestFocus();
-        }, 40);
-        web.bringToFront();
+        if (web != null) {
+            web.setVisibility(View.VISIBLE);
+            if (!alreadyGuideMode) web.requestFocus();
+            else web.postDelayed(() -> {
+                if (nativeGuideMode && web != null) web.requestFocus();
+            }, 40);
+            web.bringToFront();
+        }
         nativePlayerLayer.setVisibility(View.VISIBLE);
         nativePlayerLayer.bringToFront();
     }
@@ -6613,7 +6619,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         nativePlayerLayer.setVisibility(View.VISIBLE);
         nativePlayerLayer.bringToFront();
-        web.setVisibility(View.GONE);
+        if (web != null) web.setVisibility(View.GONE);
         nativePlayerLayer.requestFocus();
         updateNativeSubtitleOverlay();
     }
@@ -6621,7 +6627,7 @@ public class MainActivity extends Activity {
     private void closeNativeGuideMode() {
         if (!nativeGuideMode) return;
         int closingEpoch = nativeGuideEpoch;
-        web.evaluateJavascript("window.__tvNativeGuideClosed && window.__tvNativeGuideClosed("
+        evalJs("window.__tvNativeGuideClosed && window.__tvNativeGuideClosed("
                 + closingEpoch + ")", null);
         enterNativeFullscreenMode();
         showNativeChrome(true);
@@ -7833,6 +7839,7 @@ public class MainActivity extends Activity {
             try {
                 if (token != nativeSubtitleLoadToken) return;
                 c = (HttpURLConnection) new URL(fetchUrl).openConnection();
+                c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(7000);
                 c.setReadTimeout(nativeSubtitleReadTimeoutMs(cleanUrl));
                 c.setRequestProperty("Accept", "text/vtt,text/plain,*/*");
@@ -7847,6 +7854,34 @@ public class MainActivity extends Activity {
                     nativeSubtitleConn = c;
                 }
                 int status = c.getResponseCode();
+                String currentBase = cleanUrl;
+                for (int hop = 0; hop < 5 && (status == 301 || status == 302 || status == 303 || status == 307 || status == 308); hop++) {
+                    if (token != nativeSubtitleLoadToken) return;
+                    String loc = c.getHeaderField("Location");
+                    try { c.disconnect(); } catch (Exception ignored) {}
+                    if (loc == null || loc.trim().isEmpty()) {
+                        throw new java.io.IOException("subtitle redirect missing location (" + status + ")");
+                    }
+                    String nextRaw = new URL(new URL(currentBase), loc).toString();
+                    ValidatedNativeUrl nextValidated = validateNativeSubtitleOverlayUrl(nextRaw, null);
+                    currentBase = nextRaw;
+                    c = (HttpURLConnection) new URL(nextValidated.connectUrl).openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(7000);
+                    c.setReadTimeout(nativeSubtitleReadTimeoutMs(cleanUrl));
+                    c.setRequestProperty("Accept", "text/vtt,text/plain,*/*");
+                    if (hostHeaderSafe(nextValidated.hostHeader)) {
+                        c.setRequestProperty("Host", nextValidated.hostHeader);
+                    }
+                    synchronized (nativeSubtitleFetchLock) {
+                        if (token != nativeSubtitleLoadToken) {
+                            try { c.disconnect(); } catch (Exception ignored) {}
+                            return;
+                        }
+                        nativeSubtitleConn = c;
+                    }
+                    status = c.getResponseCode();
+                }
                 if (token != nativeSubtitleLoadToken) return;
                 String body;
                 body = readNativeSubtitleResponse(c, status >= 400, token);
@@ -10216,10 +10251,10 @@ public class MainActivity extends Activity {
         nativeSubtitleShift = 0f;
         nativeHasWyzieSubtitle = false;
         if (notifyClosed && "video".equals(mode)) {
-            web.evaluateJavascript("window.__tvNativeVideoClosed && __tvNativeVideoClosed("
+            evalJs("window.__tvNativeVideoClosed && __tvNativeVideoClosed("
                     + posText + "," + dur + ",false," + playbackToken + ")", null);
         } else if (notifyClosed) {
-            web.evaluateJavascript("window.__tvNativeLiveClosed && __tvNativeLiveClosed()", null);
+            evalJs("window.__tvNativeLiveClosed && __tvNativeLiveClosed()", null);
         }
     }
 
@@ -10766,6 +10801,8 @@ public class MainActivity extends Activity {
 
     // ---- MusicService bridge: hardware/lock-screen controls ----
     // Native VOD wins while it is open; otherwise the command falls back to WebView audio.
+    static boolean hasActiveInstance() { return active != null; }
+
     static void dispatchMediaTransport(String action) {
         MainActivity a = active;
         if (a != null) a.runOnUiThread(() -> {

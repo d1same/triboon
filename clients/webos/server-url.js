@@ -3,10 +3,10 @@
 (function (root) {
   function normalizeServerUrl(raw) {
     const trimmed = String(raw || '').trim();
-    if (!trimmed) return '';
+    if (!trimmed || trimmed.length > 2048) return '';
     if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) return '';
     const hasScheme = /^https?:\/\//i.test(trimmed);
-    const isHostWithPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:\/|$)/i.test(trimmed);
+    const isHostWithPort = /^(?:localhost|\[[0-9a-f:]+\]|[a-z0-9-]+(?:\.[a-z0-9-]+)*):\d+(?:\/|$)/i.test(trimmed);
     const candidate = hasScheme
       ? trimmed
       : (isHostWithPort || !/^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? 'http://' + trimmed : '');

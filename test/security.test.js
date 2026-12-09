@@ -3593,7 +3593,7 @@ test('login: trailing whitespace from Windows paste still authenticates', async 
     assert.strictEqual(spaced.status, 200, 'CR/space from WebView2 paste must not look like a wrong password');
     assert.ok(spaced.json.token);
   } finally {
-    if (own) await new Promise((r, j) => box.server.close((e) => e ? j(e) : r()));
+    if (own) await box.shutdown();
   }
 });
 

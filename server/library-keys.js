@@ -51,10 +51,12 @@ function relPath(root, abs) {
   return memo(relMemo, `${root}\0${abs}`, () => relPathNow(root, abs));
 }
 function relPathNow(root, abs) {
+  const rNorm = String(root).normalize('NFC');
+  const aNorm = String(abs).normalize('NFC');
   for (const mod of [path, path.win32, path.posix]) {
     let r;
-    try { r = mod.relative(String(root), String(abs)); } catch { continue; }
-    if (!r || r.startsWith('..') || mod.isAbsolute(r)) continue;
+    try { r = mod.relative(rNorm, aNorm); } catch { continue; }
+    if (!r || r === '..' || r.startsWith('../') || r.startsWith('..\\') || mod.isAbsolute(r)) continue;
     return normRel(r);
   }
   return null;
@@ -139,7 +141,11 @@ function assignStableKeys(libId, root, items) {
     const e = parseInt(ep.e, 10);
     const slot = sid && Number.isInteger(s) && Number.isInteger(e) ? `${sid}:s${s}e${e}` : null;
     if (slot && !taken.has(slot)) { taken.add(slot); ep.key = `local:${libId}:${slot}`; }
-    else ep.key = `local:${libId}:${hashOf('file', stripExt(rel))}`;
+    else {
+      const stemSlot = `file:${hashOf('file', stripExt(rel))}`;
+      if (!taken.has(stemSlot)) { taken.add(stemSlot); ep.key = `local:${libId}:${hashOf('file', stripExt(rel))}`; }
+      else ep.key = `local:${libId}:${hashOf('path', rel)}`;
+    }
   }
   // Two show folders of this library on one TMDB id: their episodes stay on local keys.
   const showsById = new Map();

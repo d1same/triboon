@@ -999,7 +999,7 @@ struct TVPlayerView: View {
                             let isSel = appState.activeSubtitleId == "av:\(track.id)" || (appState.activeSubtitleId == "off" && track.isSelected)
                             Button {
                                 Task {
-                                    appState.disableSubtitles()
+                                    appState.disableSubtitles(clearAVTrack: false)
                                     await playback.selectSubtitleTrack(id: track.id)
                                     appState.activeSubtitleId = "av:\(track.id)"
                                     appState.activeSubtitleLabel = track.title

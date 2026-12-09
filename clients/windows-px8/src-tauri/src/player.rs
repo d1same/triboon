@@ -671,9 +671,9 @@ where
     }
     let host_header = host_header_for(&parsed);
     if host_header.is_empty()
-        || host_header
-            .chars()
-            .any(|character| character.is_control() || character == ',')
+        || !host_header
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
     {
         return Err(format!("{field} host is invalid"));
     }
@@ -868,7 +868,19 @@ fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String>
             file: file_subtitle_from(payload.subtitle_file.as_ref()),
         },
         subtitle_choices: payload.subtitle_choices,
-        episode_choices: payload.episode_choices,
+        episode_choices: payload
+            .episode_choices
+            .into_iter()
+            .map(|mut ep| {
+                if let Some(obj) = ep.as_object_mut() {
+                    if let Some(raw_still) = obj.get("still").and_then(Value::as_str).map(str::to_string) {
+                        let safe = validated_optional_artwork(&raw_still, server).unwrap_or_default();
+                        obj.insert("still".into(), Value::String(safe));
+                    }
+                }
+                ep
+            })
+            .collect(),
         quiet_seek: payload.quiet_seek,
         percent_resume: payload.percent_resume,
         preferred_audio_language: payload.preferred_audio_language.chars().take(16).collect(),
@@ -1678,7 +1690,12 @@ impl PlayerController {
         if let Some(mut handle) = handle {
             drop(handle.tx);
             if let Some(join) = handle.join.take() {
-                let _ = join.join();
+                // Join off the Win32 UI thread so mpv_destroy/window teardown never AB-BA deadlocks.
+                let _ = thread::Builder::new()
+                    .name("triboon-mpv-shutdown".into())
+                    .spawn(move || {
+                        let _ = join.join();
+                    });
             }
         }
     }
@@ -1959,10 +1976,22 @@ fn eval_cast_devices(app: &tauri::AppHandle, devices: &[cast::CastDevice]) {
     let _ = player.eval(script);
 }
 
+static CAST_DISCOVERY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
 fn start_cast_discovery(app: tauri::AppHandle) {
-    thread::Builder::new()
+    if CAST_DISCOVERY_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct DiscoveryGuard;
+    impl Drop for DiscoveryGuard {
+        fn drop(&mut self) {
+            CAST_DISCOVERY_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    if thread::Builder::new()
         .name("triboon-cast-discover".into())
         .spawn(move || {
+            let _guard = DiscoveryGuard;
             let devices = cast::discover(Duration::from_millis(4000));
             if devices.is_empty() {
                 eval_player_toast(
@@ -1972,7 +2001,10 @@ fn start_cast_discovery(app: tauri::AppHandle) {
             }
             eval_cast_devices(&app, &devices);
         })
-        .ok();
+        .is_err()
+    {
+        CAST_DISCOVERY_IN_FLIGHT.store(false, Ordering::Release);
+    }
 }
 
 fn replace_cast_stop(slot: &Arc<Mutex<Option<Arc<AtomicBool>>>>) -> Arc<AtomicBool> {
@@ -1997,6 +2029,10 @@ fn eval_callback(app: &tauri::AppHandle, name: &str, args: Vec<Value>) {
     let Some(main) = app.get_webview_window(CONNECT_WINDOW_LABEL) else {
         return;
     };
+    let state = app.state::<AppState>();
+    if require_catalog_origin(&main, &state).is_err() {
+        return;
+    }
     let Ok(name_json) = serde_json::to_string(name) else {
         return;
     };
@@ -2041,7 +2077,7 @@ pub fn windows_player_play_vod(
 }
 
 #[tauri::command]
-pub fn windows_player_play_live(
+pub async fn windows_player_play_live(
     app: tauri::AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -2049,7 +2085,10 @@ pub fn windows_player_play_live(
     payload: LivePayload,
 ) -> Result<(), String> {
     let server = require_catalog_origin(&window, &state)?;
-    let mut request = validate_live(payload, &server)?;
+    let server_for_dns = server.clone();
+    let mut request = tauri::async_runtime::spawn_blocking(move || validate_live(payload, &server_for_dns))
+        .await
+        .map_err(|_| "live stream validation failed".to_string())??;
     // Opening the guide stays on windows_player_open_guide. A channel pick must play
     // like the Live TV page: the full player chrome, not a leftover PiP slot.
     if request.guide {

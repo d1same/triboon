@@ -1131,11 +1131,14 @@ sub handlePendingDeepLink()
     if Left(LCase(rawCid), 6) = "local:"
         parts = rawCid.Split(":")
         if parts.Count() >= 3
-            libId = parts[1]
-            idxVal = Int(Val(parts[2]))
-            meta = { title: "Triboon", type: "movie", libId: libId, idx: idxVal }
-            startLocalPlayback(libId, idxVal, "Triboon", rawCid, 0, meta)
-            return
+            libId = parts[1].Trim()
+            libRe = CreateObject("roRegex", "^[A-Za-z0-9._-]+$", "")
+            if libId <> "" and libId <> "." and libId <> ".." and libRe <> invalid and libRe.IsMatch(libId)
+                idxVal = Int(Val(parts[2]))
+                meta = { title: "Triboon", type: "movie", libId: libId, idx: idxVal }
+                startLocalPlayback(libId, idxVal, "Triboon", rawCid, 0, meta)
+                return
+            end if
         end if
     end if
     mType = dl.mediaType
@@ -1276,7 +1279,15 @@ sub apiRequest(tag as String, method as String, path as String, body as Object, 
     task = CreateObject("roSGNode", "TriboonApiTask")
     task.requestTag = tag
     task.method = method
-    task.url = m.serverUrl + path
+    reqPath = path
+    if authenticated and m.profileId <> invalid and m.profileId <> "" and reqPath <> "/api/me"
+        if Instr(1, reqPath, "_pf=") = 0 and Instr(1, reqPath, "profile=") = 0
+            sep = "?"
+            if Instr(1, reqPath, "?") > 0 then sep = "&"
+            reqPath = reqPath + sep + "_pf=" + m.profileId
+        end if
+    end if
+    task.url = m.serverUrl + reqPath
     task.timeoutSec = timeoutSec
     if authenticated then task.token = m.authToken
     if authenticated and m.profileProof <> invalid and m.profileProof <> "" then task.profileProof = m.profileProof
@@ -1615,20 +1626,31 @@ sub afterUserLoaded()
     end if
     if profiles <> invalid and type(profiles) = "roArray" and profiles.Count() > 1
         foundSaved = false
+        savedProf = invalid
         for each p in profiles
             if p.id <> invalid and p.id.ToStr() = m.profileId
                 foundSaved = true
+                savedProf = p
                 exit for
             end if
         end for
-        if (not foundSaved) or (not m.pickedProfileThisSession and not m.skipProfilePicker)
+        savedLocked = false
+        if savedProf <> invalid and (savedProf.pinSet = true or savedProf.hasPin = true or savedProf.locked = true)
+            savedLocked = true
+        end if
+        if (not foundSaved) or (savedLocked and (m.profileProof = invalid or m.profileProof = "")) or (not m.pickedProfileThisSession and not m.skipProfilePicker)
             openProfilePicker(profiles)
             return
         end if
     else if profiles <> invalid and type(profiles) = "roArray" and profiles.Count() = 1
-        if profiles[0].id <> invalid
-            m.profileId = profiles[0].id.ToStr()
+        p0 = profiles[0]
+        if p0.id <> invalid
+            m.profileId = p0.id.ToStr()
             TriboonRegWrite("profileId", m.profileId)
+        end if
+        if (p0.pinSet = true or p0.hasPin = true or p0.locked = true) and (m.profileProof = invalid or m.profileProof = "")
+            openProfilePicker(profiles)
+            return
         end if
     end if
     showView("browse")
@@ -2407,14 +2429,16 @@ sub appendLocalItemToParent(parent as Object, lib as Object, it as Object, rowNa
         ' 16:9 server-generated frame thumbnail gives every custom/Persian movie or show a real cinema backdrop
         bgStr = thumbStr
     end if
+    itemIdxVal = 0
+    if it.idx <> invalid then itemIdxVal = Int(Val(it.idx.ToStr()))
     if wk <> "" then cacheLocalArtEntry(wk, it)
-    if libIdStr <> "" then cacheLocalArtEntry("local:" + libIdStr + ":" + Int(Val(it.idx.ToStr())).ToStr(), it)
+    if libIdStr <> "" then cacheLocalArtEntry("local:" + libIdStr + ":" + itemIdxVal.ToStr(), it)
     node.addFields({
         itemKind: "local",
         rawTitle: rawT,
         libId: libIdStr,
         libName: itemLibName,
-        localIdx: Int(Val(it.idx.ToStr())),
+        localIdx: itemIdxVal,
         localKind: locKind,
         tmdbId: tmdbNum,
         voteAverage: voteVal,
@@ -4583,21 +4607,71 @@ sub openBrowseItem(item as Object)
             openMenuEditor("account")
         else if item.actionId = "switch_profile"
             if m.currentUser <> invalid and m.currentUser.profiles <> invalid
+                m.profileProof = ""
+                m.pickedProfileThisSession = false
                 openProfilePicker(m.currentUser.profiles)
             end if
         else if item.actionId = "toggle_skip_picker"
-            m.skipProfilePicker = not m.skipProfilePicker
-            if m.skipProfilePicker
-                TriboonRegWrite("skipProfilePicker", "1")
-            else
-                TriboonRegWrite("skipProfilePicker", "0")
+            canToggleSkip = true
+            if m.currentUser <> invalid and m.currentUser.profiles <> invalid and type(m.currentUser.profiles) = "roArray"
+                for each p in m.currentUser.profiles
+                    if p <> invalid and p.id <> invalid and p.id.ToStr() = m.profileId
+                        if p.level <> invalid and Int(Val(p.level.ToStr())) < 4 then canToggleSkip = false
+                        exit for
+                    end if
+                end for
+            end if
+            if canToggleSkip
+                m.skipProfilePicker = not m.skipProfilePicker
+                if m.skipProfilePicker
+                    TriboonRegWrite("skipProfilePicker", "1")
+                else
+                    TriboonRegWrite("skipProfilePicker", "0")
+                end if
             end if
             renderAccountTab()
         else if item.actionId = "change_server"
+            if m.pendingTasks <> invalid
+                for each tagKey in m.pendingTasks
+                    pt = m.pendingTasks[tagKey]
+                    if pt <> invalid
+                        pt.unobserveField("response")
+                        pt.control = "STOP"
+                    end if
+                end for
+            end if
+            m.pendingTasks = {}
+            m.authToken = ""
+            m.profileProof = ""
+            m.currentUser = invalid
+            m.profileId = ""
+            m.pickedProfileThisSession = false
+            m.skipProfilePicker = false
+            TriboonRegWrite("authToken", "")
+            TriboonRegWrite("profileId", "")
+            TriboonRegWrite("skipProfilePicker", "0")
+            clearUserSessionCaches()
             showView("connect")
         else if item.actionId = "sign_out"
+            if m.pendingTasks <> invalid
+                for each tagKey in m.pendingTasks
+                    pt = m.pendingTasks[tagKey]
+                    if pt <> invalid
+                        pt.unobserveField("response")
+                        pt.control = "STOP"
+                    end if
+                end for
+            end if
+            m.pendingTasks = {}
             m.authToken = ""
+            m.profileProof = ""
+            m.currentUser = invalid
+            m.profileId = ""
+            m.pickedProfileThisSession = false
+            m.skipProfilePicker = false
             TriboonRegWrite("authToken", "")
+            TriboonRegWrite("profileId", "")
+            TriboonRegWrite("skipProfilePicker", "0")
             clearUserSessionCaches()
             showView("login")
             startQuickConnect()
@@ -6300,6 +6374,7 @@ sub stepLiveChannel(delta as Integer)
     if ch.id <> invalid then cid = ch.id.ToStr()
     chName = "Channel"
     if ch.name <> invalid and ch.name.ToStr() <> "" then chName = ch.name.ToStr()
+    if ch.idx = invalid then return
     tuneLiveChannel(Int(Val(ch.idx.ToStr())), cid, chName)
 end sub
 
@@ -6354,6 +6429,7 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
 end sub
 
 function formatClockSec(secVal as Dynamic) as String
+    if secVal = invalid then return "0:00"
     total = Int(Val(secVal.ToStr()))
     if total < 0 then total = 0
     hrs = Int(total / 3600)
@@ -7346,7 +7422,7 @@ sub toggleWatchedFromBrowseNode(wk as String, newWatched as Boolean, nd as Objec
 end sub
 
 sub toggleWatchedEpisode(wk as String, newWatched as Boolean, epNd as Object)
-    if wk = "" then return
+    if wk = "" or m.detailContext = invalid then return
     meta = { title: m.detailContext.title, type: "tv" }
     if m.detailContext.tmdbId <> invalid and m.detailContext.tmdbId > 0 then meta.tmdbId = m.detailContext.tmdbId
     if epNd.HasField("seasonNum") and epNd.seasonNum <> invalid then meta.season = epNd.seasonNum
@@ -7378,7 +7454,7 @@ sub toggleWatchedDetail(wk as String, newWatched as Boolean)
 end sub
 
 sub toggleSeasonWatched(rowIdx as Integer, newWatched as Boolean)
-    if m.episodeRows = invalid or m.episodeRows.content = invalid then return
+    if m.detailContext = invalid or m.episodeRows = invalid or m.episodeRows.content = invalid then return
     if rowIdx < 0 or rowIdx >= m.episodeRows.content.getChildCount() then return
     epRow = m.episodeRows.content.getChild(rowIdx)
     if epRow = invalid then return

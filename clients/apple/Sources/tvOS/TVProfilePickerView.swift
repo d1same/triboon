@@ -20,49 +20,71 @@ struct TVProfilePickerView: View {
                     .foregroundStyle(TVTheme.text)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 32) {
-                    ForEach(profiles) { profile in
-                        let isFocused = focusedProfileId == profile.id
-                        Button {
-                            appState.selectProfile(profile.id)
-                        } label: {
-                            VStack(spacing: 16) {
-                                ZStack(alignment: .topTrailing) {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(TVTheme.surface)
-                                        .frame(width: 210, height: 210)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(isFocused ? TVTheme.focusWhite : TVTheme.line, lineWidth: isFocused ? 3.5 : 1)
-                                        )
-                                        .overlay {
-                                            Text(String(profile.name.prefix(1)).uppercased())
-                                                .font(.system(size: 72, weight: .bold, design: .rounded))
-                                                .foregroundStyle(TVTheme.text)
-                                        }
-                                    if profile.isLocked {
-                                        Image(systemName: "lock.fill")
-                                            .font(.system(size: 18, weight: .bold))
-                                            .foregroundStyle(.white.opacity(0.85))
-                                            .padding(12)
-                                    }
-                                }
-                                .scaleEffect(isFocused ? 1.04 : 1.0)
-                                .animation(.easeOut(duration: 0.14), value: isFocused)
-                                Text(profile.name)
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(isFocused ? TVTheme.focusWhite : TVTheme.muted)
-                                    .lineLimit(1)
-                            }
-                            .padding(10)
+            if profiles.isEmpty {
+                VStack(spacing: 24) {
+                    Text(appState.errorBanner ?? "Could not reach your Triboon server.")
+                        .font(.callout)
+                        .foregroundStyle(TVTheme.muted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 680)
+                    HStack(spacing: 24) {
+                        Button("Retry") {
+                            Task { await appState.restoreSession() }
                         }
-                        .buttonStyle(TVQuietCardButtonStyle())
-                        .focused($focusedProfileId, equals: profile.id)
+                        Button("Change Server") {
+                            appState.changeServer()
+                        }
+                        Button("Sign Out", role: .destructive) {
+                            appState.signOut()
+                        }
                     }
                 }
-                .padding(.horizontal, 60)
-                .padding(.vertical, 20)
+                .padding(.top, 20)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 32) {
+                        ForEach(profiles) { profile in
+                            let isFocused = focusedProfileId == profile.id
+                            Button {
+                                appState.selectProfile(profile.id)
+                            } label: {
+                                VStack(spacing: 16) {
+                                    ZStack(alignment: .topTrailing) {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(TVTheme.surface)
+                                            .frame(width: 210, height: 210)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .stroke(isFocused ? TVTheme.focusWhite : TVTheme.line, lineWidth: isFocused ? 3.5 : 1)
+                                            )
+                                            .overlay {
+                                                Text(String(profile.name.prefix(1)).uppercased())
+                                                    .font(.system(size: 72, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(TVTheme.text)
+                                            }
+                                        if profile.isLocked {
+                                            Image(systemName: "lock.fill")
+                                                .font(.system(size: 18, weight: .bold))
+                                                .foregroundStyle(.white.opacity(0.85))
+                                                .padding(12)
+                                        }
+                                    }
+                                    .scaleEffect(isFocused ? 1.04 : 1.0)
+                                    .animation(.easeOut(duration: 0.14), value: isFocused)
+                                    Text(profile.name)
+                                        .font(.title3.weight(.semibold))
+                                        .foregroundStyle(isFocused ? TVTheme.focusWhite : TVTheme.muted)
+                                        .lineLimit(1)
+                                }
+                                .padding(10)
+                            }
+                            .buttonStyle(TVQuietCardButtonStyle())
+                            .focused($focusedProfileId, equals: profile.id)
+                        }
+                    }
+                    .padding(.horizontal, 60)
+                    .padding(.vertical, 20)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

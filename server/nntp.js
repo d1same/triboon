@@ -378,7 +378,15 @@ class NntpConnection {
       if (!w.statusLine) {
         const head = this.buf.length ? Buffer.concat([this.buf, data]) : data;
         const nl = head.indexOf(0x0a);
-        if (nl === -1) { this.buf = head; return; }
+        if (nl === -1) {
+          if (head.length > 16384) {
+            this.buf = Buffer.alloc(0);
+            this._fail(new Error('NNTP status line too long'));
+            return;
+          }
+          this.buf = head;
+          return;
+        }
         this.buf = Buffer.alloc(0);
         w.statusLine = head.toString('latin1', 0, head[nl - 1] === 0x0d ? nl - 1 : nl);
         data = head.subarray(nl + 1);
@@ -1729,7 +1737,7 @@ class NntpPool {
     const origin = bestQ;
     const finalReject = best.reject;
     best.reject = (e) => {
-      if (!best.noSteal && !isAbortError(e)) {
+      if (!best.noSteal && !isAbortError(e) && !origin.closed && !signalAborted(best.signal)) {
         best.noSteal = true;
         best.reject = finalReject;
         best.retried = false;
@@ -1746,7 +1754,7 @@ class NntpPool {
         });
         origin.queue.push(best);
         try { origin._pump(); } catch {}
-      } else finalReject(e);
+      } else finalReject(signalAborted(best.signal) ? abortError() : e);
     };
     return best;
   }
@@ -2266,8 +2274,11 @@ class NntpPool {
         && !(typeof p.hasLiveSocket === 'function' && p.hasLiveSocket());
       const startNext = (allowNewLogin = true) => {
         if (settled) return;
-        while (idx < ordered.length && this.missCache.has(ordered[idx], msgId)) { asked.set(ordered[idx], '430 (remembered)'); idx++; knownMisses++; }
-        while (idx < ordered.length && quietWithNoLine(ordered[idx])) idx++;
+        while (idx < ordered.length) {
+          if (this.missCache.has(ordered[idx], msgId)) { asked.set(ordered[idx], '430 (remembered)'); idx++; knownMisses++; continue; }
+          if (quietWithNoLine(ordered[idx])) { idx++; continue; }
+          break;
+        }
         if (!allowNewLogin) {
           while (idx < ordered.length && !(ordered[idx].conns || []).some((c) => c.alive)) idx++;
         }

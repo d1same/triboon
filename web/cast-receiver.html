@@ -47,7 +47,7 @@
   </div>
 
   <!-- CAF Web Receiver SDK (protocol-relative gstatic, per Google's docs). Dependency-free. -->
-  <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
   <script>
   (function () {
     'use strict';
@@ -64,7 +64,10 @@
     var splash = document.getElementById('splash');
     var splashMsg = document.getElementById('splashMsg');
     function hideSplash() { if (splash) splash.classList.add('hidden'); }
-    function setSplash(t) { if (splashMsg) splashMsg.textContent = t; }
+    function setSplash(t) {
+      if (splashMsg) splashMsg.textContent = t;
+      if (splash) splash.classList.remove('hidden');
+    }
 
     // --- last-known sender request, so a 401 mid-movie can ask for a fresh token & rebuild the URL.
     var lastRequest = null;
@@ -96,7 +99,8 @@
     function applyToken(url, token, force) {
       if (!token) return url;
       try {
-        var u = new URL(url);
+        var u = new URL(url, location.origin);
+        if (u.origin !== location.origin) return url;
         if (force || !u.searchParams.get('t')) u.searchParams.set('t', token);
         return u.toString();
       } catch (e) { return url; }
@@ -160,6 +164,8 @@
     context.addCustomMessageListener(NS, function (event) {
       var data = (event && event.data) || {};
       if (data.type === 'token' && data.token && lastRequest) {
+        var curId = lastRequest.custom && lastRequest.custom.itemId;
+        if (curId && data.itemId && String(data.itemId) !== String(curId)) return;
         lastRequest.custom.token = data.token;
         var pos = 0;
         try { pos = playerManager.getCurrentTimeSec() || 0; } catch (e) {}

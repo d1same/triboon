@@ -43,7 +43,8 @@ function windowsMappedUnc(letter) {
   const drive = String(letter || '').trim().toUpperCase();
   if (!/^[A-Z]$/.test(drive)) return null;
   const hit = uncCache.get(drive);
-  if (hit && Date.now() - hit.at < 60000) return hit.unc;
+  const ttl = hit && hit.unc ? 60000 : 900000;
+  if (hit && Date.now() - hit.at < ttl) return hit.unc;
   let unc = null;
   const keys = [`HKCU\\Network\\${drive}`];
   // The service's own HKCU is empty. The signed-in user's map lives under HKU.
@@ -75,6 +76,7 @@ function resolveLibraryPath(raw) {
 }
 
 function existingMediaPath(raw) {
+  try { if (raw && fs.statSync(raw).isFile()) return raw; } catch { /* not directly reachable as file */ }
   const resolved = resolveLibraryPath(raw);
   try { if (resolved && fs.existsSync(resolved)) return resolved; } catch { /* missing */ }
   return raw;

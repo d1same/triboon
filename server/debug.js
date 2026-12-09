@@ -20,6 +20,8 @@ function redact(msg) {
   return String(msg == null ? '' : msg)
     .replace(/([?&](?:t|token|access_token|api_?key|key|sig|signature)=)[^&\s]+/gi, '$1***')
     .replace(/(Token=")[^"]+/gi, '$1***')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***')
+    .replace(/((?:https?|nntps?):\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1$2:***@')
     .replace(/((?:pass|password|apikey|api[_-]?key|secret|osApiKey)\s*[:=]\s*)[^\s,]+/gi, '$1***')
     // Path-style Newznab NZB links: `.../getnzb/<id>.nzb&i=<uid>&r=<key>` (no "?") (14-P1).
     .replace(/([?&/](?:r|i)=)[^&\s/?#]+/gi, '$1***');
@@ -39,7 +41,7 @@ function clock() {
 
 function log(scope, msg) {
   if (!enabled()) return;
-  console.log(`[debug:${tagOf(scope)}] ${clock()} ${redact(msg)}`);
+  console.log(`[debug:${tagOf(scope)}] ${clock()} ${redact(msg).replace(/[\r\n]+/g, ' ')}`);
 }
 
 // Playback problems the owner can read next to the play lines: a pause, a skip

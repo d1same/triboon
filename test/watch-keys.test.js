@@ -487,3 +487,19 @@ test('watch keys: a doubled episode removed: the other copy keeps its progress w
   assert.strictEqual(watch[`u1:default:${next[1].key}`] && watch[`u1:default:${next[1].key}`].position, 700);
   assert.deepStrictEqual(orphans, {});
 });
+
+test('watch keys: simultaneous A <-> B key swap preserves both rows without clobbering', () => {
+  const a0 = film('Alpha', 'a.mkv', { title: 'Alpha', tmdbId: 1001 });
+  const b0 = film('Beta', 'b.mkv', { title: 'Beta', tmdbId: 1002 });
+  const before = pass([a0, b0]);
+  const a1 = film('Alpha', 'a.mkv', { title: 'Alpha', tmdbId: 1002 });
+  const b1 = film('Beta', 'b.mkv', { title: 'Beta', tmdbId: 1001 });
+  const after = pass([a1, b1]);
+  const watch = {
+    'u1:default:tmdb:movie:1001': row('Alpha', { position: 111, meta: { title: 'Alpha', type: 'movie', localKey: before[0].key } }),
+    'u1:default:tmdb:movie:1002': row('Beta', { position: 222, meta: { title: 'Beta', type: 'movie', localKey: before[1].key } }),
+  };
+  run(before, after, watch);
+  assert.strictEqual(watch['u1:default:tmdb:movie:1002'] && watch['u1:default:tmdb:movie:1002'].position, 111);
+  assert.strictEqual(watch['u1:default:tmdb:movie:1001'] && watch['u1:default:tmdb:movie:1001'].position, 222);
+});

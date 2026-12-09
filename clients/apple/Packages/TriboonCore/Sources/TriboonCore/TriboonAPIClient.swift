@@ -893,9 +893,11 @@ public final class TriboonAPIClient: Sendable {
 
     private func appendProfileParam(_ path: String) -> String {
         guard let profileId, !profileId.isEmpty else { return path }
-        let encoded = profileId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? profileId
-        let sep = path.contains("?") ? "&" : "?"
-        return "\(path)\(sep)_pf=\(encoded)"
+        guard var comps = URLComponents(string: path) else { return path }
+        var items = comps.queryItems ?? []
+        items.append(URLQueryItem(name: "_pf", value: profileId))
+        comps.queryItems = items
+        return comps.string ?? path
     }
 
     private func pathWithQuery(_ basePath: String, items: [URLQueryItem]) -> String {

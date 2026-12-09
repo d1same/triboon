@@ -1236,6 +1236,8 @@ private struct IOSVideoLayerView: UIViewRepresentable {
 
     func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
         context.coordinator.isPiPActive = isPiPActive
+        context.coordinator.onPiPStateChange = onPiPStateChange
+        context.coordinator.onPiPClosed = onPiPClosed
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
         }
@@ -1259,8 +1261,8 @@ private struct IOSVideoLayerView: UIViewRepresentable {
 
     final class Coordinator: NSObject, AVPictureInPictureControllerDelegate {
         private let pipBridge: IOSPiPBridge
-        private let onPiPStateChange: (Bool) -> Void
-        private let onPiPClosed: () -> Void
+        var onPiPStateChange: (Bool) -> Void
+        var onPiPClosed: () -> Void
         private var pipController: AVPictureInPictureController?
         private var possibleObs: NSKeyValueObservation?
         var isPiPActive = false
@@ -1318,6 +1320,7 @@ private struct IOSVideoLayerView: UIViewRepresentable {
                 isRestoringFromPiP = false
                 onPiPStateChange(false)
             } else {
+                detachPiP()
                 onPiPClosed()
             }
         }

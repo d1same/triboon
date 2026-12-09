@@ -37,7 +37,8 @@ const { spawn } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const ROKU_DIR = path.join(REPO_ROOT, 'clients', 'roku');
-const ROKU_CHANNEL_ID = String(process.env.ROKU_CHANNEL_ID || '896950').trim() || '896950';
+const RAW_ROKU_CHANNEL_ID = String(process.env.ROKU_CHANNEL_ID || '896950').trim() || '896950';
+const ROKU_CHANNEL_ID = /^\d+$/.test(RAW_ROKU_CHANNEL_ID) ? RAW_ROKU_CHANNEL_ID : '896950';
 const ROKU_DASHBOARD_URL = `https://developer.roku.com/apps/public/${ROKU_CHANNEL_ID}/package`;
 const ROKU_INCLUDE = ['manifest', 'source', 'components', 'images', 'fonts'];
 const ROKU_EXCLUDED_REL = new Set(['images/icon-store-540x405.png']);
@@ -319,7 +320,9 @@ function extractPkgPath(html) {
   const m = /href=["']?(\/?pkgs\/[^"'\s>]+\.pkg)["']?/i.exec(s)
     || /(\/?pkgs\/[A-Za-z0-9._-]+\.pkg)/i.exec(s);
   if (!m) return null;
-  return m[1].startsWith('/') ? m[1] : `/${m[1]}`;
+  const rel = m[1].startsWith('/') ? m[1] : `/${m[1]}`;
+  if (rel.includes('..') || /[\r\n\\]/.test(rel)) return null;
+  return rel;
 }
 
 function sanitizeHost(raw) {

@@ -53,7 +53,7 @@ function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000 } = {
     // 4K remux resume pulls only ~1-3s instead of reading all 10s (~100MB) over NNTP.
     const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
       '-read_intervals', `${targetSec}%+10`,
-      '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
+      '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-i', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let pending = '', done = false;
     let best = Infinity;
@@ -100,7 +100,7 @@ function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000 } = 
     const from = Math.max(0, targetSec - 10);
     const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
       '-read_intervals', `${from}%${targetSec}`,
-      '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', streamUrl];
+      '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-i', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let pending = '', done = false;
     let best = null;
@@ -465,12 +465,13 @@ function probeTracks(url) {
       : url;
     const p = spawn(fp.path, [
       '-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', '-show_chapters',
-      '-analyzeduration', '8M', '-probesize', '8M', target,
+      '-analyzeduration', '8M', '-probesize', '8M', '-i', target,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
-    p.stdout.on('data', (d) => { out += d; });
-    p.stderr.on('data', (d) => { err += d; });
+    p.stdout.on('data', (d) => { if (out.length < 4 * 1024 * 1024) out += d; });
+    p.stderr.on('data', (d) => { if (err.length < 64 * 1024) err += d; });
     const killer = setTimeout(() => p.kill('SIGKILL'), 30000);
+    if (killer.unref) killer.unref();
     p.on('close', () => {
       clearTimeout(killer);
       try {
@@ -506,12 +507,13 @@ function probeChapters(url, { timeoutMs = 30000 } = {}) {
     const fp = detectFfprobe();
     if (!fp) return reject(new Error('ffprobe not available'));
     const p = spawn(fp.path, [
-      '-v', 'error', '-print_format', 'json', '-show_chapters', '-show_format', url,
+      '-v', 'error', '-print_format', 'json', '-show_chapters', '-show_format', '-i', url,
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let out = '', err = '';
-    p.stdout.on('data', (d) => { out += d; });
-    p.stderr.on('data', (d) => { err += d; });
+    p.stdout.on('data', (d) => { if (out.length < 4 * 1024 * 1024) out += d; });
+    p.stderr.on('data', (d) => { if (err.length < 64 * 1024) err += d; });
     const killer = setTimeout(() => p.kill('SIGKILL'), timeoutMs);
+    if (killer.unref) killer.unref();
     p.on('close', () => {
       clearTimeout(killer);
       try { resolve(parseFfprobeChapters(JSON.parse(out || '{}'))); }
@@ -831,7 +833,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     '-start_number', String(Math.max(0, parseInt(startNumber, 10) || 0)),
     `${outDir.replace(/\\/g, '/')}/${playlistName}`,
   ];
-  return spawn(ff.path, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  return spawn(ff.path, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
 }
 
 // Rolling Live TV HLS (MPEG-TS segments + stereo AAC) fed from Triboon's local shared IPTV hub.
@@ -860,7 +862,7 @@ function spawnLiveHls(inputUrl, { outDir, transcodeVideo = false, segmentTime = 
     '-hls_segment_filename', `${outDir.replace(/\\/g, '/')}/seg%05d.ts`,
     `${outDir.replace(/\\/g, '/')}/index.m3u8`,
   ];
-  return spawn(ff.path, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  return spawn(ff.path, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
 }
 
 // Live IPTV ingest (HLS / raw MPEG-TS over HTTP) → fragmented MP4 the browser can play.
@@ -909,7 +911,7 @@ function probeLiveVideoCodec(url, { headers = null, userAgent = null, signal = n
     const hl = ffmpegHeaderLines(headers);
     if (hl) args.push('-headers', hl);
     if (userAgent) args.push('-user_agent', userAgent);
-    args.push('-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'default=nk=1:nw=1', url);
+    args.push('-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'default=nk=1:nw=1', '-i', url);
     let out = '', done = false, killer = null;
     const finish = (v) => { if (done) return; done = true; if (killer) clearTimeout(killer); resolve(v); };
     let p;
@@ -919,7 +921,7 @@ function probeLiveVideoCodec(url, { headers = null, userAgent = null, signal = n
     catch { return finish(''); }
     killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 6000);
     if (killer.unref) killer.unref();
-    p.stdout.on('data', (d) => { out += d; });
+    p.stdout.on('data', (d) => { if (out.length < 4096) out += d; });
     p.on('error', () => finish(''));   // includes the AbortError when the signal fires
     p.on('close', () => finish(String(out).trim().toLowerCase()));
   });

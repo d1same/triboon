@@ -6,6 +6,7 @@ const PLAYLIST_TYPES = new Set(['application/vnd.apple.mpegurl', 'application/x-
 
 function safeMediaType(value) {
   const raw = String(value || '').trim();
+  if (/[\r\n\0]/.test(raw)) return FALLBACK;
   const type = raw.split(';')[0].trim().toLowerCase();
   if (type === FALLBACK || PLAYLIST_TYPES.has(type)) return raw;
   if (/^(?:video|audio)\/[a-z0-9][a-z0-9.+-]*$/.test(type)) return raw;

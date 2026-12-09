@@ -14,6 +14,8 @@ const https = require('https');
 const BASE = () => process.env.TRAKT_BASE || 'https://api.trakt.tv';
 const traktHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4, keepAliveMsecs: 15000 });
 const traktHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4, keepAliveMsecs: 15000 });
+traktHttpsAgent.on('free', (s) => { if (s && typeof s.unref === 'function') s.unref(); });
+traktHttpAgent.on('free', (s) => { if (s && typeof s.unref === 'function') s.unref(); });
 function destroyTraktAgents() {
   try { traktHttpsAgent.destroy(); } catch {}
   try { traktHttpAgent.destroy(); } catch {}

@@ -6,7 +6,7 @@ on:
       build_signed:
         description: 'Build signed Amazon Appstore APK (requires release environment signing secrets)'
         type: boolean
-        default: true
+        default: false
   push:
     tags: ['v*']
   pull_request:

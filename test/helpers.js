@@ -67,7 +67,8 @@ function httpBinary(port, method, p, buf, token, contentType = 'application/octe
 // Boot a fresh server module with an isolated data dir. Returns { server, shutdown, port, ... }.
 async function bootServer(env = {}) {
   const { TRIBOON_DATA, ...restEnv } = env;
-  process.env.TRIBOON_DATA = TRIBOON_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-data-'));
+  const ownedTmpDir = TRIBOON_DATA ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-data-'));
+  process.env.TRIBOON_DATA = TRIBOON_DATA || ownedTmpDir;
   if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV')) {
     process.env.TRIBOON_ALLOW_PRIVATE_IPTV = '1';
     if (!Object.prototype.hasOwnProperty.call(restEnv, 'TRIBOON_ALLOW_PRIVATE_IPTV_PERSONAL')) {
@@ -92,7 +93,15 @@ async function bootServer(env = {}) {
   delete require.cache[require.resolve('../server/index.js')];
   const mod = require('../server/index.js');
   await new Promise((r) => mod.server.listen(0, '127.0.0.1', r));
-  return { ...mod, port: mod.server.address().port };
+  const origShutdown = mod.shutdown;
+  const shutdown = async () => {
+    try { await origShutdown(); } finally {
+      if (ownedTmpDir) {
+        try { fs.rmSync(ownedTmpDir, { recursive: true, force: true }); } catch {}
+      }
+    }
+  };
+  return { ...mod, shutdown, port: mod.server.address().port };
 }
 
 // First-run setup → returns an admin token.

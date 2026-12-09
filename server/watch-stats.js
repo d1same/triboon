@@ -21,7 +21,7 @@ function classify(key, meta) {
   const ep = /^tmdb:tv:(\d+):s(\d+)e(\d+)$/i.exec(k);
   if (ep) return { kind: 'episode', showKey: `tmdb:tv:${ep[1]}` };
   if (type === 'movie' || type === 'local-movie') return { kind: 'movie', showKey: null };
-  if (type === 'local') {
+  if (type === 'local' || k.startsWith('local:')) {
     if (/:s\d+e\d+$/i.test(k)) {
       return { kind: 'episode', showKey: k.replace(/:s\d+e\d+$/i, '') };
     }

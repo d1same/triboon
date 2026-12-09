@@ -41,12 +41,16 @@ sub executeRequest()
     end if
 
     started = false
-    if reqMethod = "POST"
+    if reqMethod = "POST" or reqMethod = "PUT" or reqMethod = "PATCH"
+        if reqMethod <> "POST" then xfer.SetRequest(reqMethod)
         xfer.AddHeader("Content-Type", "application/json")
         body = m.top.bodyJson
         if body = invalid then body = "{}"
         started = xfer.AsyncPostFromString(body)
+    else if reqMethod = "GET"
+        started = xfer.AsyncGetToString()
     else
+        xfer.SetRequest(reqMethod)
         started = xfer.AsyncGetToString()
     end if
 
@@ -80,7 +84,11 @@ sub executeRequest()
         else if code = 401
             out.error = "Session expired. Please sign in again."
         else if parsed <> invalid and type(parsed) = "roAssociativeArray" and parsed.error <> invalid
-            out.error = parsed.error.ToStr()
+            if GetInterface(parsed.error, "ifToStr") <> invalid
+                out.error = parsed.error.ToStr()
+            else
+                out.error = "Server returned HTTP " + code.ToStr() + "."
+            end if
         else if code <= 0
             out.error = "Could not reach Triboon server (" + msg.GetFailureReason() + ")."
         else

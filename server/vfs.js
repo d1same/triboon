@@ -737,6 +737,12 @@ class NzbFileStream {
       this.cacheBytes = 0;
     }
     this.sliceCache.clear();
+    if (this._audioStreams instanceof Map) {
+      for (const s of this._audioStreams.values()) {
+        if (s && s !== this && typeof s.close === 'function') { try { s.close(); } catch {} }
+      }
+      this._audioStreams.clear();
+    }
   }
 
   // The player needs piece N now. Later articles already on the only line would make N wait

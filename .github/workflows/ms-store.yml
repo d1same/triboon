@@ -6,7 +6,7 @@ on:
       publish_to_ms_store:
         description: 'Auto-submit MSIX to Microsoft Partner Center (requires MS_STORE_* Entra secrets)'
         type: boolean
-        default: true
+        default: false
   push:
     tags: ['v*']
   pull_request:

@@ -45,7 +45,7 @@ public class MusicService extends Service {
     static final String ACTION_STOP = "app.triboon.tv.music.STOP";
 
     private MediaSessionCompat session;
-    private String artUrl = "";
+    private volatile String artUrl = "";
     private Bitmap art;
     private String lastTitle = "", lastArtist = "", lastAlbum = "";
     private boolean lastPlaying = false;
@@ -74,7 +74,10 @@ public class MusicService extends Service {
             @Override public void onSkipToPrevious() { MainActivity.dispatchMediaTransport("prev"); }
             @Override public void onFastForward() { MainActivity.dispatchMediaTransport("fast_forward"); }
             @Override public void onRewind() { MainActivity.dispatchMediaTransport("rewind"); }
-            @Override public void onStop() { MainActivity.dispatchMediaTransport("stop"); }
+            @Override public void onStop() {
+                if (MainActivity.hasActiveInstance()) MainActivity.dispatchMediaTransport("stop");
+                else stopEverything();
+            }
             @Override public void onSeekTo(long pos) { MainActivity.dispatchMediaSeek(pos); }
 
             // Do not let a cold/stale PlaybackState turn a headset toggle into an unconditional

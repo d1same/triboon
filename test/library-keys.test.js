@@ -161,3 +161,16 @@ test('library keys: two loose files with one name and other extensions get two k
   ]);
   assert.deepStrictEqual(new Set(again.map((i) => i.key)), new Set(items.map((i) => i.key)), 'the same two keys whatever the walk order');
 });
+
+test('library keys: dot-dot prefixed titles and triple duplicate episodes keep distinct stable keys', () => {
+  const items = scan([
+    { kind: 'movie', file: at('...And Justice for All (1979)', 'film.mkv') },
+    { kind: 'show', dir: at('Triple') },
+    { kind: 'episode', showIdx: 1, s: 1, e: 1, file: at('Triple', 'ep.avi') },
+    { kind: 'episode', showIdx: 1, s: 1, e: 1, file: at('Triple', 'ep.mkv') },
+    { kind: 'episode', showIdx: 1, s: 1, e: 1, file: at('Triple', 'ep.mp4') },
+  ]);
+  assert.ok(items[0].key, '...And Justice for All must receive a stable key');
+  const epKeys = new Set([items[2].key, items[3].key, items[4].key]);
+  assert.strictEqual(epKeys.size, 3, 'three duplicate episode files with different extensions must have 3 distinct keys');
+});

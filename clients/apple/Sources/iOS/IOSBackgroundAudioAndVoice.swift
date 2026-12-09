@@ -193,22 +193,25 @@ final class IOSVoiceSearchController {
     private var latestTranscript: String = ""
     private var completion: ((String) -> Void)?
     private var isListening = false
+    private var sessionGen: Int = 0
 
     func start(onComplete: @escaping (String) -> Void) {
         stop(deliverResult: false)
+        sessionGen += 1
+        let gen = sessionGen
         completion = onComplete
         latestTranscript = ""
 
         SFSpeechRecognizer.requestAuthorization { [weak self] authStatus in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.sessionGen == gen else { return }
                 guard authStatus == .authorized else {
                     self.finish(with: "")
                     return
                 }
                 AVAudioApplication.requestRecordPermission { [weak self] granted in
                     Task { @MainActor [weak self] in
-                        guard let self else { return }
+                        guard let self, self.sessionGen == gen else { return }
                         guard granted else {
                             self.finish(with: "")
                             return
@@ -221,6 +224,7 @@ final class IOSVoiceSearchController {
     }
 
     func stop(deliverResult: Bool = true) {
+        sessionGen += 1
         if deliverResult && isListening {
             finish(with: latestTranscript)
             return
