@@ -596,4 +596,25 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
   assert.match(tvHome, /Button\("Open Profile Picker"\)[\s\S]+Button\("Change Server"\)[\s\S]+Button\("Sign Out"\)/, 'Apple TV Profiles pane exposes Change Server right alongside Sign Out');
   assert.match(tvState, /let localOnly = !serverTmdbEnabled && !libraries\.isEmpty/, 'Apple TV hides dead TMDB-only rail tabs on local-only servers');
   assert.match(rokuMain, /actions = \[\s*\{ title: "Switch Profile", action: "switch_profile"/, 'Roku Settings puts Switch Profile first');
+
+  // 5) User-facing SwiftUI strings in clients/apple/Sources/ must not expose prohibited store-review terms
+  const swiftUiFiles = [
+    'clients/apple/Sources/iOS/ConnectView.swift',
+    'clients/apple/Sources/iOS/TriboonIOSApp.swift',
+    'clients/apple/Sources/iOS/ApplePlayerView.swift',
+    'clients/apple/Sources/tvOS/TVConnectView.swift',
+    'clients/apple/Sources/tvOS/TVLoginView.swift',
+    'clients/apple/Sources/tvOS/TVHomeView.swift',
+    'clients/apple/Sources/tvOS/TVDetailView.swift',
+    'clients/apple/Sources/tvOS/TVPlayerView.swift',
+    'clients/apple/Sources/tvOS/TVSettingsExtras.swift',
+    'clients/apple/Sources/tvOS/TVProfilePickerView.swift',
+    'clients/apple/Sources/tvOS/TVAudioTabs.swift',
+    'clients/apple/Sources/tvOS/TVActorView.swift',
+  ];
+  const bannedUiCopy = /Text\("[^"]*(provider credentials|\bindexers?\b|\biptv\b|\busenet\b|\bdebrid\b|\bnzb\b|\btorznab\b|\bnewznab\b|real-debrid|torbox|prowlarr|release subtitles|available releases)[^"]*"\)/i;
+  for (const rel of swiftUiFiles) {
+    const src = read(rel);
+    assert.doesNotMatch(src, bannedUiCopy, `${rel} must not contain prohibited store-review UI copy`);
+  }
 });

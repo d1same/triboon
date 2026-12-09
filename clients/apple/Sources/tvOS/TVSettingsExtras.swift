@@ -356,7 +356,7 @@ struct TVLiveTVSettingsPane: View {
                     Text("Live TV Groups")
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(TVTheme.text)
-                    Text("Show or hide IPTV channel groups for your account.")
+                    Text("Show or hide Live TV channel groups for your account.")
                         .font(.system(size: 18))
                         .foregroundStyle(TVTheme.muted)
                 }

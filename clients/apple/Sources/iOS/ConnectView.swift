@@ -76,7 +76,7 @@ struct ConnectView: View {
                     .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
 
-                    Text("Your accounts and provider credentials stay on your server.")
+                    Text("Your accounts, libraries, and settings stay private on your server.")
                         .font(.caption)
                         .foregroundStyle(muted)
 

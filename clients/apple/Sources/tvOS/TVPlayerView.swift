@@ -936,7 +936,7 @@ struct TVPlayerView: View {
                     // Same-release NZB sidecar subtitles
                     let relSubs = appState.activeTracks?.releaseSubs ?? []
                     if !relSubs.isEmpty {
-                        Text("RELEASE SUBTITLES")
+                        Text("SIDECAR SUBTITLES")
                             .font(.system(size: 15, weight: .bold, design: .monospaced))
                             .foregroundStyle(TVTheme.muted)
                             .padding(.top, 10)
@@ -1168,7 +1168,7 @@ struct TVPlayerView: View {
             if isLoadingVersions {
                 HStack(spacing: 14) {
                     ProgressView()
-                    Text("Loading available releases…").foregroundStyle(TVTheme.muted)
+                    Text("Loading available versions…").foregroundStyle(TVTheme.muted)
                 }
                 .padding(.top, 24)
             } else if versionCandidates.isEmpty {

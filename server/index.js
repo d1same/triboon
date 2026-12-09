@@ -806,6 +806,7 @@ function envProvider() {
   };
 }
 function providerList() {
+  if (process.env.TRIBOON_STORE_DEMO === '1') return [];
   const s = settings.get();
   const list = (s.providers && s.providers.length) ? normalizeProviders(s.providers) : [envProvider()].filter(Boolean);
   // NNTP pipelining rides the provider opts so getPool()'s key change rebuilds pools when the
@@ -17388,7 +17389,7 @@ if (require.main === module) {
     scheduleIptvWarmSoon('startup', IPTV_STARTUP_WARM_DELAY_MS, { skipGuide: true });
     scheduleNextIptvWarm();
     if (process.env.TRIBOON_STORE_DEMO === '1') {
-      require('./demo-seed').seedStoreDemo({ dataDir: DATA_DIR, auth, store, performScan, scanStates })
+      require('./demo-seed').seedStoreDemo({ dataDir: DATA_DIR, auth, store, settings, performScan, scanStates })
         .catch((e) => console.error('[demo-seed] failed:', e && e.message));
     }
     // Stable resume keys (3.4.16): libraries stored by an older version get their keys, and saved

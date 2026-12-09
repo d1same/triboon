@@ -353,12 +353,34 @@ async function scanLib(lib, performScan, scanStates) {
   return sum;
 }
 
-async function seedStoreDemo({ dataDir, auth, store, performScan, scanStates }) {
+function scrubStoreDemoSettings(settings) {
+  if (!settings || typeof settings.update !== 'function') return null;
+  return settings.update((cur) => ({
+    ...(cur || {}),
+    providers: [],
+    debridProviders: [],
+    indexers: [],
+    builtInDebridSearch: { enabled: false },
+    iptvSources: [],
+    iptvUrl: null,
+    iptvMode: null,
+    xtHost: null,
+    xtUser: null,
+    xtPass: null,
+    tmdbKey: null,
+    openSubsKey: null,
+  }));
+}
+
+async function seedStoreDemo({ dataDir, auth, store, settings, performScan, scanStates }) {
   const mediaDir = path.join(dataDir, 'demo-media');
   const tvDir = path.join(dataDir, 'demo-tv');
   fs.mkdirSync(mediaDir, { recursive: true });
   fs.mkdirSync(tvDir, { recursive: true });
   console.log('[demo-seed] Preparing copyright-free Open Movies & Open TV demo libraries...');
+
+  // Guarantee zero Usenet, Debrid, indexer, IPTV, or external catalog credentials exist on a store demo server.
+  if (settings) scrubStoreDemoSettings(settings);
 
   // Create accounts first so reviewers can sign in immediately while media prepares.
   if (!auth.hasUsers()) {
@@ -426,5 +448,6 @@ module.exports = {
   buildMovieNfo,
   buildShowNfo,
   buildEpisodeNfo,
+  scrubStoreDemoSettings,
   seedStoreDemo,
 };

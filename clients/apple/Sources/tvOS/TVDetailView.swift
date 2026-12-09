@@ -852,7 +852,7 @@ struct TVDetailView: View {
             if isLoadingSources {
                 HStack(spacing: 16) {
                     ProgressView()
-                    Text("Searching indexers for available versions...")
+                    Text("Loading available versions...")
                         .foregroundStyle(TVTheme.muted)
                 }
                 .padding(.top, 40)

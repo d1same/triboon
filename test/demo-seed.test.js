@@ -37,3 +37,63 @@ test('store demo seeder: ships only copyright-free CC-BY Open Movies + Public Do
     assert.match(epNfo, new RegExp(`<episode>${ep.e}</episode>`));
   }
 });
+
+test('store demo hardening: scrubStoreDemoSettings wipes Usenet, Debrid, indexers, IPTV, and TMDB keys', () => {
+  let stored = {
+    providers: [{ host: 'news.example.com', user: 'u', pass: 'p' }],
+    debridProviders: [{ type: 'realdebrid', apiKey: 'secret' }],
+    indexers: [{ name: 'ix', url: 'https://ix.example', apikey: 'k' }],
+    builtInDebridSearch: { enabled: true },
+    iptvSources: [{ id: 's1', url: 'https://tv.example/list.m3u' }],
+    iptvUrl: 'https://tv.example/legacy.m3u',
+    iptvMode: 'xtream',
+    xtHost: 'https://xt.example',
+    xtUser: 'u',
+    xtPass: 'p',
+    tmdbKey: 'tmdb-secret',
+    openSubsKey: 'subs-secret',
+    keepOtherSetting: true,
+  };
+  const fakeSettings = {
+    update(fn) {
+      stored = fn(stored);
+      return stored;
+    },
+  };
+  const res = demoSeed.scrubStoreDemoSettings(fakeSettings);
+  assert.deepStrictEqual(res.providers, []);
+  assert.deepStrictEqual(res.debridProviders, []);
+  assert.deepStrictEqual(res.indexers, []);
+  assert.deepStrictEqual(res.builtInDebridSearch, { enabled: false });
+  assert.deepStrictEqual(res.iptvSources, []);
+  assert.strictEqual(res.iptvUrl, null);
+  assert.strictEqual(res.iptvMode, null);
+  assert.strictEqual(res.xtHost, null);
+  assert.strictEqual(res.xtUser, null);
+  assert.strictEqual(res.xtPass, null);
+  assert.strictEqual(res.tmdbKey, null);
+  assert.strictEqual(res.openSubsKey, null);
+  assert.strictEqual(res.keepOtherSetting, true);
+});
+
+test('store demo hardening: TRIBOON_STORE_DEMO=1 disables YouTube Music detection', () => {
+  const ytmusic = require('../server/ytmusic');
+  const prevDemo = process.env.TRIBOON_STORE_DEMO;
+  const prevMusic = process.env.TRIBOON_MUSIC;
+  const prevApi = process.env.TRIBOON_YTMUSICAPI;
+  try {
+    process.env.TRIBOON_STORE_DEMO = '1';
+    delete process.env.TRIBOON_MUSIC;
+    delete process.env.TRIBOON_YTMUSICAPI;
+    ytmusic._resetDetection();
+    ytmusic._resetYtMusicApiDetection();
+    assert.strictEqual(ytmusic.detectYtdlp(), null);
+    assert.strictEqual(ytmusic.detectYtMusicApi(), null);
+  } finally {
+    if (prevDemo === undefined) delete process.env.TRIBOON_STORE_DEMO; else process.env.TRIBOON_STORE_DEMO = prevDemo;
+    if (prevMusic === undefined) delete process.env.TRIBOON_MUSIC; else process.env.TRIBOON_MUSIC = prevMusic;
+    if (prevApi === undefined) delete process.env.TRIBOON_YTMUSICAPI; else process.env.TRIBOON_YTMUSICAPI = prevApi;
+    ytmusic._resetDetection();
+    ytmusic._resetYtMusicApiDetection();
+  }
+});

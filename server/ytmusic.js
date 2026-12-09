@@ -75,7 +75,7 @@ function withYtmApiSlot(fn, { priority = 0 } = {}) {
 let _ytdlp; // { cmd:[...argv prefix], version } | null
 function detectYtdlp() {
   if (_ytdlp !== undefined) return _ytdlp;
-  if (process.env.TRIBOON_MUSIC === '0') { _ytdlp = null; return null; }
+  if (process.env.TRIBOON_MUSIC === '0' || process.env.TRIBOON_STORE_DEMO === '1') { _ytdlp = null; return null; }
   const cands = [];
   if (process.env.YTDLP_PATH) cands.push([process.env.YTDLP_PATH]);
   cands.push(['yt-dlp'], ['yt-dlp.exe']);
@@ -99,7 +99,7 @@ let _ytmApiRunnerForTest = null;
 function detectYtMusicApi() {
   if (_ytmApiRunnerForTest) return { cmd: ['test-python'], version: 'test' };
   if (_ytmApi !== undefined) return _ytmApi;
-  if (process.env.TRIBOON_YTMUSICAPI === '0') { _ytmApi = null; return null; }
+  if (process.env.TRIBOON_YTMUSICAPI === '0' || process.env.TRIBOON_STORE_DEMO === '1') { _ytmApi = null; return null; }
   const script = "import ytmusicapi; print(getattr(ytmusicapi, '__version__', 'unknown'))";
   for (const py of [process.env.PYTHON_PATH, 'python3', 'python'].filter(Boolean)) {
     try {
