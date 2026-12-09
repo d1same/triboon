@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-07",
+  "resolvedAt": "2026-12-09",
   "artifacts": {
     "node": {
-      "version": "v24.23.0",
-      "fileName": "node-v24.23.0-win-x64.zip",
-      "url": "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip",
-      "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772",
-      "checksumSource": "https://nodejs.org/dist/v24.23.0/SHASUMS256.txt"
+      "version": "v24.24.0",
+      "fileName": "node-v24.24.0-win-x64.zip",
+      "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+      "sha256": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+      "checksumSource": "https://nodejs.org/dist/v24.24.0/SHASUMS256.txt"
     },
     "winsw": {
       "version": "v2.12.0",
