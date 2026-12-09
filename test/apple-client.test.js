@@ -65,6 +65,17 @@ test('Apple client: project.yml versions and Info.plist preservation stay aligne
   assert.match(yml, /GENERATE_INFOPLIST_FILE:\s*NO/);
   assert.match(yml, /INFOPLIST_FILE:\s*Sources\/iOS\/Resources\/Info\.plist/);
   assert.match(yml, /INFOPLIST_FILE:\s*Sources\/tvOS\/Resources\/Info\.plist/);
+  assert.match(yml, /CODE_SIGN_ENTITLEMENTS:\s*Sources\/tvOS\/Resources\/TriboonTV\.entitlements/);
+  assert.match(yml, /CODE_SIGN_ENTITLEMENTS:\s*Sources\/tvOS\/TopShelf\/TriboonTopShelf\.entitlements/);
+  assert.match(yml, /-\s*"Resources\/TriboonTV\.entitlements"/, 'TriboonTV.entitlements must be excluded from bundle resources');
+  assert.match(yml, /-\s*"TriboonTopShelf\.entitlements"/, 'TriboonTopShelf.entitlements must be excluded from bundle resources');
+  for (const entRel of [
+    'clients/apple/Sources/tvOS/Resources/TriboonTV.entitlements',
+    'clients/apple/Sources/tvOS/TopShelf/TriboonTopShelf.entitlements',
+  ]) {
+    const ent = read(entRel);
+    assert.match(ent, /<key>com\.apple\.security\.application-groups<\/key>[\s\S]*?<string>group\.app\.triboon\.appletv<\/string>/, `${entRel} must declare group.app.triboon.appletv`);
+  }
   assert.doesNotMatch(yml, /^\s+info:\s*$/m, 'XcodeGen info: block must not overwrite hand-authored Info.plist');
   assert.doesNotMatch(yml, /^\s+resources:\s*$/m, 'XcodeGen target must not use unknown resources: key');
   const iosPlist = read('clients/apple/Sources/iOS/Resources/Info.plist');
@@ -565,9 +576,9 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
     assert.match(html, new RegExp(`function ${fn}\\(`), `${fn} store update guard must stay intact`);
   }
 
-  // 3) All 7 store listing docs + PRIVACY.md point to triboon.tv/privacy & triboon.tv/support, include disclaimer, and omit prohibited terms
+  // 3) All 7 store listing docs point to triboon.tv/privacy & triboon.tv/support, include disclaimer, and omit prohibited terms.
+  // Root PRIVACY.md stays decoupled from triboon.tv.
   const storeDocs = [
-    'PRIVACY.md',
     'clients/apple/APP_STORE_LISTING.md',
     'android/play-store/PLAY_STORE_LISTING.md',
     'android/amazon-store/AMAZON_STORE_LISTING.md',
@@ -583,10 +594,11 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
     assert.match(doc, /https:\/\/triboon\.tv\/support/, `${rel} must link to https://triboon.tv/support`);
     assert.doesNotMatch(doc, /github\.com\/d1same\/triboon\/blob\/main\/PRIVACY\.md/, `${rel} must not use legacy GitHub privacy link`);
     assert.doesNotMatch(doc, bannedCopy, `${rel} must not contain prohibited store-listing terms`);
-    if (rel !== 'PRIVACY.md') {
-      assert.match(doc, /does not host, provide, or include any media/i, `${rel} must carry the self-hosted client disclaimer`);
-    }
+    assert.match(doc, /does not host, provide, or include any media/i, `${rel} must carry the self-hosted client disclaimer`);
   }
+  const rootPrivacy = read('PRIVACY.md');
+  assert.doesNotMatch(rootPrivacy, /triboon\.tv/i, 'root PRIVACY.md stays decoupled from triboon.tv');
+  assert.doesNotMatch(rootPrivacy, bannedCopy, 'root PRIVACY.md must not contain prohibited store-listing terms');
 
   // 4) Profiles-first Settings on Apple TV (with inline PIN sheet + quick switcher cards + Change Server) and Roku
   const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');

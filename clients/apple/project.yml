@@ -48,6 +48,7 @@ targets:
       - path: Sources/tvOS
         excludes:
           - "Resources/Info.plist"
+          - "Resources/TriboonTV.entitlements"
           - "TopShelf/**"
     dependencies:
       - package: TriboonCore
@@ -57,6 +58,7 @@ targets:
       base:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Sources/tvOS/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/tvOS/Resources/TriboonTV.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: app.triboon.appletv
         PRODUCT_NAME: Triboon
         TARGETED_DEVICE_FAMILY: "3"
@@ -70,12 +72,14 @@ targets:
       - path: Sources/tvOS/TopShelf
         excludes:
           - "Info.plist"
+          - "TriboonTopShelf.entitlements"
     dependencies:
       - package: TriboonCore
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Sources/tvOS/TopShelf/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Sources/tvOS/TopShelf/TriboonTopShelf.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: app.triboon.appletv.topshelf
         PRODUCT_NAME: TriboonTopShelf
         TARGETED_DEVICE_FAMILY: "3"
