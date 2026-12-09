@@ -52,6 +52,19 @@ docker compose up --build
 3. Map `/data` → `/mnt/user/appdata/triboon` (and optionally `/media` read-only for local libraries).
 4. Start the container and open `http://<unraid-ip>:7777`.
 
+### Windows Server
+
+Download and run the standalone Windows Server installer:
+
+```text
+https://github.com/d1same/triboon/releases/latest/download/Triboon-Windows-Server.exe
+```
+
+- Bundles Node.js 24, `ffmpeg`, `yt-dlp`, and `alass`, runs Triboon as a Windows service on startup, and opens port `7777` for your local network.
+- Persistent data is stored in `C:\ProgramData\Triboon\data` and preserved across updates and uninstalls.
+- Existing installs can update in place from **Settings → Status → Server update** via the checksum-verified `triboon-app.tar.gz` bundle without running a new `.exe`.
+- The direct `.exe` installer is currently unsigned—if Windows SmartScreen prompts on first run, choose **More info → Run anyway**.
+
 ### Plain Node.js
 
 Requires **Node.js 24 LTS** (and `ffmpeg` / `ffprobe` on `PATH` for remux and transcode):
@@ -60,9 +73,9 @@ Requires **Node.js 24 LTS** (and `ffmpeg` / `ffprobe` on `PATH` for remux and tr
 node server/index.js
 ```
 
-### Direct Release Archives
+### Other Release Archives
 
-Standalone server installers, in-place server bundles (`triboon-app.tar.gz`), and release archives are published on [GitHub Releases](https://github.com/d1same/triboon/releases/latest).
+Versioned server installers (`Triboon-Windows-Server-vX.Y.Z.exe`), in-place server bundles (`triboon-app.tar.gz`), and release archives are published on [GitHub Releases](https://github.com/d1same/triboon/releases/latest).
 
 ---
 
@@ -104,7 +117,7 @@ npm test    # run automated Node test suites
 | `server/` | HTTP API, streaming engine, local library indexer, transcode wrapper (zero runtime npm deps) |
 | `web/index.html` | Single-file web UI |
 | `test/` | Automated integration and contract test suites |
-| `unraid/`, `deploy/` | Container templates and self-hosting helpers |
+| `unraid/`, `installer/`, `deploy/` | Container templates, Windows server installer, and self-hosting helpers |
 
 ---
 
