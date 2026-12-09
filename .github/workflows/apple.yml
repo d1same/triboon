@@ -31,12 +31,20 @@ concurrency:
 
 jobs:
   apple-build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Xcode 26+
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_2*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
 
       - name: Run TriboonCore Swift unit tests
         working-directory: clients/apple/Packages/TriboonCore
@@ -118,13 +126,21 @@ jobs:
     name: Archive and upload to TestFlight
     needs: [apple-build]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Select Xcode 26+
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_2*.app 2>/dev/null | grep -v -i beta | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          fi
+          xcodebuild -version
 
       - name: Validate Apple Developer & App Store Connect secrets
         id: check_secrets
