@@ -4590,8 +4590,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'admin house IPTV is House TV; personal Live TV stays a separate tab; scoring left Libraries');
   assert.match(ui, /data-stab="catalog" hidden>[\s\S]+<h2>Scoring<\/h2>[\s\S]+id="scSave"/,
     'release scoring lives with Catalog (how titles are picked), not Libraries');
-  assert.match(ui, /data-ptab="profiles" hidden>[\s\S]+id="apkUpdate"[\s\S]+data-ptab="connect"/,
-    'Update app sits with Profile (this device), not Connections');
+  assert.match(ui, /data-ptab="profiles">[\s\S]+id="apkUpdate"[\s\S]+data-ptab="connect"/,
+    'Update app sits with Profiles (this device), not Connections');
   assert.match(ui, /function activateAccountTab\(b\) \{[\s\S]+const isSrv = !!b\.dataset\.srv;[\s\S]+syncSectionTabs\('prefTabs', b\)[\s\S]+#prefs \[data-ptab\][\s\S]+#prefs \.setGrid\[data-stab\][\s\S]+refreshSettings\(\)[\s\S]+replaceRoute\(accountTabRoute\(key\)\)/,
     'the unified account-tab handler shows the right pref/server panel, lazy-loads server data, and keeps the section in the URL');
   assert.match(ui, /document\.querySelectorAll\('#prefTabs button'\)\.forEach\(\(b\) => \{[\s\S]+addEventListener\('click', \(\) => activateAccountTab\(b\)\)/,
@@ -8279,13 +8279,13 @@ test('web shell avoids known TV paint/focus regressions', () => {
   assert.doesNotMatch(ui, /id="railFooter"/,
     'the pinned rail footer is removed (Add library moved inline) so more nav icons fit on the Android TV rail');
   // Preferences + admin Settings are folded behind the profile avatar (the standalone nav buttons
-  // were removed to free rail space): the avatar opens Settings on Dashboard.
+  // were removed to free rail space): the avatar opens Settings on Profiles first, with Dashboard second.
   assert.ok(!ui.includes('id="navPrefs"') && !ui.includes('id="navSettings"'),
     'the standalone Preferences/Settings rail buttons should be gone (folded into the avatar)');
-  assert.match(ui, /\$\('railUser'\)\.addEventListener\('click', \(\) => \{[\s\S]+switchView\('prefs'\);[\s\S]+button\[data-tab="dash"\][\s\S]+t\.click\(\)/,
-    'the profile avatar should open Settings and land on the Dashboard tab');
-  assert.match(ui, /<div id="prefTabs">\s*<button data-tab="dash" class="on focusable">/,
-    'Dashboard should be the first Preferences tab');
+  assert.match(ui, /\$\('railUser'\)\.addEventListener\('click', \(\) => \{[\s\S]+switchView\('prefs'\);[\s\S]+button\[data-tab="profiles"\][\s\S]+t\.click\(\)/,
+    'the profile avatar should open Settings and land on the Profiles tab');
+  assert.match(ui, /<div id="prefTabs">\s*<button data-tab="profiles" class="on focusable">[\s\S]+?<\/button>\s*<button data-tab="dash" class="focusable">/,
+    'Profiles should be the first Preferences tab and Dashboard second');
   assert.match(ui, /data-ptab="dash"[\s\S]+id="dashRange"[\s\S]+id="dashStrip"[\s\S]+id="dashHoursVal"[\s\S]+id="dashTrial"/,
     'Dashboard panel has a range strip, when-you-watch hours, finished counts, and trial extras');
   assert.match(ui, /const DASH_TRIAL = true;[\s\S]+function renderDashTrial\(data/,
@@ -13694,4 +13694,38 @@ test('v3.6.29: Android 4K pause-to-resume avoids double ffprobe waterfall, tight
   const cachedStart = remuxKeyframeStart(p, kf);
   assert.strictEqual(cachedStart, 124.502, 'remuxKeyframeStart hits _remuxStartCache synchronously with +2ms anchor');
   assert.strictEqual(fetchCount, 1, 'no second ffprobe (?before=1) fired after forwardRemuxResumeSec');
+});
+
+test('Equal-choice Onboarding Step 2 puts Local Media Folders first beside External Sources & Live TV, and Settings opens Profiles first with 1-click switcher', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+
+  // 1) Onboarding Step 2 equal-choice cards: Local Media Folders (default/first) + External Media Sources + Live TV (Optional)
+  assert.match(ui, /<div class="obChoiceGrid" role="tablist" aria-label="Add your media">\s*<button[^>]*id="obCardLocal"[^>]*data-ob-choice="local"[^>]*aria-selected="true"[\s\S]+?<button[^>]*id="obCardExternal"[^>]*data-ob-choice="external"[\s\S]+?<button[^>]*id="obCardLiveTv"[^>]*data-ob-choice="livetv"/,
+    'Step 2 renders Local Media Folders first (selected), External Media Sources second, and Live TV (Optional) third');
+  assert.match(ui, /#gateOnboard \.obChoiceCard:focus[\s\S]+color:var\(--text\)!important/,
+    'Focused onboarding choice cards keep high-contrast readable text (never white-on-white)');
+  assert.match(ui, /\.pinRow\{display:flex;flex-wrap:wrap;[\s\S]+\.pinRow \.profileIdentity\{flex:1 1 150px;min-width:120px\}/,
+    'Manage profiles & PINs rows reserve at least 120px for profile names so 4-button rows never squish names');
+  assert.match(ui, /async function loadLocalHomeFallbackRows\(\) \{[\s\S]+homeLocalFallbackLibs\(\)/,
+    'Home renders local library shelves when TMDB is unconfigured instead of an empty catalog wall');
+  assert.match(ui, /const hasLocalOnly = !\(S\.serverInfo && S\.serverInfo\.tmdb\) && \(S\.libraries \|\| \[\]\)\.some\(\(l\) => l && l\.path\);[\s\S]+if \(hasLocalOnly && tmdbOnlyNavs\.has\(nav\)\) btn\.style\.display = 'none';/,
+    'TMDB-only sidebar buttons hide on local-only servers so Movies/TV do not duplicate local libraries');
+  assert.doesNotMatch(ui, /id="prefCurrentAvatar"/,
+    'Profiles session bar stays slim without repeating the user avatar');
+  assert.match(ui, /<div id="obGroupLocal">[\s\S]+id="obLibKind"[\s\S]+id="obLibName"[\s\S]+id="obLibPath"[\s\S]+id="obAddLib"/,
+    'Local Media Folders card exposes inline folder creation');
+  assert.match(ui, /\$\('obAddLib'\)\.addEventListener\('click', async \(\) => \{[\s\S]+api\('\/api\/libraries', \{ method: 'POST'[\s\S]+S\._settingsFreshAt = 0;/,
+    'Adding a local library in onboarding posts to /api/libraries and invalidates the settings cache');
+  assert.match(ui, /<div id="obGroupExternal" hidden>[\s\S]+id="obTabUsenet"[\s\S]+id="obTabDebrid"[\s\S]+id="obProvHost"[\s\S]+id="obDbKey"/,
+    'External Media Sources panel preserves full Usenet/Debrid/Indexer setup in desktop browser');
+  assert.match(ui, /<div id="obGroupLiveTv" hidden>[\s\S]+id="obLiveTvJump"/,
+    'Live TV (Optional) panel offers quick jump to House TV settings or skip');
+
+  // 2) Settings: Profiles first (visible), Dashboard second (hidden until clicked), with 1-click profile switcher grid
+  assert.match(ui, /<div class="setGrid" data-ptab="profiles">[\s\S]+<div id="prefProfileGrid" class="prefProfileGrid"[\s\S]+<div class="setGrid" data-ptab="dash" hidden>/,
+    'Profiles panel is default visible with #prefProfileGrid switcher; Dashboard panel sits right behind it');
+  assert.match(ui, /function renderProfileQuickGrid\(\) \{[\s\S]+prefProfCard focusable[\s\S]+attemptProfile\(pr\)/,
+    '1-click profile switcher cards call attemptProfile(pr) directly (preserving PIN lock verification)');
+  assert.match(ui, /const dashOn = document\.querySelector\('#prefTabs button\[data-tab="dash"\]\.on'\);\s*if \(dashOn\) loadWatchDashboard\(\);/,
+    'Dashboard stats stay lazy until the user selects Dashboard (zero extra latency when opening Profiles)');
 });

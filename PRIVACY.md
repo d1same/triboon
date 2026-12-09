@@ -38,5 +38,7 @@ Triboon does not knowingly collect personal information from children or any oth
 
 ## 6. Contact
 
-For privacy questions or support, please open an issue on the project repository:
-https://github.com/d1same/triboon/issues
+For privacy questions or support, visit:
+- Privacy Policy: https://triboon.tv/privacy
+- Support: https://triboon.tv/support
+- Email: support@triboon.tv

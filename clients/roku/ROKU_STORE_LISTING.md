@@ -21,7 +21,7 @@ Triboon for Roku (`clients/roku/`) is a **100% native BrightScript + SceneGraph*
   ```text
   Triboon is the official Roku channel for connecting to your own self-hosted Triboon media server.
 
-  IMPORTANT: Triboon is a player/client for your own personal media server. It does not provide, host, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+  IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
 
   Key Features:
   • 100% native Roku interface with fast 6-digit Quick Connect sign-in
@@ -30,7 +30,15 @@ Triboon for Roku (`clients/roku/`) is a **100% native BrightScript + SceneGraph*
   • Multi-profile support with automatic watch history and resume sync
   • Zero ads and zero tracking — connects directly to your own server
   ```
-- **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- **Store-Safe "What's New" Template**:
+  ```text
+  • Faster Direct Play and HLS startup across Roku TVs and streaming players
+  • Improved inline live search, remote D-pad navigation, and Subtitles / CC display
+  • Faster Resume, Continue Watching, and Next Episode transitions
+  • General stability and performance improvements
+  ```
 - **Included Channel Artwork** (`clients/roku/images/`):
   - Store Poster HD (540×405 PNG): `clients/roku/images/icon-store-540x405.png`
   - Channel Focus Icon HD (290×218 PNG): `clients/roku/images/icon-focus-hd.png`

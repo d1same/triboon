@@ -13,8 +13,8 @@ packages:
 
 settings:
   base:
-    MARKETING_VERSION: "3.6.31"
-    CURRENT_PROJECT_VERSION: 491
+    MARKETING_VERSION: "3.7.0"
+    CURRENT_PROJECT_VERSION: 492
     SWIFT_VERSION: "5.0"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
@@ -28,9 +28,6 @@ targets:
       - path: Sources/iOS
         excludes:
           - "Resources/Info.plist"
-    resources:
-      - path: Sources/iOS/Resources/bridge.js
-      - path: Sources/iOS/Resources/Assets.xcassets
     dependencies:
       - package: TriboonCore
     settings:
@@ -51,10 +48,11 @@ targets:
       - path: Sources/tvOS
         excludes:
           - "Resources/Info.plist"
-    resources:
-      - path: Sources/tvOS/Resources/Assets.xcassets
+          - "TopShelf/**"
     dependencies:
       - package: TriboonCore
+      - target: TriboonTopShelf
+        embed: true
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
@@ -63,6 +61,25 @@ targets:
         PRODUCT_NAME: Triboon
         TARGETED_DEVICE_FAMILY: "3"
         ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
+
+  TriboonTopShelf:
+    type: tv-app-extension
+    platform: tvOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources/tvOS/TopShelf
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - package: TriboonCore
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Sources/tvOS/TopShelf/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: app.triboon.appletv.topshelf
+        PRODUCT_NAME: TriboonTopShelf
+        TARGETED_DEVICE_FAMILY: "3"
+        SKIP_INSTALL: YES
 
 schemes:
   TriboonIOS:

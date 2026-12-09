@@ -118,6 +118,28 @@ public enum TriboonServerURL {
         }
         return "\(scheme)://\(formattedHost):\(port!)"
     }
+
+    private static let safeSegmentRegex = try! NSRegularExpression(pattern: #"^[A-Za-z0-9._-]+$"#)
+    private static let redactURLRegex = try! NSRegularExpression(pattern: #"https?://\S+"#, options: [.caseInsensitive])
+
+    /// Validates a single URL path segment (IDs such as profileId, userId, libId), rejecting traversal (`..`, `/`, `\`, `%`).
+    public static func validatedPathSegment(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 128, trimmed != ".", trimmed != "..", !trimmed.contains("..") else {
+            throw ServerURLError.invalid
+        }
+        let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard safeSegmentRegex.firstMatch(in: trimmed, range: range) != nil else {
+            throw ServerURLError.invalid
+        }
+        return trimmed
+    }
+
+    /// Strips `http(s)://...` URLs (which may include scoped stream tokens) before displaying errors.
+    public static func redactURLs(in message: String) -> String {
+        let range = NSRange(message.startIndex..<message.endIndex, in: message)
+        return redactURLRegex.stringByReplacingMatches(in: message, range: range, withTemplate: "[url]")
+    }
 }
 
 /// Validates a `/api/server` JSON response to confirm the host is a genuine Triboon server.
@@ -126,6 +148,15 @@ public struct TriboonServerInfo: Codable, Equatable, Sendable {
     public let needsSetup: Bool
     public let phase: Int?
     public let name: String?
+    public let tmdb: Bool?
+
+    public init(version: String, needsSetup: Bool, phase: Int? = nil, name: String? = nil, tmdb: Bool? = nil) {
+        self.version = version
+        self.needsSetup = needsSetup
+        self.phase = phase
+        self.name = name
+        self.tmdb = tmdb
+    }
 
     public var isValidTriboon: Bool {
         let parts = version.split(separator: ".")

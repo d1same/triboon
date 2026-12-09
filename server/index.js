@@ -13858,6 +13858,9 @@ Object.assign(H, {
     const segMatchRe = tsSegments ? /seg\d+\.ts/g : /seg\d+\.m4s/g;
     const segTestRe = tsSegments ? /seg\d+\.ts/ : /seg\d+\.m4s/;
     const explicitTranscode = (!jellyfinPlaylist || tsSegments) && ctx.url.searchParams.get('transcode') === '1';
+    // Native Apple AVPlayer (iOS / tvOS) requests vcopy=1 to keep full 4K HEVC/HDR/DV video copy
+    // inside an event HLS playlist (segments kept for backward seeking) without Jellyfin's 720p re-encode.
+    const appleCopyVod = !tsSegments && !jellyfinPlaylist && !explicitTranscode && ctx.url.searchParams.get('vcopy') === '1';
     const reqHeight = parseInt(ctx.url.searchParams.get('height') || '1080', 10) || 1080;
     const height = LADDER[reqHeight] ? reqHeight : 1080;
     const sessionStart = startSeconds;
@@ -13904,7 +13907,7 @@ Object.assign(H, {
     // Per-mount HLS sessions, keyed by (start,audio,variant) so a seek or quality change spins up its own window.
     vf._hls = vf._hls || new Map();
     const variantKey = jellyfinPlaylist ? (transcodeVideo ? `vod-tc${height}` : 'vod') : (transcodeVideo ? `tc${height}` : 'roll');
-    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}`;
+    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}`;
 
     // --- segment / init request: serve the file from the session dir with Range + CORS.
     if (fileReq) {
@@ -13979,7 +13982,8 @@ Object.assign(H, {
           /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
           || (vid && (vid.hdr || (vid.rangeType && vid.rangeType !== 'SDR') || /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || ''))))
         ));
-        const allowVideoEncode = videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
+        const allowVideoEncode = !appleCopyVod && videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
+        const holdSegs = jellyfinPlaylist || appleCopyVod;
         const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && !tsSegments && allowVideoEncode);
         let acquiredHlsSlot = false;
         if (hlsWillEncodeVideo) {
@@ -13993,10 +13997,11 @@ Object.assign(H, {
         let ff;
         // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
         // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
-        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: true, outDir: dir, segmentTime: 2, holdSegments: jellyfinPlaylist, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
+        // Apple native AVPlayer (vcopy=1) also keeps event segments with -c:v copy and 5.1 surround unless audioSafe=1.
+        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: forceAudioSafe, outDir: dir, segmentTime: 2, holdSegments: holdSegs, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
         catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); story.noteMount(vf.id, `hls spawn failed — ${e.message}`); return send(ctx.res, 503, { error: e.message }); }
         if (acquiredHlsSlot) trackVideoTranscodeProcess(ff);
-        story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : 'copy'} audio=${transcodeAudio ? 'stereo-aac' : 'copy'} start=${Math.round(sessionStart)}s`);
+        story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : (appleCopyVod ? 'vcopy' : 'copy')} audio=${transcodeAudio ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy'} start=${Math.round(sessionStart)}s`);
         sess = {
           dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
           audioTrack, transcodeAudio, transcodeVideo, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, encodeAt: 0,
@@ -14152,6 +14157,8 @@ Object.assign(H, {
         ? '#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'
         : `#EXT-X-START:TIME-OFFSET=${startAt},PRECISE=YES`;
       raw = raw.replace(/(#EXTM3U\r?\n)/, `$1${tag}\n`);
+    } else if (appleCopyVod && !/#EXT-X-START:/.test(raw)) {
+      raw = raw.replace(/(#EXTM3U\r?\n)/, '$1#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n');
     }
     if (jellyfinPlaylist && /#EXT-X-ENDLIST/.test(raw) && segTestRe.test(raw)) {
       sess.timeline = raw;
@@ -14164,7 +14171,8 @@ Object.assign(H, {
     const vod = jellyfinPlaylist ? '&vod=1' : '';
     const tc = transcodeVideo ? `&transcode=1&height=${height}` : '';
     const fmtQ = tsSegments ? '&fmt=ts' : '';
-    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}`;
+    const vcopyQ = appleCopyVod ? '&vcopy=1' : '';
+    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}${vcopyQ}`;
     // Keep the movie id on every piece. The phone reads it from the address,
     // and a piece without one makes play say "source error".
     const movie = ctx.m[2] ? `/${ctx.m[2]}` : '';

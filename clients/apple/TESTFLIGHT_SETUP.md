@@ -11,6 +11,8 @@ Everything in `clients/apple/` compiles, signs (via Apple Cloud Signing), and up
 1. In **Apple Developer → Certificates, Identifiers & Profiles → Identifiers**, register:
    - `app.triboon.ios` (App ID for iPhone & iPad)
    - `app.triboon.appletv` (App ID for Apple TV)
+   - `app.triboon.appletv.topshelf` (App ID for the Apple TV Top Shelf extension)
+   - App Group `group.app.triboon.appletv` (enabled on both `app.triboon.appletv` and `app.triboon.appletv.topshelf`)
 2. In **App Store Connect** (https://appstoreconnect.apple.com) → **Apps → + New App**:
    - Create **Triboon** (iOS) with Bundle ID `app.triboon.ios`
    - Create **Triboon TV** (tvOS) with Bundle ID `app.triboon.appletv`
@@ -42,6 +44,7 @@ Add these 4 secrets to the existing **`release`** GitHub environment:
    - **External Testing** (up to 10,000 friends/family via a single public link): add a group, share the link, and pass one ~24-hour Beta App Review.
 
 ## App Store / Beta Review Tips (Same Clean Rules as Google Play)
-- Position Triboon strictly as a **self-hosted personal media client** — no mention of Usenet/NZBs/indexers and no off-store download links.
-- Privacy Policy URL: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
-- For External TestFlight / App Store review, provide a clean temporary HTTPS demo server + read-only login containing 2–3 open-source sample videos (*Big Buck Bunny*, *Sintel*).
+- Position Triboon strictly as a **self-hosted personal media client** (see `clients/apple/APP_STORE_LISTING.md`) — no off-store download links and no third-party media claims.
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- For External TestFlight / App Store review, provide the non-admin `reviewer@triboon.tv` login on the copyright-free store demo server (`TRIBOON_STORE_DEMO=1`, featuring *Big Buck Bunny*, *Elephants Dream*, *Sintel*, *Tears of Steel*, and *Sherlock Holmes 1954*).

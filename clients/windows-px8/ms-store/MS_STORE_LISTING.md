@@ -20,7 +20,8 @@ Triboon Windows Client packages as a native x64 **MSIX** signed by Microsoft upo
    - Visibility: Choose **Private audience / Direct link only** (hidden from public search — ideal for friends & family) OR **Public**.
 2. **Properties**:
    - Category: **Entertainment** (or **Multimedia design / Video**)
-   - **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
+   - **Privacy Policy URL**: `https://triboon.tv/privacy`
+   - **Support URL**: `https://triboon.tv/support`
    - **System requirements**: Windows 10 version 2004 (19041) or higher, x64
    - **Restricted capability justification** (`runFullTrust`): *"Triboon is a desktop media client built with Tauri/WebView2 and native LGPL libmpv hardware video playback, packaged via Desktop Bridge (MSIX)."*
 3. **Age ratings**:
@@ -28,8 +29,26 @@ Triboon Windows Client packages as a native x64 **MSIX** signed by Microsoft upo
 4. **Packages**:
    - Upload `Triboon-Windows-Store-vX.Y.Z.msix` (Microsoft signs it automatically — no local certificate needed!).
 5. **Store listings (`English (United States)`)**:
-   - **Description**: Same clean self-hosted media client copy as Google Play (explicitly noting it connects only to your own self-hosted Triboon server and hosts/provides no media).
-   - **Screenshots**: Upload 1–4 clean 16:9 desktop screenshots (1920×1080) using open-source/personal media.
+   - **Description**:
+     ```text
+     Triboon is the official desktop player for connecting to your own self-hosted Triboon personal media server on Windows 10 and Windows 11.
+
+     IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+
+     Key Features:
+     • Hardware GPU-accelerated Direct Play with HDR support and crisp scalable Subtitles / CC
+     • Multi-profile household support with Continue Watching, Resume, and Watchlist sync
+     • Personal movies, TV shows, music, and audiobooks with keyboard, mouse, and remote/controller navigation
+     • Zero ads, zero tracking, and zero third-party analytics — connects directly to your own server
+     ```
+   - **Store-Safe "What's New" Template**:
+     ```text
+     • Faster hardware-accelerated Direct Play startup and smoother seeking on Windows 10/11
+     • Improved Subtitles / CC sizing, audio track selection, and Next Episode transitions
+     • Refined keyboard/mouse/remote navigation, Resume, and Continue Watching sync
+     • General stability and performance improvements
+     ```
+   - **Screenshots**: Upload 1–4 clean 16:9 desktop screenshots (1920×1080) showing ONLY copyright-free / Public Domain titles (*Big Buck Bunny*, *Elephants Dream*, *Sintel*, *Tears of Steel*, *Sherlock Holmes 1954*).
 6. **Submission options → Notes for certification**:
    - Provide a temporary read-only HTTPS demo Triboon server URL + test login with 2–3 open-source videos (*Big Buck Bunny*, *Sintel*) so Microsoft certification reviewers can verify sign-in and video playback.
 

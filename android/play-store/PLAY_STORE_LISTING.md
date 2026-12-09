@@ -19,7 +19,7 @@ Triboon builds a **single universal Android App Bundle (`.aab`)** (`app.triboon.
   ```text
   Triboon is the official client app for connecting to your own self-hosted Triboon media server across Android Phones, Tablets, and Android TV / Google TV.
 
-  IMPORTANT: Triboon is a player/client for your own personal media server. It does not provide, host, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+  IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
 
   Key Features:
   • Universal experience across Android Phone, Tablet, and Android TV with native D-pad remote support and touch navigation
@@ -31,7 +31,15 @@ Triboon builds a **single universal Android App Bundle (`.aab`)** (`app.triboon.
   • Zero ads, zero tracking, and zero third-party analytics — connects directly to your server
   ```
 - **Category**: `Video Players & Editors` (or `Entertainment`)
-- **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- **Store-Safe "What's New" Template**:
+  ```text
+  • Faster hardware Direct Play startup and smoother seeking on Phone, Tablet, and Android TV
+  • Improved Subtitles / CC sizing, audio track selection, and Next Episode transitions
+  • Refined remote D-pad navigation, Resume, and Continue Watching sync
+  • General stability and performance improvements
+  ```
 - **Included Graphic Assets** (`android/play-store/`):
   - App icon (512×512 PNG): `android/play-store/icon-512.png`
   - Feature graphic (1024×500 PNG): `android/play-store/feature-graphic-1024x500.png`

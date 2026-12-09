@@ -22,7 +22,7 @@ Triboon for Samsung Smart TVs (`appTriboon.Triboon`, Tizen 5.0+ / 2019–2026 Sa
   ```text
   Triboon is the official client for connecting to your own self-hosted Triboon media server on Samsung Smart TVs (Tizen).
 
-  IMPORTANT: Triboon is a player/client for your own personal media server. It does not provide, host, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+  IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
 
   Key Features:
   • Built for the Samsung Smart Remote with instant 6-digit Quick Connect sign-in
@@ -31,8 +31,15 @@ Triboon for Samsung Smart TVs (`appTriboon.Triboon`, Tizen 5.0+ / 2019–2026 Sa
   • Multi-profile family support with watch progress sync across all your devices
   • Zero ads and zero tracking — connects directly to your own server
   ```
-- **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
-- **Terms of Use URL**: `https://github.com/d1same/triboon/blob/main/TERMS.md`
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- **Store-Safe "What's New" Template**:
+  ```text
+  • Faster hardware Direct Play startup and smoother seeking on Samsung Smart TVs
+  • Improved Samsung Smart Remote navigation, Subtitles / CC sizing, and audio track switching
+  • Improved Resume, Continue Watching, and Next Episode sync
+  • General stability and performance improvements
+  ```
 - **Demo Reviewer Server** (open-source Blender Open Movies — configure in Seller Office review notes only, do not commit live credentials):
   - URL: `<your-demo-server-url>`
   - Account: `<demo-reviewer-email>` / `<demo-reviewer-password>`

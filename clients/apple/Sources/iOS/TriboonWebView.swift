@@ -2,9 +2,27 @@ import SwiftUI
 import TriboonCore
 import WebKit
 
+/// Breaks the strong retain cycle between WKUserContentController and WKScriptMessageHandler.
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var target: WKScriptMessageHandler?
+
+    init(_ target: WKScriptMessageHandler) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 struct TriboonWebView: UIViewRepresentable {
-    @ObservedObject var session: IOSSessionController
+    let session: IOSSessionController
     let serverOrigin: String
+
+    private static let cachedBridgeSource: String? = {
+        guard let bridgeURL = Bundle.main.url(forResource: "bridge", withExtension: "js") else { return nil }
+        return try? String(contentsOf: bridgeURL, encoding: .utf8)
+    }()
 
     func makeCoordinator() -> Coordinator {
         Coordinator(session: session, serverOrigin: serverOrigin)
@@ -19,7 +37,7 @@ struct TriboonWebView: UIViewRepresentable {
         config.applicationNameForUserAgent = "TriboonIOS/\(session.appVersionString)"
 
         let controller = WKUserContentController()
-        controller.add(context.coordinator, name: "triboonBridge")
+        controller.add(WeakScriptMessageHandler(context.coordinator), name: "triboonBridge")
         if let initScript = makeBridgeInitScript(
             savedOrigin: serverOrigin,
             versionName: session.appVersionString,
@@ -53,17 +71,17 @@ struct TriboonWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.pauseAllMediaPlayback(completionHandler: nil)
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "triboonBridge")
+        uiView.configuration.userContentController.removeAllUserScripts()
         uiView.navigationDelegate = nil
         uiView.uiDelegate = nil
+        coordinator.detachSession()
     }
 
     private func makeBridgeInitScript(savedOrigin: String, versionName: String, versionCode: Int) -> String? {
-        guard let bridgeURL = Bundle.main.url(forResource: "bridge", withExtension: "js"),
-              let bridgeSource = try? String(contentsOf: bridgeURL, encoding: .utf8)
-        else {
-            return nil
-        }
+        guard let bridgeSource = Self.cachedBridgeSource else { return nil }
         let isTablet = UIDevice.current.userInterfaceIdiom == .pad
         let supportsHDR = UIScreen.main.potentialEDRHeadroom > 1.0
         let bootstrap: [String: Any] = [
@@ -71,6 +89,7 @@ struct TriboonWebView: UIViewRepresentable {
             "playbackCaps": [
                 "native": true,
                 "deviceClass": isTablet ? "ipad" : "iphone",
+                "model": isTablet ? "iPad" : "iPhone",
                 "player": "avplayer",
                 "source": "avplayer",
                 "mkv": false,
@@ -88,6 +107,7 @@ struct TriboonWebView: UIViewRepresentable {
                 "truehd": false,
                 "hls": true,
                 "airplay": true,
+                "fileSubtitlesSide": true,
             ],
             "appVersion": [
                 "versionName": versionName,
@@ -125,16 +145,23 @@ struct TriboonWebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        private let session: IOSSessionController
+        private weak var session: IOSSessionController?
         private let serverOrigin: String
+        private static let decoder = JSONDecoder()
 
         init(session: IOSSessionController, serverOrigin: String) {
             self.session = session
             self.serverOrigin = serverOrigin
         }
 
+        func detachSession() {
+            MainActor.assumeIsolated {
+                session?.evaluateJS = nil
+            }
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "triboonBridge" else { return }
+            guard message.name == "triboonBridge", message.frameInfo.isMainFrame else { return }
             let sec = message.frameInfo.securityOrigin
             let callerOrigin = TriboonServerURL.canonicalOrigin(
                 scheme: sec.protocol.lowercased(),
@@ -147,18 +174,19 @@ struct TriboonWebView: UIViewRepresentable {
             else { return }
             let payloadDict = body["payload"] as? [String: Any] ?? [:]
 
-            Task { @MainActor in
+            MainActor.assumeIsolated {
+                guard let session else { return }
                 switch command {
                 case "change_server":
                     session.changeServer()
                 case "play_vod":
                     if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
-                       let vod = try? JSONDecoder().decode(BridgeVodPayload.self, from: data) {
+                       let vod = try? Self.decoder.decode(BridgeVodPayload.self, from: data) {
                         session.startVodPlayback(vod)
                     }
                 case "play_live":
                     if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
-                       let live = try? JSONDecoder().decode(BridgeLivePayload.self, from: data) {
+                       let live = try? Self.decoder.decode(BridgeLivePayload.self, from: data) {
                         session.startLivePlayback(live)
                     }
                 case "control":
@@ -170,6 +198,69 @@ struct TriboonWebView: UIViewRepresentable {
                     session.showPlayerToast(msg)
                 case "live_fav":
                     session.liveFavorite = (payloadDict["on"] as? Bool) ?? false
+                case "live_epg":
+                    if let raw = payloadDict["programmes"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let progs = try? Self.decoder.decode([IPTVProgramme].self, from: data) {
+                        session.liveEpgProgrammes = progs
+                    }
+                case "subtitle_choices":
+                    if let raw = payloadDict["choices"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let list = try? Self.decoder.decode([BridgeSubtitleChoice].self, from: data) {
+                        session.subtitleChoices = list
+                    }
+                case "active_subtitle":
+                    let rel = payloadDict["subtitleRel"] as? String ?? ""
+                    let urlStr = payloadDict["subtitleUrl"] as? String ?? ""
+                    let shift = payloadDict["subtitleShift"] as? Double ?? 0
+                    session.applyActiveSubtitle(rel: rel, urlString: urlStr, shift: shift)
+                case "audio_choices":
+                    if let raw = payloadDict["choices"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let list = try? Self.decoder.decode([BridgeAudioChoice].self, from: data) {
+                        session.audioChoices = list
+                    }
+                    if let rawV = payloadDict["otherVersions"],
+                       let dataV = try? JSONSerialization.data(withJSONObject: rawV),
+                       let vers = try? Self.decoder.decode([BridgeVersionChoice].self, from: dataV),
+                       !vers.isEmpty {
+                        session.otherVersions = vers
+                    }
+                case "other_versions":
+                    if let raw = payloadDict["choices"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let list = try? Self.decoder.decode([BridgeVersionChoice].self, from: data) {
+                        session.otherVersions = list
+                    }
+                case "episode_choices":
+                    if let raw = payloadDict["episodes"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let list = try? Self.decoder.decode([BridgeEpisodeChoice].self, from: data) {
+                        session.episodeChoices = list.filter { $0.index >= 0 }
+                    }
+                case "video_duration":
+                    if let dur = payloadDict["duration"] as? Double, dur > 1 {
+                        session.playback.overrideExpectedDuration(dur)
+                    }
+                case "up_next":
+                    if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
+                       let state = try? Self.decoder.decode(BridgeUpNextState.self, from: data) {
+                        session.upNext = state
+                    }
+                case "up_next_hide":
+                    session.upNext = nil
+                case "music_session":
+                    if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
+                       let ms = try? Self.decoder.decode(BridgeMusicSessionPayload.self, from: data) {
+                        session.updateMusicSession(ms)
+                    }
+                case "music_stop":
+                    session.stopMusicSession()
+                case "start_voice":
+                    session.startVoiceSearch()
+                case "stop_voice":
+                    session.stopVoiceSearch()
                 default:
                     break
                 }
@@ -186,7 +277,16 @@ struct TriboonWebView: UIViewRepresentable {
                 return
             }
             if navigationAction.targetFrame?.isMainFrame == false {
-                decisionHandler(.allow)
+                if url.absoluteString == "about:blank" {
+                    decisionHandler(.allow)
+                    return
+                }
+                if let frameOrigin = try? TriboonServerURL.origin(fromPageURL: url.absoluteString),
+                   frameOrigin == serverOrigin {
+                    decisionHandler(.allow)
+                    return
+                }
+                decisionHandler(.cancel)
                 return
             }
             if let pageOrigin = try? TriboonServerURL.origin(fromPageURL: url.absoluteString),
@@ -202,16 +302,16 @@ struct TriboonWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            Task { @MainActor in
-                session.webLoadError = nil
+            MainActor.assumeIsolated {
+                session?.webLoadError = nil
             }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             let ns = error as NSError
             if ns.code == NSURLErrorCancelled { return }
-            Task { @MainActor in
-                session.webLoadError = error.localizedDescription
+            MainActor.assumeIsolated {
+                session?.webLoadError = TriboonServerURL.redactURLs(in: error.localizedDescription)
             }
         }
 

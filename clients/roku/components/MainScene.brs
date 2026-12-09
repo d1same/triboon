@@ -1934,9 +1934,9 @@ sub renderAccountTab()
     skipLbl = "Skip Startup Picker: Off"
     if m.skipProfilePicker then skipLbl = "Skip Startup Picker: On"
     actions = [
-        { title: "Customize Left Menu", action: "customize_menu", desc: "Reorder or hide items in the left sidebar (syncs across devices)." },
         { title: "Switch Profile", action: "switch_profile", desc: "Switch to another profile on this Triboon account." },
         { title: skipLbl, action: "toggle_skip_picker", desc: "Skip the profile picker when opening Triboon on this Roku." },
+        { title: "Customize Left Menu", action: "customize_menu", desc: "Reorder or hide items in the left sidebar (syncs across devices)." },
         { title: "Change Server", action: "change_server", desc: "Connect this Roku to a different Triboon server address." },
         { title: "Sign Out", action: "sign_out", desc: "Sign out of this account on this Roku device." }
     ]

@@ -30,6 +30,13 @@ function loadAppleBridge({ origin = 'https://triboon.example', bootstrap = {} } 
     __tvNativeLiveReady: (...a) => callbacks.push(['live_ready', ...a]),
     __tvNativeLiveClosed: (...a) => callbacks.push(['live_closed', ...a]),
     __tvNativeLiveError: (...a) => callbacks.push(['live_error', ...a]),
+    __tvNativeSubtitleSelect: (...a) => callbacks.push(['subtitle_select', ...a]),
+    __tvNativeVideoAudio: (...a) => callbacks.push(['audio_select', ...a]),
+    __tvNativeOtherVersion: (...a) => callbacks.push(['other_version', ...a]),
+    __tvNativeEpisodeSelect: (...a) => callbacks.push(['episode_select', ...a]),
+    __tvNativeVideoNext: (...a) => callbacks.push(['next_episode', ...a]),
+    __upNextPlayNative: () => callbacks.push(['up_next_play']),
+    __upNextDismissNative: () => callbacks.push(['up_next_dismiss']),
   };
   const ctx = vm.createContext({
     window: windowObj,
@@ -59,11 +66,18 @@ test('Apple client: project.yml versions and Info.plist preservation stay aligne
   assert.match(yml, /INFOPLIST_FILE:\s*Sources\/iOS\/Resources\/Info\.plist/);
   assert.match(yml, /INFOPLIST_FILE:\s*Sources\/tvOS\/Resources\/Info\.plist/);
   assert.doesNotMatch(yml, /^\s+info:\s*$/m, 'XcodeGen info: block must not overwrite hand-authored Info.plist');
+  assert.doesNotMatch(yml, /^\s+resources:\s*$/m, 'XcodeGen target must not use unknown resources: key');
   const iosPlist = read('clients/apple/Sources/iOS/Resources/Info.plist');
-  assert.match(iosPlist, /<key>UILaunchScreen<\/key>/);
-  assert.match(iosPlist, /<key>NSAllowsArbitraryLoads<\/key>/);
+  assert.match(iosPlist, /<key>UILaunchScreen<\/key>[\s\S]*?<key>UIColorName<\/key>\s*<string>LaunchBackground<\/string>/);
+  assert.ok(fs.existsSync(path.join(root, 'clients/apple/Sources/iOS/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json')));
+  assert.match(iosPlist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
+  assert.match(iosPlist, /<key>NSAllowsArbitraryLoadsForMedia<\/key>\s*<true\/>/);
+  assert.doesNotMatch(iosPlist, /<key>NSAllowsArbitraryLoads<\/key>/);
   assert.match(iosPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
   const tvPlist = read('clients/apple/Sources/tvOS/Resources/Info.plist');
+  assert.match(tvPlist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
+  assert.match(tvPlist, /<key>NSAllowsArbitraryLoadsForMedia<\/key>\s*<true\/>/);
+  assert.doesNotMatch(tvPlist, /<key>NSAllowsArbitraryLoads<\/key>/);
   assert.match(tvPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
   assert.match(yml, /ASSETCATALOG_COMPILER_APPICON_NAME:\s*App Icon & Top Shelf Image/);
   const iosIcon = fs.readFileSync(path.join(root, 'clients/apple/Sources/iOS/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png'));
@@ -80,6 +94,15 @@ test('Apple client: project.yml versions and Info.plist preservation stay aligne
   assert.match(read('clients/apple/Sources/tvOS/TVAppState.swift'), /needsProfilePick/);
   assert.match(read('clients/apple/Sources/tvOS/TVAppState.swift'), /skipProfilePicker/);
   assert.match(read('clients/apple/Sources/tvOS/TVHomeView.swift'), /setSkipProfilePicker/);
+  assert.match(read('clients/apple/Sources/tvOS/TVHomeView.swift'), /loadFallbackLocalShelves/);
+  assert.match(read('clients/apple/Sources/tvOS/TVHomeView.swift'), /Nothing on Home yet/);
+  assert.ok(fs.existsSync(path.join(root, 'clients/apple/Sources/iOS/Resources/Assets.xcassets/TriboonWordmark.imageset/triboon-wordmark.png')));
+  assert.ok(fs.existsSync(path.join(root, 'clients/apple/Sources/tvOS/Resources/Assets.xcassets/TriboonWordmark.imageset/triboon-wordmark.png')));
+  assert.match(read('clients/apple/Sources/iOS/ConnectView.swift'), /Image\("TriboonWordmark"\)/);
+  assert.match(read('clients/apple/Sources/tvOS/TVConnectView.swift'), /Image\("TriboonWordmark"\)/);
+  assert.match(read('clients/apple/Sources/tvOS/TVLoginView.swift'), /Image\("TriboonWordmark"\)/);
+  assert.match(read('clients/apple/Sources/tvOS/TVLoginView.swift'), /TVQRCodeView/);
+  assert.match(read('clients/apple/Sources/tvOS/TVLoginView.swift'), /\/\?approve=/);
 });
 
 test('Apple client: bridge.js enforces same-origin VOD URLs, sanitizes Live TV, and routes native events', () => {
@@ -134,6 +157,34 @@ test('Apple client: bridge.js enforces same-origin VOD URLs, sanitizes Live TV, 
   assert.doesNotMatch(callbacks[1][1], /secret/);
   assert.match(callbacks[1][1], /\[url\]/);
   assert.deepStrictEqual(callbacks[2], ['live_closed']);
+
+  // Subtitles, Audio, Versions, Episodes & Up Next bridge calls sanitize URLs and round-trip events
+  bridge.updateSubtitleChoices(JSON.stringify({
+    choices: [
+      { rel: 'os:en:1', label: 'English', url: '/api/subs/1.vtt?t=ok', shift: 0.5 },
+      { rel: 'os:bad:2', label: 'Foreign', url: 'https://evil.example/bad.vtt' },
+    ],
+  }));
+  const subPost = posted[posted.length - 1];
+  assert.strictEqual(subPost.command, 'subtitle_choices');
+  assert.strictEqual(subPost.payload.choices[0].url, 'https://triboon.example/api/subs/1.vtt?t=ok');
+  assert.strictEqual(subPost.payload.choices[1].url, undefined, 'Foreign subtitle URL must be stripped');
+
+  bridge.upNext(JSON.stringify({ title: 'Episode 2', sub: 'S01E02', seconds: 8, autoplay: true }));
+  assert.strictEqual(posted[posted.length - 1].command, 'up_next');
+  bridge.upNextHide();
+  assert.strictEqual(posted[posted.length - 1].command, 'up_next_hide');
+
+  windowObj.__triboonApplePlayerEvent({ type: 'subtitle_select', rel: 'os:en:1', position: 42, duration: 1200, playbackToken: 7 });
+  windowObj.__triboonApplePlayerEvent({ type: 'audio_select', index: 1, position: 42, duration: 1200, playbackToken: 7 });
+  windowObj.__triboonApplePlayerEvent({ type: 'episode_select', index: 2, position: 42, duration: 1200, playbackToken: 7 });
+  windowObj.__triboonApplePlayerEvent({ type: 'next_episode', position: 42, duration: 1200, playbackToken: 7 });
+  windowObj.__triboonApplePlayerEvent({ type: 'up_next_play' });
+  assert.deepStrictEqual(callbacks[3], ['subtitle_select', 'os:en:1', 42, 1200, 7]);
+  assert.deepStrictEqual(callbacks[4], ['audio_select', 1, 42, 1200, 7]);
+  assert.deepStrictEqual(callbacks[5], ['episode_select', 2, 42, 1200, 7]);
+  assert.deepStrictEqual(callbacks[6], ['next_episode', 42, 1200, 7]);
+  assert.deepStrictEqual(callbacks[7], ['up_next_play']);
 });
 
 test('Apple client: web/index.html wires AVPlayer HLS handoff, hides APK/EXE downloads, and guards Jellyfin redirect', () => {
@@ -141,7 +192,9 @@ test('Apple client: web/index.html wires AVPlayer HLS handoff, hides APK/EXE dow
   assert.match(html, /window\.TriboonTV && window\.TriboonTV\.__triboonAppleBridge === true/);
   assert.match(html, /function appleHlsVodUrl\(/);
   assert.match(html, /appleAvPlayer && p\.hlsUrl\) nativeUrl = appleHlsVodUrl\(p, seekStart\)/);
-  assert.match(html, /if \(appleVodHls\) \{\s*\n\s*p\.startOffset = 0;\s*\n\s*payload\.startOffset = 0;/);
+  assert.match(html, /function appleHlsVodUrl\([\s\S]*?&vcopy=1/);
+  assert.match(html, /isAppleAppShell\(\)\s*\?\s*`\$\{app\.tablet \? 'iPad' : 'iOS'\} app/);
+  assert.match(html, /caps\.source === 'avplayer'/);
   assert.match(html, /kind === 'android' && \(plat === 'ios' \|\| plat === 'tvos' \|\| TriboonTV\.__triboonAppleBridge === true\)/);
   assert.match(html, /if \(id === 'avplayer'\) return 'AVPlayer'/);
   assert.match(html, /addLiveFallback\(it\._hlsUrl, 'application\/vnd\.apple\.mpegurl'\)/);
@@ -180,7 +233,7 @@ test('Apple client audit regressions: API payload parity, AVPlayer fail-to-end, 
   assert.match(apiClient, /"client":\s*"appletv"/);
   assert.match(apiClient, /body\["ep"\]\s*=\s*episode/);
   assert.match(apiClient, /struct LocalLibraryPayload:\s*Decodable/);
-  assert.match(apiClient, /\/api\/iptv\/channels\?lean=1/);
+  assert.match(apiClient, /URLQueryItem\(name:\s*"lean",\s*value:\s*"1"\)/);
   assert.match(apiClient, /URLQueryItem\(name:\s*"query",\s*value:\s*query\)/);
 
   // 2) Audiobook keys excluded from video Continue Watching
@@ -189,10 +242,10 @@ test('Apple client audit regressions: API payload parity, AVPlayer fail-to-end, 
   // 3) AVPlayer observes mid-stream AVPlayerItemFailedToPlayToEndTime and removes observer on stop/deinit
   assert.match(coord, /\.AVPlayerItemFailedToPlayToEndTime/);
   assert.match(coord, /private func handleCandidateFailure\(/);
-  assert.match(coord, /itemDur \+ offset/);
+  assert.match(coord, /itemDur \+ activeStartOffset/);
 
   // 4) tvOS periodic progress save does NOT storm refreshHome() every 10s, and live zap cancels prior task
-  assert.match(tvState, /saveWatchProgress\([^)]*refresh:\s*false\)/);
+  assert.match(tvState, /saveWatchProgress\([\s\S]*?refresh:\s*false\s*\)/);
   assert.match(tvState, /private var liveZapTask:\s*Task<Void,\s*Never>\?/);
   assert.match(tvState, /liveZapTask\?\.cancel\(\)/);
 
@@ -223,8 +276,324 @@ test('Apple audit Round 2: Keychain token storage, tvOS profile PIN + x-triboon-
   assert.match(apiClient, /forHTTPHeaderField:\s*"x-triboon-profile"/);
   assert.match(apiClient, /URLQueryItem\(name:\s*"_pf"/);
   assert.match(tvPicker, /SecureField\("PIN"/);
-  assert.match(coord, /func loadSidecarSubtitles\(from url:\s*URL\)/);
-  assert.match(coord, /private static func parseWebVTT\(/);
-  assert.match(iosPlayer, /playerViewControllerWillStartPictureInPicture/);
+  assert.match(coord, /func loadSidecarSubtitles\(\s*from url:\s*URL/);
+  assert.match(coord, /private nonisolated static func parseWebVTT\(/);
+  assert.match(iosPlayer, /pictureInPictureControllerWillStartPictureInPicture/);
   assert.match(iosPlayer, /if !isPiPActive && session\.activePlayback\?\.id == request\.id/);
+});
+
+test('Apple tvOS Quiet Graphite 3.5 parity: collapsible left rail, live clock, quiet posters, rich detail, 2-column Live TV & Settings', () => {
+  const tvHome = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const tvDetail = read('clients/apple/Sources/tvOS/TVDetailView.swift');
+  const tvTheme = read('clients/apple/Sources/tvOS/TVTheme.swift');
+  const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const apiClient = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+
+  // Collapsible left icon rail replaces top TabView + live clock top-right
+  assert.doesNotMatch(tvHome, /\bTabView\s*\{/, 'tvOS must use Android TV style collapsible left rail instead of overflowing TabView');
+  assert.match(tvHome, /private var leftRail:\s*some View/);
+  assert.match(tvHome, /TVTopClockView\(\)/);
+  assert.match(tvHome, /TVWatchlistTab/);
+  assert.match(tvHome, /Text\("Categories"\)/);
+  assert.match(tvHome, /TVQuietSegmentButtonStyle/);
+  assert.match(tvHome, /Text\("Size on this device"\)/);
+
+  // Quiet poster cards with focused-only captions, white focus ring, and rating pill
+  assert.match(tvTheme, /struct TVTopClockView:\s*View/);
+  assert.match(tvTheme, /struct TVQuietCardButtonStyle:\s*ButtonStyle/);
+  assert.match(tvTheme, /struct TVLandscapeCard:\s*View/);
+  assert.match(tvTheme, /var quietCaption:\s*Bool = true/);
+
+  // Title Detail: right-side cinematic backdrop, logo art, cast, related titles, watchlist/watched actions
+  assert.match(tvDetail, /shown\.logoURL\(/);
+  assert.match(tvDetail, /shown\.topCast/);
+  assert.match(tvDetail, /Text\("More like this"\)/);
+  assert.match(tvDetail, /appState\.toggleWatchlist\(for:\s*shown\)/);
+  assert.match(tvDetail, /appState\.toggleWatched\(for:\s*shown\)/);
+
+  // Core API & state wiring for Watchlist, IPTV favorites, and IPTV guide
+  assert.match(apiClient, /func fetchWatchlist\(/);
+  assert.match(apiClient, /func toggleWatchlist\(/);
+  assert.match(apiClient, /func toggleIPTVFavorite\(/);
+  assert.match(apiClient, /func fetchIPTVGuide\(/);
+  assert.match(apiClient, /include_image_language=en,null/);
+  assert.match(tvState, /func rebuildIPTVCategories\(/);
+  assert.match(tvState, /func loadIPTVGuide\(/);
+  assert.match(tvState, /sessionTask = Task \{/);
+
+  // Video loading screen, full player controls, 1080p/4K + Sources, multi-season Seasons-first, Discover/Calendar/Voice Search/Profiles & Users
+  const tvPlayer = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const iosPlayer = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+  const tvPicker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
+  assert.match(tvPlayer, /struct TVPlayerLoadingOverlay:\s*View/);
+  assert.match(tvPlayer, /vodSeekBar/);
+  assert.match(tvPlayer, /subtitlePickerSheet/);
+  assert.match(tvPlayer, /audioPickerSheet/);
+  assert.match(tvPlayer, /struct TVLivePiPOverlay:\s*View/);
+  assert.match(tvState, /func enterLivePiP\(/);
+  assert.match(tvState, /var displayResolutionLabel:\s*String/);
+  assert.match(iosPlayer, /struct IOSPlayerLoadingOverlay:\s*View/);
+  assert.match(tvDetail, /struct TVSeasonPosterCard:\s*View/);
+  assert.match(tvDetail, /sourcesPickerSheet/);
+  assert.match(tvDetail, /Button\("1080p"\)/);
+  assert.match(tvDetail, /Button\("4K"\)/);
+  assert.match(tvHome, /TVDiscoverTab/);
+  assert.match(tvHome, /TVCalendarTab/);
+  assert.match(tvHome, /TVSingleLibraryTab/);
+  assert.match(tvHome, /\.searchable\(text: \$query/);
+  assert.doesNotMatch(tvHome, /\.searchSuggestions/, 'Cover-first tvOS search omits redundant text suggestion bar');
+  assert.match(tvHome, /TVKidsTab/);
+  assert.match(tvHome, /case menu/);
+  assert.match(tvHome, /case users/);
+  assert.match(tvState, /func moveMenuItem\(/);
+  assert.match(tvState, /func toggleMenuHidden\(/);
+  assert.match(apiClient, /func fetchProfilePrefs\(/);
+  assert.match(apiClient, /func saveProfilePrefs\(/);
+  assert.match(tvPicker, /TVAddProfileSheet/);
+});
+
+test('Apple audit Round 3: parental PIN fail-closed, per-profile admin/_pf maturity scoping, ephemeral API session, leak & perf hardening', () => {
+  const serverURL = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/ServerURL.swift');
+  const apiClient = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+  const coord = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/PlaybackCoordinator.swift');
+  const models = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonModels.swift');
+  const tvApp = read('clients/apple/Sources/tvOS/TriboonTVApp.swift');
+  const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const tvPicker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
+  const tvHome = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const tvPlayer = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const tvTheme = read('clients/apple/Sources/tvOS/TVTheme.swift');
+  const webView = read('clients/apple/Sources/iOS/TriboonWebView.swift');
+  const iosApp = read('clients/apple/Sources/iOS/TriboonIOSApp.swift');
+  const iosPlayer = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+
+  // 1) Ephemeral no-disk-cache + no-redirect API session & strict path-segment + same-origin validation
+  assert.match(serverURL, /func validatedPathSegment\(/);
+  assert.match(serverURL, /func redactURLs\(/);
+  assert.match(apiClient, /URLSessionConfiguration\.ephemeral/);
+  assert.match(apiClient, /class NoRedirectSessionDelegate/);
+  assert.match(apiClient, /appendProfileParam\("\/api\/users"\)/);
+  assert.match(apiClient, /appendProfileParam\("\/api\/invites"\)/);
+  assert.match(apiClient, /appendProfileParam\("\/api\/tmdb\/\\\(clean\)"\)/);
+  assert.match(apiClient, /URLQueryItem\(name:\s*"profileId",\s*value:\s*profileId\)/);
+  assert.match(apiClient, /func fetchTMDBSummary\(/);
+  assert.match(models, /let twoFactorRequired:\s*Bool\?/);
+
+  // 2) Fail-closed PIN lock, no Add Profile on lock screen, strict per-profile admin & profile-scoped cleanup
+  assert.match(tvApp, /!appState\.isSessionReady/);
+  assert.match(tvState, /func openProfilePicker\(/);
+  assert.match(tvState, /var canAccessAdminSettings:\s*Bool/);
+  assert.match(tvState, /var canManageProfiles:\s*Bool/);
+  assert.match(tvState, /var canDismissProfilePicker:\s*Bool/);
+  assert.match(tvState, /private func resetProfileScopedState\(/);
+  assert.doesNotMatch(tvPicker, /"__add_profile__"/, 'Lock screen must not expose + Add Profile');
+  assert.match(tvPicker, /if appState\.canDismissProfilePicker/);
+  assert.match(tvHome, /if appState\.canAccessAdminSettings/);
+  assert.match(tvHome, /if appState\.canManageProfiles/);
+  assert.match(tvHome, /appState\.openProfilePicker\(\)/);
+
+  // 3) iOS WKWebView weak handler, main-frame check, subframe origin restriction, website data wipe, PiP teardown
+  assert.match(webView, /class WeakScriptMessageHandler/);
+  assert.match(webView, /message\.frameInfo\.isMainFrame/);
+  assert.match(webView, /url\.absoluteString == "about:blank"/);
+  assert.match(webView, /uiView\.stopLoading\(\)/);
+  assert.match(iosApp, /WKWebsiteDataStore\.default\(\)\.removeData/);
+  assert.match(iosApp, /class TriboonIOSAppDelegate/);
+  assert.match(iosApp, /func enterPlayerLandscapeIfPhone\(/);
+  assert.match(iosApp, /func exitPlayerLandscapeIfPhone\(/);
+  assert.match(iosPlayer, /static func dismantleUIView\(/);
+  assert.match(iosPlayer, /private var isRestoringFromPiP = false/);
+  assert.match(iosPlayer, /\.persistentSystemOverlays\(\.hidden\)/);
+  assert.match(iosPlayer, /subtitleSheetContent/);
+  assert.match(iosPlayer, /episodesSheetContent/);
+  assert.match(iosPlayer, /upNextCard\(/);
+  assert.match(iosPlayer, /IOSAirPlayButton/);
+
+  // 4) Memory leak & performance hardening: async mediaSelectionGroup, URLCache/TVImageCache, lazy IPTV, bounded TTL EPG, refreshWatchRows
+  assert.match(coord, /loadMediaSelectionGroup\(for:/);
+  assert.doesNotMatch(coord, /mediaSelectionGroup\(forMediaCharacteristic:/, 'Deprecated synchronous mediaSelectionGroup must not be called');
+  assert.match(coord, /asset\.cancelLoading\(\)/);
+  assert.match(coord, /deactivateAudioSession\(\)/);
+  assert.match(tvPlayer, /static func dismantleUIView\(_ uiView: PlayerLayerUIView/);
+  assert.match(tvTheme, /final class TVImageCache/);
+  assert.match(tvTheme, /struct TVCachedAsyncImage/);
+  assert.match(tvState, /func refreshWatchRows\(/);
+  assert.match(tvState, /func ensureIPTVChannelsLoaded\(/);
+  assert.match(tvState, /private var iptvGuideFetchedAt:\s*\[Int:\s*Date\]/);
+  assert.match(tvState, /private var iptvGuideInFlight:\s*Set<Int>/);
+
+  // 5) Tier 1 parity: server vcopy=1 HLS (no 720p downscale), stall watchdog, HLS remount seek, subtitle shift sign & size, hiddenGroups, Live EPG OSD, tight tvOS left rail
+  const serverIndex = read('server/index.js');
+  const bridgeJs = read('clients/apple/Sources/iOS/Resources/bridge.js');
+  assert.match(serverIndex, /const appleCopyVod =/);
+  assert.match(serverIndex, /const vcopyQ = appleCopyVod \? '&vcopy=1' : '';/);
+  assert.match(serverIndex, /safeStereo:\s*forceAudioSafe/);
+  assert.match(coord, /func rewriteHLSStartURL\(/);
+  assert.match(coord, /func adjustedSubtitleTime\(/);
+  assert.match(coord, /mediaSeconds - shiftSeconds/);
+  assert.match(coord, /private func armWatchdog\(/);
+  assert.match(bridgeJs, /fileSubtitlesSide:\s*true/);
+  assert.match(bridgeJs, /postNative\('live_epg'/);
+  assert.match(tvHome, /\.ignoresSafeArea\(edges: \.horizontal\)/);
+  assert.match(tvState, /fetchIPTVChannelsWithMeta\(/);
+  assert.match(tvState, /iptvHiddenGroups/);
+  assert.match(tvPlayer, /liveOSDEpgStrip/);
+
+  // 6) Tier 2 parity: tvOS Wyzie/embedded subs + alass auto-sync + offset + S/M/L, /api/tracks audio switching, /api/advance failover & versions, /api/prepare warming, Episodes/Up Next, Resume/Start Over/Mark Season Watched, /api/activity & /api/presence & playedSeconds
+  const tvDetail = read('clients/apple/Sources/tvOS/TVDetailView.swift');
+  assert.match(apiClient, /\/api\/prepare/);
+  assert.match(apiClient, /\/api\/advance\/\\\(safeId\)/);
+  assert.match(apiClient, /\/api\/tracks\/\\\(safeId\)/);
+  assert.match(apiClient, /\/api\/ossubs\/\\\(safeId\)/);
+  assert.match(apiClient, /\/api\/watch\/bulk/);
+  assert.match(apiClient, /\/api\/activity/);
+  assert.match(apiClient, /\/api\/presence/);
+  assert.match(apiClient, /playedSeconds/);
+  assert.match(coord, /func switchHLSAudioTrack\(/);
+  assert.match(coord, /x-triboon-subsync/);
+  assert.match(tvState, /func runBackgroundAlassSync\(/);
+  assert.match(tvState, /func tryAutoAdvanceOnError\(/);
+  assert.match(tvState, /func switchActiveVersion\(/);
+  assert.match(tvState, /func markSeasonWatched\(/);
+  assert.match(tvState, /func startPresenceLoop\(/);
+  assert.match(tvState, /func startActivityLoop\(/);
+  assert.match(tvDetail, /func schedulePrepare\(/);
+  assert.match(tvDetail, /Start over/);
+  assert.match(tvDetail, /Mark Season Watched/);
+  assert.match(tvPlayer, /tvUpNextCard/);
+  assert.match(tvPlayer, /episodesDrawerSheet/);
+  assert.match(tvPlayer, /versionsDrawerSheet/);
+  assert.match(tvPlayer, /Fix Sync/);
+
+  // 7) Tier 3 parity: iOS native background audio (MPNowPlayingInfoCenter/MPRemoteCommandCenter), Live TV Channels sheet + PiP Guide, Voice Search (SFSpeechRecognizer), and accurate iPhone/iPad/tvOS device labels
+  const iosBgVoice = read('clients/apple/Sources/iOS/IOSBackgroundAudioAndVoice.swift');
+  const iosPlist = read('clients/apple/Sources/iOS/Resources/Info.plist');
+  assert.match(bridgeJs, /musicSession\(raw\)/);
+  assert.match(bridgeJs, /musicStop\(\)/);
+  assert.match(bridgeJs, /startVoice\(\)/);
+  assert.match(bridgeJs, /stopVoice\(\)/);
+  assert.match(bridgeJs, /__tvNativeLiveSelect/);
+  assert.match(bridgeJs, /__tvNativeLiveGuide/);
+  assert.match(bridgeJs, /__tvVoice/);
+  assert.match(iosBgVoice, /MPNowPlayingInfoCenter/);
+  assert.match(iosBgVoice, /MPRemoteCommandCenter/);
+  assert.match(iosBgVoice, /SFSpeechRecognizer/);
+  assert.match(iosPlist, /NSMicrophoneUsageDescription/);
+  assert.match(iosPlist, /NSSpeechRecognitionUsageDescription/);
+  assert.match(webView, /"model":\s*isTablet \? "iPad" : "iPhone"/);
+  assert.match(iosPlayer, /liveChannelsSheetContent/);
+  assert.match(iosPlayer, /notifyLivePiPGuide/);
+  assert.match(tvState, /tvClientVersion/);
+
+  // 8) Tier 4 parity: Trailers, Actor Filmography, Home personal rows, Catalog Genre/Sort/Pagination, EPG Timeline Grid, Music & Audiobooks tabs, Profile Avatar/PIN, Trakt, IPTV Group Visibility, Screensaver, and tvOS Top Shelf + deep links
+  const tvActor = read('clients/apple/Sources/tvOS/TVActorView.swift');
+  const tvAudio = read('clients/apple/Sources/tvOS/TVAudioTabs.swift');
+  const tvSaver = read('clients/apple/Sources/tvOS/TVScreensaverOverlay.swift');
+  const tvExtras = read('clients/apple/Sources/tvOS/TVSettingsExtras.swift');
+  const topShelfProvider = read('clients/apple/Sources/tvOS/TopShelf/ContentProvider.swift');
+  const topShelfPlist = read('clients/apple/Sources/tvOS/TopShelf/Info.plist');
+  const tvPlist = read('clients/apple/Sources/tvOS/Resources/Info.plist');
+  const yml = read('clients/apple/project.yml');
+  assert.match(models, /var bestTrailer:\s*TMDBVideo\?/);
+  assert.match(models, /struct TMDBPersonDetail/);
+  assert.match(models, /enum TriboonTopShelfStore/);
+  assert.match(apiClient, /func resolveTrailerURL\(/);
+  assert.match(apiClient, /func fetchTMDBPerson\(/);
+  assert.match(apiClient, /func fetchTMDBDiscover\(/);
+  assert.match(apiClient, /func fetchTraktStatus\(/);
+  assert.match(apiClient, /func fetchMusicHome\(/);
+  assert.match(apiClient, /func browseAudiobooks\(/);
+  assert.match(apiClient, /func setProfilePin\(/);
+  assert.match(apiClient, /func pickProfileAvatar\(/);
+  assert.match(apiClient, /func saveIPTVHiddenGroups\(/);
+  assert.match(tvActor, /struct TVActorView:\s*View/);
+  assert.match(tvAudio, /final class TVAudioPlaybackController/);
+  assert.match(tvAudio, /struct TVMusicTab:\s*View/);
+  assert.match(tvAudio, /struct TVAudiobooksTab:\s*View/);
+  assert.match(tvSaver, /struct TVScreensaverOverlay:\s*View/);
+  assert.match(tvExtras, /struct TVProfileManageSheet:\s*View/);
+  assert.match(tvExtras, /struct TVTraktSettingsPane:\s*View/);
+  assert.match(tvExtras, /struct TVLiveTVSettingsPane:\s*View/);
+  assert.match(tvExtras, /struct TVLiveTimelineRow:\s*View/);
+  assert.match(topShelfProvider, /TVTopShelfContentProvider/);
+  assert.match(topShelfProvider, /TriboonTopShelfStore\.load\(\)/);
+  assert.match(topShelfPlist, /com\.apple\.tv-top-shelf/);
+  assert.match(tvPlist, /<string>triboon<\/string>/);
+  assert.match(yml, /TriboonTopShelf:/);
+  assert.match(tvState, /TriboonTopShelfStore\.clear\(\)/);
+  assert.match(tvState, /func handleDeepLink\(/);
+  assert.match(tvApp, /\.onOpenURL/);
+
+  // 9) Hands-on QA polish: Audiobooks/Music TVSquareMediaCard focus rings, categorized cover-first multi-search, auto-infinite scroll, bidirectional rail focus restoration, and unified Local Library TVDetailView
+  assert.match(tvAudio, /struct TVSquareMediaCard:\s*View/);
+  assert.match(tvAudio, /@Environment\(\\\.isFocused\) private var isFocused/);
+  assert.match(apiClient, /func searchTMDBMovies\(/);
+  assert.match(apiClient, /func searchTMDBTV\(/);
+  assert.match(apiClient, /func searchLibraries\(/);
+  assert.match(tvHome, /Text\("Local Libraries"\)/);
+  assert.match(tvHome, /tmdbSearchRow\(title: "Movies"/);
+  assert.match(tvHome, /tmdbSearchRow\(title: "TV Shows"/);
+  assert.match(tvHome, /Text\("Audiobooks"\)/);
+  assert.match(tvHome, /Text\("Music"\)/);
+  assert.match(tvHome, /railFocusScope/);
+  assert.match(tvHome, /lastFocusedItemId/);
+  assert.match(tvHome, /loadMoreItems\(\)/);
+  assert.match(tvDetail, /struct TVLocalDetailSource/);
+  assert.match(tvDetail, /init\(appState: TVAppState, localLibId: String, localItem: LocalItem\)/);
+  assert.match(tvHome, /TVDetailView\(appState: appState, localLibId:/);
+});
+
+test('Store-compliance hardening: Apple iosApp shell guard, store update guards, clean store listings, and Profiles-first Settings on tvOS & Roku', () => {
+  const html = read('web/index.html');
+  const tvHome = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const rokuMain = read('clients/roku/components/MainScene.brs');
+
+  // 1) Apple iOS/tvOS shell guard hides Usenet/Debrid/Indexer/IPTV forms inside body.iosApp without hiding desktop self-hoster setup
+  assert.match(html, /function initAppleStoreShell\(\) \{[\s\S]+triboon_client[\s\S]+document\.body\.classList\.add\('iosApp'\)/);
+  assert.match(html, /body\.iosApp \.setGrid\[data-stab="sources"\] > :not\(\.iosStoreManagedCard\)/);
+  assert.match(html, /body\.iosApp \.setGrid\[data-stab="livetv"\] > :not\(\.iosStoreManagedCard\)/);
+  assert.match(html, /body\.iosApp #prefPersonalIptvPanel/);
+  assert.match(html, /body\.iosApp #obCardExternal,\s*body\.iosApp #obCardLiveTv,\s*body\.iosApp #obGroupExternal,\s*body\.iosApp #obGroupLiveTv\{display:none!important\}/);
+  assert.match(html, /id="iosSourcesManaged"[\s\S]+Configure media libraries and external sources from your server's web dashboard in a desktop browser\./);
+  assert.match(html, /id="iosLiveTvManaged"[\s\S]+Configure media libraries and external sources from your server's web dashboard in a desktop browser\./);
+  assert.match(html, /id="iosPrefLiveManaged"[\s\S]+Configure media libraries and external sources from your server's web dashboard in a desktop browser\./);
+  // Viewer Live TV category filtering stays visible even in iosApp
+  assert.doesNotMatch(html, /body\.iosApp #prefLiveWrap\{display:none/);
+
+  // 2) All store-distribution update guards stay intact (no sideload APK/EXE prompts in store builds)
+  for (const fn of ['isAppleAppShell', 'isPlayStoreAndroidShell', 'isAmazonStoreAndroidShell', 'isWebOSTVShell', 'isTizenTVShell', 'isMicrosoftStoreWindowsShell']) {
+    assert.match(html, new RegExp(`function ${fn}\\(`), `${fn} store update guard must stay intact`);
+  }
+
+  // 3) All 7 store listing docs + PRIVACY.md point to triboon.tv/privacy & triboon.tv/support, include disclaimer, and omit prohibited terms
+  const storeDocs = [
+    'PRIVACY.md',
+    'clients/apple/APP_STORE_LISTING.md',
+    'android/play-store/PLAY_STORE_LISTING.md',
+    'android/amazon-store/AMAZON_STORE_LISTING.md',
+    'clients/roku/ROKU_STORE_LISTING.md',
+    'clients/tizen/TIZEN_STORE_LISTING.md',
+    'clients/webos/WEBOS_STORE_LISTING.md',
+    'clients/windows-px8/ms-store/MS_STORE_LISTING.md',
+  ];
+  const bannedCopy = /\b(real-debrid|torbox|debrid|usenet|nzb|torznab|prowlarr|torrentio|free movies)\b/i;
+  for (const rel of storeDocs) {
+    const doc = read(rel);
+    assert.match(doc, /https:\/\/triboon\.tv\/privacy/, `${rel} must link to https://triboon.tv/privacy`);
+    assert.match(doc, /https:\/\/triboon\.tv\/support/, `${rel} must link to https://triboon.tv/support`);
+    assert.doesNotMatch(doc, /github\.com\/d1same\/triboon\/blob\/main\/PRIVACY\.md/, `${rel} must not use legacy GitHub privacy link`);
+    assert.doesNotMatch(doc, bannedCopy, `${rel} must not contain prohibited store-listing terms`);
+    if (rel !== 'PRIVACY.md') {
+      assert.match(doc, /does not host, provide, or include any media/i, `${rel} must carry the self-hosted client disclaimer`);
+    }
+  }
+
+  // 4) Profiles-first Settings on Apple TV (with inline PIN sheet + quick switcher cards + Change Server) and Roku
+  const tvState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  assert.match(tvHome, /@State private var section: TVSettingsSection = \.profile/);
+  assert.match(tvHome, /struct TVProfileQuickCard:\s*View/);
+  assert.match(tvHome, /\.sheet\(item: \$appState\.pinPromptProfile\)/, 'TVSettingsTab must present PIN sheet when switching to a locked profile');
+  assert.match(tvHome, /Button\("Open Profile Picker"\)[\s\S]+Button\("Change Server"\)[\s\S]+Button\("Sign Out"\)/, 'Apple TV Profiles pane exposes Change Server right alongside Sign Out');
+  assert.match(tvState, /let localOnly = !serverTmdbEnabled && !libraries\.isEmpty/, 'Apple TV hides dead TMDB-only rail tabs on local-only servers');
+  assert.match(rokuMain, /actions = \[\s*\{ title: "Switch Profile", action: "switch_profile"/, 'Roku Settings puts Switch Profile first');
 });

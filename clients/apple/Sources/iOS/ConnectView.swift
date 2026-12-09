@@ -8,63 +8,37 @@ struct ConnectView: View {
     @State private var errorMessage: String?
 
     private let ink = Color(red: 11 / 255, green: 8 / 255, blue: 18 / 255)
-    private let surface = Color(red: 22 / 255, green: 16 / 255, blue: 32 / 255)
+    private let surface = Color(red: 20 / 255, green: 14 / 255, blue: 30 / 255)
+    private let text = Color(red: 243 / 255, green: 239 / 255, blue: 247 / 255)
+    private let muted = Color(red: 155 / 255, green: 143 / 255, blue: 173 / 255)
     private let magenta = Color(red: 193 / 255, green: 59 / 255, blue: 214 / 255)
-    private let coral = Color(red: 251 / 255, green: 139 / 255, blue: 60 / 255)
 
     var body: some View {
         ZStack {
             ink.ignoresSafeArea()
-            RadialGradient(
-                colors: [magenta.opacity(0.24), .clear],
-                center: .topTrailing,
-                startRadius: 20,
-                endRadius: 360
-            )
-            .ignoresSafeArea()
-            RadialGradient(
-                colors: [coral.opacity(0.14), .clear],
-                center: .bottomLeading,
-                startRadius: 20,
-                endRadius: 340
-            )
-            .ignoresSafeArea()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 12)
-                                .fill(LinearGradient(colors: [magenta, coral], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                .frame(width: 44, height: 44)
-                            Text("T")
-                                .font(.system(size: 24, weight: .heavy, design: .rounded))
-                                .foregroundStyle(.white)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Connect to Triboon")
-                                .font(.title2.bold())
-                                .foregroundStyle(.white)
-                            Text("iPhone & iPad")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(coral)
-                        }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Image("TriboonWordmark")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 34)
+                            .accessibilityLabel("Triboon")
+                        Text("Connect to your server.")
+                            .font(.subheadline)
+                            .foregroundStyle(text.opacity(0.76))
                     }
 
-                    Text("Enter the address of your self-hosted Triboon server. Your account and provider credentials stay on your server.")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.72))
-
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("SERVER ADDRESS")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .tracking(1.1)
+                        Text("Server address")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(muted)
 
                         TextField(
                             "",
                             text: $serverInput,
-                            prompt: Text(verbatim: "http://192.168.1.20:7777").foregroundColor(.white.opacity(0.35))
+                            prompt: Text(verbatim: "http://192.168.1.20:7777").foregroundColor(text.opacity(0.35))
                         )
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -72,21 +46,21 @@ struct ConnectView: View {
                             .submitLabel(.go)
                             .onSubmit { submit() }
                             .padding(.horizontal, 14)
-                            .frame(height: 50)
-                            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                            .frame(height: 52)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12)
-                                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
                             )
-                            .foregroundStyle(.white)
+                            .foregroundStyle(text)
 
-                        Text(verbatim: "Example: http://192.168.1.20:7777 or https://stream.example.com")
+                        Text(verbatim: "Example: http://192.168.1.20:7777\nor https://stream.example.com")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(muted)
                     }
 
                     Button(action: submit) {
-                        HStack {
+                        HStack(spacing: 10) {
                             if isConnecting {
                                 ProgressView()
                                     .tint(.white)
@@ -95,31 +69,32 @@ struct ConnectView: View {
                                 .font(.headline)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(
-                            LinearGradient(colors: [magenta, coral], startPoint: .leading, endPoint: .trailing),
-                            in: RoundedRectangle(cornerRadius: 12)
-                        )
+                        .frame(height: 52)
+                        .background(magenta, in: RoundedRectangle(cornerRadius: 8))
                         .foregroundStyle(.white)
                     }
                     .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(isConnecting ? 0.7 : 1)
+                    .opacity(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
+
+                    Text("Your accounts and provider credentials stay on your server.")
+                        .font(.caption)
+                        .foregroundStyle(muted)
 
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.footnote)
-                            .foregroundStyle(Color(red: 1, green: 0.58, blue: 0.58))
+                            .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55))
                     }
                 }
                 .padding(26)
-                .frame(maxWidth: 480)
-                .background(surface.opacity(0.94), in: RoundedRectangle(cornerRadius: 22))
+                .frame(maxWidth: 460)
+                .background(surface.opacity(0.96), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22)
-                        .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
                 )
                 .padding(.horizontal, 20)
-                .padding(.top, 24)
+                .padding(.top, 40)
                 .padding(.bottom, 24)
                 .frame(maxWidth: .infinity)
             }

@@ -22,7 +22,7 @@ Triboon for LG Smart TVs (`app.triboon.webos`) is an ultra-lightweight (~50 KB, 
   ```text
   Triboon is the official client for connecting to your own self-hosted Triboon media server on LG webOS Smart TVs.
 
-  IMPORTANT: Triboon is a player/client for your own personal media server. It does not provide, host, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+  IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
 
   Key Features:
   • Built for the LG Magic Remote and directional pad with instant 6-digit Quick Connect sign-in
@@ -31,7 +31,15 @@ Triboon for LG Smart TVs (`app.triboon.webos`) is an ultra-lightweight (~50 KB, 
   • Multi-profile family support with watch progress sync across all your devices
   • Zero ads and zero tracking — connects directly to your own server
   ```
-- **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- **Store-Safe "What's New" Template**:
+  ```text
+  • Faster hardware Direct Play startup and smoother seeking on LG webOS Smart TVs
+  • Improved Magic Remote and D-pad navigation, Subtitles / CC sizing, and audio compatibility
+  • Improved Resume, Continue Watching, and Next Episode sync
+  • General stability and performance improvements
+  ```
 - **Included Graphic Assets** (`clients/webos/`):
   - App Icon (80×80 PNG): `clients/webos/icon-80.png`
   - Large App Icon (130×130 PNG): `clients/webos/icon-130.png`

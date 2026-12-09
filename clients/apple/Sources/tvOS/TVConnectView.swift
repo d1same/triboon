@@ -9,57 +9,51 @@ struct TVConnectView: View {
 
     var body: some View {
         VStack(spacing: 32) {
-            HStack(spacing: 18) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 18)
-                        .fill(TVTheme.accentGradient)
-                        .frame(width: 72, height: 72)
-                    Text("T")
-                        .font(.system(size: 40, weight: .heavy, design: .rounded))
-                        .foregroundStyle(.white)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Connect to Triboon")
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.white)
-                    Text("Apple TV")
-                        .font(.headline)
-                        .foregroundStyle(TVTheme.coral)
-                }
-            }
+            Image("TriboonWordmark")
+                .resizable()
+                .scaledToFit()
+                .frame(height: 54)
+                .accessibilityLabel("Triboon")
 
-            Text("Enter the address of your self-hosted Triboon server (for example: 192.168.1.20 or https://stream.example.com).")
+            Text("Connect to your self-hosted Triboon server\n(for example: 192.168.1.20 or https://stream.example.com).")
                 .font(.callout)
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(TVTheme.text.opacity(0.74))
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 760)
+                .frame(maxWidth: 920)
 
             TextField(
                 "",
                 text: $serverInput,
                 prompt: Text(verbatim: "http://192.168.1.20:7777")
             )
-                .frame(maxWidth: 680)
+                .frame(maxWidth: 700)
                 .autocorrectionDisabled(true)
 
             Button {
                 submit()
             } label: {
                 HStack(spacing: 14) {
-                    if isConnecting { ProgressView() }
+                    if isConnecting { ProgressView().tint(TVTheme.focusDark) }
                     Text(isConnecting ? "Connecting..." : "Connect")
-                        .font(.headline)
                 }
-                .frame(width: 360)
+                .frame(width: 320)
             }
+            .buttonStyle(TVQuietActionButtonStyle(prominent: true))
             .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             if let errorText {
                 Text(errorText)
                     .font(.callout)
-                    .foregroundStyle(Color(red: 1, green: 0.58, blue: 0.58))
+                    .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55))
             }
         }
+        .padding(.horizontal, 72)
+        .padding(.vertical, 56)
+        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(TVTheme.line, lineWidth: 1)
+        )
         .padding(60)
     }
 

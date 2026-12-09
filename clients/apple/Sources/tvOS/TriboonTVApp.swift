@@ -5,6 +5,13 @@ import TriboonCore
 struct TriboonTVApp: App {
     @StateObject private var appState = TVAppState()
 
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 32 * 1024 * 1024,
+            diskCapacity: 128 * 1024 * 1024
+        )
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -14,6 +21,17 @@ struct TriboonTVApp: App {
                     TVConnectView(appState: appState)
                 } else if appState.token == nil {
                     TVLoginView(appState: appState)
+                } else if !appState.isSessionReady {
+                    VStack(spacing: 22) {
+                        Image("TriboonWordmark")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(height: 44)
+                            .accessibilityLabel("Triboon")
+                        ProgressView()
+                            .tint(TVTheme.focusWhite)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if appState.needsProfilePick {
                     TVProfilePickerView(appState: appState)
                 } else {
@@ -21,11 +39,39 @@ struct TriboonTVApp: App {
                 }
             }
             .dynamicTypeSize(appState.dynamicTypeSize)
-            .fullScreenCover(item: $appState.activePlayback, onDismiss: {
-                appState.stopPlayback()
-            }) { request in
-                TVPlayerView(appState: appState, request: request)
+            .onOpenURL { url in
+                appState.handleDeepLink(url)
+            }
+            .fullScreenCover(isPresented: $appState.isPlayerFullScreen, onDismiss: {
+                if !appState.isLivePiP {
+                    appState.stopPlayback()
+                }
+            }) {
+                if let request = appState.activePlayback {
+                    TVPlayerView(appState: appState, request: request)
+                        .ignoresSafeArea()
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if appState.isLivePiP, let request = appState.activePlayback {
+                    TVLivePiPOverlay(appState: appState, request: request)
+                        .padding(.trailing, 42)
+                        .padding(.bottom, 36)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .overlay {
+                if let pending = appState.pendingPlayback, !appState.isPlayerFullScreen {
+                    TVPlayerLoadingOverlay(
+                        title: pending.title,
+                        subtitle: pending.subtitle,
+                        backdropURL: pending.backdropURL,
+                        stage: pending.stage,
+                        onCancel: { appState.cancelPendingPlayback() }
+                    )
                     .ignoresSafeArea()
+                    .transition(.opacity)
+                }
             }
             .overlay(alignment: .bottom) {
                 if let banner = appState.errorBanner {

@@ -1,9 +1,70 @@
 import SwiftUI
 import TriboonCore
+import UIKit
+import WebKit
+
+final class TriboonIOSAppDelegate: NSObject, UIApplicationDelegate {
+    static var orientationLock: UIInterfaceOrientationMask = .allButUpsideDown
+
+    func application(
+        _ application: UIApplication,
+        supportedInterfaceOrientationsFor window: UIWindow?
+    ) -> UIInterfaceOrientationMask {
+        Self.orientationLock
+    }
+
+    @MainActor
+    static func enterPlayerLandscapeIfPhone() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        orientationLock = .landscape
+        applyGeometryUpdate(.landscapeRight)
+    }
+
+    @MainActor
+    static func exitPlayerLandscapeIfPhone() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        orientationLock = .portrait
+        applyGeometryUpdate(.portrait)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            if orientationLock == .portrait {
+                orientationLock = .allButUpsideDown
+                notifyOrientationChange()
+            }
+        }
+    }
+
+    @MainActor
+    private static func applyGeometryUpdate(_ mask: UIInterfaceOrientationMask) {
+        notifyOrientationChange()
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+
+    @MainActor
+    private static func notifyOrientationChange() {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                window.rootViewController?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+    }
+}
 
 @main
 struct TriboonIOSApp: App {
+    @UIApplicationDelegateAdaptor(TriboonIOSAppDelegate.self) private var appDelegate
     @StateObject private var session = IOSSessionController()
+
+    init() {
+        URLCache.shared = URLCache(
+            memoryCapacity: 64 * 1024 * 1024,
+            diskCapacity: 256 * 1024 * 1024
+        )
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -29,8 +90,23 @@ final class IOSSessionController: ObservableObject {
     @Published var reloadToken = UUID()
     @Published var playerToastText: String?
     @Published var liveFavorite: Bool = false
+    @Published var isPiPActive: Bool = false
+    @Published var hasNextEpisode: Bool = false
+    @Published var subtitleChoices: [BridgeSubtitleChoice] = []
+    @Published var activeSubtitleRel: String = ""
+    @Published var subtitleShift: Double = 0
+    @Published var subtitleSize: String = "M"
+    @Published var audioChoices: [BridgeAudioChoice] = []
+    @Published var otherVersions: [BridgeVersionChoice] = []
+    @Published var episodeChoices: [BridgeEpisodeChoice] = []
+    @Published var upNext: BridgeUpNextState?
+    @Published var liveEpgProgrammes: [IPTVProgramme] = []
+    @Published var liveChannels: [BridgeLiveChannelChoice] = []
 
     private var toastTask: Task<Void, Never>?
+    private var errorCloseTask: Task<Void, Never>?
+    private let mediaSession = IOSMediaSessionController()
+    private let voiceSearch = IOSVoiceSearchController()
 
     let playback = TriboonPlaybackCoordinator()
     var evaluateJS: ((String) -> Void)?
@@ -48,6 +124,14 @@ final class IOSSessionController: ObservableObject {
            let normalized = try? TriboonServerURL.normalizeServer(saved) {
             self.serverOrigin = normalized
         }
+        mediaSession.configure(
+            onTransport: { [weak self] action in
+                self?.emitPlayerEvent(["type": "music_transport", "action": action])
+            },
+            onSeek: { [weak self] seconds in
+                self?.emitPlayerEvent(["type": "music_seek", "seconds": seconds])
+            }
+        )
         wirePlaybackEvents()
     }
 
@@ -63,7 +147,18 @@ final class IOSSessionController: ObservableObject {
 
     func changeServer() {
         closeActivePlayback(ended: false, notifyWeb: false)
+        mediaSession.stop()
+        voiceSearch.stop(deliverResult: false)
+        toastTask?.cancel()
+        toastTask = nil
+        playerToastText = nil
+        evaluateJS = nil
         UserDefaults.standard.removeObject(forKey: Self.savedServerKey)
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
         webLoadError = nil
         serverOrigin = nil
     }
@@ -92,7 +187,22 @@ final class IOSSessionController: ObservableObject {
             ])
             return
         }
+        errorCloseTask?.cancel()
+        errorCloseTask = nil
+        mediaSession.stop()
         let subtitleURL = TriboonServerURL.sanitizeMediaURL(payload.subtitleUrl, baseOrigin: origin, requireSameOrigin: true)
+        let backdropURL = TriboonServerURL.sanitizeMediaURL(payload.backdropUrl, baseOrigin: origin, requireSameOrigin: false)
+        hasNextEpisode = payload.hasNext == true
+        subtitleChoices = payload.subtitleChoices ?? []
+        activeSubtitleRel = payload.subtitleRel ?? ""
+        subtitleShift = payload.subtitleShift ?? 0
+        let sz = (payload.subtitleSize ?? "M").uppercased()
+        subtitleSize = ["S", "M", "L"].contains(sz) ? sz : "M"
+        audioChoices = payload.audioChoices ?? []
+        otherVersions = []
+        episodeChoices = (payload.episodeChoices ?? []).filter { $0.index >= 0 }
+        upNext = nil
+        liveEpgProgrammes = []
         let req = TriboonPlaybackRequest(
             title: payload.title ?? "Triboon",
             subtitle: payload.episodeLabel ?? payload.source ?? "",
@@ -102,10 +212,14 @@ final class IOSSessionController: ObservableObject {
             expectedDuration: payload.duration ?? 0,
             isLive: false,
             playbackToken: payload.playbackToken ?? 0,
-            subtitleURL: subtitleURL
+            subtitleURL: subtitleURL,
+            backdropURL: backdropURL
         )
         activePlayback = req
         playback.load(req)
+        if subtitleShift != 0 {
+            playback.setSubtitleShift(subtitleShift)
+        }
     }
 
     func startLivePlayback(_ payload: BridgeLivePayload) {
@@ -114,6 +228,13 @@ final class IOSSessionController: ObservableObject {
         guard !urls.isEmpty else {
             emitPlayerEvent(["type": "live_error", "message": "Live TV URL is invalid"])
             return
+        }
+        errorCloseTask?.cancel()
+        errorCloseTask = nil
+        mediaSession.stop()
+        liveEpgProgrammes = []
+        if let chs = payload.channels, !chs.isEmpty {
+            liveChannels = chs
         }
         let req = TriboonPlaybackRequest(
             title: payload.title ?? "Live TV",
@@ -129,6 +250,23 @@ final class IOSSessionController: ObservableObject {
         let wasRequest = activePlayback
         let pos = playback.currentTitleSeconds()
         let dur = playback.currentDurationSeconds()
+        toastTask?.cancel()
+        toastTask = nil
+        errorCloseTask?.cancel()
+        errorCloseTask = nil
+        playerToastText = nil
+        isPiPActive = false
+        hasNextEpisode = false
+        subtitleChoices = []
+        activeSubtitleRel = ""
+        subtitleShift = 0
+        subtitleSize = "M"
+        audioChoices = []
+        otherVersions = []
+        episodeChoices = []
+        upNext = nil
+        liveEpgProgrammes = []
+        liveChannels = []
         playback.stop(notify: false)
         activePlayback = nil
         guard notifyWeb, let req = wasRequest else { return }
@@ -195,11 +333,20 @@ final class IOSSessionController: ObservableObject {
             guard let self, let req = self.activePlayback else { return }
             if req.isLive {
                 self.emitPlayerEvent(["type": "live_error", "message": msg])
+                self.activePlayback = nil
+                self.playback.stop(notify: false)
             } else {
+                // Keep the player surface open briefly so web autoAdvance can swap to the next healthy NZB
+                // without flashing back to the WebView. Close cleanly if no replacement arrives within 3.5s.
+                let failedId = req.id
                 self.emitPlayerEvent(["type": "error", "message": msg, "position": pos, "duration": dur, "playbackToken": token])
+                self.errorCloseTask?.cancel()
+                self.errorCloseTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 3_500_000_000)
+                    guard let self, !Task.isCancelled, self.activePlayback?.id == failedId else { return }
+                    self.closeActivePlayback(ended: false, notifyWeb: false)
+                }
             }
-            self.activePlayback = nil
-            self.playback.stop(notify: false)
         }
     }
 
@@ -219,10 +366,147 @@ final class IOSSessionController: ObservableObject {
         emitPlayerEvent(["type": "live_zap", "direction": direction >= 0 ? 1 : -1])
     }
 
+    func selectLiveChannel(_ idx: Int) {
+        liveChannels = liveChannels.map {
+            BridgeLiveChannelChoice(idx: $0.idx, name: $0.name, group: $0.group, fav: $0.fav, current: $0.idx == idx)
+        }
+        emitPlayerEvent(["type": "live_select", "idx": idx])
+    }
+
+    func notifyLivePiPGuide(open: Bool) {
+        emitPlayerEvent(["type": open ? "live_guide" : "guide_closed"])
+    }
+
+    func updateMusicSession(_ payload: BridgeMusicSessionPayload) {
+        guard let origin = serverOrigin else { return }
+        mediaSession.update(payload, baseOrigin: origin)
+    }
+
+    func stopMusicSession() {
+        mediaSession.stop()
+    }
+
+    func startVoiceSearch() {
+        voiceSearch.start { [weak self] transcript in
+            self?.emitPlayerEvent(["type": "voice_result", "text": transcript])
+        }
+    }
+
+    func stopVoiceSearch() {
+        voiceSearch.stop(deliverResult: true)
+    }
+
     func toggleLiveFavorite() {
         let next = !liveFavorite
         liveFavorite = next
         emitPlayerEvent(["type": "live_fav", "on": next])
+    }
+
+    func applyActiveSubtitle(rel: String, urlString: String, shift: Double) {
+        activeSubtitleRel = rel
+        subtitleShift = shift
+        playback.setSubtitleShift(shift)
+        guard !rel.isEmpty, let origin = serverOrigin,
+              let url = TriboonServerURL.sanitizeMediaURL(urlString, baseOrigin: origin, requireSameOrigin: true)
+        else {
+            playback.clearSidecarSubtitles()
+            return
+        }
+        playback.loadSidecarSubtitles(from: url)
+    }
+
+    func selectSubtitleChoice(_ choice: BridgeSubtitleChoice?) {
+        guard let req = activePlayback else { return }
+        let pos = playback.currentTitleSeconds()
+        let dur = playback.currentDurationSeconds()
+        guard let choice else {
+            activeSubtitleRel = ""
+            subtitleShift = 0
+            playback.clearSidecarSubtitles()
+            emitPlayerEvent(["type": "subtitle_select", "rel": "", "position": pos, "duration": dur, "playbackToken": req.playbackToken])
+            return
+        }
+        if let action = choice.action, !action.isEmpty {
+            if action == "more" || action == "show_all" {
+                emitPlayerEvent(["type": "subtitle_show_all", "position": pos, "duration": dur, "playbackToken": req.playbackToken])
+            } else if action == "versions" {
+                emitPlayerEvent(["type": "subtitle_versions", "lang": choice.lang ?? "", "position": pos, "duration": dur, "playbackToken": req.playbackToken])
+            }
+            return
+        }
+        let rel = choice.rel ?? ""
+        activeSubtitleRel = rel
+        let shift = choice.shift ?? 0
+        subtitleShift = shift
+        playback.setSubtitleShift(shift)
+        if let origin = serverOrigin,
+           let url = TriboonServerURL.sanitizeMediaURL(choice.url, baseOrigin: origin, requireSameOrigin: true) {
+            playback.loadSidecarSubtitles(from: url)
+        }
+        emitPlayerEvent(["type": "subtitle_select", "rel": rel, "position": pos, "duration": dur, "playbackToken": req.playbackToken])
+    }
+
+    func adjustSubtitleShift(delta: Double) {
+        guard let req = activePlayback else { return }
+        let next = ((subtitleShift + delta) * 10).rounded() / 10
+        subtitleShift = next
+        playback.setSubtitleShift(next)
+        emitPlayerEvent(["type": "subtitle_shift", "shift": next, "playbackToken": req.playbackToken])
+    }
+
+    func selectAudioChoice(_ index: Int) {
+        guard let req = activePlayback else { return }
+        emitPlayerEvent([
+            "type": "audio_select",
+            "index": index,
+            "position": playback.currentTitleSeconds(),
+            "duration": playback.currentDurationSeconds(),
+            "playbackToken": req.playbackToken,
+        ])
+    }
+
+    func selectOtherVersion(_ pickKey: String) {
+        guard let req = activePlayback else { return }
+        emitPlayerEvent([
+            "type": "other_version",
+            "pickKey": pickKey,
+            "position": playback.currentTitleSeconds(),
+            "duration": playback.currentDurationSeconds(),
+            "playbackToken": req.playbackToken,
+        ])
+    }
+
+    func selectEpisode(_ index: Int) {
+        guard let req = activePlayback else { return }
+        upNext = nil
+        emitPlayerEvent([
+            "type": "episode_select",
+            "index": index,
+            "position": playback.currentTitleSeconds(),
+            "duration": playback.currentDurationSeconds(),
+            "playbackToken": req.playbackToken,
+        ])
+    }
+
+    func playNextEpisode() {
+        guard let req = activePlayback else { return }
+        upNext = nil
+        emitPlayerEvent([
+            "type": "next_episode",
+            "position": playback.currentTitleSeconds(),
+            "duration": playback.currentDurationSeconds(),
+            "playbackToken": req.playbackToken,
+        ])
+    }
+
+    func playUpNext() {
+        upNext = nil
+        emitPlayerEvent(["type": "up_next_play"])
+    }
+
+    func dismissUpNext() {
+        upNext = nil
+        emitPlayerEvent(["type": "up_next_dismiss"])
     }
 
     func emitPlayerEvent(_ event: [String: Any]) {
@@ -279,7 +563,9 @@ struct TriboonShellView: View {
             }
         }
         .fullScreenCover(item: $session.activePlayback, onDismiss: {
-            session.closeActivePlayback(ended: false, notifyWeb: true)
+            if !session.isPiPActive {
+                session.closeActivePlayback(ended: false, notifyWeb: true)
+            }
         }) { request in
             ApplePlayerView(session: session, request: request)
                 .ignoresSafeArea()

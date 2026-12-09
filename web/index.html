@@ -2999,8 +2999,13 @@ body.tv .ctWells{display:none}
 /* Profile PIN rows */
 #prefPins{display:flex;flex-direction:column;gap:10px}
 .profileSvg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
-.pinRow{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:12px;padding:12px;
+.pinRow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:10px 12px;
   border:1px solid var(--line);border-radius:14px;background:var(--field)}
+.pinRow .profileLevelIcon{width:38px;height:38px;border-radius:50%;flex:none}
+.pinRow .profileLevelIcon svg{width:20px;height:20px}
+.pinRow .profileIdentity{flex:1 1 150px;min-width:120px}
+.pinRow .profileActions{flex:0 1 auto;margin-left:auto}
+.pinRow .pinForm{flex:1 0 100%}
 .profileLevelIcon{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;border:1px solid var(--line);
   background:var(--soft);color:var(--amber)}
 .profileLevelIcon svg{width:25px;height:25px}
@@ -3030,6 +3035,44 @@ body.tv .ctWells{display:none}
 .profileSessionCard{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;padding:14px;border:1px solid var(--line);
   border-radius:14px;background:var(--field)}
 .profileSessionCard .profileActions{justify-content:flex-start}
+/* Instant 1-click profile switcher grid at the top of Settings → Profiles (shown for 2+ profiles) */
+.prefProfileGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;margin:14px 0 18px}
+.prefProfCard{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:16px 12px 14px;
+  border-radius:16px;border:1px solid var(--line);background:var(--field);color:var(--text);cursor:pointer;
+  transition:transform .14s ease,border-color .14s ease,background .14s ease,box-shadow .14s ease}
+.prefProfCard:hover,.prefProfCard.focus,.prefProfCard:focus-visible{transform:translateY(-2px);border-color:var(--focus);background:rgba(var(--fg),.07);box-shadow:0 10px 26px rgba(0,0,0,.28);outline:none}
+.prefProfCard.active{border-color:rgba(232,69,147,.55);background:linear-gradient(160deg,rgba(232,69,147,.14),rgba(255,112,86,.06))}
+.prefProfCard.active:hover,.prefProfCard.active.focus,.prefProfCard.active:focus-visible{border-color:var(--focus);box-shadow:0 10px 28px rgba(232,69,147,.22)}
+body[data-spotlight] .prefProfCard.focus,body[data-spotlight] .prefProfCard:focus-visible{border-color:var(--btnHover)!important;background:rgba(var(--fg),.12)!important;box-shadow:0 0 0 2px var(--btnHover)!important}
+.prefProfAv{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;border:2px solid rgba(var(--fg),.12);background:var(--soft);color:var(--amber);overflow:hidden;flex:none}
+.prefProfAv svg{width:30px;height:30px}
+.prefProfAv.lvl0{color:#7CE6A0;background:rgba(26,72,62,.46)}
+.prefProfAv.lvl1{color:#78C7FF;background:rgba(30,55,83,.46)}
+.prefProfAv.lvl2{color:#FFC65C;background:rgba(82,57,24,.44)}
+.prefProfAv.lvl3{color:#F3EFF7;background:rgba(72,42,88,.44)}
+.prefProfAv.lvl4{color:#F2A196;background:rgba(88,38,34,.44)}
+.prefProfCard.active .prefProfAv{border-color:var(--coral);box-shadow:0 0 0 3px rgba(232,69,147,.22)}
+.prefProfState{position:absolute;top:9px;right:9px;display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:999px;
+  font:800 9.5px "JetBrains Mono";letter-spacing:.05em;text-transform:uppercase}
+.prefProfState.on{background:rgba(232,69,147,.2);border:1px solid rgba(232,69,147,.5);color:#fbcfe8}
+body[data-light="1"] .prefProfState.on{background:rgba(190,24,93,.12);border-color:rgba(190,24,93,.35);color:#be185d}
+.prefProfState.lock{background:rgba(255,198,92,.12);border:1px solid rgba(255,198,92,.35);color:var(--amber);padding:4px 6px}
+.prefProfState.lock svg{width:12px;height:12px}
+.prefProfName{font:800 14px "Sora";max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prefProfSub{font:700 10.5px "JetBrains Mono";letter-spacing:.04em;text-transform:uppercase;color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prefProfCta{font:700 11px "Albert Sans",system-ui,sans-serif;color:var(--muted);opacity:.85}
+.prefProfCard.active .prefProfCta{color:var(--amber);opacity:1}
+.prefSubHead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:18px 0 10px;padding-top:14px;border-top:1px solid var(--line)}
+.prefSubHead h3{margin:0;font:800 14px "Sora";color:var(--text)}
+.prefSubHead .hint{margin:0;font-size:12.5px}
+.profileSessionWho{display:flex;align-items:center;gap:12px;min-width:0}
+.profileSessionWho .profileLevelIcon{width:42px;height:42px;border-radius:50%;flex:none}
+@media (max-width:600px){
+  .prefProfileGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .prefProfCard{padding:14px 10px 12px}
+  .prefProfAv{width:54px;height:54px}
+  .profileSessionCard{flex-direction:column;align-items:stretch}
+}
 .pinForm{width:100%;grid-column:1/-1;display:flex;align-items:center;gap:8px;margin-top:2px;flex-wrap:wrap}
 /* Picked avatar image fills its tile (picker card, prefs row, rail chip) and clips to the
    tile's own radius — the level-glyph styling stays for profiles that never picked a face. */
@@ -3066,7 +3109,7 @@ body[data-light="1"] .parentalLockTip{border-color:rgba(217,119,6,.38);backgroun
 .profileAddBtn{min-height:42px;display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:10px;background:var(--btnPrimary);color:var(--onAccent);border:0;
   padding:10px 16px;font:900 12.5px "Sora";white-space:nowrap}
 .profileAddBtn svg{width:17px;height:17px}
-@media (max-width:760px){.pinRow{grid-template-columns:42px minmax(0,1fr)}.profileActions{grid-column:1/-1;justify-content:flex-start}.profileLevelIcon{width:42px;height:42px}}
+@media (max-width:760px){.pinRow .profileActions{flex:1 0 100%;margin-left:0;justify-content:flex-start}.profileLevelIcon{width:42px;height:42px}}
 .chip.zap{background:var(--btnPrimary)!important;color:var(--onAccent)}
 .qToggle button.qon{background:var(--btnSelected);color:var(--text)}
 .epCard .pbtn{background:var(--btn);color:var(--text)}
@@ -4647,6 +4690,24 @@ body.tv #bdInfo .bdiT{font-size:var(--ctBackdropTitle)}
 #gateOnboard .obStepBtn.on .obStepNum{background:#C13BD6;color:#fff}
 #gateOnboard .obStepBtn.done .obStepNum{background:rgba(46,204,113,.22);color:#7be3a4}
 #gateOnboard .obModeTabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;padding:4px;border-radius:10px;background:#10121a;border:1px solid rgba(255,255,255,.08)}
+#gateOnboard .obChoiceGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+#gateOnboard .obChoiceCard{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;width:100%;height:auto;min-height:78px;padding:12px 13px;border-radius:10px;background:#10121a;border:1px solid rgba(255,255,255,.1);color:var(--text);text-align:left;cursor:pointer;transition:border-color .14s,background .14s}
+#gateOnboard .obChoiceCard strong{font:600 13px/1.25 "Sora",system-ui,sans-serif;color:var(--text)}
+#gateOnboard .obChoiceCard small{font:400 11.5px/1.35 "Albert Sans",system-ui,sans-serif;color:var(--muted)}
+#gateOnboard .obChoiceCard.on{background:#232736;border-color:rgba(193,59,214,.62);box-shadow:0 0 0 1px rgba(193,59,214,.28)}
+#gateOnboard .obChoiceCard:hover,#gateOnboard .obChoiceCard:focus,#gateOnboard .obChoiceCard:focus-visible,#gateOnboard .obChoiceCard.focus{background:#232736!important;color:var(--text)!important;border-color:var(--focus)!important;outline:2px solid var(--focus);outline-offset:1px;transform:none!important}
+#gateOnboard .obChoiceCard:hover strong,#gateOnboard .obChoiceCard:focus strong,#gateOnboard .obChoiceCard:focus-visible strong,#gateOnboard .obChoiceCard.focus strong{color:var(--text)!important}
+#gateOnboard .obChoiceCard:hover small,#gateOnboard .obChoiceCard:focus small,#gateOnboard .obChoiceCard:focus-visible small,#gateOnboard .obChoiceCard.focus small{color:var(--muted)!important}
+body[data-light="1"] #gateOnboard .obChoiceCard:hover,body[data-light="1"] #gateOnboard .obChoiceCard:focus,body[data-light="1"] #gateOnboard .obChoiceCard:focus-visible,body[data-light="1"] #gateOnboard .obChoiceCard.focus{background:#ffffff!important;color:#0f172a!important;border-color:rgba(193,59,214,.65)!important}
+.iosStoreManagedCard{display:none}
+body.iosApp .setGrid[data-stab="sources"] > :not(.iosStoreManagedCard),
+body.iosApp .setGrid[data-stab="livetv"] > :not(.iosStoreManagedCard),
+body.iosApp #prefPersonalIptvPanel,
+body.iosApp #obCardExternal,
+body.iosApp #obCardLiveTv,
+body.iosApp #obGroupExternal,
+body.iosApp #obGroupLiveTv{display:none!important}
+body.iosApp .iosStoreManagedCard{display:block!important}
 #gateOnboard .obModeTab{display:flex;align-items:center;justify-content:center;gap:7px;height:38px;min-height:38px;padding:0 12px;border-radius:7px;background:transparent;border:1px solid transparent;color:var(--muted);font:600 13px "Albert Sans",system-ui,sans-serif;cursor:pointer}
 #gateOnboard .obModeTab.on{background:#232736;border-color:rgba(193,59,214,.45);color:var(--text)}
 #gateOnboard .obModeTab:focus-visible,#gateOnboard .obModeTab.focus{outline:2px solid var(--focus);outline-offset:1px}
@@ -4684,14 +4745,14 @@ body.tv #bdInfo .bdiT{font-size:var(--ctBackdropTitle)}
 body[data-light="1"] #gateOnboard{background:rgba(241,243,248,.92)}
 body[data-light="1"] #gateOnboard .gateCard{background:#ffffff;border:1px solid rgba(15,23,42,.12);box-shadow:0 24px 64px rgba(15,23,42,.18)}
 body[data-light="1"] #gateOnboard .obSection,body[data-light="1"] #gateOnboard .obStepBtn,body[data-light="1"] #gateOnboard .gateCard .obExtra{background:#f4f6fa;border-color:rgba(15,23,42,.1)}
-body[data-light="1"] #gateOnboard .obModeTabs{background:#eceff5;border-color:rgba(15,23,42,.1)}
-body[data-light="1"] #gateOnboard .obModeTab.on{background:#ffffff;border-color:rgba(193,59,214,.4)}
+body[data-light="1"] #gateOnboard .obModeTabs,body[data-light="1"] #gateOnboard .obChoiceCard{background:#eceff5;border-color:rgba(15,23,42,.1)}
+body[data-light="1"] #gateOnboard .obModeTab.on,body[data-light="1"] #gateOnboard .obChoiceCard.on{background:#ffffff;border-color:rgba(193,59,214,.45)}
 body[data-light="1"] #gateOnboard .gateCard input,body[data-light="1"] #gateOnboard .gateCard select{background-color:#ffffff;border-color:rgba(15,23,42,.16)}
 body[data-light="1"] #gateOnboard .obTestBtn{background:#eef1f6;border-color:rgba(15,23,42,.14)}
 @media (max-width:560px){
   #gateOnboard{padding:10px}
   #gateOnboard .gateCard{padding:18px 16px 18px;max-height:92vh}
-  #gateOnboard .obGrid2{grid-template-columns:1fr}
+  #gateOnboard .obGrid2,#gateOnboard .obChoiceGrid{grid-template-columns:1fr}
   #gateOnboard .obStepper{gap:4px}
   #gateOnboard .obStepBtn{padding:8px 8px;font-size:12px}
 }
@@ -5392,7 +5453,7 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
     <div id="obSub" class="sub" style="margin:0 0 12px;text-align:left">Three quick steps to get posters and streaming ready. Everything is encrypted at rest and editable anytime in Settings.</div>
     <div class="obStepper" role="tablist" aria-label="Setup steps">
       <button type="button" class="obStepBtn focusable" data-ob-jump="1"><span class="obStepNum">1</span><span>Metadata</span></button>
-      <button type="button" class="obStepBtn focusable" data-ob-jump="2"><span class="obStepNum">2</span><span>Sources</span></button>
+      <button type="button" class="obStepBtn focusable" data-ob-jump="2"><span class="obStepNum">2</span><span>Add your media</span></button>
       <button type="button" class="obStepBtn focusable" data-ob-jump="3"><span class="obStepNum">3</span><span>Ready</span></button>
     </div>
     <div id="obChecklist" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px"></div>
@@ -5414,8 +5475,54 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
     </div>
 
     <div id="obStep2" hidden>
-      <p style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 12px">Add Usenet, Debrid, or both for instant press-play streaming — or skip straight to local media folders. Test each source before or after saving.</p>
+      <p style="font-size:13px;color:var(--muted);line-height:1.5;margin:0 0 12px">Choose how you want to add your media — start with local folders on disk/NAS, connect external sources, or add optional Live TV. You can mix any combination now or later in Settings.</p>
       <div id="obAddedList" class="obAddedList" hidden></div>
+
+      <div class="obChoiceGrid" role="tablist" aria-label="Add your media">
+        <button type="button" class="obChoiceCard on focusable" id="obCardLocal" data-ob-choice="local" role="tab" aria-selected="true">
+          <strong>Local Media Folders</strong>
+          <small>Movies, TV Shows, Music &amp; Audiobooks on disk or NAS</small>
+        </button>
+        <button type="button" class="obChoiceCard focusable" id="obCardExternal" data-ob-choice="external" role="tab" aria-selected="false">
+          <strong>External Media Sources</strong>
+          <small>Usenet, Debrid &amp; Indexers</small>
+        </button>
+        <button type="button" class="obChoiceCard focusable" id="obCardLiveTv" data-ob-choice="livetv" role="tab" aria-selected="false">
+          <strong>Live TV (Optional)</strong>
+          <small>M3U / Xtream setup or skip for later</small>
+        </button>
+      </div>
+
+      <div id="obGroupLocal">
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Add a local media folder</span>
+            <select id="obLibKind" aria-label="Media folder type">
+              <option value="movie">Movies</option>
+              <option value="tv">TV Shows</option>
+              <option value="music">Music</option>
+              <option value="audiobook">Audiobooks</option>
+            </select>
+          </div>
+          <p style="font-size:12px;color:var(--muted);line-height:1.45;margin:0 0 8px">Point Triboon at a local folder or NAS mount on this server. Files stream directly with zero copying and stay read-only.</p>
+          <div class="obGrid2">
+            <div><label for="obLibName">Library name</label><input id="obLibName" placeholder="Movies" autocapitalize="off" spellcheck="false"></div>
+            <div><label for="obLibPath">Folder path on server</label><input id="obLibPath" placeholder="/media/movies or D:\Movies" autocapitalize="off" spellcheck="false"></div>
+          </div>
+          <div class="obRow">
+            <div class="obBtnGroup">
+              <button type="button" class="btn focusable obAddBtn" id="obAddLib">Add folder</button>
+            </div>
+          </div>
+          <div class="obTestStatus" id="obLibStatus" role="status" aria-live="polite"></div>
+        </div>
+        <div class="panel iosStoreManagedCard" style="margin-bottom:12px">
+          <h2>Manage server sources in a desktop browser</h2>
+          <p>Configure media libraries and external sources from your server's web dashboard in a desktop browser.</p>
+        </div>
+      </div>
+
+      <div id="obGroupExternal" hidden>
       <div class="obModeTabs" role="tablist" aria-label="Streaming source type">
         <button type="button" class="obModeTab on focusable" id="obTabUsenet" role="tab" aria-selected="true">Usenet (NNTP)</button>
         <button type="button" class="obModeTab focusable" id="obTabDebrid" role="tab" aria-selected="false">Debrid (Cached)</button>
@@ -5535,11 +5642,24 @@ body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
           <div class="obTestStatus" id="obTzStatus" role="status" aria-live="polite"></div>
         </div>
       </div>
+      </div>
+
+      <div id="obGroupLiveTv" hidden>
+        <div class="obSection">
+          <div class="obSecHead">
+            <span class="obSecTitle">Live TV (Optional)</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.5;margin:0 0 10px">Connect an M3U playlist, XMLTV guide, or Xtream Codes lineup for the whole house — or skip this step and set it up anytime under <b>Settings → House TV</b>.</p>
+          <div class="obRow" style="margin-top:0">
+            <button type="button" class="btn focusable obTestBtn" id="obLiveTvJump">Open House TV setup</button>
+          </div>
+        </div>
+      </div>
 
       <div class="err" id="obErr2"></div>
       <div class="obActions">
         <button type="button" class="btn primary focusable" id="obNext2">Continue</button>
-        <button type="button" class="btn focusable" id="obLocalJump">Use local folders instead</button>
+        <button type="button" class="btn focusable" id="obLocalJump">Manage folders in Settings</button>
         <button type="button" class="btn focusable" id="obBack2" style="margin-left:auto">Back</button>
       </div>
     </div>
@@ -6337,12 +6457,12 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 
   <div id="prefMobileBar">
     <button type="button" id="prefMobileBack" aria-label="Back to settings"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg><span>Settings</span></button>
-    <span id="prefMobileTitle">Dashboard</span>
+    <span id="prefMobileTitle">Profiles</span>
   </div>
 
   <div id="prefTabs">
-    <button data-tab="dash" class="on focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V11M10 19V6M15 19v-5M20 19H4"/></svg><span>Dashboard</span></button>
-    <button data-tab="profiles" class="focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.9-3.2 2.9-5 5.5-5s4.6 1.8 5.5 5"/><rect x="15.5" y="11" width="5.5" height="4.5" rx="1.2"/><path d="M17 11V9.5a1.25 1.25 0 0 1 2.5 0V11"/></svg><span>Profile &amp; Pins</span></button>
+    <button data-tab="profiles" class="on focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5c.9-3.2 2.9-5 5.5-5s4.6 1.8 5.5 5"/><rect x="15.5" y="11" width="5.5" height="4.5" rx="1.2"/><path d="M17 11V9.5a1.25 1.25 0 0 1 2.5 0V11"/></svg><span>Profiles</span></button>
+    <button data-tab="dash" class="focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V11M10 19V6M15 19v-5M20 19H4"/></svg><span>Dashboard</span></button>
     <button data-tab="display" class="focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2"/><path d="M8 20.5h8M12 17v3.5"/></svg><span>Display</span></button>
     <button data-tab="playback" class="focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5 16 12l-6 3.5V8.5Z"/></svg><span>Playback</span></button>
     <button data-tab="menu" class="focusable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M13 9h4M13 13h4"/></svg><span>Menu</span></button>
@@ -6352,7 +6472,43 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
          divider, so the avatar opens ONE menu: Preferences group · divider · Server settings group. -->
   </div>
 
-  <div class="setGrid" data-ptab="dash">
+  <div class="setGrid" data-ptab="profiles">
+    <div class="panel">
+      <h2>Profiles</h2>
+      <p id="prefProfilesLead">Manage who's watching, ratings, and PIN locks on this account.</p>
+      <div id="prefProfileGrid" class="prefProfileGrid" role="list" aria-label="Switch profile" style="display:none"></div>
+      <div class="profileSessionCard">
+        <div class="profileIdentity">
+          <div class="profileName" id="prefCurrentProfile">Current profile</div>
+          <div class="profileMeta"><span class="profileLevelChip lvl3" id="prefCurrentProfileLevel">Active viewer</span></div>
+        </div>
+        <div class="profileActions">
+          <button class="profileAction focusable" id="prefSwitchProfile">Switch profile</button>
+          <button class="profileAction focusable" id="prefChangeServer" style="display:none">Change server</button>
+          <button class="profileAction danger focusable" id="prefSignOut">Sign out</button>
+        </div>
+      </div>
+      <label class="catRow" id="prefSkipProfilePickerRow" style="margin:0 0 10px;display:none">
+        <input type="checkbox" id="prefSkipProfilePicker">
+        <span class="cgN">Skip “Who's watching?” on this device — open straight into the last used profile (PIN locks still ask)</span>
+      </label>
+      <div class="prefSubHead">
+        <h3>Manage profiles &amp; PINs</h3>
+        <span class="hint">Setting or changing ratings and PINs asks for your account password.</span>
+      </div>
+      <div id="prefPins"></div>
+    </div>
+    <div class="panel"><h2>App updates</h2>
+      <p id="appUpdateCopy">Install the latest Triboon app for this device.</p>
+      <div class="field" id="appUpdateActions" style="display:flex;flex-wrap:wrap;gap:8px">
+        <button class="btn primary focusable" id="apkUpdate">Update Android app</button>
+        <button class="btn primary focusable" id="winClientUpdate" style="display:none">Update Windows app</button>
+      </div>
+      <div class="hint" id="apkUpdateStatus">Current app: checking...</div>
+    </div>
+  </div>
+
+  <div class="setGrid" data-ptab="dash" hidden>
     <div class="panel dashPanel">
       <p class="dashEyebrow">This account</p>
       <h2>Dashboard</h2>
@@ -6489,6 +6645,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       </div>
       <div class="hint" id="personalIptvStatus"></div>
     </div>
+    <div class="panel iosStoreManagedCard" id="iosPrefLiveManaged">
+      <h2>Manage Live TV sources in a desktop browser</h2>
+      <p>Configure media libraries and external sources from your server's web dashboard in a desktop browser.</p>
+    </div>
     <div class="panel" id="prefLiveWrap"><h2>Channel categories</h2>
       <p>Untick the categories you never watch — they disappear from your channel list and
          guide. Changes save automatically.</p>
@@ -6504,36 +6664,6 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       </div>
       <div class="field"><input id="prefCatFilter" placeholder="Filter categories…" autocomplete="off"></div>
       <div id="prefCatList"><div class="hint">loading…</div></div>
-    </div>
-  </div>
-
-  <div class="setGrid" data-ptab="profiles" hidden>
-    <div class="panel"><h2>Profiles &amp; PINs</h2>
-      <p>Parental locks: setting or changing a PIN always asks for the account password.</p>
-      <div class="profileSessionCard">
-        <div class="profileIdentity">
-          <div class="profileName" id="prefCurrentProfile">Current profile</div>
-          <div class="profileMeta"><span class="profileLevelChip lvl3" id="prefCurrentProfileLevel">Active viewer</span></div>
-        </div>
-        <div class="profileActions">
-          <button class="profileAction focusable" id="prefSwitchProfile">Switch profile</button>
-          <button class="profileAction focusable" id="prefChangeServer" style="display:none">Change server</button>
-          <button class="profileAction danger focusable" id="prefSignOut">Sign out</button>
-        </div>
-      </div>
-      <label class="catRow" id="prefSkipProfilePickerRow" style="margin:0 0 14px;display:none">
-        <input type="checkbox" id="prefSkipProfilePicker">
-        <span class="cgN">Skip “Who's watching?” on this device — open straight into the last used profile (PIN locks still ask)</span>
-      </label>
-      <div id="prefPins"></div>
-    </div>
-    <div class="panel"><h2>App updates</h2>
-      <p id="appUpdateCopy">Install the latest Triboon app for this device.</p>
-      <div class="field" id="appUpdateActions" style="display:flex;flex-wrap:wrap;gap:8px">
-        <button class="btn primary focusable" id="apkUpdate">Update Android app</button>
-        <button class="btn primary focusable" id="winClientUpdate" style="display:none">Update Windows app</button>
-      </div>
-      <div class="hint" id="apkUpdateStatus">Current app: checking...</div>
     </div>
   </div>
 
@@ -7059,6 +7189,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
     <div class="settingsActions"><button class="btn primary focusable" id="tzSave">Add Torznab indexer</button><button type="button" class="btn ghost focusable" id="tzTestNew">Test indexer</button><span class="srcTestOut" id="tzNewTestOut" role="status" aria-live="polite"></span></div>
   </div>
+  <div class="panel iosStoreManagedCard" id="iosSourcesManaged">
+    <h2>Manage server sources in a desktop browser</h2>
+    <p>Configure media libraries and external sources from your server's web dashboard in a desktop browser.</p>
+  </div>
   </div>
 
   <div class="setGrid" data-stab="rules" hidden>
@@ -7289,6 +7423,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
     </div>
     <div class="hint" id="iptvStatus"></div>
+  </div>
+  <div class="panel iosStoreManagedCard" id="iosLiveTvManaged">
+    <h2>Manage Live TV sources in a desktop browser</h2>
+    <p>Configure media libraries and external sources from your server's web dashboard in a desktop browser.</p>
   </div>
   </div>
 
@@ -7742,6 +7880,24 @@ if (!document.body.classList.contains('tv') && !/TriboonTV/i.test(navigator.user
   document.body.classList.add('mobileShell');
 }
 try { if (window.TriboonTV && window.TriboonTV.__triboonWindowsBridge === true) document.body.classList.add('windowsDesktop'); } catch {}
+// Apple iOS / iPadOS App Store shell detection (via native bridge, User-Agent, or ?triboon_client=ios).
+// Zero runtime latency: adds body.iosApp once at boot so store-safe CSS hides server source forms.
+(function initAppleStoreShell() {
+  try {
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('triboon_client') === 'ios') sessionStorage.setItem('triboon.ios', '1');
+  } catch {}
+  let isIosShell = false;
+  try {
+    isIosShell = !!(window.TriboonTV && window.TriboonTV.__triboonAppleBridge === true)
+      || /TriboonIOS\//.test(navigator.userAgent)
+      || sessionStorage.getItem('triboon.ios') === '1';
+  } catch {}
+  if (isIosShell) {
+    window.__triboonIOS = true;
+    document.body.classList.add('iosApp');
+  }
+})();
 // iPhone Safari is not mobileShell. The desktop 3-column OSD clips Fullscreen
 // off the right edge, so park the expand control in the top-right chrome.
 if (/iPhone|iPod/.test(navigator.userAgent)) {
@@ -8972,7 +9128,7 @@ async function submitOwnerSetup(e) {
 if ($('gateSetupForm')) $('gateSetupForm').addEventListener('submit', submitOwnerSetup);
 else $('suGo').addEventListener('click', submitOwnerSetup);
 
-const OB = { step: 1, sourceTab: 'usenet', tmdb: false, providers: 0, debrids: 0, indexers: 0, providerNames: [], debridNames: [], indexerItems: [], provTest: {}, debridTest: {}, ixTest: {} };
+const OB = { step: 1, mediaChoice: 'local', sourceTab: 'usenet', tmdb: false, libraries: 0, libraryNames: [], providers: 0, debrids: 0, indexers: 0, providerNames: [], debridNames: [], indexerItems: [], provTest: {}, debridTest: {}, ixTest: {} };
 const OB_DB_LABELS = { realdebrid: 'Real-Debrid', torbox: 'TorBox', alldebrid: 'AllDebrid', premiumize: 'Premiumize', debridlink: 'Debrid-Link', easydebrid: 'EasyDebrid' };
 function setObStatus(id, kind, text) {
   const el = $(id);
@@ -8986,6 +9142,15 @@ function renderHostOnboarding() {
   if ($('obStep1')) $('obStep1').hidden = OB.step !== 1;
   if ($('obStep2')) $('obStep2').hidden = OB.step !== 2;
   if ($('obStep3')) $('obStep3').hidden = OB.step !== 3;
+  const choice = OB.mediaChoice || 'local';
+  if ($('obGroupLocal')) $('obGroupLocal').hidden = choice !== 'local';
+  if ($('obGroupExternal')) $('obGroupExternal').hidden = choice !== 'external';
+  if ($('obGroupLiveTv')) $('obGroupLiveTv').hidden = choice !== 'livetv';
+  document.querySelectorAll('#gateOnboard [data-ob-choice]').forEach((btn) => {
+    const on = btn.dataset.obChoice === choice;
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
   if ($('obPaneUsenet')) $('obPaneUsenet').hidden = OB.sourceTab !== 'usenet';
   if ($('obPaneDebrid')) $('obPaneDebrid').hidden = OB.sourceTab !== 'debrid';
   if ($('obTabUsenet')) {
@@ -8999,7 +9164,7 @@ function renderHostOnboarding() {
   const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
   const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
   const builtInReady = OB.builtInDebrid !== false;
-  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
+  const sourcesReady = OB.libraries > 0 || (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
   document.querySelectorAll('#gateOnboard [data-ob-jump]').forEach((btn) => {
     const n = Number(btn.dataset.obJump);
     const done = (n === 1 && OB.tmdb) || (n === 2 && sourcesReady);
@@ -9011,6 +9176,7 @@ function renderHostOnboarding() {
   if (list) {
     const badge = (ok, label) => `<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:6px;font:600 12px 'Albert Sans',sans-serif;background:${ok ? 'rgba(46,204,113,.14)' : 'rgba(var(--fg),.06)'};color:${ok ? '#7be3a4' : 'var(--muted)'};border:1px solid ${ok ? 'rgba(46,204,113,.3)' : 'var(--line)'}">${ok ? '✓' : '○'} ${label}</span>`;
     list.innerHTML = badge(OB.tmdb, 'TMDB')
+      + badge(OB.libraries > 0, `Local (${OB.libraries})`)
       + badge(OB.providers > 0, `Usenet (${OB.providers})`)
       + badge(OB.debrids > 0, `Debrid (${OB.debrids})`)
       + badge(OB.indexers > 0, `Indexers (${OB.indexers})`);
@@ -9018,6 +9184,7 @@ function renderHostOnboarding() {
   const added = $('obAddedList');
   if (added) {
     const chips = [
+      ...OB.libraryNames.map((n) => `<span class="obAddedChip"><span class="obChipLbl">✓ Local · ${esc(n)}</span></span>`),
       ...OB.providerNames.map((n, i) => {
         const st = OB.provTest[i];
         const cls = st && st.ok === false ? 'obAddedChip bad' : 'obAddedChip';
@@ -9137,9 +9304,16 @@ function focusHostOnboardingStep() {
 async function openHostOnboarding() {
   if (!(S.user && S.user.role === 'admin')) return;
   OB.provTest = {}; OB.debridTest = {}; OB.ixTest = {};
+  OB.mediaChoice = 'local';
   try {
-    const cfg = await api('/api/settings');
+    const [cfg, libs] = await Promise.all([
+      api('/api/settings'),
+      api('/api/libraries').catch(() => []),
+    ]);
     OB.tmdb = !!cfg.tmdbKey;
+    const libList = Array.isArray(libs) ? libs : (Array.isArray(libs && libs.libraries) ? libs.libraries : []);
+    OB.libraries = libList.length;
+    OB.libraryNames = libList.map((l) => l && l.name).filter(Boolean);
     const provs = Array.isArray(cfg.providers) ? cfg.providers : [];
     const debrids = (Array.isArray(cfg.debridProviders) ? cfg.debridProviders : []).filter((p) => p && p.enabled !== false);
     const ixs = Array.isArray(cfg.indexers) ? cfg.indexers : [];
@@ -9155,11 +9329,12 @@ async function openHostOnboarding() {
   const newznabCount = OB.indexerItems.filter((x) => x.type !== 'torznab').length;
   const torznabCount = OB.indexerItems.filter((x) => x.type === 'torznab').length;
   const builtInReady = OB.builtInDebrid !== false;
-  const sourcesReady = (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
+  const sourcesReady = OB.libraries > 0 || (OB.providers > 0 && newznabCount > 0) || (OB.debrids > 0 && (builtInReady || torznabCount > 0));
   OB.step = !OB.tmdb ? 1 : (!sourcesReady ? 2 : 3);
   if ($('obErr1')) $('obErr1').textContent = '';
   if ($('obErr2')) $('obErr2').textContent = '';
   setObStatus('obTmdbStatus', '', '');
+  setObStatus('obLibStatus', '', '');
   setObStatus('obProvStatus', '', '');
   setObStatus('obIxStatus', '', '');
   setObStatus('obDbStatus', '', '');
@@ -9368,11 +9543,44 @@ if ($('obAddIx')) {
     finally { $('obAddIx').disabled = false; }
   });
 }
+document.querySelectorAll('#gateOnboard [data-ob-choice]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    OB.mediaChoice = btn.dataset.obChoice || 'local';
+    renderHostOnboarding();
+  });
+});
+if ($('obAddLib')) {
+  $('obAddLib').addEventListener('click', async () => {
+    const kind = ($('obLibKind') && $('obLibKind').value) || 'movie';
+    const pathVal = ($('obLibPath') && $('obLibPath').value || '').trim();
+    const defaultNames = { movie: 'Movies', tv: 'TV Shows', music: 'Music', audiobook: 'Audiobooks' };
+    const name = ($('obLibName') && $('obLibName').value || '').trim() || defaultNames[kind] || 'Library';
+    if (!pathVal) { setObStatus('obLibStatus', 'bad', 'Enter a folder path on this server first.'); return; }
+    if ($('obErr2')) $('obErr2').textContent = '';
+    $('obAddLib').disabled = true;
+    try {
+      const created = await api('/api/libraries', { method: 'POST', body: { name, kind, mediaType: kind, path: pathVal } });
+      OB.libraries += 1;
+      OB.libraryNames.push((created && created.name) || name);
+      S._settingsFreshAt = 0;
+      if ($('obLibName')) $('obLibName').value = '';
+      if ($('obLibPath')) $('obLibPath').value = '';
+      setObStatus('obLibStatus', 'ok', `✓ ${name} added — scanning in background.`);
+      renderHostOnboarding();
+      toast('Local library added ✓');
+    } catch (e) {
+      setObStatus('obLibStatus', 'bad', `✗ ${(e && e.message) || 'Could not add folder'}`);
+    } finally {
+      $('obAddLib').disabled = false;
+    }
+  });
+}
+if ($('obLiveTvJump')) $('obLiveTvJump').addEventListener('click', () => closeHostOnboarding('livetv'));
 if ($('obTabUsenet')) {
-  $('obTabUsenet').addEventListener('click', () => { OB.sourceTab = 'usenet'; renderHostOnboarding(); });
+  $('obTabUsenet').addEventListener('click', () => { OB.mediaChoice = 'external'; OB.sourceTab = 'usenet'; renderHostOnboarding(); });
 }
 if ($('obTabDebrid')) {
-  $('obTabDebrid').addEventListener('click', () => { OB.sourceTab = 'debrid'; renderHostOnboarding(); });
+  $('obTabDebrid').addEventListener('click', () => { OB.mediaChoice = 'external'; OB.sourceTab = 'debrid'; renderHostOnboarding(); });
 }
 if ($('obTestDb')) {
   $('obTestDb').addEventListener('click', async () => {
@@ -9485,12 +9693,14 @@ async function savePendingOnboardingSources() {
   const tzUrl = ($('obTzUrl') && $('obTzUrl').value || '').trim();
   const tzKey = ($('obTzKey') && $('obTzKey').value || '').trim();
   if ((ixUrl && !ixKey) || (!ixUrl && ixKey)) {
+    OB.mediaChoice = 'external';
     OB.sourceTab = 'usenet';
     renderHostOnboarding();
     if ($('obErr2')) $('obErr2').textContent = 'Enter both Newznab Indexer URL and API key, or clear them to continue.';
     return { ok: false, saved: 0 };
   }
   if ((tzUrl && !tzKey) || (!tzUrl && tzKey)) {
+    OB.mediaChoice = 'external';
     OB.sourceTab = 'debrid';
     renderHostOnboarding();
     if ($('obErr2')) $('obErr2').textContent = 'Enter both Torznab URL and API key, or clear them to continue.';
@@ -9908,14 +10118,14 @@ $('qcSheetOk').addEventListener('click', async () => {
 });
 $('qcSheetNo').addEventListener('click', closeQcSheet);
 
-// Profile / account button → Settings. Dashboard is the first tab. Profile & Pins
-// (Switch profile / Sign out) is one Down if they want it.
+// Profile / account button → Settings. Profiles is the first tab for instant 1-click profile
+// switching; Dashboard is right underneath it.
 $('railUser').addEventListener('click', () => {
   collapseRailAfterClick();
   S._prefsMenuLanding = true;
   switchView('prefs');
   S.settingsZone = 'tabs';
-  const t = document.querySelector('#prefTabs button[data-tab="dash"]');
+  const t = document.querySelector('#prefTabs button[data-tab="profiles"]');
   if (t) t.click();
   S._prefsMenuLanding = false;
   if (typeof closeMobilePrefsDetail === 'function' && typeof isPhoneSettingsDrilldown === 'function' && isPhoneSettingsDrilldown()) {
@@ -11071,8 +11281,27 @@ async function loadHomeCatalogRows() {
   ]);
 }
 const HOME_CATALOG_TTL = 30 * 60 * 1000;
+function homeLocalFallbackLibs() {
+  return (S.libraries || []).filter((l) => l && l.path).slice(0, 4);
+}
+async function loadLocalHomeFallbackRows() {
+  const libs = homeLocalFallbackLibs();
+  if (!libs.length) return [];
+  const results = await Promise.all(libs.map(async (lib) => {
+    try {
+      const data = await api(`/api/libraries/${encodeURIComponent(lib.id)}/items?limit=24&offset=0`);
+      const rawItems = (data && Array.isArray(data.items)) ? data.items : [];
+      const items = rawItems.filter((x) => x && x.kind !== 'episode').slice(0, 20).map((x) => mapLocal(lib, x));
+      return items.length ? { name: lib.name || 'Library', poster: true, items } : null;
+    } catch { return null; }
+  }));
+  return results.filter(Boolean);
+}
 function homeCatalogKey() {
-  return [S.serverInfo && S.serverInfo.tmdb ? 'tmdb' : 'none', S.maxLevel ?? 4, S.profile ? S.profile.id : 'default', todayStr()].join(':');
+  const src = S.serverInfo && S.serverInfo.tmdb
+    ? 'tmdb'
+    : ('local:' + homeLocalFallbackLibs().map((l) => l.id).join(','));
+  return [src, S.maxLevel ?? 4, S.profile ? S.profile.id : 'default', todayStr()].join(':');
 }
 // The catalog key without the date: same server, profile and maturity level.
 function homeCatalogBaseKey() { return homeCatalogKey().split(':').slice(0, 3).join(':'); }
@@ -11090,22 +11319,23 @@ function homeCatalogFresh() {
   return cachedHomeCatalogRows().length && Date.now() - (S._homeCatalogAt || 0) < HOME_CATALOG_TTL;
 }
 function refreshHomeCatalogRows() {
-  if (!S.serverInfo.tmdb) return Promise.resolve([]);
+  const useLocalFallback = !(S.serverInfo && S.serverInfo.tmdb);
+  if (useLocalFallback && !homeLocalFallbackLibs().length) return Promise.resolve([]);
   const key = homeCatalogKey();
   if (homeCatalogFresh()) return Promise.resolve(cachedHomeCatalogRows());
   if (S._homeCatalogJob && S._homeCatalogKey === key) return S._homeCatalogJob;
   S._homeCatalogKey = key;
-  S._homeCatalogJob = loadHomeCatalogRows()
+  S._homeCatalogJob = (useLocalFallback ? loadLocalHomeFallbackRows() : loadHomeCatalogRows())
     .then((rows) => {
       S._homeCatalogRows = rows || [];
       if (S._homeCatalogRows.length) {
         S._homeCatalogAt = Date.now();
         S._homeCatalogGood = { base: homeCatalogBaseKey(), rows: S._homeCatalogRows };
         S._homeCatalogRetryMs = 0;
-      } else retryHomeCatalogSoon(); // every catalog request failed: try again, do not wait for a restart
+      } else if (!useLocalFallback) retryHomeCatalogSoon(); // every catalog request failed: try again, do not wait for a restart
       return cachedHomeCatalogRows();
     })
-    .catch(() => { retryHomeCatalogSoon(); return cachedHomeCatalogRows(); })
+    .catch(() => { if (!useLocalFallback) retryHomeCatalogSoon(); return cachedHomeCatalogRows(); })
     .finally(() => { S._homeCatalogJob = null; });
   return S._homeCatalogJob;
 }
@@ -11126,7 +11356,8 @@ document.addEventListener('visibilitychange', () => {
   if (!homeCatalogFresh()) scheduleHomeCatalogRefresh();
 });
 function scheduleHomeCatalogRefresh() {
-  if (!S.serverInfo.tmdb || homeCatalogFresh()) return;
+  const hasSource = !!(S.serverInfo && S.serverInfo.tmdb) || homeLocalFallbackLibs().length > 0;
+  if (!hasSource || homeCatalogFresh()) return;
   if (S._homeCatalogScheduled) return;
   S._homeCatalogScheduled = true;
   runOnIdle(() => {
@@ -19393,8 +19624,10 @@ function hlsPlaybackUrl(p, seekStart = 0) {
   return `${p.hlsUrl}&start=${Math.max(0, Math.round((seekStart || 0) * 1000) / 1000)}&audio=${audio}&audioSafe=1`;
 }
 function appleHlsVodUrl(p, seekStart = 0) {
-  const dur = Math.max(0, Math.round(Number(p && (p.duration || p.nativeDuration)) || 0));
-  return `${hlsPlaybackUrl(p, seekStart)}&vod=1${dur > 0 ? `&dur=${dur}` : ''}`;
+  const audio = p && Number.isFinite(Number(p.audioTrack)) ? Number(p.audioTrack) : 0;
+  // Native Apple AVPlayer supports 4K HEVC/HDR/DV video copy (-c:v copy) and 5.1 AC3/EAC3/AAC natively;
+  // use vcopy=1 (event HLS, no Jellyfin 720p re-encode, no stereo-only audioSafe downmix).
+  return `${p.hlsUrl}&start=${Math.max(0, Math.round((seekStart || 0) * 1000) / 1000)}&audio=${audio}&vcopy=1`;
 }
 function hlsTranscodePlaybackUrl(p, seekStart = 0, height = 1080) {
   const h = Math.max(360, parseInt(height || (p && p.quality) || 1080, 10) || 1080);
@@ -19481,7 +19714,7 @@ function audioDescriptorForClient(codecOrTrack) {
 // ExoPlayer follows the current output by itself: passthrough when the output takes it, its decoder
 // when not, and the AAC rescue if neither works. So Dolby needs no server remux on Android.
 function nativeDolbyPlaysDirect(caps) {
-  return !!(caps && caps.native && (caps.passthrough || String(caps.source || '').startsWith('exo-mediacodec')));
+  return !!(caps && caps.native && (caps.passthrough || String(caps.source || '').startsWith('exo-mediacodec') || caps.source === 'avplayer'));
 }
 // The Windows app plays through libmpv, which decodes TrueHD, DTS-HD and Dolby itself (brief 137).
 function nativeDecodesAllAudio(caps = clientCaps()) {
@@ -19728,12 +19961,8 @@ function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
   // track in the saved one can start on another language's track (second check 3.5.5).
   if (kind === 'direct' && p._directTwinLang) payload.preferredAudioLanguage = p._directTwinLang;
   // Apple AVPlayer cannot play endless HTTP 200 fMP4 remux/transcode pipes — swap fallbacks to
-  // Apple-native HLS VOD URLs so a startup hiccup never falls back to a hanging black screen.
+  // Apple-native HLS VOD URLs (vcopy=1) so a startup hiccup never falls back to a hanging black screen.
   if (appleAvPlayer) {
-    if (appleVodHls) {
-      p.startOffset = 0;
-      payload.startOffset = 0;
-    }
     payload.remuxUrl = p.hlsUrl ? new URL(appleHlsVodUrl(p, seekStart), location.origin).href : '';
     payload.transcodeUrl = p.hlsUrl && p.transcodeUrl ? new URL(hlsTranscodePlaybackUrl(p, seekStart, p.quality || 1080), location.origin).href : '';
   }
@@ -28542,6 +28771,9 @@ async function loadLibraries() {
     wrap.appendChild(b);
   });
   if (S.user) applyMenuPrefs(); // after paint so a library can sit above Home
+  if (S.view === 'home' && !(S.serverInfo && S.serverInfo.tmdb) && libs.some((l) => l && l.path)) {
+    scheduleHomeCatalogRefresh();
+  }
 }
 function openLibrary(lib) {
   S.libraryPreviewOnly = false;
@@ -30364,6 +30596,17 @@ function tryNativeLivePlayer(it, guide = false) {
     // Final Android-TV fallback: server-side fMP4 remux. It costs a tiny ffmpeg process, but
     // saves Onn/Chromecast-class devices when raw provider TS/HLS stalls or the extractor chokes.
     addLiveFallback(it._streamUrl, 'video/mp4');
+    const liveChannelChoices = ((S.liveList && S.liveList.length ? S.liveList : (S.liveChannels || []))).slice(0, 300).map((ch) => {
+      const idx = +(ch && (ch._channel ?? ch.idx));
+      if (!Number.isFinite(idx)) return null;
+      return {
+        idx,
+        name: String((ch.title || ch.name || '')).slice(0, 90),
+        group: String((ch.genre || ch.group || '')).slice(0, 60),
+        fav: !!(ch.fav || ch._fav),
+        current: idx === +(it._channel ?? it.idx),
+      };
+    }).filter((c) => c && c.name);
     window.TriboonTV.playLive(JSON.stringify({
       title: (it.title ? liveNameParts(it.title).name : '') || 'Live TV', // 3.5.1 guide C: short name
       source: it.genre || it.group || '',
@@ -30372,6 +30615,7 @@ function tryNativeLivePlayer(it, guide = false) {
       fallbackUrl: it._nativeFallbackUrl ? new URL(it._nativeFallbackUrl, location.origin).href : '',
       fallbackMime: it._nativeFallbackMime || '',
       fallbacks: liveFallbacks,
+      channels: liveChannelChoices,
       guide,
     }));
     if (!guide) { setNativeLivePlaybackState(it); updateLiveFavoriteButton(); } // seed the native favorite star
@@ -30756,6 +31000,15 @@ function zapChannel(dir, opts = {}) {
 window.__tvNativeLiveZap = (dir) => {
   if (!(S.playing && S.playing.item && S.playing.item.type === 'live')) return;
   zapChannel(dir >= 0 ? 1 : -1);
+};
+window.__tvNativeLiveSelect = (chIdx) => {
+  const idx = +chIdx;
+  if (!Number.isFinite(idx)) return;
+  const list = (S.liveList && S.liveList.length)
+    ? S.liveList
+    : (S.liveChannels || []).map(liveItemForPlayerGuide).filter(Boolean);
+  const hit = list.find((x) => x && +(x._channel ?? x.idx) === idx);
+  if (hit) playChannel(hit, list);
 };
 function playerGuideRowByChannel(channel) {
   if (channel === undefined || channel === null) return null;
@@ -32901,11 +33154,14 @@ function applyMenuPrefs() {
     if (!btn) continue;
     railMain.insertBefore(btn, firstMovable());
   }
+  const hasLocalOnly = !(S.serverInfo && S.serverInfo.tmdb) && (S.libraries || []).some((l) => l && l.path);
+  const tmdbOnlyNavs = new Set(['discover', 'calendar', 'movies', 'tv', 'kids']);
   for (const nav of MENU_DEFAULT) {
     const btn = railMain.querySelector(`.railBtn[data-nav="${nav}"]`);
     if (!btn) continue;
     const hideByPref = p.hidden.includes(nav);
-    if (nav === 'livetv') btn.style.display = (!hideByPref && liveTvAvailable()) ? '' : 'none';
+    if (hasLocalOnly && tmdbOnlyNavs.has(nav)) btn.style.display = 'none';
+    else if (nav === 'livetv') btn.style.display = (!hideByPref && liveTvAvailable()) ? '' : 'none';
     else if (nav === 'kids') btn.style.display = (!hideByPref && kidsUiAvailable()) ? '' : 'none';
     else if (nav === 'music') btn.style.display = (!hideByPref && S.serverInfo && S.serverInfo.music) ? '' : 'none';
     // Audiobooks: admin can disable it globally or per-user (S.user.audiobooksAllowed); the per-device
@@ -33440,6 +33696,50 @@ function applyContentTextSize() {
 }
 applyContentTextSize(); // boot: content pages use the saved text size before rows render
 applyCoverSize(); // boot: poster + caption thumbnail size before first row paint
+function renderProfileQuickGrid() {
+  const grid = $('prefProfileGrid');
+  if (!grid) return;
+  const profiles = (S.user && S.user.profiles) || [];
+  const matCap = typeof accountMaturityCap === 'function' ? accountMaturityCap() : 4;
+  const lead = $('prefProfilesLead');
+  grid.innerHTML = '';
+  if (profiles.length <= 1) {
+    grid.style.display = 'none';
+    if (lead) lead.textContent = 'Manage who\'s watching, ratings, and PIN locks on this account.';
+    return;
+  }
+  grid.style.display = '';
+  if (lead) lead.textContent = 'Select a profile to switch immediately. PIN-locked profiles prompt before opening.';
+  profiles.forEach((pr, idx) => {
+    const active = !!(S.profile && S.profile.id === pr.id);
+    const level = Math.min(profileLevelIndex(pr.level), matCap);
+    const isPrimary = !!(pr.isPrimary || (S.user && S.user.role === 'admin' && idx === 0));
+    const hasAdmin = typeof profileHasAdminAccess === 'function' && profileHasAdminAccess(pr);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `prefProfCard focusable${active ? ' active' : ''}`;
+    btn.dataset.profileId = pr.id;
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    const stateBadge = active
+      ? `<span class="prefProfState on">${pr.locked ? `${profileIcon('lock')} ` : ''}Active</span>`
+      : (pr.locked ? `<span class="prefProfState lock" title="PIN protected">${profileIcon('lock')}</span>` : '');
+    const subBits = [LEVELS[level]];
+    if (hasAdmin) subBits.push(isPrimary ? 'Owner' : 'Admin');
+    else if (pr.allowLiveTv === false) subBits.push('No Live');
+    btn.innerHTML = `${stateBadge}${profileAvatarHtml(pr, level, 'prefProfAv')}`
+      + `<div class="prefProfName">${esc(pr.name)}</div>`
+      + `<div class="prefProfSub">${esc(subBits.join(' · '))}</div>`
+      + `<div class="prefProfCta">${active ? 'Current profile' : (pr.locked ? 'Enter PIN' : 'Tap to switch')}</div>`;
+    btn.addEventListener('click', () => {
+      if (S.profile && S.profile.id === pr.id) {
+        toast(`Already using ${pr.name}`);
+        return;
+      }
+      attemptProfile(pr);
+    });
+    grid.appendChild(btn);
+  });
+}
 function renderProfileSessionActions() {
   const pr = S.profile || {};
   const name = pr.name || (S.user && S.user.name) || 'Current profile';
@@ -33453,6 +33753,7 @@ function renderProfileSessionActions() {
   // Only the native shells expose a server switch (a plain browser can't repoint its own origin).
   $('prefChangeServer').style.display = (window.TriboonTV && typeof window.TriboonTV.changeServer === 'function') ? '' : 'none';
   $('prefSignOut').innerHTML = `${profileIcon('logout')}<span>Sign out</span>`;
+  renderProfileQuickGrid();
   const skipRow = $('prefSkipProfilePickerRow');
   const skipCb = $('prefSkipProfilePicker');
   if (skipRow && skipCb) {
@@ -33523,7 +33824,7 @@ function nativeAppUpdateKind() {
   return '';
 }
 function isAppleAppShell() {
-  try { return !!(window.TriboonTV && window.TriboonTV.__triboonAppleBridge === true); }
+  try { return !!(window.TriboonTV && window.TriboonTV.__triboonAppleBridge === true) || window.__triboonIOS === true; }
   catch { return false; }
 }
 function syncAppUpdateButtons() {
@@ -33572,7 +33873,9 @@ async function renderAppUpdateBox() {
       if (app.versionName) {
         current = isWindowsDesktopClient()
           ? `Windows app ${app.versionName}`
-          : `Android app ${app.versionName} (${app.versionCode || '?'})`;
+          : (isAppleAppShell()
+            ? `${app.tablet ? 'iPad' : 'iOS'} app ${app.versionName} (${app.versionCode || '?'})`
+            : `Android app ${app.versionName} (${app.versionCode || '?'})`);
         curVer = app.versionName;
       }
     }
@@ -33848,6 +34151,8 @@ function openPrefs() { // populates the Preferences PAGE (it's a view now, not a
   syncKidsMenuButtons();
   const dashOn = document.querySelector('#prefTabs button[data-tab="dash"].on');
   if (dashOn) loadWatchDashboard();
+  const profOn = document.querySelector('#prefTabs button[data-tab="profiles"].on');
+  if (profOn) renderAppUpdateBox();
   requestAnimationFrame(() => {
     if (S.view === 'prefs' && (!document.activeElement || document.activeElement === document.body)) focusContent();
   });
@@ -34280,7 +34585,7 @@ function syncAdminShellUi() {
   const blockedSrv = !isAdmin && activeTab && activeTab.dataset.srv;
   const blockedAcct = !canManage && activeTab && (activeTab.dataset.tab === 'connect' || activeTab.dataset.tab === 'livetv');
   if (blockedSrv || blockedAcct) {
-    const firstUserTab = document.querySelector('#prefTabs button[data-tab="dash"], #prefTabs button[data-tab]');
+    const firstUserTab = document.querySelector('#prefTabs button[data-tab="profiles"], #prefTabs button[data-tab]');
     if (firstUserTab) activateAccountTab(firstUserTab);
   }
 }
@@ -34288,7 +34593,7 @@ function activateAccountTab(b) {
   if (!b || !b.matches || !b.matches('button')) return;
   if ((b.dataset.srv && !isAdminShell())
       || (!canManageProfiles() && (b.dataset.tab === 'connect' || b.dataset.tab === 'livetv'))) {
-    const fallback = document.querySelector('#prefTabs button[data-tab="dash"], #prefTabs button[data-tab]');
+    const fallback = document.querySelector('#prefTabs button[data-tab="profiles"], #prefTabs button[data-tab]');
     if (!fallback) return;
     b = fallback;
   }
@@ -34307,6 +34612,7 @@ function activateAccountTab(b) {
   if (b.classList.contains('on') && visible) {
     syncPrefMobileHeader(b);
     if (!isSrv && key === 'dash') loadWatchDashboard();
+    if (!isSrv && key === 'profiles') renderAppUpdateBox();
     if (isSrv && key === 'server') loadServerUpdateStatus(false);
     if (isSrv && key === 'activity') { refreshActivity(); startActivityLive(); }
     if (isSrv && key === 'users' && S.userPeekId) loadUserPeek();
@@ -34591,6 +34897,7 @@ function openServerSettingsTab(tabKey) {
 }
 // Profile PIN management — account password required so kids can't lift the lock.
 function renderPinRows() {
+  renderProfileQuickGrid();
   const wrap = $('prefPins'); wrap.innerHTML = '';
   const allProfiles = S.user.profiles || [];
   const isAdminAcct = !!(S.user && S.user.role === 'admin');
@@ -38583,6 +38890,7 @@ $('tmdbSave').addEventListener('click', async () => {
   await api('/api/settings', { method: 'POST', body: { tmdbKey: key } });
   $('tmdbKey').value = ''; S.serverInfo.tmdb = true;
   toast('TMDB key saved ✓');
+  applyMenuPrefs();
   refreshSettings({ force: true }); loadRows();
 });
 $('osSave').addEventListener('click', async () => {

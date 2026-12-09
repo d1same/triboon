@@ -21,7 +21,7 @@ Triboon builds a dedicated, lightweight **Amazon Appstore APK** (`app.triboon.tv
   ```text
   Triboon is the official client app for connecting to your own self-hosted Triboon media server on Amazon Fire TV and Fire OS devices.
 
-  IMPORTANT: Triboon is a player/client for your own personal media server. It does not provide, host, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
+  IMPORTANT: Triboon is a player/client for your own self-hosted Triboon server. It does not host, provide, or include any media, movies, shows, or live channels. You must run your own Triboon server and connect using your server address.
 
   Key Features:
   • Designed for the Fire TV remote with instant D-pad spatial navigation and Quick Connect 6-digit QR/code sign-in
@@ -37,7 +37,15 @@ Triboon builds a dedicated, lightweight **Amazon Appstore APK** (`app.triboon.tv
   - Personal movie, TV show, and live media server support with resume sync
   - Subtitles, audio tracks, and multi-profile family support
   - Zero ads or tracking — connects directly to your own Triboon server
-- **Privacy Policy URL**: `https://github.com/d1same/triboon/blob/main/PRIVACY.md`
+- **Privacy Policy URL**: `https://triboon.tv/privacy`
+- **Support URL**: `https://triboon.tv/support`
+- **Store-Safe "What's New" Template**:
+  ```text
+  • Faster hardware Direct Play startup and smoother seeking on Fire TV and Fire OS
+  • Improved Subtitles / CC readability, audio track selection, and Next Episode playback
+  • Refined Fire TV remote D-pad navigation, Resume, and Continue Watching sync
+  • General stability and performance improvements
+  ```
 - **Included Graphic Assets** (`android/amazon-store/`):
   - Large app icon (512×512 PNG): `android/amazon-store/icon-512.png`
   - Small app icon (114×114 PNG): `android/amazon-store/icon-114.png`

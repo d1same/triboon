@@ -24,12 +24,23 @@
 	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoads</key>
+		<key>NSAllowsArbitraryLoadsForMedia</key>
 		<true/>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Triboon connects to your self-hosted Triboon server on your local network.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.triboon.appletv</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>triboon</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

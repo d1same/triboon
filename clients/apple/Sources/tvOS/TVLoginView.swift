@@ -14,50 +14,90 @@ struct TVLoginView: View {
     @State private var errorText: String?
     @State private var qcTask: Task<Void, Never>?
 
-    var body: some View {
-        VStack(spacing: 28) {
-            Text("Sign in to Triboon")
-                .font(.largeTitle.bold())
-                .foregroundStyle(.white)
+    private var approveURL: String {
+        guard let origin = appState.serverOrigin, let code = qcCode, !code.isEmpty else { return "" }
+        return "\(origin)/?approve=\(code)"
+    }
 
-            if let origin = appState.serverOrigin {
-                Text(origin)
-                    .font(.callout)
-                    .foregroundStyle(.white.opacity(0.6))
+    var body: some View {
+        VStack(spacing: 32) {
+            VStack(spacing: 12) {
+                Image("TriboonWordmark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 48)
+                    .accessibilityLabel("Triboon")
+
+                if let origin = appState.serverOrigin {
+                    Text(origin)
+                        .font(.callout)
+                        .foregroundStyle(TVTheme.muted)
+                }
             }
 
             if !usePassword {
-                VStack(spacing: 22) {
-                    Text("Approve this code in Triboon on your phone or browser (Settings -> Quick Connect):")
-                        .font(.callout)
-                        .foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 780)
+                HStack(alignment: .center, spacing: 64) {
+                    VStack(spacing: 18) {
+                        TVQRCodeView(payload: approveURL, size: 248)
+                        Text("Scan with your phone")
+                            .font(.headline)
+                            .foregroundStyle(TVTheme.text)
+                    }
 
-                    Text(qcCode ?? "------")
-                        .font(.system(size: 76, weight: .heavy, design: .monospaced))
-                        .tracking(12)
-                        .foregroundStyle(TVTheme.amber)
-                        .padding(.horizontal, 44)
-                        .padding(.vertical, 22)
-                        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 24))
+                    Rectangle()
+                        .fill(TVTheme.line)
+                        .frame(width: 1, height: 280)
 
-                    Text(qcStatus)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.65))
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text("Sign in on Apple TV")
+                            .font(.title2.bold())
+                            .foregroundStyle(TVTheme.text)
 
-                    HStack(spacing: 24) {
-                        Button("New Code") { restartQuickConnect() }
-                        Button("Sign in with Password") {
-                            cancelQuickConnect()
-                            usePassword = true
+                        Text("Scan the QR code with a signed-in phone, or enter this code under Settings → Quick Connect:")
+                            .font(.callout)
+                            .foregroundStyle(TVTheme.text.opacity(0.74))
+                            .frame(maxWidth: 560, alignment: .leading)
+
+                        Text(qcCode ?? "------")
+                            .font(.system(size: 56, weight: .bold, design: .monospaced))
+                            .tracking(12)
+                            .foregroundStyle(TVTheme.text)
+                            .padding(.horizontal, 34)
+                            .padding(.vertical, 16)
+                            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(TVTheme.line, lineWidth: 1)
+                            )
+
+                        Text(qcStatus)
+                            .font(.footnote)
+                            .foregroundStyle(TVTheme.muted)
+
+                        HStack(spacing: 18) {
+                            Button("New Code") { restartQuickConnect() }
+                                .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+                            Button("Use Password") {
+                                cancelQuickConnect()
+                                usePassword = true
+                            }
+                            .buttonStyle(TVQuietActionButtonStyle())
+                            Button("Change Server") {
+                                cancelQuickConnect()
+                                appState.changeServer()
+                            }
+                            .buttonStyle(TVQuietActionButtonStyle())
                         }
-                        Button("Change Server") {
-                            cancelQuickConnect()
-                            appState.changeServer()
-                        }
+                        .padding(.top, 4)
                     }
                 }
+                .padding(.horizontal, 60)
+                .padding(.vertical, 48)
+                .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(TVTheme.line, lineWidth: 1)
+                )
                 .onAppear {
                     if !usePassword { restartQuickConnect() }
                 }
@@ -65,16 +105,21 @@ struct TVLoginView: View {
                     cancelQuickConnect()
                 }
             } else {
-                VStack(spacing: 20) {
+                VStack(spacing: 22) {
+                    Text("Sign in to your server")
+                        .font(.title2.bold())
+                        .foregroundStyle(TVTheme.text)
+
                     if totpChallenge == nil {
-                        TextField("Username", text: $username)
+                        TextField("Name", text: $username)
                             .frame(maxWidth: 540)
                             .autocorrectionDisabled(true)
                         SecureField("Password", text: $password)
                             .frame(maxWidth: 540)
-                        Button(isBusy ? "Signing in..." : "Sign In") {
+                        Button(isBusy ? "Signing in..." : "Sign in") {
                             Task { await submitPasswordLogin() }
                         }
+                        .tint(TVTheme.magenta)
                         .disabled(isBusy || username.isEmpty || password.isEmpty)
                     } else {
                         TextField("6-digit 2FA code", text: $totpCode)
@@ -82,6 +127,7 @@ struct TVLoginView: View {
                         Button(isBusy ? "Verifying..." : "Verify 2FA") {
                             Task { await submit2FA() }
                         }
+                        .tint(TVTheme.magenta)
                         .disabled(isBusy || totpCode.isEmpty)
                     }
 
@@ -89,7 +135,6 @@ struct TVLoginView: View {
                         Button("Use Quick Connect") {
                             totpChallenge = nil
                             usePassword = false
-                            restartQuickConnect()
                         }
                         Button("Change Server") {
                             cancelQuickConnect()
@@ -97,12 +142,19 @@ struct TVLoginView: View {
                         }
                     }
                 }
+                .padding(.horizontal, 64)
+                .padding(.vertical, 48)
+                .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(TVTheme.line, lineWidth: 1)
+                )
             }
 
             if let errorText {
                 Text(errorText)
                     .font(.callout)
-                    .foregroundStyle(Color(red: 1, green: 0.58, blue: 0.58))
+                    .foregroundStyle(Color(red: 1, green: 0.55, blue: 0.55))
             }
         }
         .padding(60)
@@ -129,10 +181,14 @@ struct TVLoginView: View {
             let res = try await api.createQuickConnect(deviceName: "Apple TV")
             qcCode = res.code
             qcStatus = "Waiting for approval..."
-            while !Task.isCancelled && !usePassword && appState.token == nil {
+            let deadline = Date().addingTimeInterval(TimeInterval(max(120, min(res.expiresIn ?? 600, 900))))
+            var consecutiveErrors = 0
+            while !Task.isCancelled && !usePassword && appState.token == nil && Date() < deadline {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled || usePassword { break }
-                if let poll = try? await api.pollQuickConnect(code: res.code) {
+                do {
+                    let poll = try await api.pollQuickConnect(code: res.code)
+                    consecutiveErrors = 0
                     if poll.status == "approved", let tok = poll.token {
                         await appState.completeSignIn(token: tok, user: poll.user)
                         return
@@ -141,7 +197,16 @@ struct TVLoginView: View {
                         qcStatus = "Code expired. Select New Code to try again."
                         return
                     }
+                } catch {
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 12 {
+                        qcStatus = "Connection lost. Select New Code to retry."
+                        return
+                    }
                 }
+            }
+            if !Task.isCancelled && appState.token == nil {
+                qcStatus = "Code expired. Select New Code to try again."
             }
         } catch {
             errorText = error.localizedDescription
@@ -155,7 +220,7 @@ struct TVLoginView: View {
         defer { isBusy = false }
         do {
             let res = try await api.login(name: username, password: password)
-            if res.requiresTwoFactor == true, let challenge = res.challenge {
+            if res.needsTwoFactor, let challenge = res.challenge {
                 totpChallenge = challenge
                 return
             }

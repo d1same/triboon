@@ -34,6 +34,7 @@
     truehd: false,
     hls: true,
     airplay: true,
+    fileSubtitlesSide: true,
   });
 
   const playbackCaps = Object.freeze({
@@ -52,6 +53,8 @@
     tablet: !!bootstrapVersion.tablet,
     platform: 'ios',
   });
+  const playbackCapsJSON = JSON.stringify(playbackCaps);
+  const appVersionJSON = JSON.stringify(appVersion);
 
   function postNative(command, payload) {
     const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.triboonBridge;
@@ -96,7 +99,29 @@
     if (payload.remuxUrl) payload.remuxUrl = safeHttpUrl(payload.remuxUrl, true);
     if (payload.transcodeUrl) payload.transcodeUrl = safeHttpUrl(payload.transcodeUrl, true);
     if (payload.subtitleUrl) payload.subtitleUrl = safeHttpUrl(payload.subtitleUrl, true);
+    if (Array.isArray(payload.subtitleChoices)) {
+      payload.subtitleChoices = sanitizeSubtitleChoices(payload.subtitleChoices);
+    }
     return payload;
+  }
+
+  function sanitizeSubtitleChoices(list) {
+    if (!Array.isArray(list)) return [];
+    return list.slice(0, 80).map((c) => {
+      if (!c || typeof c !== 'object') return null;
+      const out = {
+        label: String(c.label || '').slice(0, 140),
+      };
+      if (c.rel) out.rel = String(c.rel).slice(0, 200);
+      if (c.action) out.action = String(c.action).slice(0, 40);
+      if (c.lang) out.lang = String(c.lang).slice(0, 24);
+      if (c.url) {
+        const clean = safeHttpUrl(c.url, true);
+        if (clean) out.url = clean;
+      }
+      if (Number.isFinite(Number(c.shift))) out.shift = Number(c.shift);
+      return out.label ? out : null;
+    }).filter(Boolean);
   }
 
   function sanitizeLivePayload(raw) {
@@ -110,6 +135,20 @@
         url: safeHttpUrl(item && item.url, false),
         mime: String((item && item.mime) || '').slice(0, 128),
       })).filter((item) => item.url);
+    }
+    if (Array.isArray(payload.channels)) {
+      payload.channels = payload.channels.slice(0, 300).map((ch) => {
+        const idx = Number(ch && ch.idx);
+        const name = String((ch && ch.name) || '').slice(0, 90);
+        if (!Number.isFinite(idx) || !name) return null;
+        return {
+          idx: Math.floor(idx),
+          name,
+          group: String((ch && ch.group) || '').slice(0, 60),
+          fav: !!(ch && ch.fav),
+          current: !!(ch && ch.current),
+        };
+      }).filter(Boolean);
     }
     return payload;
   }
@@ -137,11 +176,11 @@
     },
 
     nativePlaybackCaps() {
-      return JSON.stringify(playbackCaps);
+      return playbackCapsJSON;
     },
 
     appVersion() {
-      return JSON.stringify(appVersion);
+      return appVersionJSON;
     },
 
     changeServer() {
@@ -185,20 +224,114 @@
     playerToast(message) {
       try { return postNative('player_toast', { message: String(message || '').slice(0, 140) }); } catch { return false; }
     },
-    updateSubtitleChoices() { return true; },
-    updateOtherVersions() { return true; },
-    updateActiveSubtitle() { return true; },
-    updateVideoDuration() { return true; },
-    updateEpisodeChoices() { return true; },
+    updateSubtitleChoices(raw) {
+      try {
+        const p = parsePayload(raw, 'Subtitles');
+        return postNative('subtitle_choices', { choices: sanitizeSubtitleChoices(p.choices) });
+      } catch { return false; }
+    },
+    updateAudioChoices(raw) {
+      try {
+        const p = parsePayload(raw, 'Audio');
+        return postNative('audio_choices', {
+          choices: Array.isArray(p.choices) ? p.choices.slice(0, 40) : [],
+          otherVersions: Array.isArray(p.otherVersions) ? p.otherVersions.slice(0, 10) : [],
+        });
+      } catch { return false; }
+    },
+    updateOtherVersions(raw) {
+      try {
+        const p = parsePayload(raw, 'Versions');
+        return postNative('other_versions', {
+          choices: Array.isArray(p.choices) ? p.choices.slice(0, 12) : [],
+        });
+      } catch { return false; }
+    },
+    updateActiveSubtitle(raw) {
+      try {
+        const p = parsePayload(raw, 'Subtitle');
+        const url = p.subtitleUrl ? safeHttpUrl(p.subtitleUrl, true) : '';
+        return postNative('active_subtitle', {
+          subtitleRel: String(p.subtitleRel || ''),
+          subtitleUrl: url,
+          subtitleLabel: String(p.subtitleLabel || ''),
+          subtitleShift: Number.isFinite(Number(p.subtitleShift)) ? Number(p.subtitleShift) : 0,
+        });
+      } catch { return false; }
+    },
+    updateVideoDuration(raw) {
+      const dur = Number(raw);
+      if (!Number.isFinite(dur) || dur <= 0) return true;
+      try { return postNative('video_duration', { duration: dur }); } catch { return false; }
+    },
+    updateEpisodeChoices(raw) {
+      try {
+        const p = parsePayload(raw, 'Episodes');
+        return postNative('episode_choices', {
+          episodes: Array.isArray(p.episodes) ? p.episodes.slice(0, 80) : [],
+          focusIndex: Number(p.focusIndex) || 0,
+        });
+      } catch { return false; }
+    },
     updateTitleInfo() { return true; },
     showTitleInfo() { return true; },
     hideTitleInfo() { return true; },
-    upNext() { return true; },
-    upNextHide() { return true; },
+    upNext(raw) {
+      try {
+        const p = parsePayload(raw, 'Up Next');
+        return postNative('up_next', {
+          title: String(p.title || '').slice(0, 140),
+          sub: String(p.sub || '').slice(0, 80),
+          still: safeHttpUrl(p.still, false),
+          seconds: Number.isFinite(Number(p.seconds)) ? Math.floor(Number(p.seconds)) : -1,
+          autoplay: !!p.autoplay,
+        });
+      } catch { return false; }
+    },
+    upNextHide() {
+      try { return postNative('up_next_hide', {}); } catch { return false; }
+    },
     setLiveFav(on) {
       try { return postNative('live_fav', { on: !!on }); } catch { return false; }
     },
-    setLiveEpg() { return true; },
+    setLiveEpg(raw) {
+      try {
+        let list;
+        if (Array.isArray(raw)) list = raw;
+        else if (typeof raw === 'string' && raw.length <= MAX_JSON_BYTES) list = JSON.parse(raw);
+        if (!Array.isArray(list)) return false;
+        const clean = list.slice(0, 8).map((p) => ({
+          start: Number(p && p.start) || 0,
+          stop: Number(p && p.stop) || 0,
+          title: String((p && p.title) || '').slice(0, 140),
+        })).filter((p) => p.title && p.stop > p.start);
+        return postNative('live_epg', { programmes: clean });
+      } catch { return false; }
+    },
+    musicSession(raw) {
+      try {
+        const p = parsePayload(raw, 'Music');
+        return postNative('music_session', {
+          playing: !!p.playing,
+          title: String(p.title || '').slice(0, 160),
+          artist: String(p.artist || '').slice(0, 120),
+          album: String(p.album || '').slice(0, 120),
+          artwork: safeHttpUrl(p.artwork, false),
+          duration: Number.isFinite(Number(p.duration)) ? Math.max(0, Number(p.duration)) : 0,
+          position: Number.isFinite(Number(p.position)) ? Math.max(0, Number(p.position)) : 0,
+          speed: Number.isFinite(Number(p.speed)) ? Math.max(0.5, Math.min(3, Number(p.speed))) : 1,
+        });
+      } catch { return false; }
+    },
+    musicStop() {
+      try { return postNative('music_stop', {}); } catch { return false; }
+    },
+    startVoice() {
+      try { return postNative('start_voice', {}); } catch { return false; }
+    },
+    stopVoice() {
+      try { return postNative('stop_voice', {}); } catch { return false; }
+    },
   };
 
   function playerErrorText(event) {
@@ -232,7 +365,23 @@
         case 'live_closed': callPage('__tvNativeLiveClosed', []); break;
         case 'live_error': callPage('__tvNativeLiveError', [playerErrorText(event)]); break;
         case 'live_zap': callPage('__tvNativeLiveZap', [Number(event.direction) >= 0 ? 1 : -1]); break;
+        case 'live_select': callPage('__tvNativeLiveSelect', [Number(event.idx)]); break;
+        case 'live_guide': callPage('__tvNativeLiveGuide', []); break;
+        case 'guide_closed': callPage('__tvNativeGuideClosed', []); break;
         case 'live_fav': callPage('__tvNativeLiveFav', [!!event.on]); break;
+        case 'music_transport': callPage('__tvMusicTransport', [String(event.action || '')]); break;
+        case 'music_seek': callPage('__tvMusicSeek', [Math.max(0, Number(event.seconds) || 0)]); break;
+        case 'voice_result': callPage('__tvVoice', [String(event.text || '')]); break;
+        case 'subtitle_select': callPage('__tvNativeSubtitleSelect', [String(event.rel || ''), pos, duration, token]); break;
+        case 'subtitle_show_all': callPage('__tvNativeSubtitleShowAll', [pos, duration, token]); break;
+        case 'subtitle_versions': callPage('__tvNativeSubtitleVersions', [String(event.lang || ''), pos, duration, token]); break;
+        case 'subtitle_shift': callPage('__tvNativeSubtitleShift', [Number(event.shift) || 0, token]); break;
+        case 'audio_select': callPage('__tvNativeVideoAudio', [Number(event.index) || 0, pos, duration, token]); break;
+        case 'other_version': callPage('__tvNativeOtherVersion', [String(event.pickKey || ''), pos, duration, token]); break;
+        case 'episode_select': callPage('__tvNativeEpisodeSelect', [Number(event.index) || 0, pos, duration, token]); break;
+        case 'next_episode': callPage('__tvNativeVideoNext', [pos, duration, token]); break;
+        case 'up_next_play': callPage('__upNextPlayNative', []); break;
+        case 'up_next_dismiss': callPage('__upNextDismissNative', []); break;
         default: break;
       }
     },
