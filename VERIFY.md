@@ -137,6 +137,15 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.2 — All-Platform Release Build (Includes v3.7.1 Audit Hardening + tvOS Top Shelf App Group Entitlements + Plain README/PRIVACY):
+- What changed:
+  - Includes all v3.7.1 A–Z audit fixes (`e41bfff`), tvOS Top Shelf App Group entitlements (`898bb01`, `group.app.triboon.appletv`), plain decoupled root `README.md` & `PRIVACY.md`, and updated `test/phase4.test.js` branding contract.
+- Automated & live verification:
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.2`): **97 / 97 pass, 0 fail**; `test/phase4.test.js` README/branding contract: **1 / 1 pass**.
+  - `git diff --check HEAD`: pass.
+  - All 10 platform builds on `e41bfff` (`test`, `android`, `windows-client`, `apple`, `play`, `amazon`, `ms-store`, `roku`, `webos`, `tizen`) verified green in GitHub Actions prior to cutting `v3.7.2`; full multi-arch Docker server image, Universal APK, Windows Server/Client installers, GitHub Release, and all 7 store packages built & published by GitHub Actions on tag `v3.7.2`.
+  - Version alignment: `package.json`, Android (`494` / `3.7.2`), Apple (`494` / `3.7.2`), Roku (`major=3, minor=7, build=2`), Tizen (`3.7.2`), webOS (`3.7.2`), and Windows Tauri/Cargo/package.json (`3.7.2`) all aligned.
+
 2026-12-09, v3.7.1 — Full A–Z Audit Hardening Across Server, Data, Streaming, Web, Android, Windows, Apple, Roku, Tizen, webOS & VPS/CI:
 - What changed:
   - **Server, Auth, Security & Jellyfin (`server/index.js`, `server/auth.js`, `server/playback-log.js`, `server/debug.js`):**
