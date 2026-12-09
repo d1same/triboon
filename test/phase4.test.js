@@ -6633,15 +6633,14 @@ test('Android native player: direct source and native chrome stay out of the web
     assert.match(svgText, /viewBox="0 0 512 512"[\s\S]*?<rect width="512" height="512" rx="\d+" fill="#161020"\/>/,
       `${rel} favicon keeps its dark tile (a rect without width/height draws nothing, leaving a pale T on light tab strips)`);
   }
-  // The wordmark is near-white on transparent (made for the dark app). The GitHub README shows the
-  // full wordmark (owner, 2026-11-19): the white one for GitHub's dark theme and the same vector with
-  // dark letters for the light theme, so it reads on both. The Unraid Docker page keeps the square
-  // T icon on its own dark tile.
+  // Keep the README plain and decoupled from logos, UI screenshots, app stores, and triboon.tv.
+  // The Unraid Docker template still keeps the square T icon on its own dark tile.
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
   const unraid = fs.readFileSync(path.join(__dirname, '..', 'unraid', 'triboon.xml'), 'utf8');
-  assert.match(readme, /<picture>\s*<source media="\(prefers-color-scheme: dark\)" srcset="logo\/triboon\.svg">\s*<img src="logo\/triboon-dark\.svg" alt="Triboon"/,
-    'README header shows the full wordmark: white on the dark theme, dark letters on the light theme');
-  assert.doesNotMatch(readme.slice(0, 600), /triboon-icon\.png/, 'README header uses the full wordmark, not the T icon');
+  assert.doesNotMatch(readme, /<picture>|<img\b|!\[[^\]]*\]\([^)]+\)|logo\/triboon|screenshots\//i,
+    'README stays plain text with no embedded logo, badges, or screenshots');
+  assert.doesNotMatch(readme, /triboon\.tv|triboon-site\.vercel\.app|apps\.microsoft\.com|amazon\.com\/dp|channelstore\.roku\.com|play\.google\.com|groups\.google\.com\/g\/triboon/i,
+    'README omits triboon.tv and app store links');
   const darkMark = fs.readFileSync(path.join(__dirname, '..', 'logo', 'triboon-dark.svg'), 'utf8').replace(/\r\n/g, '\n');
   const whiteMark = fs.readFileSync(path.join(__dirname, '..', 'logo', 'triboon.svg'), 'utf8').replace(/\r\n/g, '\n');
   assert.strictEqual(darkMark, whiteMark.replace(/#F3EFF7/g, '#161020'),
