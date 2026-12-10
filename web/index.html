@@ -11698,10 +11698,49 @@ async function executeTriboonDeepLink(dl) {
     const btn = document.querySelector('#rail .railBtn[data-nav="livetv"]');
     if (btn) btn.click();
     const qLow = channel.toLowerCase();
-    const list = (S.liveChannels && S.liveChannels.length) ? S.liveChannels : ((await api('/api/iptv/channels').catch(() => null))?.channels || []);
-    const hit = list.find((c) => String(c.name || '').toLowerCase() === qLow)
-      || list.find((c) => String(c.name || '').toLowerCase().includes(qLow));
-    if (hit && typeof playChannel === 'function') playChannel(hit, list);
+    let rawList = (S.liveChannels && S.liveChannels.length) ? S.liveChannels : [];
+    if (!rawList.length) {
+      const combined = (typeof loadLiveChannelsCombined === 'function')
+        ? await loadLiveChannelsCombined({ fav: false }).catch(() => null)
+        : await api('/api/iptv/channels?lean=1').catch(() => null);
+      rawList = (combined && Array.isArray(combined.channels)) ? combined.channels : [];
+      if (rawList.length && !(S.liveChannels && S.liveChannels.length)) {
+        S.liveChannels = rawList;
+        S._liveByIdx = new Map(rawList.map((c) => [String(c.idx ?? c._channel), c]));
+      }
+    }
+    const norm = (c) => String((c && (c.name || c.title)) || '').trim().toLowerCase();
+    const matchers = [
+      (c) => String((c && (c.id || c._chid)) || '').toLowerCase() === qLow,
+      (c) => !!c.fav && norm(c) === qLow,
+      (c) => !!c.fav && norm(c).includes(qLow),
+      (c) => norm(c) === qLow,
+      (c) => norm(c).includes(qLow),
+    ];
+    let hitRaw = null;
+    for (const match of matchers) {
+      hitRaw = rawList.find((c) => c && match(c));
+      if (hitRaw) break;
+    }
+    if (hitRaw && typeof playChannel === 'function') {
+      const toItem = (c) => (typeof liveItemForPlayerGuide === 'function'
+        ? liveItemForPlayerGuide(c)
+        : liveItemPayload(c));
+      const hitItem = toItem(hitRaw);
+      let pool = [];
+      if (hitRaw.fav) {
+        pool = rawList.filter((c) => c && c.fav).slice(0, 250);
+      } else if (hitRaw.group) {
+        pool = rawList.filter((c) => c && c.group === hitRaw.group).slice(0, 250);
+      }
+      if (!pool.includes(hitRaw)) {
+        const pos = Math.max(0, rawList.indexOf(hitRaw));
+        const start = Math.max(0, pos - 120);
+        pool = rawList.slice(start, start + 250);
+      }
+      const navList = pool.map(toItem).filter(Boolean);
+      if (hitItem) playChannel(hitItem, navList);
+    }
     return;
   }
   if (key && /^(?:tmdb:(?:movie|tv):\d+(?::s\d+e\d+)?|local:[A-Za-z0-9._-]+:\d+)$/.test(key)) {

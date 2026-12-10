@@ -458,6 +458,30 @@ final class TVAppState: ObservableObject {
                     tmdbId = id
                 }
             }
+        } else if host == "live" {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let rawCh = comps?.queryItems?.first(where: { $0.name == "channel" || $0.name == "q" })?.value?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawCh.isEmpty else { return }
+            if !isSessionReady || needsProfilePick || api == nil {
+                pendingDeepLinkURL = url
+                return
+            }
+            let qLow = String(rawCh.prefix(100)).lowercased()
+            Task { @MainActor [weak self] in
+                guard let self, self.isSessionReady, !self.needsProfilePick else { return }
+                await self.ensureIPTVChannelsLoaded()
+                let list = self.iptvChannels
+                let hit = list.first(where: { $0.id.lowercased() == qLow })
+                    ?? list.first(where: { $0.fav == true && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == qLow })
+                    ?? list.first(where: { $0.fav == true && $0.name.lowercased().contains(qLow) })
+                    ?? list.first(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == qLow })
+                    ?? list.first(where: { $0.name.lowercased().contains(qLow) })
+                if let hit {
+                    await self.playIPTVChannel(hit, zapScopeCategory: hit.fav == true ? "Favorites" : hit.group)
+                }
+            }
+            return
         }
         guard !kind.isEmpty, tmdbId > 0 else { return }
         if !isSessionReady || needsProfilePick || api == nil {

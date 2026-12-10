@@ -137,6 +137,19 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-10, v3.7.9 — Fix triboon://live Deep-Link Channel Hydration (ExoPlayer/iOS/Web) & Apple tvOS Live Deep-Link Parity:
+- What changed:
+  - **Live TV Deep-Link Hydration (`web/index.html`, `test/phase4.test.js`):**
+    - Fixed `executeTriboonDeepLink({ action: 'live', channel })` passing raw `/api/iptv/channels` objects (missing `_channel` / `_chid`) into `playChannel()`, which skipped `hydrateLivePlaybackUrls()` and failed native ExoPlayer handoff with `"Native player could not start this channel"`.
+    - Now loads via `loadLiveChannelsCombined({ fav: false })` (lean server + personal IPTV, deduplicated via in-flight job), matches exact `id` → starred favorites (`fav`) → all channels, hydrates via `liveItemForPlayerGuide()`, and bounds `navList` to `<= 250` favorites/group channels to avoid cloning 9k-channel lineups into RAM.
+  - **Apple tvOS Live Deep-Link Parity (`clients/apple/Sources/tvOS/TVAppState.swift`):**
+    - Added `triboon://live?channel=<name>` handling to `TVAppState.handleDeepLink(_:)` matching exact `id` → starred favorites → all channels and launching `playIPTVChannel(_:zapScopeCategory:)` with full parity across Android TV, iOS, tvOS, Roku, and Web.
+- Automated verification:
+  - `web/index.html` inline `<script>` parse (3/3 blocks clean); `test/iptv-cache.test.js` + `test/iptv-connections.test.js` (**85 / 85 pass**); targeted `phase4.test.js` contracts (**4 / 4 pass**).
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.9`): **86 / 86 pass, 0 fail**.
+  - Also ships recent `main` Apple/server fixes (`91440f8` tvOS 26 focus pill fix, `9784d9c` tvOS direct audiobook playback & iOS audio session, `e46cf42` sequential demo-seed, `0bb81d5` Node 24 Alpine digest) together in build `503`.
+  - Version alignment: `package.json`, Android (`503` / `3.7.9`), Apple (`503` / `3.7.9`), Roku (`major=3, minor=7, build=9`), Tizen (`3.7.9`), webOS (`3.7.9`), and Windows Tauri/Cargo/package.json (`3.7.9`) all aligned.
+
 2026-12-09, v3.7.8 — Clean Immutable All-Platform Release (Build 500: Android TV Home, Voice/HA, Global Search, 4K Screensaver, Profile Picker Focus Fix & Apple/Roku Parity):
 - What changed:
   - Scopes TV profile focus override as `body[data-theme="graphite"].tv .profCard:not(.focus) .av` and orders `syncTvHome({ clear: true })` right after `profileProofs.clearAll({ keepSkipPicker: true })` in `showProfilePicker()`, satisfying Quiet Graphite scoping and security proof-clear contract tests cleanly.
