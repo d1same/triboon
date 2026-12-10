@@ -76,6 +76,9 @@ struct TriboonIOSApp: App {
                 }
             }
             .preferredColorScheme(.dark)
+            .onOpenURL { url in
+                session.handleDeepLink(url)
+            }
         }
     }
 }
@@ -107,6 +110,7 @@ final class IOSSessionController: ObservableObject {
 
     private var toastTask: Task<Void, Never>?
     private var errorCloseTask: Task<Void, Never>?
+    private var pendingDeepLinkJSON: String?
     private let mediaSession = IOSMediaSessionController()
     private let voiceSearch = IOSVoiceSearchController()
 
@@ -551,6 +555,45 @@ final class IOSSessionController: ObservableObject {
               let json = String(data: data, encoding: .utf8)
         else { return }
         evaluateJS?("window.__triboonApplePlayerEvent && window.__triboonApplePlayerEvent(\(json));")
+    }
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "triboon" else { return }
+        let host = (url.host ?? "").lowercased()
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        var payload: [String: Any] = [:]
+        if host == "title" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 2, (parts[0] == "movie" || parts[0] == "tv"), let tid = Int(parts[1]), tid > 0 {
+                payload = ["action": "open", "mediaType": parts[0], "tmdbId": tid]
+            }
+        } else if host == "play" || host == "open" {
+            if let key = comps?.queryItems?.first(where: { $0.name == "key" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+                payload = ["action": host, "key": String(key.prefix(120))]
+            } else if let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                payload = ["action": host, "query": String(q.prefix(120))]
+            }
+        } else if host == "search" {
+            if let q = comps?.queryItems?.first(where: { $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !q.isEmpty {
+                payload = ["action": "search", "query": String(q.prefix(120))]
+            }
+        } else if host == "live" {
+            if let ch = comps?.queryItems?.first(where: { $0.name == "channel" || $0.name == "q" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines), !ch.isEmpty {
+                payload = ["action": "live", "channel": String(ch.prefix(100))]
+            }
+        }
+        guard !payload.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        pendingDeepLinkJSON = json
+        flushPendingDeepLink()
+    }
+
+    func flushPendingDeepLink() {
+        guard let json = pendingDeepLinkJSON, let eval = evaluateJS else { return }
+        pendingDeepLinkJSON = nil
+        if activePlayback != nil { closeActivePlayback(ended: false, notifyWeb: true) }
+        eval("window.__triboonDeepLink && window.__triboonDeepLink(\(json));")
     }
 }
 

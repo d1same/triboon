@@ -13758,3 +13758,34 @@ test('Cross-platform Skip Intro, IPTV live buffering, and HD show backdrops acro
   assert.match(rokuXml, /<Group id="playerSkipPill"/, 'Roku XML defines floating Skip pill');
   assert.match(rokuBrs, /res\.data\.skipSegments[\s\S]+sub triggerPlayerSkipSegment\(\)/, 'Roku parses skipSegments from /api/tracks and skips on OK');
 });
+
+test('Android TV Home Screen (WatchNext + Preview Channel), Voice/Home Assistant deep links, Global Search, 4K DreamService, and Apple/Roku deep-link parity', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const gradle = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'build.gradle'), 'utf8');
+  const manifest = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'AndroidManifest.xml'), 'utf8');
+  const androidMain = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const tvSync = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'TvHomeSync.java'), 'utf8');
+  const searchProv = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'TriboonSearchProvider.java'), 'utf8');
+  const dream = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'TriboonDreamService.java'), 'utf8');
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  const iosPlist = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'Resources', 'Info.plist'), 'utf8');
+  const iosApp = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'TriboonIOSApp.swift'), 'utf8');
+  const rokuBrs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+
+  assert.match(ui, /function syncTvHomeCatalog\(rows\)[\s\S]+TriboonTV\.syncTvHome/, 'Web pushes bounded Watch Next, Recommendations & 4K wallpapers to native TV Home');
+  assert.match(ui, /S\.profile && S\.profile\.locked[\s\S]+clear: true/, 'PIN-locked profiles never publish to shared TV Home screen');
+  assert.match(ui, /window\.__triboonDeepLink = function/, 'Web exposes unified __triboonDeepLink handler for play/open/search/live');
+  assert.match(gradle, /androidx\.tvprovider:tvprovider:1\.0\.0/, 'Android links lightweight AndroidX tvprovider (zero GMS)');
+  assert.match(manifest, /WRITE_EPG_DATA[\s\S]+android:scheme="triboon"[\s\S]+MEDIA_PLAY_FROM_SEARCH[\s\S]+TriboonSearchProvider[\s\S]+TriboonDreamService/, 'Manifest declares WatchNext, triboon://, voice search, Global Search provider, and 4K DreamService');
+  assert.match(androidMain, /public void syncTvHome\(String json\)[\s\S]+TvHomeSync\.syncAsync/, 'MainActivity exposes syncTvHome JS bridge');
+  assert.match(androidMain, /static String parseTriboonIntentToJson\(Intent intent\)[\s\S]+MEDIA_PLAY_FROM_SEARCH/, 'MainActivity parses triboon:// and MEDIA_PLAY_FROM_SEARCH intents');
+  assert.match(tvSync, /WatchNextProgram\.Builder[\s\S]+requestChannelBrowsable[\s\S]+PreviewProgram\.Builder/, 'TvHomeSync updates Play Next and Triboon Recommendations channel');
+  assert.match(searchProv, /SUGGEST_COLUMN_INTENT_DATA[\s\S]+triboon:\/\/search\?q=/, 'TriboonSearchProvider queries local token-free cache with fallback search row');
+  assert.match(dream, /extends DreamService[\s\S]+Bitmap\.Config\.RGB_565[\s\S]+releaseBitmaps\(\)/, 'TriboonDreamService uses RGB_565 downsampled 4K bitmaps and recycles all bitmaps on stop');
+  assert.match(tvState, /https:\/\/image\.tmdb\.org\/t\/p\/w1280\\\(imgPath\)/, 'Apple tvOS Top Shelf serves HD w1280 artwork');
+  assert.match(iosPlist, /<string>triboon<\/string>/, 'Apple iOS registers triboon:// URL scheme');
+  assert.match(iosApp, /\.onOpenURL[\s\S]+func handleDeepLink\(_ url: URL\)/, 'Apple iOS routes triboon:// deep links into __triboonDeepLink');
+  assert.match(rokuBrs, /Left\(LCase\(rawCid\), 7\) = "search:"[\s\S]+Left\(LCase\(rawCid\), 5\) = "live:"[\s\S]+tuneLiveChannel/, 'Roku ECP deep links support search: and live: channels');
+  assert.match(ui, /if \(ae && \/\^\(INPUT\|SELECT\|TEXTAREA\|BUTTON\|A\)\$\/\.test\(ae\.tagName\) && ae !== el\) ae\.blur\(\);/, 'applyFocus blurs previously DOM-focused buttons so TV profile cards never show double focus borders');
+  assert.match(ui, /body\.tv\[data-theme="graphite"\] \.profCard:not\(\.focus\) \.av\{box-shadow:none!important;transform:none!important\}/, 'TV profile picker suppresses stale :hover/:focus-visible rings on unfocused cards');
+});

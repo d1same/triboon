@@ -312,6 +312,7 @@ struct TriboonWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             MainActor.assumeIsolated {
                 session?.webLoadError = nil
+                session?.flushPendingDeepLink()
             }
         }
 

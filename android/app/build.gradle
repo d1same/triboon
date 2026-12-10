@@ -34,8 +34,8 @@ android {
         applicationId = "app.triboon.tv"
         minSdk = 23          // Media3 1.10.x requires API 23+; Shield/onn/Chromecast TV targets clear this
         targetSdk = 36
-        versionCode = 497
-        versionName = "3.7.5"
+        versionCode = 498
+        versionName = "3.7.6"
         resourceConfigurations += ["en"]
         buildConfigField "boolean", "PLAY_DISTRIBUTION", "false"
         buildConfigField "boolean", "AMAZON_DISTRIBUTION", "false"
@@ -182,6 +182,9 @@ dependencies {
     // MediaSessionCompat + MediaStyle notification for the WebView-audio Music player: keeps music
     // playing in a foreground service when backgrounded and shows lock-screen/notification controls.
     implementation "androidx.media:media:1.7.0"
+    // Android TV Home Screen (Play Next / WatchNextPrograms + Preview Channel). Pure AndroidX (~40 KB),
+    // zero GMS dependency so Play, direct, and Amazon Fire TV builds all stay clean.
+    implementation "androidx.tvprovider:tvprovider:1.0.0"
     // Google Cast (sender): cast VOD FROM the app to Chromecast/Google TV. Scoped strictly to
     // debug, direct release, and Google Play builds — never linked into amazonRelease so Fire TV
     // APKs stay completely free of com.google.android.gms and com.google.android.datatransport.

@@ -66,5 +66,16 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.triboon.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>triboon</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

@@ -137,6 +137,24 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.6 — Android TV Home Screen (Play Next + Recommendations), Voice/Home Assistant Deep Links, Global Search, Native 4K Screensaver, Profile Picker Focus Fix & Apple/Roku Parity:
+- What changed:
+  - **Android TV Home Screen Rows (`android/.../TvHomeSync.java`, `build.gradle`, `AndroidManifest.xml`, `web/index.html`):**
+    - Added lightweight AndroidX `androidx.tvprovider:tvprovider:1.0.0` (~40 KB, zero GMS) publishing Continue Watching / Next Episode to Android TV's native **Play Next** row (`WatchNextPrograms` with `w1280` art, progress bars, and `triboon://play?key=...` deep links) plus a pinnable **Triboon** Preview Channel (`PreviewPrograms`). Event-driven on a single daemon thread (zero background services/polling); skips PIN-locked profiles and clears on logout/profile switch.
+  - **Voice, Home Assistant & Cross-Platform Deep Links (`MainActivity.java`, `web/index.html`, `clients/apple/Sources/iOS/{Resources/Info.plist,TriboonIOSApp.swift,TriboonWebView.swift}`, `clients/apple/Sources/tvOS/TVAppState.swift`, `clients/roku/components/MainScene.brs`):**
+    - Unified `triboon://play?key=...`, `triboon://play?q=...`, `triboon://open?key=...`, `triboon://title/{movie|tv}/<id>`, `triboon://search?q=...`, and `triboon://live?channel=...` across Android, Apple iOS/iPadOS, Apple tvOS, and Web (`window.__triboonDeepLink`), plus Android `MEDIA_PLAY_FROM_SEARCH` voice intent and Roku ECP `search:` / `live:` deep links.
+    - Upgraded Apple tvOS Top Shelf image resolution (`w780 -> w1280`).
+  - **Android TV Global Search & Native 4K Ambient Screensaver (`TriboonSearchProvider.java`, `res/xml/searchable.xml`, `TriboonDreamService.java`):**
+    - Read-only `TriboonSearchProvider` searches the local token-free Home cache (0ms, zero network/auth exposure) with a `"Search ... on Triboon"` fallback row.
+    - Native `TriboonDreamService` Android TV screensaver (0 RAM while Triboon runs; decodes downsampled `RGB_565` 4K/HD TMDB backdrops bounded to <= 2 bitmaps and recycles all bitmaps on stop).
+  - **Android TV Profile Picker Double-Focus Fix (`web/index.html`):**
+    - `applyFocus()` now blurs previously DOM-focused `<button>` / `<a>` controls (not only inputs/selects) and `body.tv[data-theme="graphite"] .profCard:not(.focus) .av` suppresses stale `:hover` / `:focus-visible` rings so moving between profile icons shows a single clean focus border.
+- Automated & live verification:
+  - Android real compile & JVM unit tests (`gradlew.bat assembleDebug testDebugUnitTest` on local NTFS copy): **BUILD SUCCESSFUL** (33s), exit `0`.
+  - Focus, Search, and `web/index.html` inline `<script>` parse (3 blocks OK): **35 / 35 pass, 0 fail**.
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.6`): **86 / 86 pass, 0 fail**; new Android TV Home / Voice / Search / 4K DreamService / Profile Focus contract test pass.
+  - Version alignment: `package.json`, Android (`498` / `3.7.6`), Apple (`498` / `3.7.6`), Roku (`major=3, minor=7, build=6`), Tizen (`3.7.6`), webOS (`3.7.6`), and Windows Tauri/Cargo/package.json (`3.7.6`) all aligned.
+
 2026-12-09, v3.7.5 — All-Platform Skip Intro / Recap / Credits, Cross-Platform IPTV Buffering & HD Show Backdrops, Memory Hygiene & Android Search Shortcut:
 - What changed:
   - **Skip Intro / Recap / Credits across EVERY native platform (`web/index.html`, `android/.../MainActivity.java`, `clients/apple/Sources/iOS/{Resources/bridge.js,TriboonWebView.swift,TriboonIOSApp.swift,ApplePlayerView.swift}`, `clients/windows-px8/{src-tauri/src/player.rs,ui/{bridge.js,player.html,player.css,player.js}}`, `clients/roku/components/{MainScene.xml,MainScene.brs}`):**

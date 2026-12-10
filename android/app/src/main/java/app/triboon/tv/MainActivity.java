@@ -628,6 +628,111 @@ public class MainActivity extends Activity {
             prefs().edit().putBoolean("askedMic", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_MIC);
         }
+        handleTriboonIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleTriboonIntent(intent);
+    }
+
+    private void handleTriboonIntent(Intent intent) {
+        String payload = parseTriboonIntentToJson(intent);
+        if (payload == null) return;
+        pendingDeepLinkJson = payload;
+        if (pageReady && web != null && (setup == null || setup.getVisibility() != View.VISIBLE)) {
+            flushPendingDeepLink();
+        }
+    }
+
+    private void flushPendingDeepLink() {
+        String payload = pendingDeepLinkJson;
+        if (payload == null || payload.isEmpty() || web == null || !pageReady) return;
+        pendingDeepLinkJson = null;
+        if (nativePlayerOpen()) closeNativePlayback(true);
+        evalJs("window.__triboonDeepLink && window.__triboonDeepLink(" + payload + ")", null);
+    }
+
+    static String parseTriboonIntentToJson(Intent intent) {
+        if (intent == null) return null;
+        try {
+            String action = intent.getAction();
+            android.net.Uri data = intent.getData();
+            org.json.JSONObject out = new org.json.JSONObject();
+            if ("android.media.action.MEDIA_PLAY_FROM_SEARCH".equals(action)) {
+                String q = intent.getStringExtra(android.app.SearchManager.QUERY);
+                if (q == null || q.trim().isEmpty()) {
+                    q = intent.getStringExtra(android.provider.MediaStore.EXTRA_MEDIA_TITLE);
+                }
+                if (q == null || q.trim().isEmpty()) return null;
+                String clean = q.trim();
+                out.put("action", "play");
+                out.put("query", clean.substring(0, Math.min(120, clean.length())));
+                return out.toString();
+            }
+            if (Intent.ACTION_SEARCH.equals(action)) {
+                String q = intent.getStringExtra(android.app.SearchManager.QUERY);
+                if (q == null || q.trim().isEmpty()) return null;
+                String clean = q.trim();
+                out.put("action", "search");
+                out.put("query", clean.substring(0, Math.min(120, clean.length())));
+                return out.toString();
+            }
+            if (data != null && "triboon".equalsIgnoreCase(data.getScheme())) {
+                String host = data.getHost() == null ? "" : data.getHost().toLowerCase(Locale.US);
+                if ("title".equals(host)) {
+                    java.util.List<String> segs = data.getPathSegments();
+                    if (segs != null && segs.size() >= 2) {
+                        String mt = "tv".equalsIgnoreCase(segs.get(0)) ? "tv" : ("movie".equalsIgnoreCase(segs.get(0)) ? "movie" : "");
+                        int tid = Integer.parseInt(segs.get(1));
+                        if (!mt.isEmpty() && tid > 0) {
+                            out.put("action", "open");
+                            out.put("mediaType", mt);
+                            out.put("tmdbId", tid);
+                            return out.toString();
+                        }
+                    }
+                    return null;
+                }
+                if ("play".equals(host) || "open".equals(host)) {
+                    String key = data.getQueryParameter("key");
+                    String q = data.getQueryParameter("q");
+                    if (key != null && !key.trim().isEmpty()) {
+                        String clean = key.trim();
+                        out.put("action", host);
+                        out.put("key", clean.substring(0, Math.min(120, clean.length())));
+                        return out.toString();
+                    }
+                    if (q != null && !q.trim().isEmpty()) {
+                        String clean = q.trim();
+                        out.put("action", host);
+                        out.put("query", clean.substring(0, Math.min(120, clean.length())));
+                        return out.toString();
+                    }
+                    return null;
+                }
+                if ("search".equals(host)) {
+                    String q = data.getQueryParameter("q");
+                    if (q == null || q.trim().isEmpty()) return null;
+                    String clean = q.trim();
+                    out.put("action", "search");
+                    out.put("query", clean.substring(0, Math.min(120, clean.length())));
+                    return out.toString();
+                }
+                if ("live".equals(host)) {
+                    String ch = data.getQueryParameter("channel");
+                    if (ch == null || ch.trim().isEmpty()) ch = data.getQueryParameter("q");
+                    if (ch == null || ch.trim().isEmpty()) return null;
+                    String clean = ch.trim();
+                    out.put("action", "live");
+                    out.put("channel", clean.substring(0, Math.min(100, clean.length())));
+                    return out.toString();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     @Override
@@ -1028,6 +1133,7 @@ public class MainActivity extends Activity {
 
     private volatile boolean updateInProgress = false;
     private String pendingUpdateUrl = null;       // set when we bounce the user to grant "install unknown apps"
+    private String pendingDeepLinkJson = null;
     private java.io.File cachedUpdateApk = null;   // last APK downloaded this session — a re-press installs it instantly
 
     // Download the signed release APK (same allowlisted GitHub URL the browser path uses) and hand
@@ -1523,6 +1629,7 @@ public class MainActivity extends Activity {
                 currentWebUrl = url == null ? "" : url;
                 scheduleTvFocusRecovery("page");
                 if (!isTvDevice()) clearPhoneInitialWebInputFocus();
+                flushPendingDeepLink();
             }
 
             @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
@@ -1704,6 +1811,12 @@ public class MainActivity extends Activity {
             public void updateSkipSegments(String json) {
                 if (!trustedBridgeOrigin()) return;
                 runOnUiThread(() -> applyNativeSkipSegments(json));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void syncTvHome(String json) {
+                if (!trustedBridgeOrigin()) return;
+                TvHomeSync.syncAsync(getApplicationContext(), json);
             }
 
             @android.webkit.JavascriptInterface

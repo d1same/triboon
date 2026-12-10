@@ -438,21 +438,37 @@ final class TVAppState: ObservableObject {
     private var pendingDeepLinkURL: URL?
 
     func handleDeepLink(_ url: URL) {
-        guard url.scheme?.lowercased() == "triboon",
-              url.host?.lowercased() == "title" else { return }
-        let parts = url.pathComponents.filter { $0 != "/" }
-        guard parts.count >= 2,
-              (parts[0] == "movie" || parts[0] == "tv"),
-              let tmdbId = Int(parts[1]), tmdbId > 0 else { return }
+        guard url.scheme?.lowercased() == "triboon" else { return }
+        let host = (url.host ?? "").lowercased()
+        var kind = ""
+        var tmdbId = 0
+        if host == "title" {
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 2, (parts[0] == "movie" || parts[0] == "tv"), let id = Int(parts[1]), id > 0 {
+                kind = parts[0]
+                tmdbId = id
+            }
+        } else if host == "play" || host == "open" {
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            if let key = comps?.queryItems?.first(where: { $0.name == "key" })?.value {
+                let segs = key.split(separator: ":")
+                if segs.count >= 3, segs[0] == "tmdb", (segs[1] == "movie" || segs[1] == "tv"), let id = Int(segs[2]), id > 0 {
+                    kind = String(segs[1])
+                    tmdbId = id
+                }
+            }
+        }
+        guard !kind.isEmpty, tmdbId > 0 else { return }
         if !isSessionReady || needsProfilePick || api == nil {
             pendingDeepLinkURL = url
             return
         }
-        let kind = parts[0]
+        let targetKind = kind
+        let targetId = tmdbId
         Task { @MainActor [weak self] in
             guard let self, let api = self.api, self.isSessionReady, !self.needsProfilePick else { return }
             do {
-                let loaded = try await api.fetchTMDBDetail(mediaType: kind, tmdbId: tmdbId)
+                let loaded = try await api.fetchTMDBDetail(mediaType: targetKind, tmdbId: targetId)
                 self.deepLinkTitle = loaded
             } catch TriboonAPIError.serverError(let code, _) where code == 401 || code == 403 {
                 // Respect parental/maturity or auth restriction instead of opening a stub card.
@@ -460,7 +476,7 @@ final class TVAppState: ObservableObject {
             } catch TriboonAPIError.unauthorized {
                 return
             } catch {
-                self.deepLinkTitle = TMDBTitle(id: tmdbId, mediaType: kind, title: kind == "movie" ? "Title" : nil, name: kind == "tv" ? "Series" : nil)
+                self.deepLinkTitle = TMDBTitle(id: targetId, mediaType: targetKind, title: targetKind == "movie" ? "Title" : nil, name: targetKind == "tv" ? "Series" : nil)
             }
         }
     }
@@ -1035,7 +1051,7 @@ final class TVAppState: ObservableObject {
                 mediaType: kind,
                 title: row.meta?.title ?? "Continue Watching",
                 subtitle: row.meta?.episodeTitle ?? "Continue Watching",
-                imageURL: "https://image.tmdb.org/t/p/w780\(imgPath)",
+                imageURL: "https://image.tmdb.org/t/p/w1280\(imgPath)",
                 section: "Continue Watching"
             ))
         }
@@ -1049,7 +1065,7 @@ final class TVAppState: ObservableObject {
                 mediaType: kind,
                 title: item.displayTitle,
                 subtitle: item.year.map(String.init) ?? "Trending",
-                imageURL: "https://image.tmdb.org/t/p/w780\(img)",
+                imageURL: "https://image.tmdb.org/t/p/w1280\(img)",
                 section: "Trending on Triboon"
             ))
             if records.count >= 14 { break }

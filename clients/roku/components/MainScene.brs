@@ -1134,6 +1134,35 @@ sub handlePendingDeepLink()
     dl = m.pendingDeepLink
     m.pendingDeepLink = invalid
     rawCid = dl.contentId.Trim()
+    if Left(LCase(rawCid), 7) = "search:"
+        qStr = Mid(rawCid, 8).Trim()
+        if qStr <> ""
+            showView("browse")
+            loadTab("search")
+            if m.searchKeyboard <> invalid then m.searchKeyboard.text = Left(qStr, 60)
+            return
+        end if
+    end if
+    if Left(LCase(rawCid), 5) = "live:"
+        chQuery = LCase(Mid(rawCid, 6).Trim())
+        if chQuery <> ""
+            showView("browse")
+            loadTab("livetv")
+            if m.liveAllChannels <> invalid and m.liveAllChannels.Count() > 0
+                for each ch in m.liveAllChannels
+                    if ch <> invalid and ch.name <> invalid and Instr(1, LCase(ch.name.ToStr()), chQuery) > 0
+                        chIdx = 0
+                        if ch.idx <> invalid then chIdx = Int(Val(ch.idx.ToStr()))
+                        chId = ""
+                        if ch.id <> invalid then chId = ch.id.ToStr()
+                        tuneLiveChannel(chIdx, chId, ch.name.ToStr())
+                        return
+                    end if
+                end for
+            end if
+            return
+        end if
+    end if
     if Left(LCase(rawCid), 6) = "local:"
         parts = rawCid.Split(":")
         if parts.Count() >= 3
