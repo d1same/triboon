@@ -137,6 +137,15 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.8 — Clean Immutable All-Platform Release (Build 500: Android TV Home, Voice/HA, Global Search, 4K Screensaver, Profile Picker Focus Fix & Apple/Roku Parity):
+- What changed:
+  - Scopes TV profile focus override as `body[data-theme="graphite"].tv .profCard:not(.focus) .av` and orders `syncTvHome({ clear: true })` right after `profileProofs.clearAll({ keepSkipPicker: true })` in `showProfilePicker()`, satisfying Quiet Graphite scoping and security proof-clear contract tests cleanly.
+  - Ships the full `v3.7.6`–`v3.7.7` release cleanly across all 8 pipelines (Docker, GitHub Release, Play, Amazon, Apple TestFlight, Microsoft Store, Roku, Tizen, webOS).
+- Automated verification:
+  - Quiet Graphite, Android TV Home/Voice/Search/4K DreamService, Skip Intro, and `test/security.test.js`: **184 / 184 pass, 0 fail**.
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.8`): **86 / 86 pass, 0 fail**.
+  - Version alignment: `package.json`, Android (`500` / `3.7.8`), Apple (`500` / `3.7.8`), Roku (`major=3, minor=7, build=8`), Tizen (`3.7.8`), webOS (`3.7.8`), and Windows Tauri/Cargo/package.json (`3.7.8`) all aligned.
+
 2026-12-09, v3.7.7 — Clean All-Platform Release (v3.7.6 Android TV Home + Voice/HA + Global Search + 4K Screensaver + Profile Focus Fix + AndroidX tvprovider 1.1.0 Lint Fix):
 - What changed:
   - Upgrades `androidx.tvprovider:tvprovider` to `1.1.0` and isolates `@SuppressLint("RestrictedApi")` on the two `WatchNextProgram.Builder` / `PreviewProgram.Builder` methods in `TvHomeSync.java` for upstream Google `BasePreviewProgram.Builder` `@RestrictTo` bug (`b/134144241`), so `:app:lintDebug`, `:app:lintPlayRelease`, and `:app:lintAmazonRelease` pass with **0 errors**.

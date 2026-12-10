@@ -13787,5 +13787,5 @@ test('Android TV Home Screen (WatchNext + Preview Channel), Voice/Home Assistant
   assert.match(iosApp, /\.onOpenURL[\s\S]+func handleDeepLink\(_ url: URL\)/, 'Apple iOS routes triboon:// deep links into __triboonDeepLink');
   assert.match(rokuBrs, /Left\(LCase\(rawCid\), 7\) = "search:"[\s\S]+Left\(LCase\(rawCid\), 5\) = "live:"[\s\S]+tuneLiveChannel/, 'Roku ECP deep links support search: and live: channels');
   assert.match(ui, /if \(ae && \/\^\(INPUT\|SELECT\|TEXTAREA\|BUTTON\|A\)\$\/\.test\(ae\.tagName\) && ae !== el\) ae\.blur\(\);/, 'applyFocus blurs previously DOM-focused buttons so TV profile cards never show double focus borders');
-  assert.match(ui, /body\.tv\[data-theme="graphite"\] \.profCard:not\(\.focus\) \.av\{box-shadow:none!important;transform:none!important\}/, 'TV profile picker suppresses stale :hover/:focus-visible rings on unfocused cards');
+  assert.match(ui, /body\[data-theme="graphite"\]\.tv \.profCard:not\(\.focus\) \.av\{box-shadow:none!important;transform:none!important\}/, 'TV profile picker suppresses stale :hover/:focus-visible rings on unfocused cards');
 });
