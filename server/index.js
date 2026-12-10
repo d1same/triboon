@@ -1440,6 +1440,7 @@ const LIVE_REMUX_FIRST_BYTE_TIMEOUT_MS = 12000;
 const LIVE_REMUX_ATTEMPT_BUDGET_MS = LIVE_REMUX_FIRST_BYTE_TIMEOUT_MS;
 const LIVE_REMUX_TOTAL_STARTUP_BUDGET_MS = 30000;
 const LIVE_REMUX_IDLE_TIMEOUT_MS = 45000;
+const LIVE_UPSTREAM_STALL_MS = 25000;
 const IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS = 10000;
 const IPTV_NATIVE_ERROR_TTL_MS = 30000;
 // Provider bot-protection / rate-limit backoff. Kept short (90s) so a provider that recovers —
@@ -2515,12 +2516,21 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
     ring: [],          // recent chunks for instant join backfill
     ringBytes: 0,
     lingerTimer: null,
+    upstreamStallTimer: null,
     closed: false,
+    _armUpstreamStall() {
+      if (this.upstreamStallTimer) clearTimeout(this.upstreamStallTimer);
+      if (this.closed || this.finite) return;
+      this.upstreamStallTimer = setTimeout(() => this.close('upstream stalled'), LIVE_UPSTREAM_STALL_MS);
+      if (this.upstreamStallTimer.unref) this.upstreamStallTimer.unref();
+    },
     joinable() { return !this.closed && (this.state === 'starting' || this.state === 'live'); },
     subscribe(ctx, slot, subLabel, opts = {}) {
       const sub = {
         res: ctx.res, req: ctx.req, slot, stallTimer: null, label: subLabel,
         mode: opts.mode === 'pipe' ? 'pipe' : 'http',
+        lastBytesWritten: (ctx.res && ctx.res.socket && Number(ctx.res.socket.bytesWritten)) || 0,
+        onDrain: null,
         // This viewer's OWN playlist relay choice (null = provider addresses: admin/source owner).
         // A shared HLS answer is rewritten per viewer with it (audit S1-1).
         mediaUri: typeof opts.mediaUri === 'function' ? opts.mediaUri : null,
@@ -2537,6 +2547,13 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       ctx.req.once('close', () => drop('client closed'));
       ctx.res.once('close', () => drop('client closed'));
       ctx.res.once('error', () => drop('client error'));
+      if (sub.mode === 'http' && typeof ctx.res.on === 'function') {
+        sub.onDrain = () => {
+          sub.lastBytesWritten = (ctx.res.socket && Number(ctx.res.socket.bytesWritten)) || sub.lastBytesWritten;
+          this._armStall(sub);
+        };
+        ctx.res.on('drain', sub.onDrain);
+      }
       if (this.state === 'live') {
         try {
           if (sub.mode === 'pipe') {
@@ -2557,6 +2574,10 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       if (!this.subs.has(sub)) return;
       this.subs.delete(sub);
       if (sub.stallTimer) { clearTimeout(sub.stallTimer); sub.stallTimer = null; }
+      if (sub.onDrain && sub.res && typeof sub.res.off === 'function') {
+        try { sub.res.off('drain', sub.onDrain); } catch {}
+        sub.onDrain = null;
+      }
       if (sub.mode === 'pipe') {
         try { if (sub.onClose) sub.onClose(reason); } catch {}
       } else {
@@ -2628,6 +2649,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
         }
         const pushChunk = (chunk) => {
           if (this.closed) return;
+          this._armUpstreamStall();
           this.ring.push(chunk);
           this.ringBytes += chunk.length;
           while (this.ringBytes > IPTV_SHARE_RING_MAX_BYTES && this.ring.length > 1) {
@@ -2650,10 +2672,18 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
             try {
               // Never pause the shared upstream for one slow client: its socket buffers (bounded
               // by both the 8 MB cap and the stall watchdog) while everyone else stays real-time.
-              if (sub.res.write(chunk)) this._armStall(sub);
+              // Re-arm on successful write OR whenever socket bytesWritten advanced so an actively
+              // draining HD/Wi-Fi viewer hovering above Node's 16 KB highWaterMark isn't falsely dropped.
+              const wroteOk = sub.res.write(chunk);
+              const bw = (sub.res.socket && Number(sub.res.socket.bytesWritten)) || 0;
+              if (wroteOk || bw > (sub.lastBytesWritten || 0)) {
+                if (bw > (sub.lastBytesWritten || 0)) sub.lastBytesWritten = bw;
+                this._armStall(sub);
+              }
             } catch { this.unsubscribe(sub, 'write failed'); }
           }
         };
+        this._armUpstreamStall();
         if (firstChunk && firstChunk.length) pushChunk(firstChunk);
         upstreamRes.on('data', pushChunk);
         upstreamRes.on('end', () => {
@@ -2768,6 +2798,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       this.closed = true;
       this._untrack();
       if (this.lingerTimer) clearTimeout(this.lingerTimer);
+      if (this.upstreamStallTimer) { clearTimeout(this.upstreamStallTimer); this.upstreamStallTimer = null; }
       forgetIptvViewerLinger(this);
       if (iptvSharedHubs.get(this.shareKey) === this) iptvSharedHubs.delete(this.shareKey); // see failAll (S1-8)
       try { if (this.upstreamReq) { this.upstreamReq.removeAllListeners('error'); this.upstreamReq.on('error', () => {}); this.upstreamReq.destroy(); } } catch {}
@@ -12268,14 +12299,17 @@ Object.assign(H, {
       }
       prevWatched = !!(prev && prev.watched);
       prevWasTrakt = !!(prev && prev.fromTrakt);
-      const traktPct = b.traktPct != null ? Number(b.traktPct) : Number(prev && prev.traktPct) || 0;
+      const hasLocalProgress = (Number(b.position) || 0) > 0 || !!b.watched;
+      const traktPct = b.traktPct != null
+        ? Number(b.traktPct)
+        : (hasLocalProgress ? 0 : (Number(prev && prev.traktPct) || 0));
       all[k] = {
         position: b.position || 0, duration: b.duration || 0, watched: !!b.watched,
         meta: withStamp(b.meta, prev && prev.meta), updatedAt: nextStamp(),
       };
       // A Trakt percent is the website's Continue Watching bar when no minute is saved yet.
       if (traktPct > 0) all[k].traktPct = traktPct;
-      if (prev && prev.fromTrakt) all[k].fromTrakt = true;
+      if (prev && prev.fromTrakt && !hasLocalProgress) all[k].fromTrakt = true;
       pruneUserWatchRows(all, ctx.user.id);
       return all;
     });

@@ -13657,11 +13657,12 @@ test('v3.6.29: Android 4K pause-to-resume avoids double ffprobe waterfall, tight
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const transcode = fs.readFileSync(path.join(__dirname, '..', 'server', 'transcode.js'), 'utf8');
 
-  // 1) Android LoadControl: 4K rebuffer wait must stay snappy (~3-3.5s, not 7-8s = 60-100MB)
-  assert.match(android, /int startMs = video \? \(conservative \? \(heavyVod \? 1800 : 1200\) : \(heavyVod \? 1400 : 900\)\) : \(conservative \? 1800 : 700\);/,
-    '4K startup buffer stays tight (1.4s / 1.8s conservative)');
-  assert.match(android, /int rebufferMs = video \? \(conservative \? \(heavyVod \? 3500 : 3000\) : \(heavyVod \? 3000 : 1800\)\) : \(conservative \? 3500 : 1800\);/,
-    '4K rebuffer wait stays bounded at 3.0-3.5s so pause/resume recovery does not stall for 8s');
+  // 1) Android LoadControl: 4K rebuffer wait stays snappy (~3-3.5s, not 7-8s = 60-100MB)
+  // and Shield Live TV gets real GOP jitter headroom (1.4s start / 3.0s rebuffer / 8.0s min)
+  assert.match(android, /int startMs = video \? \(conservative \? \(heavyVod \? 1800 : 1200\) : \(heavyVod \? 1400 : 900\)\) : \(conservative \? 1800 : 1400\);/,
+    '4K startup buffer stays tight (1.4s / 1.8s conservative) while Shield Live TV gets 1.4s jitter headroom');
+  assert.match(android, /int rebufferMs = video \? \(conservative \? \(heavyVod \? 3500 : 3000\) : \(heavyVod \? 3000 : 1800\)\) : \(conservative \? 3500 : 3000\);/,
+    '4K rebuffer wait stays bounded at 3.0-3.5s and Shield Live TV rebuffers cleanly at 3.0s');
 
   // 2) Android 4K remux in-place resume gets 2.2s wake headroom instead of killing at 900ms
   assert.match(android, /private static final long NATIVE_HEAVY_REMUX_INPLACE_RESUME_MS = 2200L;/,

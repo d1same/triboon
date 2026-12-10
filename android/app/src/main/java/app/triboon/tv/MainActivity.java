@@ -7436,10 +7436,10 @@ public class MainActivity extends Activity {
         boolean conservative = nativeConservativePlaybackDevice();
         boolean video = "video".equals(mode);
         boolean heavyVod = video && nativeLikelyHeavyVod();
-        int minMs = video ? (conservative ? (heavyVod ? 14000 : 5000) : (heavyVod ? 22000 : 5000)) : (conservative ? 8000 : 4000);
+        int minMs = video ? (conservative ? (heavyVod ? 14000 : 5000) : (heavyVod ? 22000 : 5000)) : 8000;
         int maxMs = video ? (conservative ? (heavyVod ? 75000 : 30000) : (heavyVod ? 120000 : 75000)) : 60000;
-        int startMs = video ? (conservative ? (heavyVod ? 1800 : 1200) : (heavyVod ? 1400 : 900)) : (conservative ? 1800 : 700);
-        int rebufferMs = video ? (conservative ? (heavyVod ? 3500 : 3000) : (heavyVod ? 3000 : 1800)) : (conservative ? 3500 : 1800);
+        int startMs = video ? (conservative ? (heavyVod ? 1800 : 1200) : (heavyVod ? 1400 : 900)) : (conservative ? 1800 : 1400);
+        int rebufferMs = video ? (conservative ? (heavyVod ? 3500 : 3000) : (heavyVod ? 3000 : 1800)) : (conservative ? 3500 : 3000);
         // Buffer the player holds is DERIVED from the owner's "read-ahead goal" (Settings →
         // Streaming performance) for THIS resolution: goalSec × the file's real bitrate, CLAMPED to
         // a safe share of THIS device's RAM. So a 300 s goal gives a deep buffer on a Shield while a

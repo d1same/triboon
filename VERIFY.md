@@ -137,6 +137,23 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.4 — IPTV Buffering Hardening, NVIDIA Shield w1280 Backdrops, Trakt Resume Cleanup & MS Store Self-Healing:
+- What changed:
+  - **IPTV Shared Hub & Buffering (`server/index.js`, `android/.../MainActivity.java`, `test/phase4.test.js`):**
+    - Added `'drain'` listener + `socket.bytesWritten` progress check in `createIptvLiveHub` so healthy HD/Wi-Fi viewers hovering above Node's 16 KB `highWaterMark` are never falsely dropped at 45s (`client stalled`).
+    - Added a 25s upstream silence watchdog (`LIVE_UPSTREAM_STALL_MS`) on live hubs so silently frozen providers close cleanly and trigger rapid reconnect instead of hanging for 60s.
+    - Raised NVIDIA Shield Live TV ExoPlayer LoadControl from `min 4s / start 0.7s / rebuffer 1.8s` to `min 8s / start 1.4s / rebuffer 3.0s` (4K VOD unchanged).
+  - **Backdrop Resolution (`web/index.html`):**
+    - Exempted `/\bSHIELD\b/i` from `isLowMemTv()` so 3 GB Shield TV Pro (which rounds to `deviceMemory=2` in WebView) keeps full `w1280` backdrops and smooth crossfades; upgraded saved `w185–w780` TMDB backdrop URLs in `setBackdrop()` to `w1280` (or `w780` on real low-RAM TV sticks); updated `backfillContinueWatchingArt` to prefer `img(show.backdrop_path)` (`w1280`) before episode `still`.
+  - **Continue Watching / Trakt Resume & MS Store (`server/index.js`, `clients/windows-px8/scripts/upload-ms-store.js`, `test/ms-store.test.js`):**
+    - Retired stale `prev.traktPct` and `prev.fromTrakt` in `watchSet` once a user saves real local playback progress (`position > 0` or `watched: true`).
+    - Included `096129b` auto-delete of `CommitFailed` Partner Center drafts before creating fresh MS Store submissions.
+- Automated & live verification:
+  - Focused IPTV, resume, watch-keys, watch-stats, Jellyfin, and `phase4.test.js` suites: **210 / 210 pass, 0 fail**; `web/index.html` inline script parse (3 blocks OK); `node --check server/index.js` pass; `git diff --check HEAD` pass.
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.4`): **97 / 97 pass, 0 fail**.
+  - Android real compile & JVM unit tests (`gradlew.bat assembleDebug testDebugUnitTest` on local NTFS copy): **BUILD SUCCESSFUL**, exit `0`.
+  - Version alignment: `package.json`, Android (`496` / `3.7.4`), Apple (`496` / `3.7.4`), Roku (`major=3, minor=7, build=4`), Tizen (`3.7.4`), webOS (`3.7.4`), and Windows Tauri/Cargo/package.json (`3.7.4`) all aligned.
+
 2026-12-09, v3.7.3 — Clean All-Platform Release (v3.7.1 Audit Hardening + tvOS Top Shelf Entitlements + Apple Xcode 26 CI Fix + Windows Node v24.24.0):
 - What changed:
   - Cuts clean immutable release `v3.7.3` (`495`) from green `main` (`6dffd15`) incorporating all v3.7.1 A–Z audit hardening (`e41bfff`), tvOS Top Shelf App Group entitlements (`898bb01`), plain decoupled root docs (`d104a9d`, `6dffd15`), Apple TestFlight `macos-26`/Xcode 26 cloud-signing fix (`8747f53`), and Windows Node 24 LTS bump to `v24.24.0` (`5e3b668`).

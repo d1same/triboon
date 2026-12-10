@@ -8284,8 +8284,10 @@ function isLowMemTv() {
   if (window.__triboonTizen || window.__triboonWebOS) return true;
   if (!document.body || !document.body.classList.contains('tv')) return false;
   try {
-    if (navigator.deviceMemory && navigator.deviceMemory <= 2) return true;
     const ua = String(navigator.userAgent || '');
+    // NVIDIA Shield TV Pro (3 GB RAM) rounds down to deviceMemory=2 in Chromium WebView; keep full w1280 art & smooth motion.
+    if (/\bSHIELD\b/i.test(ua)) return false;
+    if (navigator.deviceMemory && navigator.deviceMemory <= 2) return true;
     if (/\b(AFT[A-Z0-9]+|Chromecast|Sabrina|Boreal|SmartTV|Tizen|Web0S)\b/i.test(ua)) return true;
   } catch {}
   return false;
@@ -8297,8 +8299,11 @@ syncLowMemTvClass();
 function setBackdrop(url) {
   let safe = safeArtUrl(url);
   if (!safe) return;
-  if (isLowMemTv() && safe.includes('image.tmdb.org/t/p/w1280/')) {
-    safe = safe.replace('image.tmdb.org/t/p/w1280/', 'image.tmdb.org/t/p/w780/');
+  if (safe.includes('image.tmdb.org/t/p/')) {
+    safe = safe.replace(
+      /image\.tmdb\.org\/t\/p\/w(?:185|300|342|500|780|1280)\//,
+      `image.tmdb.org/t/p/${isLowMemTv() ? 'w780' : 'w1280'}/`
+    );
   }
   // Back on the title already shown: drop any queued art, or the title you passed over in the last
   // 150ms would land on screen behind the one you are on.
@@ -10495,7 +10500,7 @@ async function backfillContinueWatchingArt(rows) {
         meta.tmdbId = tmdbId;
         meta.title = meta.title || `${show.name || show.title || 'Show'} — S${pad2(season)}E${pad2(episode)}`;
         meta.poster = img(show.poster_path, POSTER_W) || repairWatchArtUrl(meta.poster) || still || '';
-        meta.backdrop = still || repairWatchArtUrl(meta.backdrop) || img(show.backdrop_path) || meta.poster || '';
+        meta.backdrop = img(show.backdrop_path) || repairWatchArtUrl(meta.backdrop) || still || meta.poster || '';
       } else {
         const type = meta.type === 'tv' || /^tmdb:tv:/i.test(String(w.key || '')) ? 'tv' : 'movie';
         const d = await api(`/api/tmdb/${type}/${tmdbId}`);
