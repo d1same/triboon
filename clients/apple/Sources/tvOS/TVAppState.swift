@@ -183,6 +183,7 @@ final class TVAppState: ObservableObject {
     @Published var upNextCountdown: Int?
     @Published var upNextDismissed = false
     @Published var playbackStatusToast: String?
+    @Published var serverHasAudiobookSources: Bool = true
     let playback = TriboonPlaybackCoordinator()
     let audioPlayer = TVAudioPlaybackController()
 
@@ -932,8 +933,13 @@ final class TVAppState: ObservableObject {
 
         guard epoch == profileEpoch, !Task.isCancelled else { return }
 
-        if let srvInfo, let hasTmdb = srvInfo.tmdb {
-            serverTmdbEnabled = hasTmdb
+        if let srvInfo {
+            if let hasTmdb = srvInfo.tmdb {
+                serverTmdbEnabled = hasTmdb
+            }
+            if let hasAbSources = srvInfo.audiobookSources {
+                serverHasAudiobookSources = hasAbSources
+            }
         }
 
         if let rows {

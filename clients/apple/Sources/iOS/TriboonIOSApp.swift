@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import TriboonCore
 import UIKit
@@ -63,6 +64,13 @@ struct TriboonIOSApp: App {
         URLCache.shared = URLCache(
             memoryCapacity: 64 * 1024 * 1024,
             diskCapacity: 256 * 1024 * 1024
+        )
+        // Configure playback audio session upfront so WKWebView <audio> (Audiobooks & Music)
+        // stays audible even with the iPhone silent switch flipped and supports background playback.
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback,
+            mode: .default,
+            options: [.allowAirPlay, .allowBluetoothA2DP]
         )
     }
 

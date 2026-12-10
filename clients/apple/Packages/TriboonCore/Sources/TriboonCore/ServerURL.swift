@@ -149,13 +149,15 @@ public struct TriboonServerInfo: Codable, Equatable, Sendable {
     public let phase: Int?
     public let name: String?
     public let tmdb: Bool?
+    public let audiobookSources: Bool?
 
-    public init(version: String, needsSetup: Bool, phase: Int? = nil, name: String? = nil, tmdb: Bool? = nil) {
+    public init(version: String, needsSetup: Bool, phase: Int? = nil, name: String? = nil, tmdb: Bool? = nil, audiobookSources: Bool? = nil) {
         self.version = version
         self.needsSetup = needsSetup
         self.phase = phase
         self.name = name
         self.tmdb = tmdb
+        self.audiobookSources = audiobookSources
     }
 
     public var isValidTriboon: Bool {

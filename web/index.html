@@ -44238,7 +44238,11 @@ async function abStartPlay(book, fallback, seekTo) {
       const seekOnce = () => { if (stillPlayingThis() && Math.abs((audio.currentTime || 0) - start) > 2) { try { audio.currentTime = start; } catch {} } };
       audio.addEventListener('loadedmetadata', seekOnce, { once: true });
     }
-    audio.play().then(() => { if (start > 1 && current() && Math.abs((audio.currentTime || 0) - start) > 2) audio.currentTime = start; }).catch(() => {});
+    audio.play().then(() => { if (start > 1 && current() && Math.abs((audio.currentTime || 0) - start) > 2) audio.currentTime = start; }).catch((err) => {
+      if (!stillPlayingThis() || (err && err.name === 'AbortError')) return;
+      if (err && err.name === 'NotAllowedError') toast('Tap Play to start audio');
+      else if (err && err.name === 'NotSupportedError') toast('This audio format is not supported on this device.');
+    });
   }
   abStartSaveLoop();
 }
@@ -44258,7 +44262,11 @@ function abLoadTrack(idx, seekSec) {
     }
   };
   audio.addEventListener('loadedmetadata', applyMeta, { once: true });
-  audio.play().then(applyMeta).catch(() => {});
+  audio.play().then(applyMeta).catch((err) => {
+    if (AB._trackTicket !== loadTicket || (err && err.name === 'AbortError')) return;
+    if (err && err.name === 'NotAllowedError') toast('Tap Play to start audio');
+    else if (err && err.name === 'NotSupportedError') toast('This audio format is not supported on this device.');
+  });
   updateAbMini();
 }
 // A clean chapter label for a multi-file track — Audnexus title if the counts line up, else the
@@ -44269,6 +44277,7 @@ async function abPlayPubaudio(item) {
   if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio('audiobook');
   const playReq = (AB.playReq = (AB.playReq || 0) + 1);
   const current = () => playReq === AB.playReq && S.view === 'audiobooks';
+  toast('Loading ' + (item && item.title ? item.title : 'audiobook') + '…');
   let tracks;
   try {
     const r = await api(`/api/pubaudio/tracks?source=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.id)}`);

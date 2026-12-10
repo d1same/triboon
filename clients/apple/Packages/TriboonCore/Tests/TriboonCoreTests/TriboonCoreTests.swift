@@ -558,5 +558,45 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(localSearch.items.first?.id, "lib-tv:7-Breaking Bad")
         let tagged = decodedTitle.withMediaType("movie")
         XCTAssertEqual(tagged.mediaType, "movie")
+
+        // 8) Audiobook playback URLs always stream directly (never /api/hls) and support multi-file + public-domain DTOs
+        let singleAudio = PlayResponse(
+            id: "ab1",
+            name: "Dune.m4b",
+            streamUrl: "/api/stream/ab1?t=tok",
+            hlsUrl: "/api/hls/ab1?t=tok",
+            streamToken: "tok"
+        )
+        let singleTracks = singleAudio.preferredAudioURLs(baseOrigin: "https://tv.example.com")
+        XCTAssertEqual(singleTracks.count, 1)
+        XCTAssertEqual(singleTracks.first?.url.absoluteString, "https://tv.example.com/api/stream/ab1?t=tok")
+        XCTAssertEqual(
+            singleAudio.preferredAppleURL(baseOrigin: "https://tv.example.com")?.absoluteString,
+            "https://tv.example.com/api/stream/ab1?t=tok"
+        )
+
+        let multiAudio = PlayResponse(
+            id: "ab2",
+            name: "Part01.mp3",
+            streamUrl: "/api/stream/ab2?t=tok",
+            hlsUrl: "/api/hls/ab2?t=tok",
+            streamToken: "tok",
+            audioFiles: [
+                PlayAudioFile(index: 0, name: "Chapter 1.mp3", size: 1024),
+                PlayAudioFile(index: 1, name: "Chapter 2.mp3", size: 2048),
+            ],
+            audioBase: "/api/audio/ab2"
+        )
+        let multiTracks = multiAudio.preferredAudioURLs(baseOrigin: "https://tv.example.com")
+        XCTAssertEqual(multiTracks.count, 2)
+        XCTAssertEqual(multiTracks[0].url.absoluteString, "https://tv.example.com/api/audio/ab2/0?t=tok")
+        XCTAssertEqual(multiTracks[1].url.absoluteString, "https://tv.example.com/api/audio/ab2/1?t=tok")
+
+        let pubRaw = #"""
+        {"results":[{"id":"lv-1","source":"librivox","title":"Sherlock Holmes","authors":["Arthur Conan Doyle"],"runtimeSec":14400}]}
+        """#.data(using: .utf8)!
+        let pubList = try JSONDecoder().decode(PubAudioListResponse.self, from: pubRaw)
+        XCTAssertEqual(pubList.results?.first?.asAudiobookItem.isPublicDomain, true)
+        XCTAssertEqual(pubList.results?.first?.asAudiobookItem.runtimeMin, 240)
     }
 }

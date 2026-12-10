@@ -213,7 +213,34 @@ public final class TriboonAPIClient: Sendable {
             "profileId": profileId,
         ]
         if resumeFrac > 0 && resumeFrac < 0.99 { body["resumeFrac"] = resumeFrac }
-        return try await request("POST", "/api/audiobook/play", body: body, timeout: 60)
+        return try await request("POST", "/api/audiobook/play", body: body, timeout: 75)
+    }
+
+    public func browsePubAudio(genre: String = "Detective Fiction") async throws -> [PubAudioItem] {
+        var items = [URLQueryItem(name: "genre", value: genre)]
+        if let profileId, !profileId.isEmpty {
+            items.append(URLQueryItem(name: "_pf", value: profileId))
+        }
+        let res: PubAudioListResponse = try await request("GET", pathWithQuery("/api/pubaudio/browse", items: items), timeout: 25)
+        return res.results ?? []
+    }
+
+    public func searchPubAudio(query: String) async throws -> [PubAudioItem] {
+        var items = [URLQueryItem(name: "q", value: query)]
+        if let profileId, !profileId.isEmpty {
+            items.append(URLQueryItem(name: "_pf", value: profileId))
+        }
+        let res: PubAudioListResponse = try await request("GET", pathWithQuery("/api/pubaudio/search", items: items), timeout: 25)
+        return res.results ?? []
+    }
+
+    public func fetchPubAudioTracks(source: String, id: String) async throws -> [PubAudioTrack] {
+        let items = [
+            URLQueryItem(name: "source", value: source),
+            URLQueryItem(name: "id", value: id),
+        ]
+        let res: PubAudioTracksResponse = try await request("GET", pathWithQuery("/api/pubaudio/tracks", items: items), timeout: 25)
+        return res.tracks ?? []
     }
 
     // MARK: - Synced Profile Preferences (Menu order/hidden, Kids visibility)

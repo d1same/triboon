@@ -640,4 +640,16 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
   assert.doesNotMatch(tvSaver, /\.buttonStyle\(\.plain\)/, 'TVScreensaverOverlay wake anchor must not use .plain (draws white pill on tvOS 26)');
   assert.match(tvPlayer, /\.buttonStyle\(TVInvisibleFocusButtonStyle\(\)\)\s*\.focusEffectDisabled\(true\)/);
   assert.match(tvSaver, /\.buttonStyle\(TVInvisibleFocusButtonStyle\(\)\)\s*\.focusEffectDisabled\(true\)/);
+
+  // 7) tvOS Audiobooks stream directly via preferredAudioURLs (never /api/hls which requires video),
+  //    activate AVAudioSession, pin the player bar above ScrollView with .focusSection() for stable D-pad,
+  //    and iOS configures AVAudioSession(.playback) at launch for WKWebView audio.
+  const tvAudio = read('clients/apple/Sources/tvOS/TVAudioTabs.swift');
+  const iosApp = read('clients/apple/Sources/iOS/TriboonIOSApp.swift');
+  assert.match(tvAudio, /resp\.preferredAudioURLs\(baseOrigin:\s*baseOrigin\)/, 'tvOS audiobooks must use direct preferredAudioURLs');
+  assert.doesNotMatch(tvAudio, /preferredAppleURL\(/, 'tvOS audiobooks must not route audio-only files through video HLS');
+  assert.match(tvAudio, /AVAudioSession\.sharedInstance\(\)[\s\S]+?\.setCategory\(\s*\.playback/);
+  assert.match(tvAudio, /\.focusSection\(\)/);
+  assert.match(tvAudio, /findPublicDomainFallback/);
+  assert.match(iosApp, /AVAudioSession\.sharedInstance\(\)\.setCategory\(\s*\.playback/);
 });

@@ -340,14 +340,11 @@ struct TVHomeView: View {
         let iconName = tab.icon(libraries: appState.libraries, filled: isSelected || isItemFocused)
 
         return Button {
-            let changed = selectedTab != tab
             selectedTab = tab
             focusedRailItem = nil
             profileRailFocused = false
-            if changed {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    resetFocus(in: shellFocusScope)
-                }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                resetFocus(in: shellFocusScope)
             }
         } label: {
             HStack(spacing: 14) {
@@ -2313,18 +2310,27 @@ private struct TVSearchTab: View {
 
     private var searchMiniAudioBar: some View {
         HStack(spacing: 16) {
-            Image(systemName: audio.isAudiobook ? "headphones" : "music.note")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(TVTheme.magenta)
+            if audio.isLoading {
+                ProgressView()
+                    .frame(width: 24, height: 24)
+            } else {
+                Image(systemName: audio.isAudiobook ? "headphones" : "music.note")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(TVTheme.magenta)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(audio.title).font(.system(size: 18, weight: .bold)).foregroundStyle(TVTheme.text).lineLimit(1)
-                Text(audio.subtitle).font(.system(size: 14)).foregroundStyle(TVTheme.muted).lineLimit(1)
+                Text(audio.errorMessage ?? (audio.isLoading ? "Starting playback…" : audio.subtitle))
+                    .font(.system(size: 14))
+                    .foregroundStyle(audio.errorMessage != nil ? TVTheme.coral : TVTheme.muted)
+                    .lineLimit(1)
             }
             Spacer()
             Button { audio.togglePlayPause() } label: {
                 Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill")
             }
             .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+            .disabled(audio.isLoading)
             Button { audio.stop() } label: {
                 Image(systemName: "stop.fill")
             }
@@ -2462,7 +2468,14 @@ private struct TVSearchTab: View {
                             if let api = appState.api, let origin = appState.serverOrigin {
                                 appState.stopPlayback(saveProgress: true)
                                 let savedPos = appState.watchRow(forKey: "audiobook:\(book.id)")?.position ?? 0
-                                audio.playAudiobook(book, resumeAt: savedPos, api: api, profileId: appState.activeProfileId, baseOrigin: origin)
+                                audio.playAudiobook(
+                                    book,
+                                    resumeAt: savedPos,
+                                    api: api,
+                                    profileId: appState.activeProfileId,
+                                    baseOrigin: origin,
+                                    allowServerSources: appState.serverHasAudiobookSources
+                                )
                             }
                         } label: {
                             TVSquareMediaCard(

@@ -870,6 +870,20 @@ public struct PlayCandidateSummary: Codable, Hashable, Sendable {
     public let sourceKind: String?
 }
 
+public struct PlayAudioFile: Codable, Identifiable, Hashable, Sendable {
+    public let index: Int
+    public let name: String
+    public let size: Int64?
+
+    public var id: Int { index }
+
+    public init(index: Int, name: String, size: Int64? = nil) {
+        self.index = index
+        self.name = name
+        self.size = size
+    }
+}
+
 public struct PlayResponse: Codable, Sendable {
     public let id: String?
     public let sessionId: String?
@@ -881,6 +895,8 @@ public struct PlayResponse: Codable, Sendable {
     public let streamToken: String?
     public let tracksUrl: String?
     public let subtitleBase: String?
+    public let audioFiles: [PlayAudioFile]?
+    public let audioBase: String?
     public let sourceKind: String?
     public let sourceLabel: String?
     public let provider: String?
@@ -900,6 +916,8 @@ public struct PlayResponse: Codable, Sendable {
         streamToken: String? = nil,
         tracksUrl: String? = nil,
         subtitleBase: String? = nil,
+        audioFiles: [PlayAudioFile]? = nil,
+        audioBase: String? = nil,
         sourceKind: String? = nil,
         sourceLabel: String? = nil,
         provider: String? = nil,
@@ -918,6 +936,8 @@ public struct PlayResponse: Codable, Sendable {
         self.streamToken = streamToken
         self.tracksUrl = tracksUrl
         self.subtitleBase = subtitleBase
+        self.audioFiles = audioFiles
+        self.audioBase = audioBase
         self.sourceKind = sourceKind
         self.sourceLabel = sourceLabel
         self.provider = provider
@@ -927,8 +947,33 @@ public struct PlayResponse: Codable, Sendable {
         self.error = error
     }
 
+    /// Resolves direct audio stream URLs for audiobook playback on Apple AVPlayer.
+    /// Audio-only files (.m4b/.mp3/.m4a/.aac/.flac/.wav) must stream directly via `/api/stream` or `/api/audio/<id>/<idx>`
+    /// rather than `/api/hls`, because the server's HLS pipeline expects a video stream.
+    public func preferredAudioURLs(baseOrigin: String) -> [(title: String, url: URL)] {
+        if let files = audioFiles, files.count > 1,
+           let base = audioBase, !base.isEmpty,
+           let token = streamToken, !token.isEmpty {
+            let encodedToken = token.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? token
+            let multi: [(title: String, url: URL)] = files.compactMap { file in
+                let raw = "\(base)/\(file.index)?t=\(encodedToken)"
+                guard let url = TriboonServerURL.sanitizeMediaURL(raw, baseOrigin: baseOrigin, requireSameOrigin: true) else {
+                    return nil
+                }
+                return (title: file.name, url: url)
+            }
+            if !multi.isEmpty {
+                return multi
+            }
+        }
+        if let direct = TriboonServerURL.sanitizeMediaURL(streamUrl, baseOrigin: baseOrigin, requireSameOrigin: true) {
+            return [(title: name ?? "Audio", url: direct)]
+        }
+        return []
+    }
+
     /// Picks the best AVPlayer-compatible URL on Apple platforms:
-    /// prefers native HLS for MKV/remux streams and direct MP4/M4V/MOV when streamable directly.
+    /// prefers native HLS for MKV/remux streams and direct MP4/M4V/MOV (plus audio containers) when streamable directly.
     public func preferredAppleURL(
         baseOrigin: String,
         preferHLS: Bool = true,
@@ -936,7 +981,15 @@ public struct PlayResponse: Codable, Sendable {
         audioTrack: Int? = nil
     ) -> URL? {
         let lowerName = (name ?? "").lowercased()
-        let directContainerOK = lowerName.hasSuffix(".mp4") || lowerName.hasSuffix(".m4v") || lowerName.hasSuffix(".mov")
+        let directContainerOK = lowerName.hasSuffix(".mp4")
+            || lowerName.hasSuffix(".m4v")
+            || lowerName.hasSuffix(".mov")
+            || lowerName.hasSuffix(".m4b")
+            || lowerName.hasSuffix(".m4a")
+            || lowerName.hasSuffix(".mp3")
+            || lowerName.hasSuffix(".aac")
+            || lowerName.hasSuffix(".wav")
+            || lowerName.hasSuffix(".flac")
 
         if directContainerOK && (audioTrack == nil || audioTrack == 0),
            let direct = TriboonServerURL.sanitizeMediaURL(streamUrl, baseOrigin: baseOrigin, requireSameOrigin: true) {
@@ -1509,14 +1562,141 @@ public struct AudiobookItem: Codable, Identifiable, Hashable, Sendable {
         try c.encodeIfPresent(source, forKey: .source)
     }
 
+    public init(
+        asin: String? = nil,
+        key: String? = nil,
+        title: String,
+        author: String? = nil,
+        narrator: String? = nil,
+        cover: String? = nil,
+        summary: String? = nil,
+        runtimeMin: Int? = nil,
+        source: String? = nil
+    ) {
+        self.asin = asin
+        self.key = key
+        self.title = title
+        self.author = author
+        self.narrator = narrator
+        self.cover = cover
+        self.summary = summary
+        self.runtimeMin = runtimeMin
+        self.source = source
+    }
+
     public func coverURL(baseOrigin: String?) -> URL? {
         guard let raw = cover, !raw.isEmpty else { return nil }
         return TriboonServerURL.sanitizeMediaURL(raw, baseOrigin: baseOrigin ?? "https://example.invalid", requireSameOrigin: false)
+    }
+
+    public var isPublicDomain: Bool {
+        let src = (source ?? "").lowercased()
+        return src == "librivox" || src == "archive"
     }
 }
 
 public struct AudiobookListResponse: Decodable, Sendable {
     public let results: [AudiobookItem]?
+}
+
+public struct PubAudioItem: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let source: String
+    public let title: String
+    public let author: String?
+    public let cover: String?
+    public let runtimeSec: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, title, author, authors, cover, runtimeSec
+    }
+
+    public init(id: String, source: String, title: String, author: String? = nil, cover: String? = nil, runtimeSec: Int? = nil) {
+        self.id = id
+        self.source = source
+        self.title = title
+        self.author = author
+        self.cover = cover
+        self.runtimeSec = runtimeSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        source = (try? c.decode(String.self, forKey: .source)) ?? "librivox"
+        title = (try? c.decode(String.self, forKey: .title)) ?? "Audiobook"
+        if let a = try? c.decode(String.self, forKey: .author), !a.isEmpty {
+            author = a
+        } else if let arr = try? c.decode([String].self, forKey: .authors), !arr.isEmpty {
+            author = arr.joined(separator: ", ")
+        } else {
+            author = nil
+        }
+        cover = try? c.decode(String.self, forKey: .cover)
+        runtimeSec = try? c.decode(Int.self, forKey: .runtimeSec)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(source, forKey: .source)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(cover, forKey: .cover)
+        try c.encodeIfPresent(runtimeSec, forKey: .runtimeSec)
+    }
+
+    public var asAudiobookItem: AudiobookItem {
+        AudiobookItem(
+            asin: nil,
+            key: id,
+            title: title,
+            author: author,
+            narrator: nil,
+            cover: cover,
+            summary: nil,
+            runtimeMin: runtimeSec.map { max(1, $0 / 60) },
+            source: source
+        )
+    }
+}
+
+public struct PubAudioListResponse: Decodable, Sendable {
+    public let results: [PubAudioItem]?
+}
+
+public struct PubAudioTrack: Codable, Identifiable, Hashable, Sendable {
+    public let name: String
+    public let url: String
+
+    public var id: String { "\(name)-\(url)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name, title, url
+    }
+
+    public init(name: String, url: String) {
+        self.name = name
+        self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = (try? c.decode(String.self, forKey: .name))
+            ?? (try? c.decode(String.self, forKey: .title))
+            ?? "Chapter"
+        url = (try? c.decode(String.self, forKey: .url)) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(url, forKey: .url)
+    }
+}
+
+public struct PubAudioTracksResponse: Decodable, Sendable {
+    public let tracks: [PubAudioTrack]?
 }
 
 public struct AudiobookChapter: Codable, Identifiable, Hashable, Sendable {
