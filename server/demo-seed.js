@@ -115,7 +115,7 @@ const OPEN_SHOWS = [
 
 function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
-    execFile('ffmpeg', args, { timeout: 60000 }, (err, _out, stderr) => {
+    execFile('ffmpeg', args, { timeout: 120000 }, (err, _out, stderr) => {
       if (err) reject(new Error(stderr || err.message));
       else resolve();
     });
@@ -206,12 +206,12 @@ async function ensureFallbackJpg(dest, w, h, color) {
 
 async function ensurePlaceholderMp4(mp4Path, fanartPath) {
   if (fs.existsSync(mp4Path) && fs.statSync(mp4Path).size > 16384) return;
-  // 45s 720p H.264/AAC MP4 with gentle stereo sine tone + faststart: instant Direct Play while real MP4 streams in.
+  // 10s 720p H.264/AAC MP4 with gentle stereo sine tone + faststart: instant Direct Play while full MP4 streams in.
   await runFfmpeg([
-    '-y', '-loglevel', 'error',
+    '-y', '-loglevel', 'error', '-threads', '2',
     '-loop', '1', '-i', fanartPath,
-    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=45',
-    '-t', '45', '-r', '24',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=10',
+    '-t', '10', '-r', '24',
     '-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720',
     '-c:v', 'libx264', '-profile:v', 'main', '-level', '3.1', '-preset', 'ultrafast', '-tune', 'stillimage', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-af', 'volume=0.05',
@@ -397,8 +397,17 @@ async function seedStoreDemo({ dataDir, auth, store, settings, performScan, scan
     if (!/already exists/i.test(String(e && e.message))) throw e;
   }
 
-  const movieJobs = await Promise.all(OPEN_MOVIES.map((m) => ensureDemoMovie(mediaDir, m)));
-  const tvJobGroups = await Promise.all(OPEN_SHOWS.map((s) => ensureDemoShow(tvDir, s)));
+  // Run sequentially (1 ffmpeg at a time) so low-vCPU hosts like Railway never starve and time out.
+  const movieJobs = [];
+  for (const m of OPEN_MOVIES) {
+    try { movieJobs.push(await ensureDemoMovie(mediaDir, m)); }
+    catch (e) { console.warn(`[demo-seed] Skipping movie ${m.title}: ${e && e.message}`); }
+  }
+  const tvJobGroups = [];
+  for (const s of OPEN_SHOWS) {
+    try { tvJobGroups.push(await ensureDemoShow(tvDir, s)); }
+    catch (e) { console.warn(`[demo-seed] Skipping show ${s.title}: ${e && e.message}`); }
+  }
   const allVideoJobs = [...movieJobs, ...tvJobGroups.flat()];
 
   let movieLib = null;
