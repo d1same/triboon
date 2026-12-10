@@ -1,5 +1,6 @@
 package app.triboon.tv;
 
+import android.annotation.SuppressLint;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
@@ -146,6 +147,8 @@ final class TvHomeSync {
         } catch (Throwable ignored) {}
     }
 
+    // Upstream androidx.tvprovider BasePreviewProgram.Builder carries @RestrictTo(LIBRARY_GROUP) (b/134144241).
+    @SuppressLint("RestrictedApi")
     private static void syncWatchNext(Context ctx, JSONArray items) {
         ContentResolver cr = ctx.getContentResolver();
         Map<String, Long> existing = new HashMap<>();
@@ -271,6 +274,8 @@ final class TvHomeSync {
         } catch (Throwable ignored) {}
     }
 
+    // Upstream androidx.tvprovider BasePreviewProgram.Builder carries @RestrictTo(LIBRARY_GROUP) (b/134144241).
+    @SuppressLint("RestrictedApi")
     private static void syncRecommendationsChannel(Context ctx, JSONArray items) {
         if (items == null || items.length() == 0) return;
         ContentResolver cr = ctx.getContentResolver();

@@ -13775,7 +13775,7 @@ test('Android TV Home Screen (WatchNext + Preview Channel), Voice/Home Assistant
   assert.match(ui, /function syncTvHomeCatalog\(rows\)[\s\S]+TriboonTV\.syncTvHome/, 'Web pushes bounded Watch Next, Recommendations & 4K wallpapers to native TV Home');
   assert.match(ui, /S\.profile && S\.profile\.locked[\s\S]+clear: true/, 'PIN-locked profiles never publish to shared TV Home screen');
   assert.match(ui, /window\.__triboonDeepLink = function/, 'Web exposes unified __triboonDeepLink handler for play/open/search/live');
-  assert.match(gradle, /androidx\.tvprovider:tvprovider:1\.0\.0/, 'Android links lightweight AndroidX tvprovider (zero GMS)');
+  assert.match(gradle, /androidx\.tvprovider:tvprovider:1\./, 'Android links lightweight AndroidX tvprovider (zero GMS)');
   assert.match(manifest, /WRITE_EPG_DATA[\s\S]+android:scheme="triboon"[\s\S]+MEDIA_PLAY_FROM_SEARCH[\s\S]+TriboonSearchProvider[\s\S]+TriboonDreamService/, 'Manifest declares WatchNext, triboon://, voice search, Global Search provider, and 4K DreamService');
   assert.match(androidMain, /public void syncTvHome\(String json\)[\s\S]+TvHomeSync\.syncAsync/, 'MainActivity exposes syncTvHome JS bridge');
   assert.match(androidMain, /static String parseTriboonIntentToJson\(Intent intent\)[\s\S]+MEDIA_PLAY_FROM_SEARCH/, 'MainActivity parses triboon:// and MEDIA_PLAY_FROM_SEARCH intents');

@@ -137,6 +137,15 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.7 — Clean All-Platform Release (v3.7.6 Android TV Home + Voice/HA + Global Search + 4K Screensaver + Profile Focus Fix + AndroidX tvprovider 1.1.0 Lint Fix):
+- What changed:
+  - Upgrades `androidx.tvprovider:tvprovider` to `1.1.0` and isolates `@SuppressLint("RestrictedApi")` on the two `WatchNextProgram.Builder` / `PreviewProgram.Builder` methods in `TvHomeSync.java` for upstream Google `BasePreviewProgram.Builder` `@RestrictTo` bug (`b/134144241`), so `:app:lintDebug`, `:app:lintPlayRelease`, and `:app:lintAmazonRelease` pass with **0 errors**.
+  - Ships all `v3.7.6` Android TV Home rows, Voice/HA deep links, Global Search, Native 4K DreamService screensaver, Profile Picker double-focus fix, and Apple/Roku parity in one clean immutable release across all 8 pipelines.
+- Automated verification:
+  - Android `gradlew.bat lintDebug testDebugUnitTest assembleDebug` (local NTFS copy): **BUILD SUCCESSFUL** (32s), **0 lint errors**, exit `0`.
+  - Tag-mode release contract + all 8 client alignment suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.7`): **86 / 86 pass, 0 fail**; new `phase4.test.js` contract tests pass.
+  - Version alignment: `package.json`, Android (`499` / `3.7.7`), Apple (`499` / `3.7.7`), Roku (`major=3, minor=7, build=7`), Tizen (`3.7.7`), webOS (`3.7.7`), and Windows Tauri/Cargo/package.json (`3.7.7`) all aligned.
+
 2026-12-09, v3.7.6 — Android TV Home Screen (Play Next + Recommendations), Voice/Home Assistant Deep Links, Global Search, Native 4K Screensaver, Profile Picker Focus Fix & Apple/Roku Parity:
 - What changed:
   - **Android TV Home Screen Rows (`android/.../TvHomeSync.java`, `build.gradle`, `AndroidManifest.xml`, `web/index.html`):**
