@@ -629,4 +629,15 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
     const src = read(rel);
     assert.doesNotMatch(src, bannedUiCopy, `${rel} must not contain prohibited store-review UI copy`);
   }
+
+  // 6) tvOS 26 Liquid Glass renders a solid white pill for `.buttonStyle(.plain)` on hidden focus anchors;
+  //    player & screensaver wake anchors must use TVInvisibleFocusButtonStyle + focusEffectDisabled(true).
+  const tvTheme = read('clients/apple/Sources/tvOS/TVTheme.swift');
+  const tvPlayer = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const tvSaver = read('clients/apple/Sources/tvOS/TVScreensaverOverlay.swift');
+  assert.match(tvTheme, /struct TVInvisibleFocusButtonStyle:\s*ButtonStyle[\s\S]+focusEffectDisabled\(true\)/);
+  assert.doesNotMatch(tvPlayer, /\.buttonStyle\(\.plain\)/, 'TVPlayerView wake anchor must not use .plain (draws white pill on tvOS 26)');
+  assert.doesNotMatch(tvSaver, /\.buttonStyle\(\.plain\)/, 'TVScreensaverOverlay wake anchor must not use .plain (draws white pill on tvOS 26)');
+  assert.match(tvPlayer, /\.buttonStyle\(TVInvisibleFocusButtonStyle\(\)\)\s*\.focusEffectDisabled\(true\)/);
+  assert.match(tvSaver, /\.buttonStyle\(TVInvisibleFocusButtonStyle\(\)\)\s*\.focusEffectDisabled\(true\)/);
 });

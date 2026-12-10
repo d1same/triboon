@@ -84,7 +84,8 @@ struct TVScreensaverOverlay: View {
             Button(action: onWake) {
                 Color.clear.frame(width: 4, height: 4)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TVInvisibleFocusButtonStyle())
+            .focusEffectDisabled(true)
             .focused($wakeFocused)
             .onMoveCommand { _ in onWake() }
         }

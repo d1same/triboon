@@ -324,6 +324,16 @@ struct TVQuietIconButtonStyle: ButtonStyle {
     }
 }
 
+/// Invisible focus anchor style for full-screen player/screensaver wake targets.
+/// Avoids tvOS `.plain` default white focus pill / Liquid Glass platter while keeping
+/// Select and directional D-pad events focusable.
+struct TVInvisibleFocusButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .focusEffectDisabled(true)
+    }
+}
+
 /// Quiet Graphite sidebar/list row style — crisp white active/focused highlight matching
 /// `screenshots/live-tv.webp` and `screenshots/settings.webp`.
 struct TVQuietRowButtonStyle: ButtonStyle {

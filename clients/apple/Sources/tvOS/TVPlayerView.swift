@@ -230,7 +230,8 @@ struct TVPlayerView: View {
                 } label: {
                     Color.clear.frame(width: 4, height: 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TVInvisibleFocusButtonStyle())
+                .focusEffectDisabled(true)
                 .focused($wakeAnchorFocused)
                 .onAppear { wakeAnchorFocused = true }
                 .onMoveCommand { direction in
