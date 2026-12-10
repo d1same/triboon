@@ -223,7 +223,7 @@ test('Windows client: live player chrome matches the Live TV page, not an empty 
   const rust = read('clients/windows-px8/src-tauri/src/player.rs');
   assert.match(rust, /windows_player_play_live[\s\S]+if request\.guide \{[\s\S]+request\.guide = false;[\s\S]+__tvNativeGuideClosed/,
     'a guide channel pick must not start a chrome-less live session');
-  assert.match(rust, /const LIVE_READAHEAD_SECS: i64 = 2;[\s\S]+fn apply_session_buffer[\s\S]+SessionMode::Live \{[\s\S]+LIVE_CACHE_MAX_BYTES[\s\S]+LIVE_READAHEAD_SECS[\s\S]+else \{[\s\S]+cache_bytes/,
+  assert.match(rust, /const LIVE_READAHEAD_SECS: i64 = 5;[\s\S]+fn apply_session_buffer[\s\S]+SessionMode::Live \{[\s\S]+LIVE_CACHE_MAX_BYTES[\s\S]+LIVE_READAHEAD_SECS[\s\S]+else \{[\s\S]+cache_bytes/,
     'Live TV must start on first frames, not the VOD 8–300s prefetch');
   assert.doesNotMatch(rust, /if session\.mode == SessionMode::Live \{[\s\S]*?set_property\("cache-secs"/,
     'Live must not leave a tiny cache on the shared mpv that a later movie would inherit');

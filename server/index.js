@@ -2674,11 +2674,10 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
               // by both the 8 MB cap and the stall watchdog) while everyone else stays real-time.
               // Re-arm on successful write OR whenever socket bytesWritten advanced so an actively
               // draining HD/Wi-Fi viewer hovering above Node's 16 KB highWaterMark isn't falsely dropped.
-              const wroteOk = sub.res.write(chunk);
-              const bw = (sub.res.socket && Number(sub.res.socket.bytesWritten)) || 0;
-              if (wroteOk || bw > (sub.lastBytesWritten || 0)) {
-                if (bw > (sub.lastBytesWritten || 0)) sub.lastBytesWritten = bw;
-                this._armStall(sub);
+              if (sub.res.write(chunk)) this._armStall(sub);
+              else if (sub.res.socket && Number(sub.res.socket.bytesWritten) > (sub.lastBytesWritten || 0)) this._armStall(sub);
+              if (sub.res.socket && Number(sub.res.socket.bytesWritten) > (sub.lastBytesWritten || 0)) {
+                sub.lastBytesWritten = Number(sub.res.socket.bytesWritten);
               }
             } catch { this.unsubscribe(sub, 'write failed'); }
           }

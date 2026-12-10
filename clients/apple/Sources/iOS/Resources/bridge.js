@@ -291,6 +291,18 @@
     upNextHide() {
       try { return postNative('up_next_hide', {}); } catch { return false; }
     },
+    updateSkipSegments(raw) {
+      try {
+        const p = parsePayload(raw, 'Skip');
+        const list = Array.isArray(p.segments) ? p.segments.slice(0, 12).map((s) => ({
+          kind: String((s && s.kind) || 'intro').slice(0, 24),
+          title: String((s && s.title) || '').slice(0, 80),
+          startSec: Number(s && s.startSec),
+          endSec: Number(s && s.endSec),
+        })).filter((s) => Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && s.startSec >= 0 && s.endSec > s.startSec) : [];
+        return postNative('skip_segments', { segments: list });
+      } catch { return false; }
+    },
     setLiveFav(on) {
       try { return postNative('live_fav', { on: !!on }); } catch { return false; }
     },

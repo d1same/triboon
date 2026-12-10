@@ -14267,7 +14267,7 @@ function epItemOf(show, season, ep) {
     q: `${show.title} S${pad2(season.season_number)}E${pad2(ep.episode_number)}`,
     year: show.year, genre: `S${pad2(season.season_number)}E${pad2(ep.episode_number)}`, rating: ep.vote_average ? ep.vote_average.toFixed(1) : show.rating,
     overview: ep.overview || show.overview,
-    backdrop: img(ep.still_path) || show.backdrop,
+    backdrop: show.backdrop || img(ep.still_path),
     poster: show.poster,
     qualityRank: preferredQualityRankForItem(show),
     tmdbId: show.tmdbId, imdbId: show.imdbId, tvdbId: show.tvdbId, originalLanguage: show.originalLanguage, type: 'episode', airDate: ep.air_date || '',
@@ -18465,9 +18465,25 @@ function updatePlayerMeta() {
   $('pQuality').textContent = quality;
   $('pQuality').style.visibility = quality ? 'visible' : 'hidden';
 }
+function pushNativeSkipSegments(p) {
+  if (!(window.TriboonTV && typeof window.TriboonTV.updateSkipSegments === 'function')) return;
+  const segs = (p && p.tracks && Array.isArray(p.tracks.skipSegments) && (!p.item || p.item.type !== 'live'))
+    ? p.tracks.skipSegments
+      .filter((s) => s && Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && s.endSec > s.startSec)
+      .slice(0, 12)
+      .map((s) => ({
+        kind: String(s.kind || 'intro'),
+        title: String(s.title || '').slice(0, 80),
+        startSec: Number(s.startSec),
+        endSec: Number(s.endSec),
+      }))
+    : [];
+  try { window.TriboonTV.updateSkipSegments(JSON.stringify({ segments: segs })); } catch {}
+}
 function resetSkipChapterUi() {
   const btn = $('skipChapBtn');
   if (btn) { btn.classList.remove('show'); delete btn.dataset.segKey; }
+  pushNativeSkipSegments(null);
 }
 function activeSkipSegment(p, pos) {
   if (!p || !p.tracks || !Array.isArray(p.tracks.skipSegments) || !p.tracks.skipSegments.length) return null;
@@ -18815,6 +18831,7 @@ async function loadTracks() {
           window.TriboonTV.updateVideoDuration(String(p.nativeDuration));
         }
       } catch {}
+      pushNativeSkipSegments(p);
       updatePlayerMeta();
       updateClocks();
       const appliedStartupSubtitle = await applyNativeStartupSubtitleAfterTrackProbe(p);
@@ -22067,7 +22084,7 @@ async function prepPlayerAbout(it) {
         : ((d.vote_average && +d.vote_average > 0) ? (+d.vote_average).toFixed(1) : S.playerAbout.rating),
       overview: (ep && ep.overview) || S.playerAbout.overview || d.overview || '',
       poster: img(d.poster_path, POSTER_W) || S.playerAbout.poster,
-      backdrop: img((ep && ep.still_path) || d.backdrop_path) || S.playerAbout.backdrop,
+      backdrop: img(d.backdrop_path || (ep && ep.still_path)) || S.playerAbout.backdrop,
       cast: playerAboutCastList(d, epCredits, seasonCredits).slice(0, ABOUT_CAST_MAX).map((c) => ({
         name: c.name,
         character: c.character || '',

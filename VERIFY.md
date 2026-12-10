@@ -137,6 +137,23 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-09, v3.7.5 — All-Platform Skip Intro / Recap / Credits, Cross-Platform IPTV Buffering & HD Show Backdrops, Memory Hygiene & Android Search Shortcut:
+- What changed:
+  - **Skip Intro / Recap / Credits across EVERY native platform (`web/index.html`, `android/.../MainActivity.java`, `clients/apple/Sources/iOS/{Resources/bridge.js,TriboonWebView.swift,TriboonIOSApp.swift,ApplePlayerView.swift}`, `clients/windows-px8/{src-tauri/src/player.rs,ui/{bridge.js,player.html,player.css,player.js}}`, `clients/roku/components/{MainScene.xml,MainScene.brs}`):**
+    - `web/index.html` pushes bounded (`<= 12`) chapter `skipSegments` to native shells via `TriboonTV.updateSkipSegments(json)` when `/api/tracks` resolves and clears them on close/reset.
+    - Android (Shield, Fire TV, Google TV, Onn, phones), iOS/iPadOS, Windows Desktop (libmpv), and Roku TV now render lightweight zero-churn native Skip Intro / Skip Recap / Skip Credits pills with D-pad/OK/touch activation, automatic next-episode skip on credits, and full state cleanup on stop/token change (joining Web/Tizen/webOS and Apple tvOS for 100% platform parity).
+    - Added hardware `KEYCODE_SEARCH` remote shortcut on Android TV (`MainActivity.java`) jumping directly to Search.
+  - **Cross-Platform HD Show Backdrops & IPTV Buffering (`server/index.js`, `web/index.html`, `clients/apple/Sources/tvOS/TVAppState.swift`, `clients/apple/Packages/TriboonCore/.../PlaybackCoordinator.swift`, `clients/windows-px8/src-tauri/src/player.rs`):**
+    - Flipped episode `backdrop:` preference in `web/index.html` (`epItemOf`, `playerAbout`) and Apple tvOS (`TVAppState.swift`) to prefer crisp HD show backdrops (`show.backdrop` / `show.backdropPath`) before SD episode stills so Continue Watching heroes stay sharp.
+    - Raised Apple iOS/tvOS live `preferredForwardBufferDuration` (`4s -> 8s`) and Windows libmpv `LIVE_READAHEAD_SECS` (`2s -> 5s`) / `LIVE_CACHE_MAX_BYTES` (`8 MB -> 16 MB`) with bounded 4 MB back-buffer, complementing the Android 8s Live TV load control and server shared-hub `drain`/`bytesWritten` stall fix (`server/index.js`, keeping the exact `if (sub.res.write(chunk)) this._armStall(sub);` contract).
+- Automated & live verification:
+  - Live physical NVIDIA Shield TV QA: Live TV CH+ zapping, 9,617-channel EPG guide, *House* S06E06 Continue Watching resume + forward seek (`21:45 / 44:00`), Search + *Dune: Part Two* startup (< 6s) and playback, Dalvik heap alloc reclaimed cleanly (`223 MB -> 4.6 MB` on exit), **0** `TriboonTV:E` / `AndroidRuntime:E` / `ExoPlayerImplInternal:E` errors.
+  - Full Node suite (`npm.cmd test`, 75 files): **1,598 / 1,598 pass** (initial run 1,596/1,598 caught 2 regexes; fixed & re-verified `test/phase4.test.js` + `test/windows-px8-player.test.js` **242 / 242 pass**, `0 fail`).
+  - Android real compile & JVM unit tests (`gradlew.bat assembleDebug testDebugUnitTest` on local NTFS copy): **BUILD SUCCESSFUL** (22s), exit `0`.
+  - Windows Rust unit tests (`cargo test --no-default-features` in `clients/windows-px8/src-tauri`): **49 / 49 pass**, exit `0`.
+  - Tag-mode release contract + all 8 client alignment suites (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.5`): **83 / 83 pass, 0 fail**.
+  - Version alignment: `package.json`, Android (`497` / `3.7.5`), Apple (`497` / `3.7.5`), Roku (`major=3, minor=7, build=5`), Tizen (`3.7.5`), webOS (`3.7.5`), and Windows Tauri/Cargo/package.json (`3.7.5`) all aligned.
+
 2026-12-09, v3.7.4 — IPTV Buffering Hardening, NVIDIA Shield w1280 Backdrops, Trakt Resume Cleanup & MS Store Self-Healing:
 - What changed:
   - **IPTV Shared Hub & Buffering (`server/index.js`, `android/.../MainActivity.java`, `test/phase4.test.js`):**

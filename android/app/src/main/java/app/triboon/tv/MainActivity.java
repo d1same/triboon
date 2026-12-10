@@ -267,6 +267,29 @@ public class MainActivity extends Activity {
     private View nativeUpNextPlay;    // the translucent play pill (primary action)
     private View nativeUpNextDismiss; // the small circular ✕
     private boolean nativeUpNextVisible = false;
+    private static final class NativeSkipSegment {
+        final String kind;
+        final double startSec;
+        final double endSec;
+        NativeSkipSegment(String kind, double startSec, double endSec) {
+            this.kind = kind == null ? "intro" : kind;
+            this.startSec = startSec;
+            this.endSec = endSec;
+        }
+        String key() {
+            return kind + ":" + Math.round(startSec) + ":" + Math.round(endSec);
+        }
+        String label() {
+            if ("recap".equals(kind)) return "Skip Recap";
+            if ("credits".equals(kind)) return "Skip Credits";
+            return "Skip Intro";
+        }
+    }
+    private TextView nativeSkipBtn;
+    private boolean nativeSkipVisible = false;
+    private final java.util.ArrayList<NativeSkipSegment> nativeSkipSegments = new java.util.ArrayList<>();
+    private final java.util.HashSet<String> nativeSkipUsedKeys = new java.util.HashSet<>();
+    private NativeSkipSegment nativeActiveSkipSegment = null;
     private View nativeAboutOverlay;
     private ImageView nativeAboutPoster;
     private TextView nativeAboutKicker;
@@ -1675,6 +1698,12 @@ public class MainActivity extends Activity {
             public void upNextHide() {
                 if (!trustedBridgeOrigin()) return;
                 runOnUiThread(() -> dismissNativeUpNext(false));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void updateSkipSegments(String json) {
+                if (!trustedBridgeOrigin()) return;
+                runOnUiThread(() -> applyNativeSkipSegments(json));
             }
 
             @android.webkit.JavascriptInterface
@@ -4153,6 +4182,13 @@ public class MainActivity extends Activity {
         upNextLp.setMargins(0, 0, dp(40), dp(48));
         nativePlayerLayer.addView(nativeUpNextCard, upNextLp);
 
+        nativeSkipBtn = buildNativeSkipBtn();
+        FrameLayout.LayoutParams skipLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.END | android.view.Gravity.BOTTOM);
+        skipLp.setMargins(0, 0, dp(40), dp(48));
+        nativePlayerLayer.addView(nativeSkipBtn, skipLp);
+
         nativeLoading = new FrameLayout(this);
         nativeLoading.setBackgroundColor(0xFF050309);
         nativeLoading.setVisibility(View.GONE);
@@ -4825,6 +4861,170 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
         int want = dp(chromeUp ? 168 : 48);
         if (lp.bottomMargin != want) { lp.bottomMargin = want; nativeUpNextCard.setLayoutParams(lp); }
+        updateNativeSkipPosition();
+    }
+
+    private TextView buildNativeSkipBtn() {
+        TextView btn = new TextView(this);
+        btn.setText("Skip Intro");
+        btn.setTextColor(0xFF0A0A0C);
+        btn.setTextSize(13);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setGravity(android.view.Gravity.CENTER);
+        btn.setPadding(dp(18), dp(9), dp(18), dp(9));
+        btn.setMinHeight(dp(38));
+        btn.setIncludeFontPadding(true);
+        btn.setClipToOutline(false);
+        btn.setBackground(nativeUpNextPlayBg(false));
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(false);
+        btn.setClickable(true);
+        btn.setVisibility(View.GONE);
+        btn.setOnClickListener(v -> triggerNativeSkipSegment());
+        btn.setOnFocusChangeListener((v, hasFocus) -> v.setBackground(nativeUpNextPlayBg(hasFocus)));
+        btn.setOnKeyListener((v, code, e) -> handleNativeSkipKey(e));
+        return btn;
+    }
+
+    private void updateNativeSkipPosition() {
+        if (nativeSkipBtn == null) return;
+        boolean chromeUp = nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE;
+        ViewGroup.LayoutParams raw = nativeSkipBtn.getLayoutParams();
+        if (!(raw instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
+        int want = dp(chromeUp ? 168 : 48);
+        if (lp.bottomMargin != want) { lp.bottomMargin = want; nativeSkipBtn.setLayoutParams(lp); }
+    }
+
+    private void clearNativeSkipSegments() {
+        nativeSkipSegments.clear();
+        nativeSkipUsedKeys.clear();
+        nativeActiveSkipSegment = null;
+        nativeSkipVisible = false;
+        if (nativeSkipBtn != null) {
+            nativeSkipBtn.animate().cancel();
+            nativeSkipBtn.setAlpha(1f);
+            nativeSkipBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void applyNativeSkipSegments(String json) {
+        nativeSkipSegments.clear();
+        nativeSkipUsedKeys.clear();
+        nativeActiveSkipSegment = null;
+        if (json != null && !json.isEmpty()) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(json);
+                org.json.JSONArray arr = obj.optJSONArray("segments");
+                if (arr != null) {
+                    int n = Math.min(arr.length(), 12);
+                    for (int i = 0; i < n; i++) {
+                        org.json.JSONObject s = arr.optJSONObject(i);
+                        if (s == null) continue;
+                        double start = s.optDouble("startSec", Double.NaN);
+                        double end = s.optDouble("endSec", Double.NaN);
+                        if (!Double.isFinite(start) || !Double.isFinite(end) || start < 0 || end <= start) continue;
+                        nativeSkipSegments.add(new NativeSkipSegment(s.optString("kind", "intro"), start, end));
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        updateNativeSkipBtn();
+    }
+
+    private void updateNativeSkipBtn() {
+        if (nativeSkipBtn == null) return;
+        boolean eligible = "video".equals(nativeMode) && nativePlayerOpen() && nativePlayer != null
+                && !nativeSkipSegments.isEmpty() && !nativeUpNextVisible && !nativeSheetOpen()
+                && !nativeAboutOpen && !nativeEpisodeStripOpen
+                && (nativeLoading == null || nativeLoading.getVisibility() != View.VISIBLE);
+        NativeSkipSegment match = null;
+        if (eligible) {
+            double posSec = nativeDisplayPositionMs() / 1000.0;
+            for (int i = 0; i < nativeSkipSegments.size(); i++) {
+                NativeSkipSegment seg = nativeSkipSegments.get(i);
+                if (posSec >= seg.startSec && posSec < seg.endSec - 1.0 && !nativeSkipUsedKeys.contains(seg.key())) {
+                    match = seg;
+                    break;
+                }
+            }
+        }
+        if (match == null) {
+            nativeActiveSkipSegment = null;
+            if (nativeSkipVisible) {
+                nativeSkipVisible = false;
+                nativeSkipBtn.animate().cancel();
+                nativeSkipBtn.setAlpha(1f);
+                nativeSkipBtn.setVisibility(View.GONE);
+            }
+            return;
+        }
+        boolean wasVisible = nativeSkipVisible;
+        boolean segChanged = nativeActiveSkipSegment == null || !nativeActiveSkipSegment.key().equals(match.key());
+        nativeActiveSkipSegment = match;
+        if (!wasVisible || segChanged) {
+            nativeSkipBtn.setText(match.label());
+            nativeSkipBtn.setContentDescription(match.label());
+        }
+        updateNativeSkipPosition();
+        if (!wasVisible) {
+            nativeSkipBtn.bringToFront();
+            nativeSkipBtn.setVisibility(View.VISIBLE);
+            nativeSkipVisible = true;
+            nativeSkipBtn.setPadding(dp(18), dp(9), dp(18), dp(9));
+            nativeSkipBtn.setMinHeight(dp(38));
+            nativeSkipBtn.setBackground(nativeUpNextPlayBg(nativeSkipBtn.hasFocus()));
+            nativeSkipBtn.animate().cancel();
+            nativeSkipBtn.setAlpha(0f);
+            nativeSkipBtn.animate().alpha(1f).setDuration(180).start();
+            if (nativeChrome == null || nativeChrome.getVisibility() != View.VISIBLE) {
+                nativeSkipBtn.requestFocus();
+            }
+        }
+    }
+
+    private void dismissNativeSkipSegment() {
+        if (nativeActiveSkipSegment != null) nativeSkipUsedKeys.add(nativeActiveSkipSegment.key());
+        nativeActiveSkipSegment = null;
+        nativeSkipVisible = false;
+        if (nativeSkipBtn != null) {
+            nativeSkipBtn.animate().cancel();
+            nativeSkipBtn.setAlpha(1f);
+            nativeSkipBtn.setVisibility(View.GONE);
+        }
+    }
+
+    private void triggerNativeSkipSegment() {
+        NativeSkipSegment seg = nativeActiveSkipSegment;
+        if (seg == null) { dismissNativeSkipSegment(); return; }
+        nativeSkipUsedKeys.add(seg.key());
+        dismissNativeSkipSegment();
+        if ("credits".equals(seg.kind) && nativeHasNext) {
+            playNativeNextEpisode();
+            return;
+        }
+        long durMs = nativeDurationMs();
+        long targetMs = (long) Math.round(seg.endSec * 1000.0);
+        if (durMs > 2000L && durMs != C.TIME_UNSET) {
+            targetMs = Math.min(durMs - 2000L, targetMs);
+        }
+        nativeSeekToDisplayPosition(Math.max(0L, targetMs));
+    }
+
+    private boolean handleNativeSkipKey(KeyEvent e) {
+        if (e == null || !nativeSkipVisible) return false;
+        int code = e.getKeyCode();
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
+        if (ok) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) triggerNativeSkipSegment();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) dismissNativeSkipSegment();
+            return true;
+        }
+        return handleNativeSurfaceKey(e);
     }
 
     private void applyNativeUpNextStill(String url) {
@@ -9956,6 +10156,7 @@ public class MainActivity extends Activity {
                 }
                 applyNativeStartSeekIfReady();
                 updateNativeChrome();
+                updateNativeSkipBtn();
                 updateNativeLiveWatchdog();
                 updateNativeVideoWatchdog();
                 if ("video".equals(nativeMode)) {
@@ -10226,6 +10427,7 @@ public class MainActivity extends Activity {
         nativeStartSeekIssuedAtMs = 0L;
         nativeStartOffsetMs = 0L;
         nativeHasNext = false;
+        clearNativeSkipSegments();
         nativeHasQualityChoices = false;
         nativeCcOptionsLatch = false;
         nativeAudioOptionsLatch = false;
@@ -10724,6 +10926,11 @@ public class MainActivity extends Activity {
                     jsKey("keydown", "ArrowLeft", false); return true;  // player view: -10s
                 case KeyEvent.KEYCODE_MEDIA_STOP:
                     if (!repeat) jsMusicTransport("stop"); return true;
+                case KeyEvent.KEYCODE_SEARCH:
+                    if (!repeat && setup.getVisibility() != View.VISIBLE) {
+                        evalJs("(() => { const b = document.querySelector('#rail .railBtn[data-nav=\"search\"]'); if (b) b.click(); })()", null);
+                    }
+                    return true;
             }
         }
         return super.dispatchKeyEvent(e);

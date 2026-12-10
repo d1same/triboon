@@ -33,6 +33,8 @@
     stats: {},
     titleInfo: null,
     upNext: null,
+    skipSegments: [],
+    skipUsed: {},
     liveEpg: [],
   };
 
@@ -327,6 +329,7 @@
     updateQualityPill();
     updateOptionalControls();
     renderUpNext();
+    renderSkipChapter();
     renderLiveEpg();
     if ($('stats').classList.contains('open')) renderStats();
     if ($('aboutPanel') && $('aboutPanel').classList.contains('open')) {
@@ -337,7 +340,12 @@
 
   function copySession(data) {
     const session = data.session && typeof data.session === 'object' ? data.session : data;
-    state.token = finite(session.playbackToken ?? session.token, state.token);
+    const nextToken = finite(session.playbackToken ?? session.token, state.token);
+    if (nextToken && state.token && nextToken !== state.token) {
+      state.skipSegments = [];
+      state.skipUsed = {};
+    }
+    state.token = nextToken;
     state.mode = sessionMode(session, state.mode);
     if (session.kind) state.kind = text(session.kind, 24);
     else if (state.mode === 'live') state.kind = 'direct';
@@ -366,6 +374,9 @@
     if (session.audioId !== undefined) state.audioId = text(session.audioId, 32);
     if (session.upNext !== undefined) {
       state.upNext = session.upNext && typeof session.upNext === 'object' ? session.upNext : null;
+    }
+    if (Array.isArray(session.skipSegments)) {
+      state.skipSegments = session.skipSegments;
     }
     if (session.titleInfo !== undefined) {
       applyTitleInfo(session.titleInfo);
@@ -439,6 +450,9 @@
       state.audioId = data.activeId ?? data.id ?? state.audioId;
     } else if (kind === 'up_next') {
       state.upNext = data.hidden ? null : data;
+    } else if (kind === 'skip_segments') {
+      state.skipSegments = Array.isArray(data.segments) ? data.segments : [];
+      state.skipUsed = {};
     } else if (kind === 'live_favorite') {
       state.favorite = !!data.on;
     } else if (kind === 'live_epg') {
@@ -464,7 +478,7 @@
     const type = text(event.type || event.event || event.kind || '', 80).toLowerCase().replace(/-/g, '_');
     const data = event.data && typeof event.data === 'object' ? { ...event, ...event.data } : event;
     if (type === 'update') applyUpdate(text(event.kind || data.updateKind, 80), decode(event.value || event.payload || event.data) || {});
-    else if (['subtitle_choices', 'active_subtitle', 'duration', 'episode_choices', 'title_info', 'audio_tracks', 'other_versions', 'up_next', 'live_favorite', 'live_epg'].includes(type)) applyUpdate(type, data);
+    else if (['subtitle_choices', 'active_subtitle', 'duration', 'episode_choices', 'title_info', 'audio_tracks', 'other_versions', 'up_next', 'skip_segments', 'live_favorite', 'live_epg'].includes(type)) applyUpdate(type, data);
 
     if (['loading', 'session', 'state_snapshot', 'ready', 'playing', 'paused', 'buffering', 'progress', 'stats'].includes(type)) copySession(data);
     if (Number.isFinite(Number(data.position ?? data.pos ?? data.timePos))) state.position = Math.max(0, finite(data.position ?? data.pos ?? data.timePos));
@@ -565,6 +579,45 @@
     const total = Math.max(seconds, finite(next.totalSeconds, 10));
     play.style.setProperty('--un-cd', autoplay ? `${Math.max(0, Math.min(100, (1 - seconds / total) * 100))}%` : '0%');
     if (justShown) play.focus({ preventScroll: true });
+  }
+
+  function activeSkipSegment() {
+    if (state.mode === 'live' || upNextVisible() || !Array.isArray(state.skipSegments) || !state.skipSegments.length) return null;
+    const t = finite(state.position);
+    for (const seg of state.skipSegments) {
+      if (!seg) continue;
+      const start = Number(seg.startSec);
+      const end = Number(seg.endSec);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+      const key = `${seg.kind || 'intro'}:${Math.round(start)}:${Math.round(end)}`;
+      if (state.skipUsed && state.skipUsed[key]) continue;
+      if (t >= start && t < end - 1) return { ...seg, startSec: start, endSec: end, key };
+    }
+    return null;
+  }
+
+  function renderSkipChapter() {
+    const btn = $('skipChapBtn');
+    if (!btn) return;
+    const seg = activeSkipSegment();
+    if (!seg) { btn.classList.remove('show'); delete btn.dataset.segKey; return; }
+    const label = seg.kind === 'recap' ? 'Skip Recap' : (seg.kind === 'credits' ? 'Skip Credits' : 'Skip Intro');
+    if (btn.dataset.segKey !== seg.key) {
+      btn.dataset.segKey = seg.key;
+      btn.textContent = label;
+      btn.setAttribute('aria-label', label);
+    }
+    btn.classList.add('show');
+  }
+
+  function activateSkipChapter() {
+    const seg = activeSkipSegment();
+    if (!seg) return;
+    state.skipUsed[seg.key] = true;
+    renderSkipChapter();
+    if (seg.kind === 'credits' && state.hasNext) { send('next'); return; }
+    const target = state.duration > 2 ? Math.min(Math.max(0, state.duration - 2), seg.endSec) : seg.endSec;
+    send('seek_absolute', { seconds: target });
   }
 
   let lastLiveEpgKey = '';
@@ -999,6 +1052,7 @@
     $('fullscreen').addEventListener('click', toggleFullscreen);
     $('upNextPlay').addEventListener('click', () => send('next'));
     $('upNextDismiss').addEventListener('click', () => send('up_next_dismiss'));
+    if ($('skipChapBtn')) $('skipChapBtn').addEventListener('click', activateSkipChapter);
     $('retry').addEventListener('click', () => {
       sawFirstFrame = false;
       loadingStarted = false;

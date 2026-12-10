@@ -536,7 +536,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private func startItem(url: URL, for request: TriboonPlaybackRequest) {
         activeCandidateURL = url
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = request.isLive ? 4 : 18
+        item.preferredForwardBufferDuration = request.isLive ? 8 : 18
         armWatchdog(for: request)
 
         statusObserver?.invalidate()

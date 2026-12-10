@@ -139,6 +139,36 @@ struct ApplePlayerView: View {
                     .transition(.opacity)
             }
 
+            // Floating Skip Intro / Skip Recap / Skip Credits button
+            if !request.isLive, !showLoader, session.upNext == nil,
+               let seg = session.activeSkipSegment(at: playback.currentSeconds) {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            session.skipActiveSegment()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "forward.end.fill")
+                                    .font(.footnote.weight(.bold))
+                                Text(seg.kind == "credits" ? "Skip Credits" : (seg.kind == "recap" ? "Skip Recap" : "Skip Intro"))
+                                    .font(.subheadline.weight(.bold))
+                            }
+                            .foregroundStyle(Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(Color.white, in: Capsule())
+                            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, showOSD ? 104 : 26)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
             // Up Next floating card (visible even if OSD is hidden)
             if let upNext = session.upNext, !showLoader {
                 VStack {

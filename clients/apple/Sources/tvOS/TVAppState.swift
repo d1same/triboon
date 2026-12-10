@@ -1380,7 +1380,7 @@ final class TVAppState: ObservableObject {
             season: season,
             episode: episode.episodeNumber,
             poster: show.posterPath,
-            backdrop: episode.stillPath ?? show.backdropPath
+            backdrop: show.backdropPath ?? episode.stillPath
         )
         let dur = Double((episode.runtime ?? 45) * 60)
         do {
@@ -1418,7 +1418,7 @@ final class TVAppState: ObservableObject {
                 season: season,
                 episode: ep.episodeNumber,
                 poster: show.posterPath,
-                backdrop: ep.stillPath ?? show.backdropPath
+                backdrop: show.backdropPath ?? ep.stillPath
             )
             return WatchBulkItem(key: key, duration: Double((ep.runtime ?? 45) * 60), meta: meta)
         }
@@ -1633,7 +1633,7 @@ final class TVAppState: ObservableObject {
                     season: season,
                     episode: episode.episodeNumber,
                     poster: show.posterPath,
-                    backdrop: episode.stillPath ?? show.backdropPath
+                    backdrop: show.backdropPath ?? episode.stillPath
                 )
                 let req = TriboonPlaybackRequest(
                     title: show.displayTitle,

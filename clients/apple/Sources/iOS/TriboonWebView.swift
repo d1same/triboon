@@ -250,6 +250,14 @@ struct TriboonWebView: UIViewRepresentable {
                     }
                 case "up_next_hide":
                     session.upNext = nil
+                case "skip_segments":
+                    if let raw = payloadDict["segments"],
+                       let data = try? JSONSerialization.data(withJSONObject: raw),
+                       let list = try? Self.decoder.decode([SkipSegment].self, from: data) {
+                        session.setSkipSegments(list)
+                    } else {
+                        session.setSkipSegments([])
+                    }
                 case "music_session":
                     if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
                        let ms = try? Self.decoder.decode(BridgeMusicSessionPayload.self, from: data) {

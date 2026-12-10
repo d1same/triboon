@@ -32,8 +32,8 @@ const LIVE_REBUFFER_TIMEOUT: Duration = Duration::from_secs(14);
 // Live must start on first frames. The VOD clamp (8–300s) made mpv prefetch a
 // movie-sized buffer before showing a channel. Keep Live back-buffer tiny too so
 // watching a live channel never retains mpv's 50 MiB default rewind history.
-const LIVE_READAHEAD_SECS: i64 = 2;
-const LIVE_CACHE_MAX_BYTES: i64 = 8 * 1024 * 1024;
+const LIVE_READAHEAD_SECS: i64 = 5;
+const LIVE_CACHE_MAX_BYTES: i64 = 16 * 1024 * 1024;
 const LIVE_CACHE_BACK_BYTES: i64 = 4 * 1024 * 1024;
 
 pub(crate) fn native_chrome_version() -> u32 {
@@ -1222,6 +1222,7 @@ enum UpdateAction {
     TitleInfo(Value),
     UpNext(Value),
     UpNextHide,
+    SkipSegments(Vec<Value>),
     LiveEpg(Vec<Value>),
     LiveFavorite(bool),
 }
@@ -1434,6 +1435,7 @@ fn parse_update(kind: &str, payload: Value, server: &str) -> Result<UpdateAction
         "title_info" => Ok(UpdateAction::TitleInfo(sanitize_title_info(payload, server))),
         "up_next" => Ok(UpdateAction::UpNext(payload)),
         "up_next_hide" => Ok(UpdateAction::UpNextHide),
+        "skip_segments" => Ok(UpdateAction::SkipSegments(value_choices(payload, "segments")?)),
         "live_epg" => Ok(UpdateAction::LiveEpg(value_choices(payload, "programs")?)),
         "live_favorite" => Ok(UpdateAction::LiveFavorite(
             payload
@@ -1491,6 +1493,7 @@ struct PlayerUiState {
     episode_focus_index: usize,
     title_info: Value,
     up_next: Value,
+    skip_segments: Vec<Value>,
     live_epg: Vec<Value>,
     live_favorite: bool,
     guide: bool,
@@ -1542,6 +1545,7 @@ impl Default for PlayerUiState {
             episode_focus_index: 0,
             title_info: Value::Null,
             up_next: Value::Null,
+            skip_segments: Vec::new(),
             live_epg: Vec::new(),
             live_favorite: false,
             guide: false,
@@ -4374,6 +4378,7 @@ fn handle_update(
         }
         UpdateAction::UpNext(value) => active.ui.up_next = value,
         UpdateAction::UpNextHide => active.ui.up_next = Value::Null,
+        UpdateAction::SkipSegments(segments) => active.ui.skip_segments = segments,
         UpdateAction::LiveEpg(programs) => active.ui.live_epg = programs,
         UpdateAction::LiveFavorite(on) => active.ui.live_favorite = on,
     }
@@ -4737,7 +4742,7 @@ mod tests {
 
     #[test]
     fn live_starts_without_vod_prefetch() {
-        assert_eq!(LIVE_READAHEAD_SECS, 2);
+        assert_eq!(LIVE_READAHEAD_SECS, 5);
         assert!(LIVE_CACHE_MAX_BYTES < 96 * 1024 * 1024);
     }
 

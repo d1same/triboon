@@ -255,6 +255,17 @@
     hideTitleInfo() { return playerUpdate('title_info', { open: false }); },
     upNext(raw) { return playerUpdate('up_next', raw); },
     upNextHide() { return playerUpdate('up_next', { hidden: true }); },
+    updateSkipSegments(raw) {
+      let payload = {};
+      try { payload = parsePayload(raw, 'Skip'); } catch {}
+      const list = Array.isArray(payload.segments) ? payload.segments.slice(0, 12).map((s) => ({
+        kind: String((s && s.kind) || 'intro').slice(0, 24),
+        title: String((s && s.title) || '').slice(0, 80),
+        startSec: Number(s && s.startSec),
+        endSec: Number(s && s.endSec),
+      })).filter((s) => Number.isFinite(s.startSec) && Number.isFinite(s.endSec) && s.startSec >= 0 && s.endSec > s.startSec) : [];
+      return playerUpdate('skip_segments', { segments: list });
+    },
     setLiveFav(on) { return playerUpdate('live_favorite', { on: !!on }); },
     setLiveEpg(raw) {
       let programs = [];

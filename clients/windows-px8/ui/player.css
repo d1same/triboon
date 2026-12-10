@@ -146,6 +146,10 @@ body[data-state="error"] .error-card { display: grid; }
 .up-next-dismiss { width: 36px; color: #ddd; background: rgba(12,10,16,.78); }
 .up-next-dismiss svg { width: 13px; height: 13px; fill: none; stroke: currentColor; }
 .up-next-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+.skip-chap { position: absolute; right: 28px; bottom: 196px; z-index: 19; display: none; align-items: center; justify-content: center; height: 38px; padding: 0 18px; border-radius: 999px; border: 0; cursor: pointer; color: #111; background: #fff; font: 650 13px/1 "Albert Sans", system-ui, sans-serif; box-shadow: 0 8px 22px rgba(0,0,0,.38); }
+.skip-chap.show { display: inline-flex; }
+.skip-chap:hover, .skip-chap:focus-visible { outline: 0; box-shadow: 0 0 0 2px #fff; }
+body.controls-hidden .skip-chap { bottom: 48px; }
 
 .controls { position: fixed; z-index: 18; inset: auto 0 0; padding: 0 clamp(24px, 3.6vw, 52px) clamp(50px, 6.2vw, 78px); opacity: 1; transition: opacity .2s ease, transform .2s ease; }
 body.controls-hidden .controls { opacity: 0; transform: translateY(18px); pointer-events: none; }

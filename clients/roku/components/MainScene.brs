@@ -277,6 +277,11 @@ sub bindNodes()
     m.playerBarFill = m.top.findNode("playerBarFill")
     m.playerControls = m.top.findNode("playerControls")
     m.playerBtnHint = m.top.findNode("playerBtnHint")
+    m.playerSkipPill = m.top.findNode("playerSkipPill")
+    m.playerSkipLabel = m.top.findNode("playerSkipLabel")
+    m.playerSkipSegments = []
+    m.playerSkipUsed = {}
+    m.activeSkipSegment = invalid
     m.hudBtnFocus = []
     m.hudBtnIdle = []
     m.hudIcons = []
@@ -381,6 +386,7 @@ sub setupControls()
     end if
 
     m.videoPlayer.observeField("state", "onVideoStateChanged")
+    m.videoPlayer.observeField("position", "onVideoPositionChanged")
     m.qcPollTimer.observeField("fire", "onQuickConnectPollTick")
     m.watchSaveTimer.observeField("fire", "onWatchSaveTick")
     if m.hudTickTimer <> invalid
@@ -6193,6 +6199,24 @@ end sub
 sub handlePlayTracks(tag as String, res as Object)
     if m.playContext = invalid or not res.ok or res.data = invalid then return
     if tag <> "play_tracks" and tag <> ("play_tracks_" + m.activePlaySeq.ToStr()) then return
+    if res.data.skipSegments <> invalid and type(res.data.skipSegments) = "roArray"
+        segs = []
+        for each sg in res.data.skipSegments
+            if sg <> invalid and sg.startSec <> invalid and sg.endSec <> invalid
+                stVal = Val(sg.startSec.ToStr())
+                enVal = Val(sg.endSec.ToStr())
+                if stVal >= 0 and enVal > stVal
+                    kStr = "intro"
+                    if sg.kind <> invalid and sg.kind.ToStr() <> "" then kStr = LCase(sg.kind.ToStr())
+                    segs.Push({ kind: kStr, startSec: stVal, endSec: enVal })
+                    if segs.Count() >= 12 then exit for
+                end if
+            end if
+        end for
+        m.playerSkipSegments = segs
+        m.playerSkipUsed = {}
+        updatePlayerSkipPill()
+    end if
     if m.playContext.subtitleBase = invalid or m.playContext.subtitleBase = "" or m.playContext.streamToken = invalid or m.playContext.streamToken = "" then return
     if res.data.subs = invalid or type(res.data.subs) <> "roArray" then return
     existing = m.playContext.subTracks
@@ -6379,6 +6403,7 @@ sub stepLiveChannel(delta as Integer)
 end sub
 
 sub startNativeVideo(url as String, streamFormat as String, title as String, isLive as Boolean, startSec as Integer)
+    resetPlayerSkipState()
     m.videoHasPlayed = false
     m.videoSwitching = true
     m.videoPlayer.control = "stop"
@@ -6451,6 +6476,7 @@ sub showPlayerHud()
     if m.playerOverlay <> invalid then m.playerOverlay.visible = true
     updatePlayerHudVisuals()
     updatePlayerHudProgress()
+    updatePlayerSkipPill()
     if m.hudTickTimer <> invalid then m.hudTickTimer.control = "start"
 end sub
 
@@ -6458,7 +6484,75 @@ sub hidePlayerHud()
     m.hudVisible = false
     m.hudIdleTicks = 0
     if m.playerOverlay <> invalid then m.playerOverlay.visible = false
+    updatePlayerSkipPill()
     if m.hudTickTimer <> invalid then m.hudTickTimer.control = "stop"
+end sub
+
+sub resetPlayerSkipState()
+    m.playerSkipSegments = []
+    m.playerSkipUsed = {}
+    m.activeSkipSegment = invalid
+    if m.playerSkipPill <> invalid then m.playerSkipPill.visible = false
+end sub
+
+sub onVideoPositionChanged()
+    updatePlayerSkipPill()
+end sub
+
+sub updatePlayerSkipPill()
+    if m.playerSkipPill = invalid then return
+    if m.activeView <> "player" or m.playContext = invalid or m.playContext.kind = "livetv" or m.videoPlayer = invalid or not m.videoHasPlayed or m.playerSkipSegments = invalid or m.playerSkipSegments.Count() = 0
+        m.activeSkipSegment = invalid
+        m.playerSkipPill.visible = false
+        return
+    end if
+    hlsOff = 0
+    if m.playContext.hlsOffsetSec <> invalid then hlsOff = Int(Val(m.playContext.hlsOffsetSec.ToStr()))
+    playPos = m.videoPlayer.position + hlsOff
+    found = invalid
+    for each sg in m.playerSkipSegments
+        segKey = sg.kind + ":" + Int(sg.startSec).ToStr() + ":" + Int(sg.endSec).ToStr()
+        if not m.playerSkipUsed.DoesExist(segKey) and playPos >= sg.startSec and playPos < (sg.endSec - 1)
+            found = sg
+            exit for
+        end if
+    end for
+    m.activeSkipSegment = found
+    if found = invalid
+        if m.playerSkipPill.visible then m.playerSkipPill.visible = false
+        return
+    end if
+    lbl = "OK  Skip Intro"
+    if found.kind = "recap"
+        lbl = "OK  Skip Recap"
+    else if found.kind = "credits"
+        lbl = "OK  Skip Credits"
+    end if
+    if m.playerSkipLabel <> invalid and m.playerSkipLabel.text <> lbl then m.playerSkipLabel.text = lbl
+    wantY = 944
+    if m.hudVisible then wantY = 624
+    if m.playerSkipPill.translation[1] <> wantY then m.playerSkipPill.translation = [1510, wantY]
+    if not m.playerSkipPill.visible then m.playerSkipPill.visible = true
+end sub
+
+sub triggerPlayerSkipSegment()
+    sg = m.activeSkipSegment
+    if sg = invalid or m.videoPlayer = invalid then return
+    segKey = sg.kind + ":" + Int(sg.startSec).ToStr() + ":" + Int(sg.endSec).ToStr()
+    m.playerSkipUsed[segKey] = true
+    m.activeSkipSegment = invalid
+    if m.playerSkipPill <> invalid then m.playerSkipPill.visible = false
+    if sg.kind = "credits" and getNextEpisodeNode() <> invalid
+        playNextEpisode()
+        return
+    end if
+    hlsOff = 0
+    if m.playContext <> invalid and m.playContext.hlsOffsetSec <> invalid then hlsOff = Int(Val(m.playContext.hlsOffsetSec.ToStr()))
+    targetLocal = Int(sg.endSec) - hlsOff
+    if targetLocal < 0 then targetLocal = 0
+    dur = m.videoPlayer.duration
+    if dur > 2 and targetLocal > (dur - 2) then targetLocal = Int(dur - 2)
+    m.videoPlayer.seek = targetLocal
 end sub
 
 sub updatePlayerHudVisuals()
@@ -6903,6 +6997,7 @@ sub stopPlayerAndReturn()
     end if
     hidePlaybackSpinner()
     hidePlayerHud()
+    resetPlayerSkipState()
     m.videoPlayer.control = "stop"
     m.videoPlayer.content = invalid
     if m.playContext <> invalid and m.playContext.kind = "livetv"
@@ -7930,6 +8025,9 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 hidePlayerHud()
                 return true
             end if
+        else if key = "OK" and not m.hudVisible and m.activeSkipSegment <> invalid
+            triggerPlayerSkipSegment()
+            return true
         else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right" or key = "options"
             m.hudBtnIdx = 1
             showPlayerHud()

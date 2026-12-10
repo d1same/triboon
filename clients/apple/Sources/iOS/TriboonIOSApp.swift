@@ -100,6 +100,8 @@ final class IOSSessionController: ObservableObject {
     @Published var otherVersions: [BridgeVersionChoice] = []
     @Published var episodeChoices: [BridgeEpisodeChoice] = []
     @Published var upNext: BridgeUpNextState?
+    @Published var skipSegments: [SkipSegment] = []
+    @Published var usedSkipKeys: Set<String> = []
     @Published var liveEpgProgrammes: [IPTVProgramme] = []
     @Published var liveChannels: [BridgeLiveChannelChoice] = []
 
@@ -202,6 +204,8 @@ final class IOSSessionController: ObservableObject {
         otherVersions = []
         episodeChoices = (payload.episodeChoices ?? []).filter { $0.index >= 0 }
         upNext = nil
+        skipSegments = []
+        usedSkipKeys = []
         liveEpgProgrammes = []
         let req = TriboonPlaybackRequest(
             title: payload.title ?? "Triboon",
@@ -265,6 +269,8 @@ final class IOSSessionController: ObservableObject {
         otherVersions = []
         episodeChoices = []
         upNext = nil
+        skipSegments = []
+        usedSkipKeys = []
         liveEpgProgrammes = []
         liveChannels = []
         playback.stop(notify: false)
@@ -507,6 +513,37 @@ final class IOSSessionController: ObservableObject {
     func dismissUpNext() {
         upNext = nil
         emitPlayerEvent(["type": "up_next_dismiss"])
+    }
+
+    func setSkipSegments(_ segments: [SkipSegment]) {
+        skipSegments = segments.filter { $0.startSec >= 0 && $0.endSec > $0.startSec }
+        usedSkipKeys = []
+    }
+
+    func skipKey(for seg: SkipSegment) -> String {
+        "\(seg.kind):\(Int(seg.startSec.rounded())):\(Int(seg.endSec.rounded()))"
+    }
+
+    func activeSkipSegment(at seconds: Double) -> SkipSegment? {
+        guard let req = activePlayback, !req.isLive, seconds.isFinite, seconds >= 0 else { return nil }
+        for seg in skipSegments {
+            if seconds >= seg.startSec && seconds < seg.endSec - 1 && !usedSkipKeys.contains(skipKey(for: seg)) {
+                return seg
+            }
+        }
+        return nil
+    }
+
+    func skipActiveSegment() {
+        guard let seg = activeSkipSegment(at: playback.currentTitleSeconds()) else { return }
+        usedSkipKeys.insert(skipKey(for: seg))
+        if seg.kind == "credits" && hasNextEpisode {
+            playNextEpisode()
+            return
+        }
+        let dur = playback.currentDurationSeconds()
+        let target = dur > 2 ? min(max(0, dur - 2), seg.endSec) : seg.endSec
+        playback.seek(toTitleSeconds: target)
     }
 
     func emitPlayerEvent(_ event: [String: Any]) {

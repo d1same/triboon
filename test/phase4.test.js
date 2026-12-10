@@ -7944,8 +7944,8 @@ test('Artwork regression: season and episode surfaces keep layered deterministic
   assert.match(nativeEpisodes, /still: img\(ep\.still_path, STILL_W\),[\s\S]+backdrop: ctx\.show\.backdrop,[\s\S]+poster: ctx\.show\.poster/,
     'season-strip preparation should keep later show-art candidates instead of collapsing on a procedural backdrop');
   const epItem = ui.slice(ui.indexOf('function epItemOf('), ui.indexOf('const MONTHS', ui.indexOf('function epItemOf(')));
-  assert.match(epItem, /backdrop: img\(ep\.still_path\) \|\| show\.backdrop,[\s\S]+poster: show\.poster/,
-    'episode playback items should carry the parent poster for native loading fallback');
+  assert.match(epItem, /backdrop: show\.backdrop \|\| img\(ep\.still_path\),[\s\S]+poster: show\.poster/,
+    'episode playback items should prefer the HD show backdrop over a low-res episode still and carry the parent poster for native loading fallback');
   assert.doesNotMatch([seasonGrid, tmdbEpisodes, localEpisodes, playerEpisodes].join('\n'), /background-image\s*:\s*url\(['"]?\$\{/,
     'episode and season templates must not regress to raw URL interpolation');
 });
@@ -13728,4 +13728,33 @@ test('Equal-choice Onboarding Step 2 puts Local Media Folders first beside Exter
     '1-click profile switcher cards call attemptProfile(pr) directly (preserving PIN lock verification)');
   assert.match(ui, /const dashOn = document\.querySelector\('#prefTabs button\[data-tab="dash"\]\.on'\);\s*if \(dashOn\) loadWatchDashboard\(\);/,
     'Dashboard stats stay lazy until the user selects Dashboard (zero extra latency when opening Profiles)');
+});
+
+test('Cross-platform Skip Intro, IPTV live buffering, and HD show backdrops across Android, iOS, tvOS, Windows, and Roku', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const androidSrc = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const iosBridge = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'Resources', 'bridge.js'), 'utf8');
+  const iosWebView = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'TriboonWebView.swift'), 'utf8');
+  const iosPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'ApplePlayerView.swift'), 'utf8');
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  const appleCoord = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Packages', 'TriboonCore', 'Sources', 'TriboonCore', 'PlaybackCoordinator.swift'), 'utf8');
+  const winPlayerRs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'src-tauri', 'src', 'player.rs'), 'utf8');
+  const winPlayerJs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.js'), 'utf8');
+  const rokuBrs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+  const rokuXml = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.xml'), 'utf8');
+
+  assert.match(ui, /function pushNativeSkipSegments\(p\)[\s\S]+TriboonTV\.updateSkipSegments/, 'Web pushes skipSegments to native shells');
+  assert.match(androidSrc, /public void updateSkipSegments\(String json\)[\s\S]+applyNativeSkipSegments\(json\)/, 'Android exposes updateSkipSegments JS bridge');
+  assert.match(androidSrc, /private void triggerNativeSkipSegment\(\)[\s\S]+playNativeNextEpisode\(\)/, 'Android native Skip pill handles credits next-episode and intro seek');
+  assert.match(androidSrc, /case KeyEvent\.KEYCODE_SEARCH:/, 'Android TV remote Search key jumps directly to Search');
+  assert.match(iosBridge, /updateSkipSegments\(raw\)[\s\S]+postNative\('skip_segments'/, 'iOS bridge forwards skip_segments');
+  assert.match(iosWebView, /case "skip_segments":[\s\S]+session\.setSkipSegments/, 'iOS WebView decodes SkipSegment list');
+  assert.match(iosPlayer, /session\.activeSkipSegment\(at: playback\.currentSeconds\)[\s\S]+session\.skipActiveSegment\(\)/, 'iOS player renders floating Skip Intro/Recap/Credits pill');
+  assert.doesNotMatch(tvState, /backdrop: (?:episode|ep)\.stillPath \?\? show\.backdropPath/, 'Apple tvOS prefers HD show backdrop over low-res episode still');
+  assert.match(appleCoord, /preferredForwardBufferDuration = request\.isLive \? 8 : 18/, 'Apple iOS & tvOS keep an 8s live IPTV forward buffer');
+  assert.match(winPlayerRs, /const LIVE_READAHEAD_SECS: i64 = 5;[\s\S]+const LIVE_CACHE_MAX_BYTES: i64 = 16 \* 1024 \* 1024;/, 'Windows libmpv keeps 5s / 16MB live IPTV buffer');
+  assert.match(winPlayerRs, /"skip_segments" => Ok\(UpdateAction::SkipSegments/, 'Windows Tauri routes skip_segments into PlayerUiState');
+  assert.match(winPlayerJs, /function renderSkipChapter\(\)[\s\S]+function activateSkipChapter\(\)/, 'Windows native player overlay renders and activates Skip pill');
+  assert.match(rokuXml, /<Group id="playerSkipPill"/, 'Roku XML defines floating Skip pill');
+  assert.match(rokuBrs, /res\.data\.skipSegments[\s\S]+sub triggerPlayerSkipSegment\(\)/, 'Roku parses skipSegments from /api/tracks and skips on OK');
 });
