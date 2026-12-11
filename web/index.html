@@ -3354,7 +3354,9 @@ body:not(.tv):not(.mobileShell) #person{/* cover size comes from --poster, not a
 #catModal h2{font:800 22px "Sora";margin-bottom:4px}
 #catModal .sub{color:var(--muted);font-size:13px;margin-bottom:14px}
 #catList{flex:1;overflow-y:auto;min-height:0}
-.catRow{display:flex;align-items:center;gap:10px;padding:9px 6px;border-bottom:1px solid var(--line);cursor:pointer}
+.catRow{display:flex;align-items:center;gap:10px;padding:9px 6px;border-bottom:1px solid var(--line);cursor:pointer;border-radius:10px;transition:background .12s,box-shadow .12s}
+.catRow:has(> input.focus),.catRow:has(> input:focus-visible){background:var(--soft);box-shadow:0 0 0 2px var(--focus)}
+.profileAdminOpt:has(> input.focus),.profileAdminOpt:has(> input:focus-visible){border-color:var(--focus);box-shadow:0 0 0 2px var(--focus);background:rgba(var(--fg),.09)}
 .catRow input{accent-color:var(--coral);width:16px;height:16px;flex:none}
 .catRow .cgN{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 13.5px "Albert Sans"}
 .catRow .cgC{font:500 10.5px "JetBrains Mono";color:var(--muted)}
@@ -41285,24 +41287,36 @@ function formCtls(scope) {
 // GEOMETRIC D-pad for the full-page forms (Settings/Preferences): ↑/↓ move between visual
 // ROWS, ←/→ within a row, ← past the row's left edge exits to the rail. The DOM-order
 // cycle made ↓ crawl through every sibling in a row and could never reach the menu.
+function dpadFormRect(el) {
+  const lb = (el && el.tagName === 'INPUT' && /^(checkbox|radio)$/.test(el.type) && typeof el.closest === 'function')
+    ? el.closest('label.catRow, label.profileAdminOpt, label.obCheck')
+    : null;
+  return (lb || el).getBoundingClientRect();
+}
 function dpadForm(scope, k) {
   const els = formCtls(scope); if (!els.length) return false;
   const cur = document.activeElement;
   const opts = arguments[2] || {};
   if (!els.includes(cur)) { focusSectionControl(els[0]); return true; }
   if (k === 'Enter') { formActivate(cur); return true; }
-  const r = cur.getBoundingClientRect();
-  const SAME = 12; // controls within ±12px top count as the same visual row
+  const r = dpadFormRect(cur);
+  const rCenterX = (r.left + r.right) / 2;
+  const curPanel = typeof cur.closest === 'function' ? cur.closest('.panel') : null;
+  const SAME = 14; // controls within ±14px top count as the same visual row
   let best = null, bestScore = Infinity;
   for (const el of els) {
     if (el === cur) continue;
-    const b = el.getBoundingClientRect();
+    const b = dpadFormRect(el);
     const dx = b.left - r.left, dy = b.top - r.top;
+    const hGap = b.right < r.left ? (r.left - b.right) : (b.left > r.right ? (b.left - r.right) : 0);
+    const samePanel = !curPanel || (typeof el.closest === 'function' && el.closest('.panel') === curPanel);
+    const crossPanelPenalty = samePanel ? 0 : 400;
+    const centerBias = Math.abs(((b.left + b.right) / 2) - rCenterX) * 0.05;
     let ok = false, score = 0;
-    if (k === 'ArrowRight') { ok = Math.abs(dy) <= SAME && dx > 4; score = dx; }
-    else if (k === 'ArrowLeft') { ok = Math.abs(dy) <= SAME && dx < -4; score = -dx; }
-    else if (k === 'ArrowDown') { ok = dy > SAME; score = dy * 3 + Math.abs(dx); }
-    else if (k === 'ArrowUp') { ok = dy < -SAME; score = -dy * 3 + Math.abs(dx); }
+    if (k === 'ArrowRight') { ok = Math.abs(dy) <= SAME && dx > 4; score = dx + crossPanelPenalty; }
+    else if (k === 'ArrowLeft') { ok = Math.abs(dy) <= SAME && dx < -4; score = -dx + crossPanelPenalty; }
+    else if (k === 'ArrowDown') { ok = dy > SAME; score = dy * 3 + hGap + centerBias + crossPanelPenalty; }
+    else if (k === 'ArrowUp') { ok = dy < -SAME; score = -dy * 3 + hGap + centerBias + crossPanelPenalty; }
     if (ok && score < bestScore) { bestScore = score; best = el; }
   }
   if (best) { focusSectionControl(best); return true; }

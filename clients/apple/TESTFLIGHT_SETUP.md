@@ -34,12 +34,11 @@ Add these 4 secrets to the existing **`release`** GitHub environment:
 - `ASC_ISSUER_ID` — the Issuer ID UUID
 - `ASC_API_KEY_P8_B64` — the base64-encoded `.p8` key from Step 3
 
-## Step 5 — 1-Click Upload to TestFlight
-1. Open **GitHub → Actions → `apple client` → Run workflow**.
-2. Set **`upload_testflight`** = **`true`** and **`platform`** = **`both`** (or `ios` / `tvos`).
-3. GitHub Actions `macos-15` runs `swift test`, compiles both apps, cloud-signs via Xcode 16 + your API key, and uploads directly to **App Store Connect → TestFlight**.
-4. Both `Info.plist` files already include `ITSAppUsesNonExemptEncryption = false`, so builds clear Export Compliance automatically.
-5. In **App Store Connect → TestFlight**:
+## Step 5 — Automatic TestFlight & App Store Submission
+1. **On every `vX.Y.Z` release tag push**, GitHub Actions (`apple client`) automatically compiles, cloud-signs, uploads both `TriboonIOS` (iPhone & iPad) and `TriboonTV` (Apple TV) to **TestFlight**, waits for App Store Connect build processing, attaches the build to the matching `vX.Y.Z` App Store version (`releaseType: AFTER_APPROVAL`), and submits both platforms to **App Store Review** via `clients/apple/scripts/submit-app-store.js`.
+2. For manual runs, open **GitHub → Actions → `apple client` → Run workflow**, set **`upload_testflight`** = **`true`**, **`submit_app_store`** = **`true`** (or `false` for TestFlight-only), and **`platform`** = **`both`** (or `ios` / `tvos`).
+3. Both `Info.plist` files already include `ITSAppUsesNonExemptEncryption = false`, so builds clear Export Compliance automatically.
+4. In **App Store Connect → TestFlight**:
    - **Internal Testing** (up to 100 team members): **Instant** (no review).
    - **External Testing** (up to 10,000 friends/family via a single public link): add a group, share the link, and pass one ~24-hour Beta App Review.
 

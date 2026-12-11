@@ -13,6 +13,10 @@ on:
         description: 'Archive, cloud-sign, and upload to TestFlight (requires Apple Developer secrets)'
         type: boolean
         default: false
+      submit_app_store:
+        description: 'Automatically submit uploaded build(s) to App Store Review (iPhone, iPad & Apple TV)'
+        type: boolean
+        default: true
       platform:
         description: 'Which Apple target(s) to upload to TestFlight'
         type: choice
@@ -123,16 +127,20 @@ jobs:
           retention-days: 14
 
   testflight-upload:
-    name: Archive and upload to TestFlight
+    name: Upload to TestFlight & submit to App Store
     needs: [apple-build]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight)
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
 
       - name: Select Xcode 26+
         run: |
@@ -258,3 +266,14 @@ jobs:
             -authenticationKeyPath "$KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+
+      - name: Submit iPhone, iPad & Apple TV to App Store Review
+        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.submit_app_store)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TARGET_PLATFORM: ${{ inputs.platform || 'both' }}
+        run: |
+          node clients/apple/scripts/submit-app-store.js \
+            --platform "$TARGET_PLATFORM" \
+            --key-path "${RUNNER_TEMP}/AuthKey_${ASC_KEY_ID}.p8"

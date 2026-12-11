@@ -137,6 +137,22 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-11, v3.7.10 — D-pad Skip Profile Picker Focus Fix (Android/Web/tvOS) & Automatic Apple App Store Publishing (iPhone/iPad/Apple TV):
+- What changed:
+  - **Settings D-pad Checkbox Focus (`web/index.html`, `test/phase4.test.js`):**
+    - Fixed D-pad `ArrowDown`/`ArrowUp` jumping over `"Skip 'Who's watching?' on this device"` (`#prefSkipProfilePicker`) in Profile Admin by measuring `.catRow`/`.profileAdminOpt`/`.obCheck` checkboxes via their full-width enclosing `<label>` hit-box (`dpadFormRect`), scoring horizontal edge gap (`hGap = 0` on horizontal overlap) with same-`.panel` priority, and styling a visible row-level focus ring on `.catRow:has(> input.focus)`.
+  - **Apple TV Quiet Graphite Focus Control (`clients/apple/Sources/tvOS/TVHomeView.swift`, `test/apple-client.test.js`):**
+    - Replaced the only bare SwiftUI `Toggle(...)` in tvOS (`Skip "Who's watching?" on this Apple TV`) with a focusable Quiet Graphite `Off` / `On` segmented card row (`TVQuietSegmentButtonStyle`) matching the rest of tvOS Settings and avoiding tvOS 26 white focus-pill contrast issues.
+  - **Automatic Apple App Store Publishing (`clients/apple/scripts/submit-app-store.js`, `.github/workflows/apple.yml`, `clients/apple/TESTFLIGHT_SETUP.md`):**
+    - Added zero-dependency Node 24 App Store Connect REST API v1 submitter using existing `ASC_KEY_ID`/`ASC_ISSUER_ID`/`ASC_API_KEY_P8_B64` ES256 JWT credentials.
+    - Every `v*` release tag now automatically uploads both `TriboonIOS` (iPhone & iPad, `app.triboon.ios`) and `TriboonTV` (Apple TV, `app.triboon.appletv`) to TestFlight, polls in parallel until `VALID`, aligns the App Store version to `vX.Y.Z` (`releaseType: AFTER_APPROVAL`), attaches the build, sets store-safe release notes on updates, and submits for App Store Review via `reviewSubmissions` (canceling stale `WAITING_FOR_REVIEW` submissions and gracefully skipping active `IN_REVIEW`).
+- Automated verification:
+  - `node --check clients/apple/scripts/submit-app-store.js` and `web/index.html` inline `<script>` parse (`4/4` blocks): PASS.
+  - Tag-mode release contract + all 8 client/store suites + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.10`): **83 / 83 pass, 0 fail** (includes real P-256 ES256 JWT signature verification and mocked iOS/tvOS App Store Connect submission flows).
+  - Targeted `test/phase4.test.js` (D-pad form navigation, Quiet Graphite, Android TV Home Screen): **4 / 4 pass, 0 fail**.
+  - `git diff --check`: PASS.
+  - Version alignment: `package.json`, Android (`504` / `3.7.10`), Apple (`504` / `3.7.10`), Roku (`major=3, minor=7, build=10`), Tizen (`3.7.10`), webOS (`3.7.10`), and Windows Tauri/Cargo/package.json (`3.7.10`) all aligned.
+
 2026-12-10, v3.7.9 — Fix triboon://live Deep-Link Channel Hydration (ExoPlayer/iOS/Web) & Apple tvOS Live Deep-Link Parity:
 - What changed:
   - **Live TV Deep-Link Hydration (`web/index.html`, `test/phase4.test.js`):**

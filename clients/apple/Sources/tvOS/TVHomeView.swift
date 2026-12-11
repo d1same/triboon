@@ -3026,15 +3026,31 @@ private struct TVSettingsTab: View {
                     }
 
                     if appState.canManageProfiles {
-                        Toggle(
-                            "Skip \"Who's watching?\" on this Apple TV",
-                            isOn: Binding(
-                                get: { appState.skipProfilePicker },
-                                set: { appState.setSkipProfilePicker($0) }
-                            )
-                        )
-                        .foregroundStyle(TVTheme.text)
-                        .padding(.top, 8)
+                        HStack(spacing: 16) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Skip \"Who's watching?\" on this Apple TV")
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(TVTheme.text)
+                                Text("Open straight into your last profile at launch (PIN-locked profiles still ask for PIN).")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(TVTheme.muted)
+                            }
+                            Spacer()
+                            HStack(spacing: 6) {
+                                Button("Off") { appState.setSkipProfilePicker(false) }
+                                    .buttonStyle(TVQuietSegmentButtonStyle(selected: !appState.skipProfilePicker))
+                                Button("On") { appState.setSkipProfilePicker(true) }
+                                    .buttonStyle(TVQuietSegmentButtonStyle(selected: appState.skipProfilePicker))
+                            }
+                            .padding(5)
+                            .background(TVTheme.ink, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+                        .padding(.top, 4)
                     }
                 }
             }

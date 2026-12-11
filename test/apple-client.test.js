@@ -652,4 +652,180 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
   assert.match(tvAudio, /\.focusSection\(\)/);
   assert.match(tvAudio, /findPublicDomainFallback/);
   assert.match(iosApp, /AVAudioSession\.sharedInstance\(\)\.setCategory\(\s*\.playback/);
+
+  // 8) tvOS Skip "Who's watching?" setting uses Quiet Graphite Off/On segmented buttons (not bare SwiftUI Toggle)
+  assert.doesNotMatch(tvHome, /\bToggle\(/, 'TVHomeView should use Quiet Graphite segmented buttons instead of bare SwiftUI Toggle');
+  assert.match(
+    tvHome,
+    /Skip \\"Who's watching\?\\" on this Apple TV[\s\S]+?Button\("Off"\)\s*\{\s*appState\.setSkipProfilePicker\(false\)\s*\}[\s\S]+?TVQuietSegmentButtonStyle[\s\S]+?Button\("On"\)\s*\{\s*appState\.setSkipProfilePicker\(true\)\s*\}/,
+    'tvOS Skip profile picker control must expose focusable Quiet Graphite Off/On buttons'
+  );
+});
+
+test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge cases, and workflow wiring', async () => {
+  const crypto = require('node:crypto');
+  const asc = require('../clients/apple/scripts/submit-app-store.js');
+
+  // 1) Workflow wiring: tag push runs submit-app-store.js automatically for iPhone, iPad & Apple TV
+  const workflow = read('.github/workflows/apple.yml');
+  assert.match(workflow, /submit_app_store:/);
+  assert.match(workflow, /node clients\/apple\/scripts\/submit-app-store\.js/);
+  assert.match(workflow, /startsWith\(github\.ref,\s*'refs\/tags\/v'\)\s*\|\|\s*inputs\.submit_app_store/);
+
+  // 2) Real ES256 JWT generation & cryptographic signature verification (IEEE P1363)
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const jwt = asc.createAscJwt({ keyId: 'KEY1234567', issuerId: '11111111-2222-3333-4444-555555555555', privateKeyPem: privPem, nowSec: 1700000000 });
+  const parts = jwt.split('.');
+  assert.strictEqual(parts.length, 3);
+  const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  assert.strictEqual(header.alg, 'ES256');
+  assert.strictEqual(header.kid, 'KEY1234567');
+  assert.strictEqual(payload.aud, 'appstoreconnect-v1');
+  assert.strictEqual(payload.iss, '11111111-2222-3333-4444-555555555555');
+  const sigBytes = Buffer.from(parts[2], 'base64url');
+  assert.strictEqual(sigBytes.length, 64, 'ES256 JWS signature must be 64-byte IEEE P1363');
+  assert.strictEqual(
+    crypto.verify('sha256', Buffer.from(`${parts[0]}.${parts[1]}`, 'utf8'), { key: publicKey, dsaEncoding: 'ieee-p1363' }, sigBytes),
+    true,
+    'Generated ASC JWT signature must verify cleanly'
+  );
+
+  // 3) iOS update flow (prior READY_FOR_SALE -> creates new 3.7.10 version -> attaches build -> sets whatsNew -> submits)
+  const iosCalls = [];
+  let iosPollCount = 0;
+  const iosClient = asc.createAscClient({
+    keyId: 'KEY1234567',
+    issuerId: '11111111-2222-3333-4444-555555555555',
+    privateKeyPem: privPem,
+    fetchImpl: async (url, opts) => {
+      const method = opts.method || 'GET';
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      iosCalls.push({ method, url, body });
+      const respond = (status, json) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(json) });
+      if (method === 'GET' && url.includes('/apps?filter[bundleId]=app.triboon.ios')) {
+        return respond(200, { data: [{ id: 'app-ios-1' }] });
+      }
+      if (method === 'GET' && url.includes('/builds?filter[app]=app-ios-1')) {
+        iosPollCount++;
+        return respond(200, {
+          data: [{ id: 'build-ios-504', attributes: { version: '504', processingState: iosPollCount === 1 ? 'PROCESSING' : 'VALID', usesNonExemptEncryption: false } }],
+        });
+      }
+      if (method === 'GET' && url.includes('/apps/app-ios-1/appStoreVersions')) {
+        return respond(200, {
+          data: [{ id: 'ver-ios-old', attributes: { versionString: '3.7.9', appStoreState: 'READY_FOR_SALE' } }],
+        });
+      }
+      if (method === 'POST' && url.endsWith('/appStoreVersions')) {
+        return respond(201, { data: { id: 'ver-ios-3710', attributes: { versionString: body.data.attributes.versionString, appStoreState: 'PREPARE_FOR_SUBMISSION' } } });
+      }
+      if (method === 'PATCH' && url.endsWith('/appStoreVersions/ver-ios-3710/relationships/build')) {
+        return respond(204, {});
+      }
+      if (method === 'GET' && url.includes('/appStoreVersions/ver-ios-3710/appStoreVersionLocalizations')) {
+        return respond(200, { data: [{ id: 'loc-en-us' }] });
+      }
+      if (method === 'PATCH' && url.endsWith('/appStoreVersionLocalizations/loc-en-us')) {
+        return respond(200, { data: { id: 'loc-en-us' } });
+      }
+      if (method === 'GET' && url.includes('/apps/app-ios-1/reviewSubmissions')) {
+        return respond(200, { data: [] });
+      }
+      if (method === 'POST' && url.endsWith('/reviewSubmissions')) {
+        return respond(201, { data: { id: 'sub-ios-1' } });
+      }
+      if (method === 'POST' && url.endsWith('/reviewSubmissionItems')) {
+        return respond(201, { data: { id: 'item-ios-1' } });
+      }
+      if (method === 'PATCH' && url.endsWith('/reviewSubmissions/sub-ios-1')) {
+        return respond(200, { data: { id: 'sub-ios-1', attributes: { state: 'WAITING_FOR_REVIEW' } } });
+      }
+      throw new Error(`Unexpected iOS ASC request: ${method} ${url}`);
+    },
+  });
+  const iosRes = await asc.submitPlatform(iosClient, asc.DEFAULT_TARGETS.ios, {
+    version: '3.7.10',
+    build: '504',
+    whatsNew: 'Bug fixes and improvements',
+    pollIntervalMs: 1,
+    pollTimeoutMs: 5000,
+    sleepImpl: async () => {},
+  });
+  assert.strictEqual(iosRes.status, 'submitted');
+  assert.strictEqual(iosRes.versionId, 'ver-ios-3710');
+  assert.strictEqual(iosRes.submissionId, 'sub-ios-1');
+  assert.strictEqual(iosPollCount, 2, 'must wait for PROCESSING -> VALID');
+  assert.ok(iosCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/appStoreVersionLocalizations/loc-en-us') && c.body.data.attributes.whatsNew === 'Bug fixes and improvements'));
+  assert.ok(iosCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/reviewSubmissions/sub-ios-1') && c.body.data.attributes.submitted === true));
+
+  // 4) tvOS edge case: older version WAITING_FOR_REVIEW -> cancels old submission -> updates versionString to 3.7.10 -> submits
+  const tvCalls = [];
+  let tvCanceled = false;
+  const tvClient = asc.createAscClient({
+    keyId: 'KEY1234567',
+    issuerId: '11111111-2222-3333-4444-555555555555',
+    privateKeyPem: privPem,
+    fetchImpl: async (url, opts) => {
+      const method = opts.method || 'GET';
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      tvCalls.push({ method, url, body });
+      const respond = (status, json) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(json) });
+      if (method === 'GET' && url.includes('/apps?filter[bundleId]=app.triboon.appletv')) {
+        return respond(200, { data: [{ id: 'app-tv-1' }] });
+      }
+      if (method === 'GET' && url.includes('/builds?filter[app]=app-tv-1')) {
+        return respond(200, { data: [{ id: 'build-tv-504', attributes: { version: '504', processingState: 'VALID', usesNonExemptEncryption: false } }] });
+      }
+      if (method === 'GET' && url.includes('/apps/app-tv-1/appStoreVersions')) {
+        return respond(200, {
+          data: [{ id: 'ver-tv-draft', attributes: { versionString: '3.7.9', appStoreState: tvCanceled ? 'DEVELOPER_REJECTED' : 'WAITING_FOR_REVIEW' } }],
+        });
+      }
+      if (method === 'GET' && url.includes('/apps/app-tv-1/reviewSubmissions') && url.includes('WAITING_FOR_REVIEW')) {
+        return respond(200, { data: [{ id: 'sub-tv-old', attributes: { state: 'WAITING_FOR_REVIEW' } }] });
+      }
+      if (method === 'PATCH' && url.endsWith('/reviewSubmissions/sub-tv-old')) {
+        tvCanceled = true;
+        return respond(200, { data: { id: 'sub-tv-old', attributes: { state: 'CANCELING' } } });
+      }
+      if (method === 'PATCH' && url.endsWith('/appStoreVersions/ver-tv-draft')) {
+        return respond(200, { data: { id: 'ver-tv-draft', attributes: { versionString: body.data.attributes.versionString, appStoreState: 'DEVELOPER_REJECTED' } } });
+      }
+      if (method === 'PATCH' && url.endsWith('/appStoreVersions/ver-tv-draft/relationships/build')) {
+        return respond(204, {});
+      }
+      if (method === 'GET' && url.includes('/apps/app-tv-1/reviewSubmissions')) {
+        return respond(200, { data: [] });
+      }
+      if (method === 'POST' && url.endsWith('/reviewSubmissions')) {
+        return respond(201, { data: { id: 'sub-tv-new' } });
+      }
+      if (method === 'POST' && url.endsWith('/reviewSubmissionItems')) {
+        return respond(201, { data: { id: 'item-tv-new' } });
+      }
+      if (method === 'PATCH' && url.endsWith('/reviewSubmissions/sub-tv-new')) {
+        return respond(200, { data: { id: 'sub-tv-new', attributes: { state: 'WAITING_FOR_REVIEW' } } });
+      }
+      throw new Error(`Unexpected tvOS ASC request: ${method} ${url}`);
+    },
+  });
+  const tvRes = await asc.submitPlatform(tvClient, asc.DEFAULT_TARGETS.tvos, {
+    version: '3.7.10',
+    build: '504',
+    whatsNew: 'Bug fixes',
+    pollIntervalMs: 1,
+    pollTimeoutMs: 5000,
+    sleepImpl: async () => {},
+  });
+  assert.strictEqual(tvRes.status, 'submitted');
+  assert.strictEqual(tvCanceled, true, 'must cancel older WAITING_FOR_REVIEW submission');
+  assert.ok(tvCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/appStoreVersions/ver-tv-draft') && c.body.data.attributes.versionString === '3.7.10'));
+  assert.ok(!tvCalls.some((c) => c.url.includes('appStoreVersionLocalizations')), 'must skip whatsNew when no prior live version exists');
+
+  // 5) Active IN_REVIEW older version is skipped gracefully (never interrupts an active Apple review)
+  const inReviewCls = asc.classifyVersions([{ id: 'v1', attributes: { versionString: '3.7.9', appStoreState: 'IN_REVIEW' } }], '3.7.10');
+  assert.strictEqual(inReviewCls.editable, null);
+  assert.strictEqual(inReviewCls.lockedOlder.id, 'v1');
 });

@@ -13790,3 +13790,67 @@ test('Android TV Home Screen (WatchNext + Preview Channel), Voice/Home Assistant
   assert.match(ui, /body\[data-theme="graphite"\]\.tv \.profCard:not\(\.focus\) \.av\{box-shadow:none!important;transform:none!important\}/, 'TV profile picker suppresses stale :hover/:focus-visible rings on unfocused cards');
   assert.match(ui, /loadLiveChannelsCombined\(\{ fav: false \}\)[\s\S]+liveItemForPlayerGuide\(c\)[\s\S]+playChannel\(hitItem, navList\)/, 'triboon://live deep link hydrates channels via loadLiveChannelsCombined + liveItemForPlayerGuide so _channel/_chid resolve for native ExoPlayer');
 });
+
+test('Settings D-pad form navigation lands on full-width .catRow checkboxes (Skip Who\'s watching?) from right-side buttons above and below', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /\.catRow:has\(> input\.focus\),\.catRow:has\(> input:focus-visible\)\{[^}]*box-shadow:0 0 0 2px var\(--focus\)/,
+    'focused .catRow checkbox rows render a visible TV focus ring across the whole row');
+  const start = ui.indexOf('function dpadFormRect(el)');
+  const end = ui.indexOf('function sectionFormConfig()', start);
+  assert.ok(start > 0 && end > start, 'dpadFormRect + dpadForm source located');
+  const fnSrc = ui.slice(start, end);
+
+  const panelA = { id: 'panel-profiles' };
+  const panelB = { id: 'panel-updates' };
+  const mkRect = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  const signOut = {
+    id: 'prefSignOut', tagName: 'BUTTON', type: 'button',
+    closest: (sel) => (sel === '.panel' ? panelA : null),
+    getBoundingClientRect: () => mkRect(980, 320, 140, 40),
+  };
+  const skipLabel = {
+    getBoundingClientRect: () => mkRect(300, 384, 820, 36),
+  };
+  const skipChk = {
+    id: 'prefSkipProfilePicker', tagName: 'INPUT', type: 'checkbox',
+    closest: (sel) => (sel.includes('catRow') ? skipLabel : (sel === '.panel' ? panelA : null)),
+    getBoundingClientRect: () => mkRect(306, 394, 16, 16),
+  };
+  const editPinBtn = {
+    id: 'editPin1', tagName: 'BUTTON', type: 'button',
+    closest: (sel) => (sel === '.panel' ? panelA : null),
+    getBoundingClientRect: () => mkRect(980, 456, 140, 40),
+  };
+  const sideUpdateBtn = {
+    id: 'apkUpdate', tagName: 'BUTTON', type: 'button',
+    closest: (sel) => (sel === '.panel' ? panelB : null),
+    getBoundingClientRect: () => mkRect(1200, 340, 180, 40),
+  };
+
+  let focused = signOut;
+  const doc = { get activeElement() { return focused; } };
+  const dpadForm = new Function('document', 'formCtls', 'focusSectionControl', 'formActivate', 'enterRail',
+    `${fnSrc}\nreturn dpadForm;`)(
+    doc,
+    () => [signOut, skipChk, editPinBtn, sideUpdateBtn],
+    (el) => { focused = el; },
+    () => {},
+    () => {},
+  );
+
+  // Down from right-aligned Sign out must land on the full-width Skip "Who's watching?" row (not jump to Edit PIN or right panel)
+  assert.strictEqual(dpadForm({}, 'ArrowDown'), true);
+  assert.strictEqual(focused.id, 'prefSkipProfilePicker');
+
+  // Down again reaches the Manage profiles & PINs button below
+  assert.strictEqual(dpadForm({}, 'ArrowDown'), true);
+  assert.strictEqual(focused.id, 'editPin1');
+
+  // Up from right-aligned Edit PIN must land back on Skip "Who's watching?" (not jump over it to Sign out)
+  assert.strictEqual(dpadForm({}, 'ArrowUp'), true);
+  assert.strictEqual(focused.id, 'prefSkipProfilePicker');
+
+  // Up again reaches Sign out cleanly
+  assert.strictEqual(dpadForm({}, 'ArrowUp'), true);
+  assert.strictEqual(focused.id, 'prefSignOut');
+});
