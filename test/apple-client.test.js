@@ -760,9 +760,10 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
   assert.ok(iosCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/appStoreVersionLocalizations/loc-en-us') && c.body.data.attributes.whatsNew === 'Bug fixes and improvements'));
   assert.ok(iosCalls.some((c) => c.method === 'PATCH' && c.url.endsWith('/reviewSubmissions/sub-ios-1') && c.body.data.attributes.submitted === true));
 
-  // 4) tvOS edge case: older version WAITING_FOR_REVIEW -> cancels old submission -> updates versionString to 3.7.10 -> submits
+  // 4) tvOS edge case: older version WAITING_FOR_REVIEW -> cancels old submission -> polls across async CANCELING delay -> updates versionString to 3.7.10 -> submits
   const tvCalls = [];
   let tvCanceled = false;
+  let tvPostCancelPolls = 0;
   const tvClient = asc.createAscClient({
     keyId: 'KEY1234567',
     issuerId: '11111111-2222-3333-4444-555555555555',
@@ -779,8 +780,10 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
         return respond(200, { data: [{ id: 'build-tv-504', attributes: { version: '504', processingState: 'VALID', usesNonExemptEncryption: false } }] });
       }
       if (method === 'GET' && url.includes('/apps/app-tv-1/appStoreVersions')) {
+        if (tvCanceled) tvPostCancelPolls++;
+        const state = tvCanceled && tvPostCancelPolls >= 3 ? 'DEVELOPER_REJECTED' : 'WAITING_FOR_REVIEW';
         return respond(200, {
-          data: [{ id: 'ver-tv-draft', attributes: { versionString: '3.7.9', appStoreState: tvCanceled ? 'DEVELOPER_REJECTED' : 'WAITING_FOR_REVIEW' } }],
+          data: [{ id: 'ver-tv-draft', attributes: { versionString: '3.7.9', appStoreState: state } }],
         });
       }
       if (method === 'GET' && url.includes('/apps/app-tv-1/reviewSubmissions') && url.includes('WAITING_FOR_REVIEW')) {

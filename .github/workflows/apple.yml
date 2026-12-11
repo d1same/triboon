@@ -129,7 +129,7 @@ jobs:
   testflight-upload:
     name: Upload to TestFlight & submit to App Store
     needs: [apple-build]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight)
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.upload_testflight || inputs.submit_app_store))
     runs-on: macos-26
     timeout-minutes: 45
     environment: release
@@ -179,14 +179,14 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Install XcodeGen and generate project
-        if: steps.check_secrets.outputs.ready == 'true'
+        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight)
         working-directory: clients/apple
         run: |
           brew install xcodegen
           xcodegen generate
 
       - name: Write App Store Connect ExportOptions.plist
-        if: steps.check_secrets.outputs.ready == 'true'
+        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight)
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -212,7 +212,7 @@ jobs:
           EOF
 
       - name: Archive and upload TriboonIOS (iPhone & iPad) to TestFlight
-        if: steps.check_secrets.outputs.ready == 'true' && ((inputs.platform || 'both') == 'both' || inputs.platform == 'ios')
+        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'ios')
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -240,7 +240,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Archive and upload TriboonTV (Apple TV) to TestFlight
-        if: steps.check_secrets.outputs.ready == 'true' && ((inputs.platform || 'both') == 'both' || inputs.platform == 'tvos')
+        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'tvos')
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

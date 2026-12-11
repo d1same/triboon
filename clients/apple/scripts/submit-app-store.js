@@ -320,9 +320,20 @@ async function ensureAppStoreVersion(client, { appId, platform, version, label, 
   if (!cls.editable && cls.waitingOlder) {
     const canceled = await cancelPendingReviewSubmissions(client, { appId, platform, label });
     if (canceled > 0) {
-      await sleepImpl(2000);
-      versions = await loadVersions();
-      cls = classifyVersions(versions, version);
+      // Apple transitions canceled reviewSubmissions asynchronously (WAITING_FOR_REVIEW -> DEVELOPER_REJECTED);
+      // poll up to ~90s until the version becomes editable before attempting PATCH/POST.
+      for (let attempt = 1; attempt <= 30; attempt++) {
+        await sleepImpl(3000);
+        versions = await loadVersions();
+        cls = classifyVersions(versions, version);
+        if (cls.editable) {
+          console.log(`[${label}] Canceled version transitioned to ${getVersionState(cls.editable)} after ${attempt} poll(s).`);
+          break;
+        }
+      }
+      if (!cls.editable && cls.waitingOlder) {
+        throw new Error(`[${label}] Timed out waiting for canceled WAITING_FOR_REVIEW version to become editable (still ${getVersionState(cls.waitingOlder)})`);
+      }
     }
   }
 
@@ -553,7 +564,7 @@ async function main(argv = process.argv.slice(2)) {
     privateKeyPem,
   });
   const targets = resolveTargets(args.platform);
-  const results = await Promise.all(
+  const settled = await Promise.allSettled(
     targets.map((target) => submitPlatform(client, target, {
       version,
       build,
@@ -563,7 +574,21 @@ async function main(argv = process.argv.slice(2)) {
       submit: args.submit,
     }))
   );
-  console.log('App Store submission summary:', JSON.stringify(results));
+  const results = [];
+  const failures = [];
+  for (let i = 0; i < settled.length; i++) {
+    const s = settled[i];
+    if (s.status === 'fulfilled') {
+      results.push(s.value);
+    } else {
+      const msg = s.reason && s.reason.message ? s.reason.message : String(s.reason);
+      failures.push(`[${targets[i].label}] ${msg}`);
+    }
+  }
+  console.log('App Store submission summary:', JSON.stringify({ results, failures }));
+  if (failures.length) {
+    throw new Error(`App Store submission failed for ${failures.length} target(s):\n${failures.join('\n')}`);
+  }
   return results;
 }
 
