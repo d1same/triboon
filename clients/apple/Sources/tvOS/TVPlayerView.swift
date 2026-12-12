@@ -111,7 +111,7 @@ struct TVPlayerLoadingOverlay: View {
 struct TVPlayerView: View {
     private enum ControlFocus: Hashable {
         case seekBar, back10, playPause, fwd10, nextEp, episodes, subtitles, audio, versions
-        case prevCh, channels, pip, favCh, nextCh
+        case prevCh, channels, recentCh, pip, favCh, nextCh
     }
 
     @ObservedObject var appState: TVAppState
@@ -235,9 +235,20 @@ struct TVPlayerView: View {
                 .focused($wakeAnchorFocused)
                 .onAppear { wakeAnchorFocused = true }
                 .onMoveCommand { direction in
-                    if request.isLive && (direction == .up || direction == .down) {
-                        appState.zapIPTV(direction: direction == .up ? 1 : -1)
-                        return
+                    if request.isLive {
+                        if direction == .up || direction == .down {
+                            appState.zapIPTV(direction: direction == .up ? 1 : -1)
+                            return
+                        }
+                        if direction == .right {
+                            appState.switchToPreviousIPTVChannel()
+                            return
+                        }
+                        if direction == .left {
+                            hideTask?.cancel()
+                            showChannelDrawer = true
+                            return
+                        }
                     }
                     revealOSD(focus: request.isLive ? .playPause : .seekBar)
                 }
@@ -480,6 +491,17 @@ struct TVPlayerView: View {
                         }
                         .buttonStyle(TVQuietActionButtonStyle())
                         .focused($focusedControl, equals: .channels)
+
+                        if !appState.recentOtherIPTVChannels.isEmpty {
+                            Button {
+                                scheduleAutoHide()
+                                appState.switchToPreviousIPTVChannel()
+                            } label: {
+                                Label("Prev Ch", systemImage: "arrow.uturn.backward")
+                            }
+                            .buttonStyle(TVQuietActionButtonStyle())
+                            .focused($focusedControl, equals: .recentCh)
+                        }
 
                         Button {
                             hideTask?.cancel()
@@ -1223,10 +1245,45 @@ struct TVPlayerView: View {
     }
 
     private var liveChannelDrawerSheet: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        let recent = appState.recentOtherIPTVChannels
+        return VStack(alignment: .leading, spacing: 24) {
             Text("Live TV Channels")
                 .font(.system(size: 32, weight: .bold))
                 .foregroundStyle(TVTheme.text)
+
+            if !recent.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("RECENT CHANNELS")
+                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                        .foregroundStyle(TVTheme.muted)
+                    HStack(spacing: 14) {
+                        ForEach(Array(recent.enumerated()), id: \.element.id) { idx, ch in
+                            let epgNow = appState.iptvGuideByIdx[ch.idx]?.now?.title
+                            Button {
+                                showChannelDrawer = false
+                                Task { await appState.playIPTVChannel(ch, fromZap: false) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(idx == 0 ? "PREV" : "RECENT #\(idx + 1)")
+                                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                        .opacity(0.75)
+                                    Text(ch.name)
+                                        .font(.system(size: 20, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(epgNow ?? ch.group ?? "Live TV")
+                                        .font(.system(size: 15))
+                                        .opacity(0.7)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 14)
+                            }
+                            .buttonStyle(TVQuietRowButtonStyle(selected: idx == 0))
+                        }
+                    }
+                }
+            }
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {

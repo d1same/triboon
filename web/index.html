@@ -3498,6 +3498,29 @@ body.tv .liveGuideShell #guide,body.tv .liveGuideShell .guideTimeline{height:100
   padding:clamp(14px,2.4vh,30px) clamp(16px,2.6vw,38px) clamp(16px,2.4vh,34px);
   opacity:0;transform:translateY(10px);transition:opacity .18s ease,transform .18s ease}
 body.tv #pGuide{backdrop-filter:none} /* per-frame blur tanks the Shield GPU */
+#pRecent{position:absolute;left:0;right:0;bottom:0;z-index:8;display:none;flex-direction:column;gap:10px;
+  padding:18px clamp(18px,3vw,44px) clamp(20px,3vh,34px);
+  background:linear-gradient(180deg,rgba(10,12,16,0),rgba(10,12,16,.92) 28%,rgba(10,12,16,.98))}
+#pRecent.open{display:flex}
+.prHead{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.prTitle{font:700 13px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:rgba(237,239,243,.86)}
+.prHint{font:500 12px "Albert Sans",sans-serif;color:rgba(237,239,243,.58)}
+.prGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media (max-width:760px){.prGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.prCard{position:relative;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;
+  background:rgba(22,25,32,.92);border:1px solid rgba(255,255,255,.12);color:#EDEFF3;text-align:left;cursor:pointer;
+  min-width:0;transition:background .12s ease,border-color .12s ease,transform .12s ease}
+.prCard:hover,.prCard.focus,.prCard:focus-visible{background:#EDEFF3;color:#0E1014;border-color:#EDEFF3;outline:none;transform:translateY(-1px)}
+.prLogo{width:40px;height:40px;border-radius:8px;flex:none;background:rgba(255,255,255,.08);display:flex;align-items:center;
+  justify-content:center;overflow:hidden;font:700 14px "Sora",sans-serif;color:inherit}
+.prCard.focus .prLogo,.prCard:hover .prLogo{background:rgba(14,16,20,.12)}
+.prLogo img{width:100%;height:100%;object-fit:contain;padding:4px}
+.prMeta{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.prName{font:700 14px/1.2 "Albert Sans",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prEpg{font:500 12px/1.2 "Albert Sans",sans-serif;opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prBadge{position:absolute;top:7px;right:8px;font:700 9.5px "JetBrains Mono",monospace;letter-spacing:.08em;
+  padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.12);color:inherit}
+.prCard.focus .prBadge,.prCard:hover .prBadge{background:rgba(14,16,20,.14)}
 #pGuide.open{display:flex}
 #pGuide.ready{opacity:1;transform:none}
 #pgTop{display:grid;grid-template-columns:var(--pipW) minmax(0,1fr);gap:clamp(18px,2.4vw,34px);min-height:calc(var(--pipW) * .5625);
@@ -7640,6 +7663,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div id="pgTop"><div class="pgVideoSlot" id="pgVideoSlot" title="Return to fullscreen"></div><div id="pgInfo"></div></div>
     <div class="pgHead"><span>Live TV guide</span><span class="pgHint">Up / Down · OK tunes · Back closes</span><input id="pgSearch" class="pgSearch" type="search" placeholder="Filter channels…" autocomplete="off" spellcheck="false" aria-label="Filter guide channels"><button id="pgMultiBtn" class="mvIconBtn focusable" type="button" title="Open multiview" aria-label="Open multiview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.8"/><rect x="13" y="4" width="8" height="7" rx="1.8"/><rect x="3" y="13" width="8" height="7" rx="1.8"/><rect x="13" y="13" width="8" height="7" rx="1.8"/></svg><span>Multiview</span></button><button id="pgCloseBtn" class="mvIconBtn focusable" type="button" title="Back to fullscreen" aria-label="Close guide">✕ <span>Close</span></button></div>
     <div id="pgList"></div>
+  </div>
+  <div id="pRecent" aria-hidden="true">
+    <div class="prHead"><span class="prTitle">Recent channels</span><span class="prHint">Left / Right · OK switches · Back closes</span></div>
+    <div class="prGrid" id="prGrid"></div>
   </div>
   <div id="vlcPanel"><div class="gateCard">
     <h1 id="vlcTitle">Open in a video player</h1>
@@ -23370,6 +23397,9 @@ async function closePlayer(opts = {}) {
   clearPlayHandoffWatchdog();
   clearPlayStartWatchdog();
   cancelPendingLiveZap();
+  cancelLiveRightHold();
+  closeLiveRecentBar();
+  commitLiveDwell(false);
   cancelLiveTune('main');
   cancelLiveTune('split:0');
   cancelLiveTune('split:1');
@@ -31021,8 +31051,221 @@ function okKeyReleased(maxMs = OK_KEY_RELEASE_MAX_MS) {
     setTimeout(() => { S._okKeyDown = false; finish(); }, maxMs);
   });
 }
+const LIVE_RECENT_KEY = 'triboon_live_recent_v1';
+const LIVE_RECENT_MAX = 5;
+const LIVE_DWELL_MS = 3000;
+const LIVE_RIGHT_HOLD_MS = 420;
+function loadLiveRecent() {
+  if (Array.isArray(S.liveRecent)) return S.liveRecent;
+  let arr = [];
+  try {
+    const raw = localStorage.getItem(LIVE_RECENT_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) {
+      arr = parsed.filter((x) => x && x.idx !== undefined && x.idx !== null && x.name).slice(0, LIVE_RECENT_MAX);
+    }
+  } catch {}
+  S.liveRecent = arr;
+  return arr;
+}
+function saveLiveRecent() {
+  try {
+    localStorage.setItem(LIVE_RECENT_KEY, JSON.stringify((S.liveRecent || []).slice(0, LIVE_RECENT_MAX)));
+  } catch {}
+}
+function liveChannelRecordFrom(it) {
+  if (!it || it._channel === undefined || it._channel === null) return null;
+  const full = liveChannelByIdx(it._channel);
+  return {
+    idx: it._channel,
+    chid: String(it._chid || (full && full.id) || ''),
+    name: liveChannelShortName(it),
+    logo: String(it.poster || (full && full.logo) || ''),
+    group: String(it.genre || (full && full.group) || ''),
+  };
+}
+function recordLiveRecentEntry(rec) {
+  if (!rec || rec.idx === undefined || rec.idx === null) return;
+  const list = loadLiveRecent().filter((x) => String(x.idx) !== String(rec.idx));
+  list.unshift({
+    idx: rec.idx,
+    chid: rec.chid || '',
+    name: rec.name || 'Live TV',
+    logo: rec.logo || '',
+    group: rec.group || '',
+  });
+  S.liveRecent = list.slice(0, LIVE_RECENT_MAX);
+  saveLiveRecent();
+}
+function commitLiveDwell(force = false) {
+  const d = S._liveDwell;
+  if (!d) return;
+  if (d.timer) { clearTimeout(d.timer); d.timer = null; }
+  if (!d.committed && (force || d.intentional || (Date.now() - d.startedAt >= LIVE_DWELL_MS))) {
+    d.committed = true;
+    recordLiveRecentEntry(d.rec);
+  }
+}
+function beginLiveDwell(it, intentional = true) {
+  const rec = liveChannelRecordFrom(it);
+  if (!rec) return;
+  const prev = S._liveDwell;
+  if (prev && String(prev.rec.idx) === String(rec.idx)) {
+    if (intentional) prev.intentional = true;
+    return;
+  }
+  if (prev) commitLiveDwell(false);
+  const next = { rec, startedAt: Date.now(), intentional: !!intentional, committed: false, timer: null };
+  if (!next.intentional) {
+    next.timer = setTimeout(() => {
+      if (S._liveDwell === next) {
+        next.intentional = true;
+        next.timer = null;
+      }
+    }, LIVE_DWELL_MS);
+  }
+  S._liveDwell = next;
+}
+function getLiveRecentChannels(max = 4) {
+  const cur = liveSplitEnabled() ? activeLiveChannelIdx() : S.liveCur;
+  const epgMap = S._epgCache || S.epgCache || null;
+  return loadLiveRecent()
+    .filter((x) => x && String(x.idx) !== String(cur))
+    .slice(0, Math.max(1, max))
+    .map((x) => {
+      const full = liveChannelByIdx(x.idx);
+      let epg = '';
+      try {
+        const cached = (epgMap && (epgMap.get ? epgMap.get(String(x.idx)) : epgMap[String(x.idx)])) || null;
+        if (cached && cached.now && cached.now.title) epg = String(cached.now.title);
+      } catch {}
+      if (!epg && full && full.now && full.now.title) epg = String(full.now.title);
+      return {
+        idx: x.idx,
+        chid: x.chid || (full && full.id) || '',
+        name: x.name || (full && liveChannelShortName(full)) || 'Live TV',
+        logo: x.logo || (full && full.logo) || '',
+        group: x.group || (full && full.group) || '',
+        epg,
+      };
+    });
+}
+function findLiveItemByEntry(entry) {
+  if (!entry || entry.idx === undefined || entry.idx === null) return null;
+  const inList = (S.liveList || []).find((x) => x && String(x._channel) === String(entry.idx));
+  if (inList) return { item: inList, list: S.liveList };
+  const full = liveChannelByIdx(entry.idx)
+    || (S.liveChannels || []).find((c) => c && (String(c.idx) === String(entry.idx) || (entry.chid && String(c.id || '') === String(entry.chid))));
+  if (full) {
+    const item = typeof liveItemForPlayerGuide === 'function' ? liveItemForPlayerGuide(full) : liveItemPayload(full);
+    const list = (S.liveList && S.liveList.length) ? S.liveList : [item];
+    return { item, list };
+  }
+  const fallback = {
+    type: 'live',
+    key: `live:${entry.idx}`,
+    title: entry.name || 'Live TV',
+    poster: entry.logo || '',
+    genre: entry.group || '',
+    _channel: entry.idx,
+    _chid: entry.chid || '',
+  };
+  return { item: fallback, list: (S.liveList && S.liveList.length) ? S.liveList : [fallback] };
+}
+function showLiveNotice(msg) {
+  try {
+    if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.showNativeToast === 'function') {
+      window.TriboonTV.showNativeToast(msg);
+      return;
+    }
+  } catch {}
+  toast(msg);
+}
+function switchPreviousLiveChannel() {
+  const recent = getLiveRecentChannels(1);
+  if (!recent.length) return showLiveNotice('No previous channel yet');
+  const target = recent[0];
+  const resolved = findLiveItemByEntry(target);
+  if (!resolved || !resolved.item) return showLiveNotice('Previous channel unavailable');
+  closeLiveRecentBar();
+  if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.previewLiveChannel === 'function') {
+    try { window.TriboonTV.previewLiveChannel(target.name, 'Previous channel · Switching…'); } catch {}
+  } else {
+    toast(`↩ ${target.name}`);
+  }
+  playChannel(resolved.item, resolved.list, { fromZap: false });
+}
+function cancelLiveRightHold() {
+  if (S._liveRightHoldT) { clearTimeout(S._liveRightHoldT); S._liveRightHoldT = null; }
+  S._liveRightHoldFired = false;
+  S._liveRightDown = false;
+}
+function closeLiveRecentBar() {
+  const el = $('pRecent');
+  if (!el || !el.classList.contains('open')) return false;
+  el.classList.remove('open');
+  el.setAttribute('aria-hidden', 'true');
+  if ($('prGrid')) $('prGrid').innerHTML = '';
+  return true;
+}
+function focusLiveRecentCard(idx) {
+  const cards = [...document.querySelectorAll('#prGrid .prCard')];
+  if (!cards.length) return;
+  const next = Math.max(0, Math.min(cards.length - 1, idx));
+  cards.forEach((c, i) => c.classList.toggle('focus', i === next));
+  try { cards[next].focus({ preventScroll: true }); } catch { try { cards[next].focus(); } catch {} }
+}
+function openLiveRecentBar() {
+  const el = $('pRecent');
+  const grid = $('prGrid');
+  if (!el || !grid) return false;
+  const items = getLiveRecentChannels(4);
+  if (!items.length) {
+    showLiveNotice('No recent channels yet');
+    return false;
+  }
+  grid.innerHTML = '';
+  items.forEach((ch, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'prCard focusable';
+    btn.dataset.idx = String(ch.idx);
+    const mono = esc(String(ch.name || 'TV').slice(0, 2).toUpperCase());
+    const logoHtml = ch.logo
+      ? `<div class="prLogo"><img src="${esc(safeUrl(ch.logo))}" alt="" onerror="this.remove()"></div>`
+      : `<div class="prLogo">${mono}</div>`;
+    const sub = ch.epg || ch.group || 'Live TV';
+    const badge = idx === 0 ? '<span class="prBadge">PREV</span>' : '';
+    btn.innerHTML = `${logoHtml}<div class="prMeta"><div class="prName">${esc(ch.name)}</div><div class="prEpg">${esc(sub)}</div></div>${badge}`;
+    btn.addEventListener('click', () => {
+      closeLiveRecentBar();
+      const resolved = findLiveItemByEntry(ch);
+      if (resolved && resolved.item) playChannel(resolved.item, resolved.list, { fromZap: false });
+    });
+    grid.appendChild(btn);
+  });
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+  focusLiveRecentCard(0);
+  return true;
+}
+function handleLiveRecentKey(k, e) {
+  const el = $('pRecent');
+  if (!el || !el.classList.contains('open')) return false;
+  const cards = [...document.querySelectorAll('#prGrid .prCard')];
+  let i = cards.findIndex((c) => c.classList.contains('focus'));
+  if (i < 0) i = 0;
+  if (k === 'Escape' || k === 'Backspace' || k === 'ArrowUp') { closeLiveRecentBar(); return true; }
+  if (k === 'ArrowLeft') { focusLiveRecentCard(i - 1); return true; }
+  if (k === 'ArrowRight') { focusLiveRecentCard(i + 1); return true; }
+  if (k === 'Enter' && !e.repeat && cards[i]) { cards[i].click(); return true; }
+  return true;
+}
 async function playChannel(it, list) {
+  const fromZap = !!S._nextPlayFromZap;
+  S._nextPlayFromZap = false;
   cancelPendingLiveZap();
+  closeLiveRecentBar();
   if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
   if (promotePlayerGuideChannelToFullscreen(it)) return;
   if (liveSplitEnabled() && S.view === 'player' && S.playing && S.playing.item && S.playing.item.type === 'live') {
@@ -31030,6 +31273,7 @@ async function playChannel(it, list) {
     return playLiveSplitChannel(it, list, pane);
   }
   const tune = beginLiveTune('main');
+  beginLiveDwell(it, !fromZap);
   // Coming FROM a movie/show? Remember it so the guide can offer "← Back to <title>".
   rememberVodReturn();
   // Remember the surrounding channel list so the player can zap (PgUp/PgDn, ⏮⏭, guide).
@@ -31221,6 +31465,7 @@ function zapChannel(dir, opts = {}) {
       playLiveSplitChannel(pick, pickList, liveSplitActivePane()).then(markGuideCur);
       return;
     }
+    S._nextPlayFromZap = true;
     playChannel(pick, pickList); // the guide (if open) stays up — just re-mark the row
     markGuideCur();
   }, 350);
@@ -31229,14 +31474,19 @@ window.__tvNativeLiveZap = (dir) => {
   if (!(S.playing && S.playing.item && S.playing.item.type === 'live')) return;
   zapChannel(dir >= 0 ? 1 : -1);
 };
+window.__tvNativeLivePrev = () => {
+  if (!(S.playing && S.playing.item && S.playing.item.type === 'live')) return;
+  switchPreviousLiveChannel();
+};
+window.__tvNativeLiveRecentList = () => {
+  try { return JSON.stringify(getLiveRecentChannels(4)); }
+  catch { return '[]'; }
+};
 window.__tvNativeLiveSelect = (chIdx) => {
   const idx = +chIdx;
   if (!Number.isFinite(idx)) return;
-  const list = (S.liveList && S.liveList.length)
-    ? S.liveList
-    : (S.liveChannels || []).map(liveItemForPlayerGuide).filter(Boolean);
-  const hit = list.find((x) => x && +(x._channel ?? x.idx) === idx);
-  if (hit) playChannel(hit, list);
+  const resolved = findLiveItemByEntry({ idx });
+  if (resolved && resolved.item) playChannel(resolved.item, resolved.list, { fromZap: false });
 };
 function playerGuideRowByChannel(channel) {
   if (channel === undefined || channel === null) return null;
@@ -41940,6 +42190,33 @@ document.addEventListener('keydown', (e) => {
   }
   if (S.view === 'player') {
     const osdWasHidden = $('osd').classList.contains('hide');
+    const isLivePlayer = $('player').classList.contains('live');
+    const recentOpen = !!($('pRecent') && $('pRecent').classList.contains('open'));
+    if (recentOpen) {
+      handleLiveRecentKey(k, e);
+      return;
+    }
+    const liveOverlayFree = isLivePlayer && osdWasHidden && !$('pGuide').classList.contains('open')
+      && !$('trackMenu').classList.contains('open') && !$('vlcPanel').classList.contains('show')
+      && !$('upNext').classList.contains('show') && !liveSplitEnabled();
+    if (liveOverlayFree && k === 'ArrowLeft') {
+      togglePlayerGuide();
+      return;
+    }
+    if (liveOverlayFree && k === 'ArrowRight') {
+      if (!e.repeat && !S._liveRightDown) {
+        S._liveRightDown = true;
+        S._liveRightHoldFired = false;
+        clearTimeout(S._liveRightHoldT);
+        S._liveRightHoldT = setTimeout(() => {
+          S._liveRightHoldT = null;
+          if (!S._liveRightDown) return;
+          S._liveRightHoldFired = true;
+          openLiveRecentBar();
+        }, LIVE_RIGHT_HOLD_MS);
+      }
+      return;
+    }
     // 3.5.1: the guide covers the controls; waking them on every guide key cost a redraw per press.
     // Never wake the OSD on Back/Escape, otherwise hidePlayerOsdForBack() sees the freshly shown
     // OSD and swallows Back forever instead of calling closePlayer().
@@ -42154,11 +42431,26 @@ document.addEventListener('keydown', (e) => {
     if (k === 'ArrowLeft') {
       if (liveSplitEnabled() && !playerControlButtonFocused()) return setLiveSplitPaneFocus(0);
       if (S.zone === 'playerCtl') return focusCtl(S.ctlIdx - 1);
+      if ($('player').classList.contains('live') && osdWasHidden) return togglePlayerGuide();
       return $('player').classList.contains('live') ? focusCtl(0) : nudgeSeek(-10);
     }
     if (k === 'ArrowRight') {
       if (liveSplitEnabled() && !playerControlButtonFocused()) return setLiveSplitPaneFocus(1);
       if (S.zone === 'playerCtl') return focusCtl(S.ctlIdx + 1);
+      if ($('player').classList.contains('live') && osdWasHidden) {
+        if (!e.repeat && !S._liveRightDown) {
+          S._liveRightDown = true;
+          S._liveRightHoldFired = false;
+          clearTimeout(S._liveRightHoldT);
+          S._liveRightHoldT = setTimeout(() => {
+            S._liveRightHoldT = null;
+            if (!S._liveRightDown) return;
+            S._liveRightHoldFired = true;
+            openLiveRecentBar();
+          }, LIVE_RIGHT_HOLD_MS);
+        }
+        return;
+      }
       return $('player').classList.contains('live') ? focusCtl(0) : nudgeSeek(30);
     }
     // UP from the control bar parks focus ON the seek bar: ←/→ scrub freely (coalesced,
@@ -42752,6 +43044,15 @@ document.addEventListener('keydown', (e) => {
 // Short-press half of the Continue Watching long-press: act on release if the hold
 // never reached the menu threshold.
 document.addEventListener('keyup', (e) => {
+  if (e.key === 'ArrowRight' && S._liveRightDown) {
+    const fired = !!S._liveRightHoldFired;
+    cancelLiveRightHold();
+    if (!fired && S.view === 'player' && $('player').classList.contains('live')
+      && !$('pGuide').classList.contains('open') && !($('pRecent') && $('pRecent').classList.contains('open'))) {
+      switchPreviousLiveChannel();
+    }
+    return;
+  }
   if (e.key !== 'Enter' || !S._lpTimer) return;
   clearTimeout(S._lpTimer); S._lpTimer = null;
   const el = S._lpEl; S._lpEl = null;

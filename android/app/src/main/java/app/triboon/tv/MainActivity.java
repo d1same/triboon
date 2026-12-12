@@ -244,6 +244,18 @@ public class MainActivity extends Activity {
     private final Runnable nativeHideToast = () -> {
         if (nativeToastView != null) nativeToastView.setVisibility(View.GONE);
     };
+    private LinearLayout nativeRecentBar;
+    private LinearLayout nativeRecentRow;
+    private boolean nativeRecentBarOpen = false;
+    private int nativeRecentFocusIdx = 0;
+    private final java.util.ArrayList<Integer> nativeRecentChannelIdxs = new java.util.ArrayList<>();
+    private boolean nativeRightDown = false;
+    private boolean nativeRightHoldTriggered = false;
+    private final Runnable nativeRightHoldRunnable = () -> {
+        if (!nativeRightDown) return;
+        nativeRightHoldTriggered = true;
+        openNativeRecentChannels();
+    };
     private ImageButton nativeGuideBtn;
     private ImageButton nativeAboutBtn;
     private ImageButton nativeCcBtn;
@@ -6115,6 +6127,7 @@ public class MainActivity extends Activity {
         if (nativeSheetOpen()) { hideNativeSheet(); return; }
         if (nativeAboutOpen) { hideNativeTitleInfo(); return; }
         if (nativeEpisodeStripOpen) { closeNativeEpisodeStrip(); return; }
+        if (nativeRecentBarOpen) { closeNativeRecentBar(); return; }
         if (nativeChromeShowingForBack()) hideNativeChromeNow();
         else showNativeChrome(false);
     }
@@ -6773,12 +6786,205 @@ public class MainActivity extends Activity {
 
     private void zapNativeLiveChannel(int dir) {
         if (!"live".equals(nativeMode) || nativeGuideMode || nativeSheetOpen() || web == null) return;
+        cancelNativeRightHold();
+        closeNativeRecentBar();
         showNativeChrome(false);
         web.evaluateJavascript("window.__tvNativeLiveZap && window.__tvNativeLiveZap("
                 + (dir >= 0 ? 1 : -1) + ")", null);
     }
 
+    private void cancelNativeRightHold() {
+        nativeToastHandler.removeCallbacks(nativeRightHoldRunnable);
+        nativeRightDown = false;
+        nativeRightHoldTriggered = false;
+    }
+
+    private void switchNativePreviousLiveChannel() {
+        if (!"live".equals(nativeMode) || nativeGuideMode || nativeSheetOpen() || web == null) return;
+        closeNativeRecentBar();
+        showNativeChrome(false);
+        web.evaluateJavascript("window.__tvNativeLivePrev && window.__tvNativeLivePrev()", null);
+    }
+
+    private void closeNativeRecentBar() {
+        nativeRecentBarOpen = false;
+        nativeRecentChannelIdxs.clear();
+        if (nativeRecentRow != null) nativeRecentRow.removeAllViews();
+        if (nativeRecentBar != null) nativeRecentBar.setVisibility(View.GONE);
+    }
+
+    private void focusNativeRecentCard(int idx) {
+        if (nativeRecentRow == null || nativeRecentRow.getChildCount() == 0) return;
+        int count = nativeRecentRow.getChildCount();
+        nativeRecentFocusIdx = Math.max(0, Math.min(count - 1, idx));
+        for (int i = 0; i < count; i++) {
+            View card = nativeRecentRow.getChildAt(i);
+            boolean focused = i == nativeRecentFocusIdx;
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(focused ? 0xFFEDEFF3 : 0xEB161920);
+            bg.setCornerRadius(dp(10));
+            bg.setStroke(dp(focused ? 2 : 1), focused ? 0xFFEDEFF3 : 0x26FFFFFF);
+            card.setBackground(bg);
+            if (card instanceof LinearLayout) {
+                LinearLayout ll = (LinearLayout) card;
+                for (int c = 0; c < ll.getChildCount(); c++) {
+                    View child = ll.getChildAt(c);
+                    if (child instanceof TextView) {
+                        TextView tv = (TextView) child;
+                        Object tag = tv.getTag();
+                        if ("badge".equals(tag)) {
+                            tv.setTextColor(focused ? 0xFF0E1014 : 0xB3EDEFF3);
+                        } else if ("sub".equals(tag)) {
+                            tv.setTextColor(focused ? 0xB30E1014 : 0x99EDEFF3);
+                        } else {
+                            tv.setTextColor(focused ? 0xFF0E1014 : 0xFFEDEFF3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private void selectNativeRecentChannel(int idx) {
+        if (idx < 0 || idx >= nativeRecentChannelIdxs.size() || web == null) {
+            closeNativeRecentBar();
+            return;
+        }
+        int chIdx = nativeRecentChannelIdxs.get(idx);
+        closeNativeRecentBar();
+        web.evaluateJavascript("window.__tvNativeLiveSelect && window.__tvNativeLiveSelect(" + chIdx + ")", null);
+    }
+
+    private void openNativeRecentChannels() {
+        if (!"live".equals(nativeMode) || nativeGuideMode || nativeSheetOpen() || web == null || nativePlayerLayer == null) return;
+        web.evaluateJavascript("window.__tvNativeLiveRecentList ? window.__tvNativeLiveRecentList() : '[]'", raw -> {
+            if (!"live".equals(nativeMode) || nativeGuideMode || nativePlayerLayer == null) return;
+            try {
+                if (raw == null || "null".equals(raw)) {
+                    showNativePlayerToast("No recent channels yet");
+                    return;
+                }
+                Object decoded = new org.json.JSONTokener(raw).nextValue();
+                String jsonStr = decoded instanceof String ? (String) decoded : raw;
+                org.json.JSONArray arr = new org.json.JSONArray(jsonStr);
+                if (arr.length() == 0) {
+                    showNativePlayerToast("No recent channels yet");
+                    return;
+                }
+                if (nativeRecentBar == null) {
+                    nativeRecentBar = new LinearLayout(this);
+                    nativeRecentBar.setOrientation(LinearLayout.VERTICAL);
+                    nativeRecentBar.setPadding(dp(28), dp(18), dp(28), dp(26));
+                    GradientDrawable shade = new GradientDrawable(
+                            GradientDrawable.Orientation.TOP_BOTTOM,
+                            new int[]{0x000A0C10, 0xEB0A0C10, 0xFA0A0C10});
+                    nativeRecentBar.setBackground(shade);
+                    TextView header = new TextView(this);
+                    header.setText("RECENT CHANNELS   ·   LEFT / RIGHT   ·   OK SWITCHES   ·   BACK CLOSES");
+                    header.setTextColor(0xB3EDEFF3);
+                    header.setTextSize(11);
+                    header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    header.setPadding(dp(2), 0, dp(2), dp(10));
+                    nativeRecentBar.addView(header);
+                    nativeRecentRow = new LinearLayout(this);
+                    nativeRecentRow.setOrientation(LinearLayout.HORIZONTAL);
+                    nativeRecentBar.addView(nativeRecentRow, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                            Gravity.BOTTOM);
+                    nativePlayerLayer.addView(nativeRecentBar, lp);
+                }
+                nativeRecentRow.removeAllViews();
+                nativeRecentChannelIdxs.clear();
+                int limit = Math.min(4, arr.length());
+                for (int i = 0; i < limit; i++) {
+                    org.json.JSONObject obj = arr.optJSONObject(i);
+                    if (obj == null || !obj.has("idx")) continue;
+                    int chIdx = obj.optInt("idx", -1);
+                    if (chIdx < 0) continue;
+                    String chName = obj.optString("name", "Live TV");
+                    String chEpg = obj.optString("epg", "");
+                    String chGroup = obj.optString("group", "Live TV");
+                    String subText = !chEpg.isEmpty() ? chEpg : chGroup;
+                    int cardIndex = nativeRecentChannelIdxs.size();
+                    nativeRecentChannelIdxs.add(chIdx);
+
+                    LinearLayout card = new LinearLayout(this);
+                    card.setOrientation(LinearLayout.VERTICAL);
+                    card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                    card.setClickable(true);
+                    card.setOnClickListener(v -> selectNativeRecentChannel(cardIndex));
+
+                    TextView badge = new TextView(this);
+                    badge.setTag("badge");
+                    badge.setText(cardIndex == 0 ? "PREV" : ("RECENT #" + (cardIndex + 1)));
+                    badge.setTextSize(10);
+                    badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    card.addView(badge);
+
+                    TextView title = new TextView(this);
+                    title.setTag("title");
+                    title.setText(chName);
+                    title.setSingleLine(true);
+                    title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    title.setTextSize(14);
+                    title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    title.setPadding(0, dp(4), 0, dp(2));
+                    card.addView(title);
+
+                    TextView sub = new TextView(this);
+                    sub.setTag("sub");
+                    sub.setText(subText);
+                    sub.setSingleLine(true);
+                    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    sub.setTextSize(12);
+                    card.addView(sub);
+
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    if (cardIndex > 0) clp.leftMargin = dp(10);
+                    nativeRecentRow.addView(card, clp);
+                }
+                if (nativeRecentChannelIdxs.isEmpty()) {
+                    showNativePlayerToast("No recent channels yet");
+                    return;
+                }
+                showNativeChrome(false);
+                nativeRecentBarOpen = true;
+                nativeRecentBar.setVisibility(View.VISIBLE);
+                nativeRecentBar.bringToFront();
+                focusNativeRecentCard(0);
+            } catch (Exception ignored) {
+                showNativePlayerToast("No recent channels yet");
+            }
+        });
+    }
+
+    private boolean handleNativeRecentKey(KeyEvent e) {
+        if (!nativeRecentBarOpen) return false;
+        int code = e.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_DPAD_UP) {
+            if (e.getAction() == KeyEvent.ACTION_UP) closeNativeRecentBar();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                focusNativeRecentCard(nativeRecentFocusIdx + (code == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1));
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
+            if (e.getAction() == KeyEvent.ACTION_UP) selectNativeRecentChannel(nativeRecentFocusIdx);
+            return true;
+        }
+        return code == KeyEvent.KEYCODE_DPAD_DOWN;
+    }
+
     private void openNativeLiveGuide() {
+        cancelNativeRightHold();
+        closeNativeRecentBar();
         if (nativePlayer != null && "video".equals(nativeMode) && !nativePercentResumePending) {
             web.evaluateJavascript("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
                     + nativePosSecondsPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ")", null);
@@ -7190,6 +7396,7 @@ public class MainActivity extends Activity {
         if (handleNativeAboutKey(e)) return true;
         if (handleNativeSheetKey(e)) return true;
         if (handleNativeEpisodeStripKey(e)) return true;
+        if (handleNativeRecentKey(e)) return true;
         // The Up Next card owns the remote while it's up — otherwise OK/arrows fell through to
         // toggle-chrome / seek and the user could never trigger Play Next (binge flow was broken).
         if (nativeUpNextVisible) return handleNativeUpNextKey(e);
@@ -7252,6 +7459,31 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+        }
+        // TiviMate-style Live TV shortcuts when OSD chrome is hidden:
+        // Tap Right = instant previous channel (A↔B), Hold Right (~420ms) = Last 4 channels bar,
+        // Tap Left = Live TV Guide. (When chrome IS visible, Left/Right still walk OSD buttons above.)
+        if ("live".equals(nativeMode) && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (e.getAction() == KeyEvent.ACTION_UP) openNativeLiveGuide();
+                return true;
+            }
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                if (e.getRepeatCount() == 0 && !nativeRightDown) {
+                    nativeRightDown = true;
+                    nativeRightHoldTriggered = false;
+                    nativeToastHandler.removeCallbacks(nativeRightHoldRunnable);
+                    nativeToastHandler.postDelayed(nativeRightHoldRunnable, 420L);
+                }
+                return true;
+            }
+            if (e.getAction() == KeyEvent.ACTION_UP) {
+                boolean held = nativeRightHoldTriggered;
+                cancelNativeRightHold();
+                if (!held) switchNativePreviousLiveChannel();
+                return true;
+            }
+            return true;
         }
         if (e.getAction() != KeyEvent.ACTION_DOWN) {
             return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
@@ -8744,6 +8976,8 @@ public class MainActivity extends Activity {
     }
 
     private void clearNativeEpisodes() {
+        cancelNativeRightHold();
+        closeNativeRecentBar();
         nativeEpisodeStripOpen = false;
         nativeEpisodeScrollAtMs = 0L;
         if (nativeEpisodeStrip != null) {
@@ -11260,6 +11494,7 @@ public class MainActivity extends Activity {
             else if (nativeSheetOpen()) hideNativeSheet();
             else if (nativeAboutOpen) hideNativeTitleInfo();
             else if (nativeEpisodeStripOpen) closeNativeEpisodeStrip();
+            else if (nativeRecentBarOpen) closeNativeRecentBar();
             else if (!dismissNativeChromeForBack()) closeNativePlayback(true);
             return;
         }

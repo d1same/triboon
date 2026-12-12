@@ -13856,3 +13856,84 @@ test('Settings D-pad form navigation lands on full-width .catRow checkboxes (Ski
   assert.strictEqual(dpadForm({}, 'ArrowUp'), true);
   assert.strictEqual(focused.id, 'prefSignOut');
 });
+
+test('Live TV TiviMate controls: 3s anti-surf dwell, previous channel A/B flip-flop, last 4 bar, and Left=Guide across all platforms', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('const LIVE_RECENT_KEY =');
+  const end = html.indexOf('function showLiveNotice(', start);
+  assert.ok(start > 0 && end > start, 'web/index.html defines Live TV recent-channel history helpers');
+  const snippet = html.slice(start, end);
+
+  let fakeNow = 10000;
+  const store = new Map();
+  const S = { liveCur: null, liveChannels: [], liveList: [] };
+  const fakeDate = { now: () => fakeNow };
+  const api = new Function('S', 'Date', 'localStorage', 'liveChannelByIdx', 'liveChannelShortName', 'liveSplitEnabled', 'activeLiveChannelIdx', 'setTimeout', 'clearTimeout',
+    `${snippet}\nreturn { beginLiveDwell, commitLiveDwell, getLiveRecentChannels, loadLiveRecent };`)(
+    S,
+    fakeDate,
+    { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) },
+    () => null,
+    (it) => it.title,
+    () => false,
+    () => S.liveCur,
+    () => 1,
+    () => {},
+  );
+
+  // 1) Intentional tune ESPN -> quick zap hops CNN (200ms) & Fox (400ms) -> land on HBO:
+  //    only ESPN is recorded (rapid surf hops are ignored by the 3s dwell guard)
+  S.liveCur = 1; api.beginLiveDwell({ _channel: 1, _chid: 'espn', title: 'ESPN', genre: 'Sports' }, true);
+  fakeNow += 200;
+  S.liveCur = 2; api.beginLiveDwell({ _channel: 2, _chid: 'cnn', title: 'CNN', genre: 'News' }, false);
+  fakeNow += 400;
+  S.liveCur = 3; api.beginLiveDwell({ _channel: 3, _chid: 'fox', title: 'Fox', genre: 'News' }, false);
+  fakeNow += 300;
+  S.liveCur = 4; api.beginLiveDwell({ _channel: 4, _chid: 'hbo', title: 'HBO', genre: 'Movies' }, false);
+  assert.deepStrictEqual(api.getLiveRecentChannels(4).map((c) => c.name), ['ESPN']);
+
+  // 2) Dwell >= 3s on HBO, then zap to NBC -> HBO is now #1 (PREV) and ESPN is #2
+  fakeNow += 3500;
+  S.liveCur = 5; api.beginLiveDwell({ _channel: 5, _chid: 'nbc', title: 'NBC', genre: 'News' }, false);
+  assert.deepStrictEqual(api.getLiveRecentChannels(4).map((c) => c.name), ['HBO', 'ESPN']);
+
+  // 3) Tune 4 more intentional channels (after only 1s on zapped NBC -> NBC skipped by 3s dwell) -> capped at 4 excluding current
+  for (const [idx, name] of [[6, 'CBS'], [7, 'ABC'], [8, 'TNT'], [9, 'TBS']]) {
+    fakeNow += 1000;
+    S.liveCur = idx;
+    api.beginLiveDwell({ _channel: idx, title: name, genre: 'Live' }, true);
+  }
+  const top4 = api.getLiveRecentChannels(4);
+  assert.strictEqual(top4.length, 4);
+  assert.deepStrictEqual(top4.map((c) => c.name), ['TNT', 'ABC', 'CBS', 'HBO']);
+
+  // 4) Cross-platform wiring checks (Web, Android TV, Apple TV, Roku, Windows)
+  assert.match(html, /window\.__tvNativeLivePrev = \(\) =>/);
+  assert.match(html, /window\.__tvNativeLiveRecentList = \(\) =>/);
+  assert.match(html, /id="pRecent"/);
+
+  const androidJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(androidJava, /private void switchNativePreviousLiveChannel\(\)/);
+  assert.match(androidJava, /private void openNativeRecentChannels\(\)/);
+  assert.match(androidJava, /if \(handleNativeRecentKey\(e\)\) return true;/);
+  assert.match(androidJava, /nativeRightHoldRunnable, 420L/);
+  assert.match(androidJava, /if \(code == KeyEvent\.KEYCODE_DPAD_LEFT\)[\s\S]+?openNativeLiveGuide\(\)/);
+
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  const tvPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVPlayerView.swift'), 'utf8');
+  assert.match(tvState, /func switchToPreviousIPTVChannel\(\)/);
+  assert.match(tvState, /var recentOtherIPTVChannels:\s*\[IPTVChannel\]/);
+  assert.match(tvPlayer, /if direction == \.right \{\s*appState\.switchToPreviousIPTVChannel\(\)/);
+  assert.match(tvPlayer, /if direction == \.left \{\s*hideTask\?\.cancel\(\)\s*showChannelDrawer = true/);
+  assert.match(tvPlayer, /Text\("RECENT CHANNELS"\)/);
+
+  const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+  assert.match(rokuMain, /sub openLiveRecentPicker\(\)/);
+  assert.match(rokuMain, /sub onLiveRightHoldFired\(\)/);
+  assert.match(rokuMain, /m\.liveRightHoldTimer\.duration = 0\.42/);
+
+  const winRs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'src-tauri', 'src', 'player.rs'), 'utf8');
+  const winJs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.js'), 'utf8');
+  assert.match(winRs, /ControlAction::LivePrev[\s\S]+?__tvNativeLivePrev/);
+  assert.match(winJs, /send\('live_prev'\)/);
+});

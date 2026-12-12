@@ -70,6 +70,17 @@ sub init()
     m.liveFavIds = {}
     m.liveSearchQuery = ""
     m.lastLiveChannel = invalid
+    m.liveRecentChannels = []
+    m.liveDwellSpan = invalid
+    m.liveDwellIntentional = false
+    m.nextTuneFromZap = false
+    m.liveRightDown = false
+    m.liveRightHeld = false
+    m.liveRightHoldTimer = CreateObject("roSGNode", "Timer")
+    m.liveRightHoldTimer.duration = 0.42
+    m.liveRightHoldTimer.repeat = false
+    m.liveRightHoldTimer.observeField("fire", "onLiveRightHoldFired")
+    m.recentPickerItems = []
     m.liveSelectedCatIdx = 0
     m.liveGuideBatchCache = {}
     m.liveGuideLoadedOffset = -1
@@ -1381,6 +1392,12 @@ sub clearUserSessionCaches()
     if m.searchKeyboard <> invalid then m.searchKeyboard.text = ""
     m.detailContext = invalid
     m.lastLiveChannel = invalid
+    m.liveRecentChannels = []
+    m.liveDwellSpan = invalid
+    m.liveDwellIntentional = false
+    m.liveRightDown = false
+    m.liveRightHeld = false
+    if m.liveRightHoldTimer <> invalid then m.liveRightHoldTimer.control = "stop"
 end sub
 
 function backdropImgSize() as String
@@ -6333,17 +6350,39 @@ sub handleIptvPlay(res as Object)
     startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
 end sub
 
+sub recordLiveRecentChannel(chIdx as Integer, chId as String, chTitle as String, chPos as Integer)
+    entry = { idx: chIdx, id: chId, title: chTitle, chPos: chPos }
+    nextList = [entry]
+    if m.liveRecentChannels <> invalid
+        for each existing in m.liveRecentChannels
+            if existing <> invalid and existing.idx <> chIdx and nextList.Count() < 5
+                nextList.Push(existing)
+            end if
+        end for
+    end if
+    m.liveRecentChannels = nextList
+    m.lastLiveChannel = entry
+end sub
+
+sub commitLiveDwellIfReady()
+    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid then return
+    elapsedMs = 0
+    if m.liveDwellSpan <> invalid then elapsedMs = m.liveDwellSpan.TotalMilliseconds()
+    if m.liveDwellIntentional = true or elapsedMs >= 3000
+        recordLiveRecentChannel(m.playContext.channelIdx, m.playContext.channelId, m.playContext.title, m.liveChannelPos)
+    end if
+end sub
+
 sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
+    fromZap = (m.nextTuneFromZap = true)
+    m.nextTuneFromZap = false
     if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
         if m.playContext.channelIdx <> channelIdx
-            m.lastLiveChannel = {
-                idx: m.playContext.channelIdx,
-                id: m.playContext.channelId,
-                title: m.playContext.title,
-                pos: m.liveChannelPos
-            }
+            commitLiveDwellIfReady()
         end if
     end if
+    m.liveDwellSpan = CreateObject("roTimespan")
+    m.liveDwellIntentional = not fromZap
     m.playSeq = m.playSeq + 1
     m.activePlaySeq = m.playSeq
     fmtTitle = TriboonFormatText(title)
@@ -6385,18 +6424,78 @@ sub updateLivePlayerEpgLine()
             return
         end if
     end if
-    m.playerEpgLine.text = "UP/DOWN Surf Channels   •   REPLAY Last Channel   •   OK Controls"
+    m.playerEpgLine.text = "UP/DOWN Surf  •  RIGHT Prev (Hold: Recent 4)  •  LEFT Guide  •  OK Controls"
     m.playerEpgLine.visible = true
 end sub
 
+function getLiveRecentChoices() as Object
+    curIdx = -1
+    if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
+        curIdx = m.playContext.channelIdx
+    end if
+    out = []
+    if m.liveRecentChannels <> invalid
+        for each item in m.liveRecentChannels
+            if item <> invalid and item.idx <> curIdx and out.Count() < 4
+                out.Push(item)
+            end if
+        end for
+    end if
+    return out
+end function
+
+sub openLiveRecentPicker()
+    choices = getLiveRecentChoices()
+    if choices.Count() = 0
+        m.playerStatus.text = "No recent channels yet"
+        showPlayerHud()
+        return
+    end if
+    m.recentPickerItems = choices
+    dlg = CreateObject("roSGNode", "StandardMessageDialog")
+    dlg.title = "Recent Channels"
+    dlg.message = ["Pick one of your last channels"]
+    btns = []
+    for i = 0 to choices.Count() - 1
+        ch = choices[i]
+        prefix = ""
+        if i = 0 then prefix = "PREV · "
+        btns.Push(prefix + TriboonFormatText(ch.title))
+    end for
+    dlg.buttons = btns
+    dlg.observeField("buttonSelected", "onLiveRecentDialogSelected")
+    m.top.dialog = dlg
+end sub
+
+sub onLiveRecentDialogSelected()
+    dlg = m.top.dialog
+    if dlg = invalid then return
+    pickIdx = dlg.buttonSelected
+    m.top.dialog = invalid
+    if pickIdx >= 0 and m.recentPickerItems <> invalid and pickIdx < m.recentPickerItems.Count()
+        ch = m.recentPickerItems[pickIdx]
+        if ch.chPos <> invalid then m.liveChannelPos = ch.chPos
+        tuneLiveChannel(ch.idx, ch.id, ch.title)
+    end if
+end sub
+
+sub onLiveRightHoldFired()
+    if m.liveRightDown <> true then return
+    m.liveRightHeld = true
+    if m.activeView = "player" and m.playContext <> invalid and m.playContext.kind = "livetv" and not m.hudVisible
+        openLiveRecentPicker()
+    end if
+end sub
+
 sub recallLastLiveChannel()
-    if m.lastLiveChannel = invalid
+    choices = getLiveRecentChoices()
+    if choices.Count() = 0
         m.playerStatus.text = "No previous channel yet"
         showPlayerHud()
         return
     end if
-    prev = m.lastLiveChannel
-    m.liveChannelPos = prev.pos
+    prev = choices[0]
+    if prev.chPos <> invalid then m.liveChannelPos = prev.chPos
     tuneLiveChannel(prev.idx, prev.id, prev.title)
 end sub
 
@@ -6428,6 +6527,7 @@ sub stepLiveChannel(delta as Integer)
     chName = "Channel"
     if ch.name <> invalid and ch.name.ToStr() <> "" then chName = ch.name.ToStr()
     if ch.idx = invalid then return
+    m.nextTuneFromZap = true
     tuneLiveChannel(Int(Val(ch.idx.ToStr())), cid, chName)
 end sub
 
@@ -7725,8 +7825,22 @@ sub handleSourcesSearch(res as Object)
     m.top.dialog = dlg
 end sub
 
+function handleLiveKeyRelease(key as String) as Boolean
+    if key = "right" and m.liveRightDown = true
+        wasHeld = (m.liveRightHeld = true)
+        m.liveRightDown = false
+        m.liveRightHeld = false
+        if m.liveRightHoldTimer <> invalid then m.liveRightHoldTimer.control = "stop"
+        if not wasHeld and m.activeView = "player" and m.playContext <> invalid and m.playContext.kind = "livetv" and not m.hudVisible
+            recallLastLiveChannel()
+        end if
+        return true
+    end if
+    return false
+end function
+
 function onKeyEvent(key as String, press as Boolean) as Boolean
-    if not press then return false
+    if not press then return handleLiveKeyRelease(key)
 
     ' Roku MarkupGrid / MarkupList fire itemSelected synchronously inside OK before
     ' returning from onKeyEvent. When itemSelected switches views/focus (e.g. TV Shows
@@ -8035,6 +8149,18 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if isLiveNow and (key = "channeldown" or (key = "down" and not m.hudVisible))
             stepLiveChannel(1)
+            return true
+        else if isLiveNow and not m.hudVisible and key = "right"
+            m.liveRightDown = true
+            m.liveRightHeld = false
+            if m.liveRightHoldTimer <> invalid
+                m.liveRightHoldTimer.control = "stop"
+                m.liveRightHoldTimer.control = "start"
+            end if
+            return true
+        else if isLiveNow and not m.hudVisible and key = "left"
+            commitLiveDwellIfReady()
+            stopPlayerAndReturn()
             return true
         else if m.hudVisible
             if key = "left"

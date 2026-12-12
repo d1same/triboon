@@ -137,6 +137,25 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-12, v3.7.13 — TiviMate-Style Live TV Remote Controls Across All Platforms (Previous Channel, Last 4 Bar & Left=Guide):
+- What changed:
+  - **Web / Tizen / webOS / iOS WebView (`web/index.html`, `test/phase4.test.js`):**
+    - Added lightweight 5-item `localStorage` recent-channel ring buffer with 3-second anti-surf dwell so rapid `Up`/`Down` channel surfing hops do not pollute history.
+    - When Live TV OSD is hidden: Tap `Right` = instant previous channel (A↔B), Hold `Right` (`420ms`) = Quiet Graphite Last 4 Channels strip (`#pRecent` with `PREV` badge and cached live EPG title), Tap `Left` = Live TV Guide. Exposed `__tvNativeLivePrev`, `__tvNativeLiveRecentList`, and updated `__tvNativeLiveSelect`.
+  - **Android TV / Fire TV (`android/app/src/main/java/app/triboon/tv/MainActivity.java`):**
+    - Added native ExoPlayer `DPAD_RIGHT` (tap = instant previous channel, 420ms hold = native Quiet Graphite Last 4 Channels card bar) and `DPAD_LEFT` (= PiP Live Guide) when chrome is hidden.
+  - **Apple TV (`clients/apple/Sources/tvOS/TVAppState.swift`, `TVPlayerView.swift`):**
+    - Added 3s anti-surf recent-channel history (`UserDefaults`), `.right` = instant previous channel, `.left` = Live Channels drawer with a **RECENT CHANNELS** (Last 4) quick-pick row at top, plus a `Prev Ch` OSD button.
+  - **Roku (`clients/roku/components/MainScene.brs`):**
+    - Upgraded channel history to 4-item recent list with 3s `roTimespan` dwell; when HUD is hidden: Tap `Right` = previous channel, Hold `Right` (`420ms`) = Recent Channels picker, Tap `Left` = Live TV Guide.
+  - **Windows (`clients/windows-px8/src-tauri/src/player.rs`, `ui/player.js`):**
+    - Added `ControlAction::LivePrev` (`Right` = previous channel, `Left` = Guide when controls are hidden).
+- Automated verification:
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`exit 0`, 0 lint errors).
+  - Windows Rust (`cargo test --no-default-features`): **49 / 49 pass**.
+  - Tag-mode release contract + all 8 client/store suites + `phase4.test.js` behavioral TiviMate dwell/flip-flop test (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.13`): all pass, 0 fail.
+  - Version alignment: `package.json`, Android (`507` / `3.7.13`), Apple (`507` / `3.7.13`), Roku (`major=3, minor=7, build=13`), Tizen (`3.7.13`), webOS (`3.7.13`), and Windows Tauri/Cargo/package.json (`3.7.13`) all aligned.
+
 2026-12-11, v3.7.12 — Clean Immutable Release for YouTube 720p HD Trailer Fix (Build 506):
 - What changed:
   - Updated legacy `test/phase4.test.js:4112` contract assertion from retired SABR-broken `youtube:player_client=android` to default extraction + `android_vr` fallback so the full 1,602-test CI suite + Docker + GitHub Release publish cleanly.

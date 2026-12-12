@@ -1142,6 +1142,13 @@
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
     const controlsWereHidden = document.body.classList.contains('controls-hidden');
+    if (state.mode === 'live' && controlsWereHidden && !isPanelOpen() && !upNextVisible()
+      && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      if (event.key === 'ArrowLeft') $('guide').click();
+      else send('live_prev');
+      return;
+    }
     showControls(false);
 
     if (event.key === 'Escape' || event.key === 'Backspace' || event.key === 'BrowserBack') {

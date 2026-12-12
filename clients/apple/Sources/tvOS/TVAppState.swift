@@ -2375,6 +2375,12 @@ final class TVAppState: ObservableObject {
 
     @Published var activeLiveChannelIdx: Int?
     @Published var liveZapToast: String?
+    @Published var recentLiveChannelIdxs: [Int] = []
+    private static let recentLiveKey = "triboon.tv.recentLiveChannels"
+    private var liveDwellChannelIdx: Int?
+    private var liveDwellStartedAt: Date?
+    private var liveDwellIntentional: Bool = false
+    private var liveDwellTask: Task<Void, Never>?
     private var liveZapToastTask: Task<Void, Never>?
     private var liveZapTask: Task<Void, Never>?
     private var errorBannerTask: Task<Void, Never>?
@@ -2409,11 +2415,88 @@ final class TVAppState: ObservableObject {
         showError(error.localizedDescription)
     }
 
-    func playIPTVChannel(_ channel: IPTVChannel, zapScopeCategory: String? = nil) async {
+    var recentOtherIPTVChannels: [IPTVChannel] {
+        let cur = activeLiveChannelIdx
+        if recentLiveChannelIdxs.isEmpty, let saved = UserDefaults.standard.array(forKey: Self.recentLiveKey) as? [Int], !saved.isEmpty {
+            return saved.filter { $0 != cur }.compactMap { channel(forIdx: $0) }.prefix(4).map { $0 }
+        }
+        return recentLiveChannelIdxs
+            .filter { $0 != cur }
+            .compactMap { channel(forIdx: $0) }
+            .prefix(4)
+            .map { $0 }
+    }
+
+    private func recordRecentLiveChannelIdx(_ idx: Int) {
+        if recentLiveChannelIdxs.isEmpty, let saved = UserDefaults.standard.array(forKey: Self.recentLiveKey) as? [Int] {
+            recentLiveChannelIdxs = Array(saved.prefix(5))
+        }
+        var next = recentLiveChannelIdxs.filter { $0 != idx }
+        next.insert(idx, at: 0)
+        if next.count > 5 { next = Array(next.prefix(5)) }
+        recentLiveChannelIdxs = next
+        UserDefaults.standard.set(next, forKey: Self.recentLiveKey)
+    }
+
+    private func commitLiveDwell(force: Bool = false) {
+        liveDwellTask?.cancel()
+        liveDwellTask = nil
+        guard let idx = liveDwellChannelIdx else { return }
+        let elapsed = liveDwellStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if force || liveDwellIntentional || elapsed >= 3.0 {
+            recordRecentLiveChannelIdx(idx)
+        }
+        liveDwellChannelIdx = nil
+        liveDwellStartedAt = nil
+        liveDwellIntentional = false
+    }
+
+    private func beginLiveDwell(for idx: Int, intentional: Bool) {
+        if liveDwellChannelIdx == idx {
+            if intentional { liveDwellIntentional = true }
+            return
+        }
+        commitLiveDwell(force: false)
+        liveDwellChannelIdx = idx
+        liveDwellStartedAt = Date()
+        liveDwellIntentional = intentional
+        if !intentional {
+            liveDwellTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard !Task.isCancelled, let self, self.liveDwellChannelIdx == idx else { return }
+                self.liveDwellIntentional = true
+            }
+        }
+    }
+
+    func switchToPreviousIPTVChannel() {
+        guard let target = recentOtherIPTVChannels.first else {
+            showLiveZapToast("No previous channel yet")
+            return
+        }
+        showLiveZapToast("↩ \(target.name)")
+        liveZapTask?.cancel()
+        liveZapTask = Task { @MainActor [weak self] in
+            await self?.playIPTVChannel(target, fromZap: false)
+        }
+    }
+
+    private func showLiveZapToast(_ message: String) {
+        liveZapToast = message
+        liveZapToastTask?.cancel()
+        liveZapToastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.liveZapToast = nil
+        }
+    }
+
+    func playIPTVChannel(_ channel: IPTVChannel, zapScopeCategory: String? = nil, fromZap: Bool = false) async {
         guard let api, let origin = serverOrigin else { return }
         if let zapScopeCategory, !zapScopeCategory.isEmpty {
             activeLiveZapCategory = zapScopeCategory
         }
+        beginLiveDwell(for: channel.idx, intentional: !fromZap)
         playbackStartTask?.cancel()
         isStartingPlayback = true
         errorBanner = nil
@@ -2488,20 +2571,15 @@ final class TVAppState: ObservableObject {
         let nextIndex = (curIndex + step + list.count) % list.count
         let target = list[nextIndex]
         activeLiveChannelIdx = target.idx
-        liveZapToast = "\(nextIndex + 1)/\(list.count) · \(target.name)"
-        liveZapToastTask?.cancel()
-        liveZapToastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            guard !Task.isCancelled else { return }
-            self?.liveZapToast = nil
-        }
+        showLiveZapToast("\(nextIndex + 1)/\(list.count) · \(target.name)")
         liveZapTask?.cancel()
         liveZapTask = Task { @MainActor [weak self] in
-            await self?.playIPTVChannel(target)
+            await self?.playIPTVChannel(target, fromZap: true)
         }
     }
 
     func stopPlayback(saveProgress: Bool = true) {
+        commitLiveDwell(force: false)
         liveZapTask?.cancel()
         liveZapTask = nil
         clearPlaybackSideTasks()

@@ -978,6 +978,7 @@ enum ControlAction {
     Minimize,
     LiveFavoriteToggle,
     LiveZap(i32),
+    LivePrev,
     RequestState,
     OpenGuide,
     CloseGuide,
@@ -1161,6 +1162,7 @@ fn parse_control(
             let direction = number_from_payload(&payload, &["direction", "value"]).unwrap_or(1.0);
             Ok(ControlAction::LiveZap(if direction < 0.0 { -1 } else { 1 }))
         }
+        "live_prev" => Ok(ControlAction::LivePrev),
         "request_state" => Ok(ControlAction::RequestState),
         "open_guide" => Ok(ControlAction::OpenGuide),
         "close_guide" => Ok(ControlAction::CloseGuide),
@@ -4225,6 +4227,11 @@ fn handle_control(
         ControlAction::LiveZap(direction) => {
             if active.mode == SessionMode::Live {
                 eval_callback(app, "__tvNativeLiveZap", vec![json!(direction)]);
+            }
+        }
+        ControlAction::LivePrev => {
+            if active.mode == SessionMode::Live {
+                eval_callback(app, "__tvNativeLivePrev", Vec::new());
             }
         }
         ControlAction::OpenGuide => active.ui.guide = true,
