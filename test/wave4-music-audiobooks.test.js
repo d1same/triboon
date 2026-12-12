@@ -1017,3 +1017,43 @@ test('audiobooks: zero-indexer servers show only playable free classics and neve
   assert.match(webSrc, /const useExternal = abHasExternalSources\(\);/, 'audiobook search skips Audible when no external sources exist');
   assert.match(webSrc, /async function abLoadRelated\([\s\S]*if \(!abHasExternalSources\(\)\) return;/, 'related Audible books hidden when no external sources exist');
 });
+
+test('trailers: never force SABR-broken android client, prefer H.264+AAC HLS pair, and serve localFile with HTTP 206 Ranges', () => {
+  const ytmusic = require('../server/ytmusic');
+  const ytmSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'ytmusic.js'), 'utf8');
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+
+  // 1) Must NOT hardcode SABR-broken youtube:player_client=android
+  assert.doesNotMatch(ytmSrc, /youtube:player_client=android['"`]/, 'must not hardcode SABR-broken android client');
+  assert.match(ytmSrc, /aac_adtstoasc[\s\S]+?\+faststart/, 'HLS trailer mux uses lossless copy + aac_adtstoasc + faststart');
+
+  // 2) pickBestHlsTrailerPair selects H.264 (avc1) over VP9/AV1, respects 720p default cap, and picks original/English 234 AAC
+  const pickHls = ytmusic._pickBestHlsTrailerPair;
+  assert.strictEqual(typeof pickHls, 'function');
+  const pair = pickHls({
+    formats: [
+      { format_id: '233', protocol: 'm3u8_native', vcodec: 'none', acodec: undefined, url: 'https://a/233.m3u8' },
+      { format_id: '234-0', protocol: 'm3u8_native', vcodec: 'none', acodec: undefined, language: 'fr', format_note: 'French', url: 'https://a/234-fr.m3u8' },
+      { format_id: '234-1', protocol: 'm3u8_native', vcodec: 'none', acodec: undefined, language: 'en', format_note: 'English (original)', url: 'https://a/234-en.m3u8' },
+      { format_id: '609', protocol: 'm3u8_native', vcodec: 'vp09.00.31.08', acodec: 'none', height: 720, tbr: 2000, url: 'https://v/609.m3u8' },
+      { format_id: '232', protocol: 'm3u8_native', vcodec: 'avc1.4D401F', acodec: 'none', height: 720, tbr: 1500, url: 'https://v/232.m3u8' },
+      { format_id: '270', protocol: 'm3u8_native', vcodec: 'avc1.640028', acodec: 'none', height: 1080, tbr: 3200, url: 'https://v/270.m3u8' },
+      { format_id: '136', protocol: 'https', vcodec: 'avc1.4D401F', acodec: 'none', height: 720, url: 'https://v/136.mp4' },
+    ],
+  });
+  assert.ok(pair, 'finds an HLS H.264 + AAC pair');
+  assert.strictEqual(pair.video.format_id, '232', 'defaults to 720p H.264 (avc1) over VP9 and 1080p');
+  assert.strictEqual(pair.audio.format_id, '234-1', 'picks original English 234 AAC over foreign dub / 233');
+
+  const pair1080 = pickHls({
+    formats: [
+      { format_id: '234', protocol: 'm3u8_native', vcodec: 'none', acodec: undefined, url: 'https://a/234.m3u8' },
+      { format_id: '270', protocol: 'm3u8_native', vcodec: 'avc1.640028', acodec: 'none', height: 1080, tbr: 3200, url: 'https://v/270.m3u8' },
+    ],
+  });
+  assert.strictEqual(pair1080.video.format_id, '270', 'falls back to 1080p H.264 when no <=720p stream exists');
+  assert.strictEqual(pickHls({ formats: [{ format_id: '18', protocol: 'https', vcodec: 'avc1', acodec: 'mp4a', height: 360, url: 'https://v/18.mp4' }] }), null);
+
+  // 3) proxyResolvedYoutube supports rec.localFile with HTTP 206 Partial Content + Accept-Ranges
+  assert.match(srvSrc, /if \(rec && rec\.localFile\)[\s\S]+?'accept-ranges': 'bytes'[\s\S]+?'content-range': `bytes \$\{start\}-\$\{end\}\/\$\{total\}`|if \(rec && rec\.localFile\)[\s\S]+?headers\['content-range'\] = `bytes \$\{start\}-\$\{end\}\/\$\{total\}`/);
+});

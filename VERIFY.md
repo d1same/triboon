@@ -137,6 +137,18 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-11, v3.7.11 — Fix Broken YouTube Trailers (SABR/PO-Token 403 Bypass + Lossless 720p HD Faststart Remux):
+- What changed:
+  - **YouTube Trailer Resolution & Lossless HD Remux (`server/ytmusic.js`, `server/index.js`, `web/index.html`, `test/wave4-music-audiobooks.test.js`):**
+    - Removed hardcoded `youtube:player_client=android` (broken by YouTube SABR-only enforcement returning zero video formats).
+    - Added `pickBestHlsTrailerPair()` (strictly H.264 `avc1` + original/English AAC, default 720p cap via `TRIBOON_TRAILER_MAX_HEIGHT`) + lossless `ffmpeg -c copy -bsf:a aac_adtstoasc -movflags +faststart` remuxing into a bounded `/tmp/triboon-trailers` LRU cache (max 4 files, 15 min TTL, cleaned on exit) to bypass YouTube's PO-Token 403s on progressive `itag 18` while keeping Vimeo direct progressive.
+    - Extended `proxyResolvedYoutube()` in `server/index.js` to serve remuxed `localFile` MP4s with full HTTP `206 Partial Content`, `Accept-Ranges: bytes`, and `HEAD` support (compatible with Apple TV/iOS AVPlayer, Safari, Roku, Android TV, Windows, Tizen, webOS, and Web).
+    - Bumped trailer startup watchdog in `web/index.html` from `12s` to `18s` for cold HD muxing.
+- Automated & live verification:
+  - Live inside Triboon Docker container (`yt-dlp 2026.12.06` + `ffmpeg`): verified 5/5 real trailers (`Avatar: The Way of Water`, `Dune: Part Two`, `Deadpool & Wolverine`, `Avengers: Infinity War`, `Inception`, including 2 previously 403-blocked studio trailers) remuxing cleanly to `1280×720` `faststart` MP4s (`9.5–16.4 MB`, `4.2–6.4s` cold), LRU capped at 4 files, and `0` files after shutdown cleanup.
+  - Tag-mode release contract + all 8 client/store suites + `wave4-music-audiobooks.test.js` + `demo-seed.test.js` (`GITHUB_REF_TYPE=tag`, `GITHUB_REF_NAME=v3.7.11`): all pass, 0 fail.
+  - Version alignment: `package.json`, Android (`505` / `3.7.11`), Apple (`505` / `3.7.11`), Roku (`major=3, minor=7, build=11`), Tizen (`3.7.11`), webOS (`3.7.11`), and Windows Tauri/Cargo/package.json (`3.7.11`) all aligned.
+
 2026-12-11, v3.7.10 — D-pad Skip Profile Picker Focus Fix (Android/Web/tvOS) & Automatic Apple App Store Publishing (iPhone/iPad/Apple TV):
 - What changed:
   - **Settings D-pad Checkbox Focus (`web/index.html`, `test/phase4.test.js`):**

@@ -28505,11 +28505,11 @@ async function loadTrailerSource(title, gen) {
   const video = $('trailerBox').querySelector('video');
   if (!video) return;
   clearTimeout(S._trailerStartT);
-  // Bounded 12s startup watchdog: if a YouTube/Vimeo clip hangs before first frame, fall through to the next alt clip.
+  // Bounded 18s startup watchdog: allows cold 1080p trailer resolve + lossless faststart mux while still falling through on hangs.
   S._trailerStartT = setTimeout(() => {
     if (S.trailerGen !== gen || $('trailer').classList.contains('loaded')) return;
     advanceTrailerSource(title, gen, new Error('trailer startup timed out'));
-  }, 12000);
+  }, 18000);
   syncTrailerTransportUi();
   try {
     prefetchTrailerStream(clip);

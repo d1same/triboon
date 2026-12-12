@@ -15318,6 +15318,56 @@ Object.assign(H, {
         return;
       }
       if (closed || ctx.res.destroyed) return;
+      // Local faststart-remuxed trailer MP4 (lossless 720p/1080p H.264+AAC): serve directly with
+      // full HTTP 206 Partial Content Range support so Apple AVPlayer, Safari, Roku, Android TV,
+      // and web browsers all play and seek cleanly without YouTube PO-Token 403s.
+      if (rec && rec.localFile) {
+        let st;
+        try { st = fs.statSync(rec.localFile); } catch { st = null; }
+        if (!st || !st.isFile() || st.size <= 0) {
+          if (attempt + 1 < MAX_STREAM_ATTEMPTS && !ctx.res.headersSent) return void retryLater(attempt);
+          if (!ctx.res.headersSent) send(ctx.res, 502, { error: `${failLabel} cache expired` });
+          return;
+        }
+        const total = st.size;
+        let start = 0, end = total - 1, status = 200;
+        if (range) {
+          const m = /^bytes=(\d*)-(\d*)$/i.exec(String(range).trim());
+          if (!m) {
+            ctx.res.writeHead(416, { 'content-range': `bytes */${total}` });
+            ctx.res.end();
+            return;
+          }
+          if (m[1] === '' && m[2] !== '') {
+            const suffix = Math.min(total, parseInt(m[2], 10) || 0);
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          } else {
+            start = parseInt(m[1], 10) || 0;
+            end = m[2] !== '' ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+          }
+          if (start >= total || start > end) {
+            ctx.res.writeHead(416, { 'content-range': `bytes */${total}` });
+            ctx.res.end();
+            return;
+          }
+          status = 206;
+        }
+        const headers = {
+          'content-type': rec.mime || 'video/mp4',
+          'accept-ranges': 'bytes',
+          'content-length': String(end - start + 1),
+          'cache-control': 'private, no-store',
+        };
+        if (status === 206) headers['content-range'] = `bytes ${start}-${end}/${total}`;
+        ctx.res.writeHead(status, headers);
+        if (isHead) { ctx.res.end(); return; }
+        const rs = fs.createReadStream(rec.localFile, { start, end });
+        activeUpstream = rs;
+        rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
+        rs.pipe(ctx.res);
+        return;
+      }
       // Never serve raw .m3u8 text to an <audio> element (Chrome/Edge/Firefox/Android WebView
       // reject application/vnd.apple.mpegurl and cascade-skip the entire music queue).
       if (rejectHls && rec.mime === 'application/vnd.apple.mpegurl') {

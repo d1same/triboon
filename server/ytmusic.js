@@ -185,6 +185,7 @@ function killAllChildren() {
     try { p.kill('SIGKILL'); } catch {}
     _activeChildren.delete(p);
   }
+  cleanupTrailerMuxFiles();
 }
 
 // Run yt-dlp and collect stdout JSON (single object or NDJSON), with a hard timeout.
@@ -768,13 +769,64 @@ async function resolveStream(id, { cookiesPath, force = false } = {}) {
 }
 function _peekCached(id, cookiesPath) { return _streamCache.get(streamCacheKey(id, cookiesPath)) || null; }
 
-// Trailers: one muxed file. YouTube uses one Android client (720p/360p). Vimeo is a
-// real progressive file up to 1080p — no DASH remux. Extra YouTube clients made load sit.
-const VIDEO_FORMAT = '22/18/best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]';
+// Trailers: YouTube's legacy `android` client is SABR-only (returns only storyboard images)
+// and progressive `https` itag 18 frequently returns 403 without a PO Token. Default yt-dlp
+// extraction exposes 720p/1080p `m3u8_native` H.264 + AAC streams that return 200 reliably;
+// remuxing them with `ffmpeg -c copy -bsf:a aac_adtstoasc -movflags +faststart` (~1.5-2.2s,
+// zero transcode CPU) yields a real seekable 1080p MP4 compatible with Web, Android TV,
+// Apple TV/iOS AVPlayer, Roku, Windows, Tizen, and webOS. Vimeo stays direct progressive MP4.
+const VIDEO_FORMAT = '22/18/best[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=m3u8]/best[acodec!=none][vcodec!=none][protocol^=http][protocol!*=m3u8]/best[ext=mp4][acodec!=none][vcodec!=none]/best[acodec!=none][vcodec!=none]/best';
 const VIMEO_FORMAT = 'best[ext=mp4][height<=1080][acodec!=none]/best[height<=1080][acodec!=none]/best[acodec!=none]';
-const VIDEO_EXTRACTOR_ARGS = 'youtube:player_client=android';
+const VIDEO_FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=android_vr';
+const TRAILER_MUX_MAX_FILES = 4;
+const TRAILER_MUX_MAX_DURATION_SEC = 420;
+const TRAILER_MUX_TTL_MS = 15 * 60 * 1000;
+const TRAILER_MUX_MAX_HEIGHT = Math.max(360, Math.min(1080, parseInt(process.env.TRIBOON_TRAILER_MAX_HEIGHT || '720', 10) || 720));
 const _videoStreamCache = new Map();
 const _videoStreamInflight = new Map();
+const _trailerMuxFiles = new Map(); // cacheKey -> { file, at, bytes }
+let _ffmpegBin;
+
+function detectFfmpegForTrailers() {
+  if (_ffmpegBin !== undefined) return _ffmpegBin;
+  const cands = [process.env.FFMPEG_PATH, 'ffmpeg', 'ffmpeg.exe'].filter(Boolean);
+  for (const bin of cands) {
+    try {
+      const r = spawnSync(bin, ['-version'], { timeout: 4000, windowsHide: true });
+      if (r.status === 0) { _ffmpegBin = bin; return _ffmpegBin; }
+    } catch {}
+  }
+  _ffmpegBin = null;
+  return null;
+}
+function trailerMuxDir() {
+  const dir = path.join(os.tmpdir(), 'triboon-trailers');
+  try { fs.mkdirSync(dir, { recursive: true }); return dir; } catch { return ''; }
+}
+function unlinkSafe(p) {
+  if (!p) return;
+  try { fs.unlinkSync(p); } catch {}
+}
+function cleanupTrailerMuxFiles() {
+  for (const [, entry] of _trailerMuxFiles) unlinkSafe(entry && entry.file);
+  _trailerMuxFiles.clear();
+}
+function pruneTrailerMuxFiles() {
+  const now = Date.now();
+  for (const [k, entry] of [..._trailerMuxFiles]) {
+    if (!entry || !entry.file || now - entry.at > TRAILER_MUX_TTL_MS || !fs.existsSync(entry.file)) {
+      unlinkSafe(entry && entry.file);
+      _trailerMuxFiles.delete(k);
+    }
+  }
+  while (_trailerMuxFiles.size > TRAILER_MUX_MAX_FILES) {
+    const oldest = _trailerMuxFiles.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = _trailerMuxFiles.get(oldest);
+    unlinkSafe(entry && entry.file);
+    _trailerMuxFiles.delete(oldest);
+  }
+}
 function trailerWatch(id, site) {
   if (site === 'vimeo') {
     const key = String(id || '');
@@ -782,7 +834,7 @@ function trailerWatch(id, site) {
     return { id: key, site: 'vimeo', url: `https://vimeo.com/${key}`, format: VIMEO_FORMAT, extractor: null };
   }
   if (!/^[\w-]{11}$/.test(String(id || ''))) throw new Error('bad trailer id');
-  return { id: String(id), site: 'youtube', url: `https://www.youtube.com/watch?v=${id}`, format: VIDEO_FORMAT, extractor: VIDEO_EXTRACTOR_ARGS };
+  return { id: String(id), site: 'youtube', url: `https://www.youtube.com/watch?v=${id}`, format: VIDEO_FORMAT, extractor: null };
 }
 function videoCacheKey(id, cookiesPath, site) { return 'vid:' + (site || 'youtube') + ':' + streamCacheKey(id, cookiesPath); }
 function setVideoStreamCache(key, rec) {
@@ -820,31 +872,163 @@ function pickBestMuxedTrailerFormat(json) {
   list.sort((a, b) => score(b) - score(a));
   return list[0];
 }
+function pickBestHlsTrailerPair(json, { maxHeight = TRAILER_MUX_MAX_HEIGHT } = {}) {
+  const formats = Array.isArray(json && json.formats) ? json.formats : [];
+  const hls = formats.filter((f) => f && f.url && String(f.protocol || '').toLowerCase().includes('m3u8'));
+  if (!hls.length) return null;
+  // Strictly pick H.264 (avc1) so Apple TV, iOS, Roku, Android TV, Web, and Windows all
+  // hardware-decode the remuxed MP4 without VP9/AV1 incompatibilities. Default 720p cap keeps
+  // cold startup ~4s and /tmp cache lightweight (~40MB max across 4 files).
+  const allAvc = hls.filter((f) => f.vcodec && /^(?:avc1|h264)/i.test(String(f.vcodec)) && (num(f.height) || 0) > 0 && (num(f.height) || 0) <= 1080);
+  if (!allAvc.length) return null;
+  const underCap = allAvc.filter((f) => (num(f.height) || 0) <= maxHeight);
+  const vids = underCap.length ? underCap : allAvc;
+  vids.sort((a, b) => ((num(b.height) || 0) - (num(a.height) || 0)) || ((num(b.tbr) || 0) - (num(a.tbr) || 0)));
+  const video = vids[0];
+  const auds = hls.filter((f) => f.vcodec === 'none' && f.acodec !== 'none');
+  if (!auds.length) return null;
+  const audioScore = (f) => {
+    const note = String(f.format_note || '').toLowerCase();
+    const lang = String(f.language || '').toLowerCase();
+    const langPref = num(f.language_preference) || 0;
+    const orig = /\boriginal\b|\bdefault\b/.test(note) ? 10000 : 0;
+    const en = /^en(?:[-_]|$)/.test(lang) ? 500 : 0;
+    const hiAac = String(f.format_id || '').startsWith('234') ? 200 : 0;
+    const tbr = Math.min(512, num(f.tbr || f.abr) || 0);
+    return orig + langPref * 1000 + en + hiAac + tbr;
+  };
+  auds.sort((a, b) => audioScore(b) - audioScore(a) || String(b.format_id || '').localeCompare(String(a.format_id || '')));
+  return { video, audio: auds[0] };
+}
+function muxHlsTrailerToFile(cacheKey, videoId, pair) {
+  return new Promise((resolve, reject) => {
+    const ffmpeg = detectFfmpegForTrailers();
+    const dir = trailerMuxDir();
+    if (!ffmpeg || !dir) return reject(new Error('ffmpeg unavailable for trailer mux'));
+    pruneTrailerMuxFiles();
+    const safeId = String(videoId || 'tr').replace(/[^a-zA-Z0-9_-]/g, '');
+    const stamp = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+    const tmpFile = path.join(dir, `${safeId}-${stamp}.tmp.mp4`);
+    const outFile = path.join(dir, `${safeId}-${stamp}.mp4`);
+    const argv = [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
+      '-i', pair.video.url,
+      '-i', pair.audio.url,
+      '-map', '0:v:0', '-map', '1:a:0',
+      '-c', 'copy',
+      '-bsf:a', 'aac_adtstoasc',
+      '-movflags', '+faststart',
+      '-t', String(TRAILER_MUX_MAX_DURATION_SEC),
+      '-fs', '50M',
+      tmpFile,
+    ];
+    const ff = trackChild(spawn(ffmpeg, argv, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }));
+    let err = '';
+    let timedOut = false;
+    const killer = setTimeout(() => { timedOut = true; try { ff.kill('SIGKILL'); } catch {} }, 25000);
+    ff.stderr.on('data', (d) => { if (err.length < 4096) err += d; });
+    ff.on('error', (e) => { clearTimeout(killer); unlinkSafe(tmpFile); reject(e); });
+    ff.on('close', (code) => {
+      clearTimeout(killer);
+      if (timedOut || code !== 0) {
+        unlinkSafe(tmpFile);
+        return reject(new Error(timedOut ? 'trailer mux timed out' : (err.trim() || `ffmpeg exit ${code}`)));
+      }
+      try {
+        const st = fs.statSync(tmpFile);
+        if (!st || st.size < 4096) {
+          unlinkSafe(tmpFile);
+          return reject(new Error('trailer mux produced empty file'));
+        }
+        fs.renameSync(tmpFile, outFile);
+        const prev = _trailerMuxFiles.get(cacheKey);
+        if (prev && prev.file !== outFile) unlinkSafe(prev.file);
+        _trailerMuxFiles.set(cacheKey, { file: outFile, at: Date.now(), bytes: st.size });
+        pruneTrailerMuxFiles();
+        resolve({ file: outFile, bytes: st.size });
+      } catch (e) {
+        unlinkSafe(tmpFile);
+        reject(e);
+      }
+    });
+  });
+}
 async function resolveVideoStream(id, { cookiesPath, force = false, site } = {}) {
   const spec = trailerWatch(id, site);
   const cookieFile = spec.site === 'vimeo' ? null : cookiesPath;
   const cacheKey = videoCacheKey(spec.id, cookieFile, spec.site);
   const hit = _videoStreamCache.get(cacheKey);
-  if (!force && hit && Date.now() < hit.expiresAt - STREAM_REFRESH_MARGIN_MS) return hit;
+  const hitValid = hit && Date.now() < hit.expiresAt - STREAM_REFRESH_MARGIN_MS
+    && (!hit.localFile || fs.existsSync(hit.localFile));
+  if (!force && hitValid) return hit;
   if (!force) {
     const pending = _videoStreamInflight.get(cacheKey);
     if (pending) return pending;
   }
   const work = (async () => {
-    const load = async (cookies) => {
+    const load = async (cookies, extractorArgs = spec.extractor) => {
       const args = [];
-      if (spec.extractor) args.push('--extractor-args', spec.extractor);
+      if (extractorArgs) args.push('--extractor-args', extractorArgs);
       args.push('-f', spec.format, '-J', spec.url);
-      const out = await runJson(args, { cookiesPath: cookies, timeoutMs: 15000, priority: 12 });
+      const out = await runJson(args, { cookiesPath: cookies, timeoutMs: 20000, priority: 12 });
       try { return JSON.parse(out); } catch { throw new Error('yt-dlp returned no JSON'); }
     };
     let j = null;
-    try { j = await load(cookieFile); } catch (e) {
-      if (!cookieFile) throw e;
-      j = await load(null);
+    let primaryErr = null;
+    try {
+      try { j = await load(cookieFile); } catch (e) {
+        if (!cookieFile) throw e;
+        j = await load(null);
+      }
+    } catch (e) {
+      primaryErr = e;
     }
-    if ((!j || typeof j !== 'object') && cookieFile) j = await load(null);
-    if (!j || typeof j !== 'object') throw new Error('yt-dlp returned no trailer data');
+    if ((!j || typeof j !== 'object') && cookieFile) {
+      try { j = await load(null); } catch (e) { primaryErr = primaryErr || e; }
+    }
+    // If default YouTube extraction failed or yielded neither a 720p/1080p HLS pair nor a
+    // direct progressive muxed stream, retry once with android_vr.
+    if (spec.site === 'youtube' && (!j || (!pickBestHlsTrailerPair(j) && !pickBestMuxedTrailerFormat(j)))) {
+      try {
+        const alt = await load(null, VIDEO_FALLBACK_EXTRACTOR_ARGS);
+        if (alt && typeof alt === 'object') { j = alt; primaryErr = null; }
+      } catch (e) {
+        if (!j) primaryErr = primaryErr || e;
+      }
+    }
+    if (!j || typeof j !== 'object') throw primaryErr || new Error('yt-dlp returned no trailer data');
+
+    // For YouTube trailers (<= 7 min), prefer lossless 720p/1080p H.264+AAC HLS faststart remux
+    // when ffmpeg is available: dodges YouTube's PO-Token 403s on progressive itag 18 AND delivers
+    // crisp HD seekable MP4 across every client (Web, Android, Apple TV/iOS AVPlayer, Roku).
+    const dur = num(j.duration);
+    const hlsPair = spec.site === 'youtube' && (!dur || dur <= TRAILER_MUX_MAX_DURATION_SEC)
+      ? pickBestHlsTrailerPair(j)
+      : null;
+    if (hlsPair && detectFfmpegForTrailers()) {
+      try {
+        const muxed = await muxHlsTrailerToFile(cacheKey, spec.id, hlsPair);
+        const rec = {
+          localFile: muxed.file,
+          size: muxed.bytes,
+          url: hlsPair.video.url,
+          at: Date.now(),
+          expiresAt: Date.now() + TRAILER_MUX_TTL_MS,
+          headers: {},
+          mime: 'video/mp4',
+          width: num(hlsPair.video.width),
+          height: num(hlsPair.video.height),
+          title: cleanTitle(j.title) || j.title || 'Trailer',
+          duration: dur,
+        };
+        setVideoStreamCache(cacheKey, rec);
+        return rec;
+      } catch {
+        // Fall back cleanly to direct progressive stream below if ffmpeg mux fails.
+      }
+    }
+
     const picked = pickBestMuxedTrailerFormat(j)
       || (j.requested_downloads && j.requested_downloads[0])
       || null;
@@ -858,7 +1042,7 @@ async function resolveVideoStream(id, { cookiesPath, force = false, site } = {})
       width: num((picked && picked.width) || j.width),
       height: num((picked && picked.height) || j.height),
       title: cleanTitle(j.title) || j.title || 'Trailer',
-      duration: num(j.duration),
+      duration: dur,
     };
     setVideoStreamCache(cacheKey, rec);
     return rec;
@@ -1266,4 +1450,5 @@ module.exports = {
   _normalizeYtMusicApiTrack: normalizeYtMusicApiTrack,
   _normalizeYtMusicApiPlaylist: normalizeYtMusicApiPlaylist,
   _pickBestMuxedTrailerFormat: pickBestMuxedTrailerFormat,
+  _pickBestHlsTrailerPair: pickBestHlsTrailerPair,
 };
