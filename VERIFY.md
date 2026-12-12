@@ -137,6 +137,13 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-11, v3.7.12 — Clean Immutable Release for YouTube 720p HD Trailer Fix (Build 506):
+- What changed:
+  - Updated legacy `test/phase4.test.js:4112` contract assertion from retired SABR-broken `youtube:player_client=android` to default extraction + `android_vr` fallback so the full 1,602-test CI suite + Docker + GitHub Release publish cleanly.
+- Automated verification:
+  - `test/phase4.test.js` (`Android native player` + D-pad + Quiet Graphite + Android TV Home), tag-mode `release-contract.test.js` (`v3.7.12`), all 8 client/store suites, `wave4-music-audiobooks.test.js`, and `demo-seed.test.js`: all pass, 0 fail.
+  - Version alignment: `package.json`, Android (`506` / `3.7.12`), Apple (`506` / `3.7.12`), Roku (`major=3, minor=7, build=12`), Tizen (`3.7.12`), webOS (`3.7.12`), and Windows Tauri/Cargo/package.json (`3.7.12`) all aligned.
+
 2026-12-11, v3.7.11 — Fix Broken YouTube Trailers (SABR/PO-Token 403 Bypass + Lossless 720p HD Faststart Remux):
 - What changed:
   - **YouTube Trailer Resolution & Lossless HD Remux (`server/ytmusic.js`, `server/index.js`, `web/index.html`, `test/wave4-music-audiobooks.test.js`):**

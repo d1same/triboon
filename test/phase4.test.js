@@ -4109,8 +4109,10 @@ test('Android native player: direct source and native chrome stay out of the web
     'Vimeo trailers resolve on vimeo.com, not youtube.com');
   assert.match(idxSrc, /h: H\.trailerResolveVimeo/,
     'Vimeo trailer mint is its own user-auth route');
-  assert.match(ytmusicSrc, /youtube:player_client=android';/,
-    'trailer resolve uses one YouTube client so mint does not sit for seconds');
+  assert.doesNotMatch(ytmusicSrc, /youtube:player_client=android';/,
+    'trailer resolve does not hardcode YouTube SABR-broken android client');
+  assert.match(ytmusicSrc, /VIDEO_FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=android_vr';/,
+    'trailer resolve keeps a single fast fallback client (android_vr) alongside default extraction');
   assert.doesNotMatch(ytmusicSrc, /function videoFormatForHeight|bestvideo\[height<=/,
     'trailer resolve has no height ladder or split DASH stitch');
   assert.doesNotMatch(ui, /function trailerClientHeightCap\(/,
