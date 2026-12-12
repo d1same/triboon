@@ -31075,11 +31075,12 @@ function saveLiveRecent() {
 }
 function liveChannelRecordFrom(it) {
   if (!it || it._channel === undefined || it._channel === null) return null;
-  const full = liveChannelByIdx(it._channel);
+  const full = typeof liveChannelByIdx === 'function' ? liveChannelByIdx(it._channel) : null;
+  const name = typeof liveChannelShortName === 'function' ? liveChannelShortName(it) : String(it.title || it.name || 'Live TV');
   return {
     idx: it._channel,
     chid: String(it._chid || (full && full.id) || ''),
-    name: liveChannelShortName(it),
+    name,
     logo: String(it.poster || (full && full.logo) || ''),
     group: String(it.genre || (full && full.group) || ''),
   };
@@ -31127,13 +31128,13 @@ function beginLiveDwell(it, intentional = true) {
   S._liveDwell = next;
 }
 function getLiveRecentChannels(max = 4) {
-  const cur = liveSplitEnabled() ? activeLiveChannelIdx() : S.liveCur;
+  const cur = (typeof liveSplitEnabled === 'function' && liveSplitEnabled()) ? activeLiveChannelIdx() : S.liveCur;
   const epgMap = S._epgCache || S.epgCache || null;
   return loadLiveRecent()
     .filter((x) => x && String(x.idx) !== String(cur))
     .slice(0, Math.max(1, max))
     .map((x) => {
-      const full = liveChannelByIdx(x.idx);
+      const full = typeof liveChannelByIdx === 'function' ? liveChannelByIdx(x.idx) : null;
       let epg = '';
       try {
         const cached = (epgMap && (epgMap.get ? epgMap.get(String(x.idx)) : epgMap[String(x.idx)])) || null;
@@ -31143,7 +31144,7 @@ function getLiveRecentChannels(max = 4) {
       return {
         idx: x.idx,
         chid: x.chid || (full && full.id) || '',
-        name: x.name || (full && liveChannelShortName(full)) || 'Live TV',
+        name: x.name || (full && (typeof liveChannelShortName === 'function' ? liveChannelShortName(full) : (full.name || full.title))) || 'Live TV',
         logo: x.logo || (full && full.logo) || '',
         group: x.group || (full && full.group) || '',
         epg,

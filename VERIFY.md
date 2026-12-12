@@ -137,6 +137,13 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-12, v3.7.14 — Clean Immutable Release for TiviMate Live TV Controls (Build 508):
+- What changed:
+  - Fixed `TVPlayerView.swift` EPG lookup on `[IPTVProgramme]` array (`first(where: { $0.stop > nowMs })?.title`), guarded `liveChannelByIdx`/`liveChannelShortName` inside `liveChannelRecordFrom` for isolated `live-ok-release.test.js` sandbox, and ordered `nativeRecentBarOpen` right after `nativeSheetOpen()` in `MainActivity.handleSystemBack()`.
+- Automated verification:
+  - `test/live-ok-release.test.js`, `test/phase4.test.js` (`Android native Back` + `Live TV TiviMate`), tag-mode `release-contract.test.js` (`v3.7.14`), and all 8 client/store suites: all pass, 0 fail.
+  - Version alignment: `package.json`, Android (`508` / `3.7.14`), Apple (`508` / `3.7.14`), Roku (`major=3, minor=7, build=14`), Tizen (`3.7.14`), webOS (`3.7.14`), and Windows Tauri/Cargo/package.json (`3.7.14`) all aligned.
+
 2026-12-12, v3.7.13 — TiviMate-Style Live TV Remote Controls Across All Platforms (Previous Channel, Last 4 Bar & Left=Guide):
 - What changed:
   - **Web / Tizen / webOS / iOS WebView (`web/index.html`, `test/phase4.test.js`):**

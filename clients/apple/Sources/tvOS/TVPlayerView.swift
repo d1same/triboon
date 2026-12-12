@@ -1256,9 +1256,10 @@ struct TVPlayerView: View {
                     Text("RECENT CHANNELS")
                         .font(.system(size: 14, weight: .bold, design: .monospaced))
                         .foregroundStyle(TVTheme.muted)
+                    let nowMs = Date().timeIntervalSince1970 * 1000
                     HStack(spacing: 14) {
                         ForEach(Array(recent.enumerated()), id: \.element.id) { idx, ch in
-                            let epgNow = appState.iptvGuideByIdx[ch.idx]?.now?.title
+                            let epgNow = appState.iptvGuideByIdx[ch.idx]?.first(where: { $0.stop > nowMs })?.title
                             Button {
                                 showChannelDrawer = false
                                 Task { await appState.playIPTVChannel(ch, fromZap: false) }

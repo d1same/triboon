@@ -11492,9 +11492,9 @@ public class MainActivity extends Activity {
             if (nativeGuideMode) closeNativeGuideMode();
             else if (nativeUpNextVisible) dismissNativeUpNext(true);
             else if (nativeSheetOpen()) hideNativeSheet();
+            else if (nativeRecentBarOpen) closeNativeRecentBar();
             else if (nativeAboutOpen) hideNativeTitleInfo();
             else if (nativeEpisodeStripOpen) closeNativeEpisodeStrip();
-            else if (nativeRecentBarOpen) closeNativeRecentBar();
             else if (!dismissNativeChromeForBack()) closeNativePlayback(true);
             return;
         }
