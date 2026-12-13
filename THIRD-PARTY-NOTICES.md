@@ -17,7 +17,7 @@ license for each component remains with its respective copyright holders.
 | pip | Alpine `py3-pip` package | [MIT source](https://github.com/pypa/pip) |
 | gcompat | Alpine `gcompat` package | [NCSA source](https://git.adelielinux.org/adelie/gcompat) |
 | ytmusicapi | 1.12.4 | [MIT source](https://github.com/sigma67/ytmusicapi/tree/1.12.4) |
-| yt-dlp | 2026.12.06 | [Unlicense source](https://github.com/yt-dlp/yt-dlp/tree/2026.12.06) |
+| yt-dlp | 2026.12.12 | [Unlicense source](https://github.com/yt-dlp/yt-dlp/tree/2026.12.12) |
 | alass | 2.0.0 | [GPL-3.0 source](https://github.com/kaegi/alass/tree/v2.0.0) |
 | jellyfin-web | 10.11.11 | [GPL-2.0 source](https://github.com/jellyfin/jellyfin-web/tree/v10.11.11) |
 
