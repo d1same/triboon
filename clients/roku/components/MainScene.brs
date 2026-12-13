@@ -302,10 +302,14 @@ sub bindNodes()
     m.playerControls = m.top.findNode("playerControls")
     m.playerBtnHint = m.top.findNode("playerBtnHint")
     m.playerSkipPill = m.top.findNode("playerSkipPill")
+    m.playerSkipBg = m.top.findNode("playerSkipBg")
     m.playerSkipLabel = m.top.findNode("playerSkipLabel")
+    m.playerSkipCloseBg = m.top.findNode("playerSkipCloseBg")
+    m.playerSkipCloseLabel = m.top.findNode("playerSkipCloseLabel")
     m.playerSkipSegments = []
     m.playerSkipUsed = {}
     m.activeSkipSegment = invalid
+    m.playerSkipFocusIdx = 0
     m.hudBtnFocus = []
     m.hudBtnIdle = []
     m.hudIcons = []
@@ -6738,6 +6742,33 @@ sub resetPlayerSkipState()
     m.playerSkipSegments = []
     m.playerSkipUsed = {}
     m.activeSkipSegment = invalid
+    m.playerSkipFocusIdx = 0
+    if m.playerSkipPill <> invalid then m.playerSkipPill.visible = false
+end sub
+
+sub updatePlayerSkipFocusVisual()
+    if m.playerSkipBg = invalid or m.playerSkipCloseBg = invalid then return
+    if m.playerSkipFocusIdx = 1
+        m.playerSkipBg.color = "0x1A1D24EB"
+        if m.playerSkipLabel <> invalid then m.playerSkipLabel.color = "0xEDEFF3FF"
+        m.playerSkipCloseBg.color = "0xFFFFFFFF"
+        if m.playerSkipCloseLabel <> invalid then m.playerSkipCloseLabel.color = "0x0A0A0CFF"
+    else
+        m.playerSkipBg.color = "0xFFFFFFFF"
+        if m.playerSkipLabel <> invalid then m.playerSkipLabel.color = "0x0A0A0CFF"
+        m.playerSkipCloseBg.color = "0x12141AE6"
+        if m.playerSkipCloseLabel <> invalid then m.playerSkipCloseLabel.color = "0xEDEFF3CC"
+    end if
+end sub
+
+sub dismissPlayerSkipSegment()
+    sg = m.activeSkipSegment
+    if sg <> invalid
+        segKey = sg.kind + ":" + Int(sg.startSec).ToStr() + ":" + Int(sg.endSec).ToStr()
+        m.playerSkipUsed[segKey] = true
+    end if
+    m.activeSkipSegment = invalid
+    m.playerSkipFocusIdx = 0
     if m.playerSkipPill <> invalid then m.playerSkipPill.visible = false
 end sub
 
@@ -6768,17 +6799,21 @@ sub updatePlayerSkipPill()
         if m.playerSkipPill.visible then m.playerSkipPill.visible = false
         return
     end if
-    lbl = "OK  Skip Intro"
+    lbl = "Skip Intro"
     if found.kind = "recap"
-        lbl = "OK  Skip Recap"
+        lbl = "Skip Recap"
     else if found.kind = "credits"
-        lbl = "OK  Skip Credits"
+        lbl = "Skip Credits"
     end if
     if m.playerSkipLabel <> invalid and m.playerSkipLabel.text <> lbl then m.playerSkipLabel.text = lbl
     wantY = 944
-    if m.hudVisible then wantY = 624
-    if m.playerSkipPill.translation[1] <> wantY then m.playerSkipPill.translation = [1510, wantY]
-    if not m.playerSkipPill.visible then m.playerSkipPill.visible = true
+    if m.hudVisible then wantY = 790
+    if m.playerSkipPill.translation[1] <> wantY then m.playerSkipPill.translation = [1440, wantY]
+    if not m.playerSkipPill.visible
+        m.playerSkipFocusIdx = 0
+        updatePlayerSkipFocusVisual()
+        m.playerSkipPill.visible = true
+    end if
 end sub
 
 sub triggerPlayerSkipSegment()
@@ -8348,13 +8383,36 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             else if key = "OK"
                 onPlayerHudButton(m.hudBtnIdx)
                 return true
+            else if key = "up" and m.activeSkipSegment <> invalid
+                hidePlayerHud()
+                m.playerSkipFocusIdx = 0
+                updatePlayerSkipFocusVisual()
+                return true
             else if key = "down"
                 hidePlayerHud()
                 return true
             end if
-        else if key = "OK" and not m.hudVisible and m.activeSkipSegment <> invalid
-            triggerPlayerSkipSegment()
-            return true
+        else if not m.hudVisible and m.activeSkipSegment <> invalid
+            if key = "left"
+                m.playerSkipFocusIdx = 0
+                updatePlayerSkipFocusVisual()
+                return true
+            else if key = "right"
+                m.playerSkipFocusIdx = 1
+                updatePlayerSkipFocusVisual()
+                return true
+            else if key = "OK"
+                if m.playerSkipFocusIdx = 1
+                    dismissPlayerSkipSegment()
+                else
+                    triggerPlayerSkipSegment()
+                end if
+                return true
+            else if key = "down" or key = "up" or key = "options"
+                m.hudBtnIdx = 2
+                showPlayerHud()
+                return true
+            end if
         else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right" or key = "options"
             m.hudBtnIdx = 2
             showPlayerHud()
@@ -8364,6 +8422,14 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
 
     if key = "back"
         if m.activeView = "player"
+            if m.activeSkipSegment <> invalid and not m.hudVisible
+                dismissPlayerSkipSegment()
+                return true
+            end if
+            if m.hudVisible
+                hidePlayerHud()
+                return true
+            end if
             saveWatchProgress(false)
             stopPlayerAndReturn()
             return true

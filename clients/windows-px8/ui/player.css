@@ -148,10 +148,14 @@ body[data-state="error"] .error-card { display: grid; }
 .up-next-dismiss { width: 36px; color: #ddd; background: rgba(12,10,16,.78); }
 .up-next-dismiss svg { width: 13px; height: 13px; fill: none; stroke: currentColor; }
 .up-next-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
-.skip-chap { position: absolute; right: 28px; bottom: 196px; z-index: 19; display: none; align-items: center; justify-content: center; height: 38px; padding: 0 18px; border-radius: 999px; border: 0; cursor: pointer; color: #111; background: #fff; font: 650 13px/1 "Albert Sans", system-ui, sans-serif; box-shadow: 0 8px 22px rgba(0,0,0,.38); }
+.skip-chap-wrap { position: absolute; right: 28px; bottom: 136px; z-index: 19; display: none; align-items: center; gap: 8px; }
+.skip-chap-wrap.show { display: flex; }
+.skip-chap { display: inline-flex; align-items: center; justify-content: center; height: 38px; padding: 0 18px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); cursor: pointer; color: #edeff3; background: rgba(20,22,28,.90); font: 650 13px/1 "Albert Sans", system-ui, sans-serif; box-shadow: 0 8px 22px rgba(0,0,0,.38); }
 .skip-chap.show { display: inline-flex; }
-.skip-chap:hover, .skip-chap:focus-visible { outline: 0; box-shadow: 0 0 0 2px #fff; }
-body.controls-hidden .skip-chap { bottom: 48px; }
+.skip-chap-dismiss { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.18); cursor: pointer; color: #edeff3; background: rgba(20,22,28,.90); box-shadow: 0 8px 22px rgba(0,0,0,.38); }
+.skip-chap-dismiss svg { width: 13px; height: 13px; fill: none; stroke: currentColor; }
+.skip-chap:hover, .skip-chap:focus, .skip-chap:focus-visible, .skip-chap-dismiss:hover, .skip-chap-dismiss:focus, .skip-chap-dismiss:focus-visible { outline: 0; background: #fff; color: #0a0a0c; border-color: #fff; box-shadow: 0 0 0 2px #fff; }
+body.controls-hidden .skip-chap-wrap { bottom: 48px; }
 
 .controls { position: fixed; z-index: 18; inset: auto 0 0; padding: 0 clamp(20px, 3vw, 36px) 20px; opacity: 1; transition: opacity .2s ease, transform .2s ease; }
 body.controls-hidden .controls { opacity: 0; transform: translateY(18px); pointer-events: none; }

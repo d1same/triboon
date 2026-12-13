@@ -597,23 +597,41 @@
     return null;
   }
 
+  function skipChapterVisible() {
+    const wrap = $('skipChapWrap');
+    return !!(wrap && wrap.classList.contains('show'));
+  }
+
   function renderSkipChapter() {
+    const wrap = $('skipChapWrap');
     const btn = $('skipChapBtn');
-    if (!btn) return;
+    if (!btn || !wrap) return;
     const seg = activeSkipSegment();
-    if (!seg) { btn.classList.remove('show'); delete btn.dataset.segKey; return; }
+    if (!seg) { wrap.classList.remove('show'); btn.classList.remove('show'); delete btn.dataset.segKey; return; }
     const label = seg.kind === 'recap' ? 'Skip Recap' : (seg.kind === 'credits' ? 'Skip Credits' : 'Skip Intro');
     if (btn.dataset.segKey !== seg.key) {
       btn.dataset.segKey = seg.key;
       btn.textContent = label;
       btn.setAttribute('aria-label', label);
     }
+    const wasShown = wrap.classList.contains('show');
+    wrap.classList.add('show');
     btn.classList.add('show');
+    if (!wasShown && document.body.classList.contains('controls-hidden')) {
+      btn.focus({ preventScroll: true });
+    }
+  }
+
+  function dismissSkipChapter() {
+    const seg = activeSkipSegment();
+    if (seg) state.skipUsed[seg.key] = true;
+    else if ($('skipChapBtn') && $('skipChapBtn').dataset.segKey) state.skipUsed[$('skipChapBtn').dataset.segKey] = true;
+    renderSkipChapter();
   }
 
   function activateSkipChapter() {
     const seg = activeSkipSegment();
-    if (!seg) return;
+    if (!seg) { dismissSkipChapter(); return; }
     state.skipUsed[seg.key] = true;
     renderSkipChapter();
     if (seg.kind === 'credits' && state.hasNext) { send('next'); return; }
@@ -686,6 +704,7 @@
         notifyControlsVisible(false);
         const active = document.activeElement;
         if (active && active.closest && active.closest('#controls') && active.blur) active.blur();
+        if (skipChapterVisible() && $('skipChapBtn')) $('skipChapBtn').focus({ preventScroll: true });
       }
     }, 2400);
   }
@@ -1100,6 +1119,7 @@
     $('upNextPlay').addEventListener('click', () => send('next'));
     $('upNextDismiss').addEventListener('click', () => send('up_next_dismiss'));
     if ($('skipChapBtn')) $('skipChapBtn').addEventListener('click', activateSkipChapter);
+    if ($('skipChapDismiss')) $('skipChapDismiss').addEventListener('click', dismissSkipChapter);
     $('retry').addEventListener('click', () => {
       sawFirstFrame = false;
       loadingStarted = false;
@@ -1160,6 +1180,7 @@
 
   function handleBack(exitFullscreenFirst = false) {
     if (upNextVisible()) { $('upNextDismiss').click(); return; }
+    if (skipChapterVisible()) { dismissSkipChapter(); return; }
     if (closePanels()) return;
     if (exitFullscreenFirst && currentWindow && typeof currentWindow.isFullscreen === 'function') {
       Promise.resolve(currentWindow.isFullscreen()).then((isFs) => {
@@ -1178,6 +1199,20 @@
     if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
       event.preventDefault();
       (document.activeElement === $('upNextDismiss') ? $('upNextDismiss') : $('upNextPlay')).click();
+      return true;
+    }
+    return false;
+  }
+
+  function handleSkipChapterKey(event, controlsWereHidden) {
+    if (!skipChapterVisible()) return false;
+    const skipFocused = document.activeElement === $('skipChapBtn') || document.activeElement === $('skipChapDismiss');
+    if (!controlsWereHidden && !skipFocused) return false;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); $('skipChapBtn').focus({ preventScroll: true }); return true; }
+    if (event.key === 'ArrowRight') { event.preventDefault(); $('skipChapDismiss').focus({ preventScroll: true }); return true; }
+    if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+      event.preventDefault();
+      (document.activeElement === $('skipChapDismiss') ? $('skipChapDismiss') : $('skipChapBtn')).click();
       return true;
     }
     return false;
@@ -1212,6 +1247,7 @@
       event.preventDefault(); handleBack(event.key === 'Escape'); return;
     }
     if (handleUpNextKey(event)) return;
+    if (handleSkipChapterKey(event, controlsWereHidden)) return;
     if ($('aboutPanel') && $('aboutPanel').classList.contains('open')) {
       const castEl = $('aboutCast');
       if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && castEl && castEl.scrollWidth > castEl.clientWidth) {

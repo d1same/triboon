@@ -182,6 +182,7 @@ final class TVAppState: ObservableObject {
     @Published var subtitleOffsetSeconds: Double = 0
     @Published var isSyncingSubtitles = false
     @Published var activeSkipSegment: SkipSegment?
+    private var dismissedSkipKeys: Set<String> = []
     @Published var upNextCountdown: Int?
     @Published var upNextDismissed = false
     @Published var playbackStatusToast: String?
@@ -1871,6 +1872,7 @@ final class TVAppState: ObservableObject {
         subtitleOffsetSeconds = 0
         isSyncingSubtitles = false
         activeSkipSegment = nil
+        dismissedSkipKeys.removeAll()
         upNextCountdown = nil
         upNextDismissed = false
         accumulatedPlayedSeconds = 0
@@ -2299,15 +2301,29 @@ final class TVAppState: ObservableObject {
         }
     }
 
+    private func skipSegmentKey(_ seg: SkipSegment) -> String {
+        "\(seg.kind):\(Int(seg.startSec.rounded())):\(Int(seg.endSec.rounded()))"
+    }
+
+    func dismissActiveSkipSegment() {
+        if let seg = activeSkipSegment {
+            dismissedSkipKeys.insert(skipSegmentKey(seg))
+        }
+        activeSkipSegment = nil
+    }
+
     func skipActiveSegment() {
         guard let seg = activeSkipSegment else { return }
+        dismissedSkipKeys.insert(skipSegmentKey(seg))
         playback.seek(toTitleSeconds: seg.endSec)
         activeSkipSegment = nil
     }
 
     private func updateSkipAndUpNext(pos: Double, dur: Double) {
         if let segs = activeTracks?.skipSegments, !segs.isEmpty {
-            let match = segs.first(where: { pos >= $0.startSec && pos < ($0.endSec - 1.5) })
+            let match = segs.first(where: {
+                pos >= $0.startSec && pos < ($0.endSec - 1.5) && !dismissedSkipKeys.contains(skipSegmentKey($0))
+            })
             if activeSkipSegment != match {
                 activeSkipSegment = match
             }
@@ -2785,6 +2801,7 @@ final class TVAppState: ObservableObject {
         activeSubtitleId = "off"
         activeSubtitleLabel = "Off"
         activeSkipSegment = nil
+        dismissedSkipKeys.removeAll()
         upNextCountdown = nil
         upNextDismissed = false
         if let sid = ctx?.sessionId, !sid.isEmpty, let api {

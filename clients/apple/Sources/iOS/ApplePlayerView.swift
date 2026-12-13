@@ -147,7 +147,7 @@ struct ApplePlayerView: View {
                let seg = session.activeSkipSegment(at: playback.currentSeconds) {
                 VStack {
                     Spacer()
-                    HStack {
+                    HStack(spacing: 8) {
                         Spacer()
                         Button {
                             session.skipActiveSegment()
@@ -165,6 +165,19 @@ struct ApplePlayerView: View {
                             .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
                         }
                         .buttonStyle(.plain)
+
+                        Button {
+                            session.dismissActiveSkipSegment()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(Color.white.opacity(0.9))
+                                .frame(width: 36, height: 36)
+                                .background(Color.black.opacity(0.76), in: Circle())
+                                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                        }
+                        .accessibilityLabel("Dismiss skip")
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 24)
                     .padding(.bottom, showOSD ? 104 : 26)
@@ -176,7 +189,7 @@ struct ApplePlayerView: View {
             if let upNext = session.upNext, !showLoader {
                 VStack {
                     Spacer()
-                    HStack {
+                    HStack(spacing: 8) {
                         Spacer()
                         upNextCard(upNext)
                     }

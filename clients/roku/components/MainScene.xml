@@ -819,11 +819,16 @@
                 </Group>
             </Group>
 
-            <!-- Floating Skip Intro / Skip Recap / Skip Credits pill -->
-            <Group id="playerSkipPill" translation="[1510, 944]" visible="false">
-                <Rectangle width="326" height="66" color="0xFFFFFFFF" />
-                <Label id="playerSkipLabel" text="OK  Skip Intro" translation="[16, 15]" width="294" height="38"
+            <!-- Floating Skip Intro / Skip Recap / Skip Credits pill + X close button -->
+            <Group id="playerSkipPill" translation="[1440, 944]" visible="false">
+                <Rectangle id="playerSkipBg" width="326" height="66" color="0xFFFFFFFF" />
+                <Label id="playerSkipLabel" text="Skip Intro" translation="[16, 15]" width="294" height="38"
                        horizAlign="center" color="0x0A0A0CFF">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
+                </Label>
+                <Rectangle id="playerSkipCloseBg" translation="[338, 0]" width="66" height="66" color="0x12141AE6" />
+                <Label id="playerSkipCloseLabel" text="X" translation="[338, 15]" width="66" height="38"
+                       horizAlign="center" color="0xEDEFF3CC">
                     <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
                 </Label>
             </Group>

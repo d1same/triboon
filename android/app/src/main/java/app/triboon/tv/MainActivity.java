@@ -318,7 +318,9 @@ public class MainActivity extends Activity {
             return "Skip Intro";
         }
     }
+    private LinearLayout nativeSkipCard;
     private TextView nativeSkipBtn;
+    private TextView nativeSkipDismissBtn;
     private boolean nativeSkipVisible = false;
     private final java.util.ArrayList<NativeSkipSegment> nativeSkipSegments = new java.util.ArrayList<>();
     private final java.util.HashSet<String> nativeSkipUsedKeys = new java.util.HashSet<>();
@@ -4370,12 +4372,12 @@ public class MainActivity extends Activity {
         upNextLp.setMargins(0, 0, dp(40), dp(48));
         nativePlayerLayer.addView(nativeUpNextCard, upNextLp);
 
-        nativeSkipBtn = buildNativeSkipBtn();
+        nativeSkipCard = buildNativeSkipCard();
         FrameLayout.LayoutParams skipLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.END | android.view.Gravity.BOTTOM);
         skipLp.setMargins(0, 0, dp(40), dp(48));
-        nativePlayerLayer.addView(nativeSkipBtn, skipLp);
+        nativePlayerLayer.addView(nativeSkipCard, skipLp);
 
         nativeLoading = new FrameLayout(this);
         nativeLoading.setBackgroundColor(0xFF050309);
@@ -5058,7 +5060,16 @@ public class MainActivity extends Activity {
         updateNativeSkipPosition();
     }
 
-    private TextView buildNativeSkipBtn() {
+    private LinearLayout buildNativeSkipCard() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setVisibility(View.GONE);
+        row.setClipChildren(false);
+        row.setClipToPadding(false);
+        row.setClipToOutline(false);
+        row.setElevation(0);
+
         TextView btn = new TextView(this);
         btn.setText("Skip Intro");
         btn.setTextColor(0xFF0A0A0C);
@@ -5073,21 +5084,54 @@ public class MainActivity extends Activity {
         btn.setFocusable(true);
         btn.setFocusableInTouchMode(false);
         btn.setClickable(true);
-        btn.setVisibility(View.GONE);
         btn.setOnClickListener(v -> triggerNativeSkipSegment());
-        btn.setOnFocusChangeListener((v, hasFocus) -> v.setBackground(nativeUpNextPlayBg(hasFocus)));
+        btn.setOnFocusChangeListener((v, hasFocus) -> {
+            ((TextView) v).setTextColor(hasFocus ? 0xFF0A0A0C : 0xFFEDEFF3);
+            v.setBackground(nativePillBg(hasFocus ? 0xFFFFFFFF : 0xEB1A1D24, hasFocus ? 0xFFFFFFFF : 0x30FFFFFF, dp(19)));
+        });
         btn.setOnKeyListener((v, code, e) -> handleNativeSkipKey(e));
-        return btn;
+        nativeSkipBtn = btn;
+        LinearLayout.LayoutParams skipBtnLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        skipBtnLp.rightMargin = dp(8);
+        row.addView(btn, skipBtnLp);
+
+        TextView dismiss = new TextView(this);
+        dismiss.setText("✕");
+        dismiss.setTextColor(0xFF9B8FAD);
+        dismiss.setTextSize(13);
+        dismiss.setTypeface(Typeface.DEFAULT_BOLD);
+        dismiss.setGravity(android.view.Gravity.CENTER);
+        dismiss.setContentDescription("Dismiss skip");
+        dismiss.setBackground(nativeUpNextDismissBg(false));
+        dismiss.setFocusable(true);
+        dismiss.setFocusableInTouchMode(false);
+        dismiss.setClickable(true);
+        dismiss.setOnClickListener(v -> dismissNativeSkipSegment());
+        dismiss.setOnFocusChangeListener((v, hasFocus) -> {
+            ((TextView) v).setTextColor(hasFocus ? 0xFF0A0A0C : 0xCCEDEFF3);
+            v.setBackground(nativePillBg(hasFocus ? 0xFFFFFFFF : 0xE612141A, hasFocus ? 0xFFFFFFFF : 0x30FFFFFF, dp(19)));
+        });
+        dismiss.setOnKeyListener((v, code, e) -> handleNativeSkipKey(e));
+        dismiss.setMinWidth(dp(38));
+        dismiss.setMinHeight(dp(38));
+        dismiss.setPadding(dp(8), dp(8), dp(8), dp(8));
+        dismiss.setClipToOutline(false);
+        nativeSkipDismissBtn = dismiss;
+        row.addView(dismiss, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        return row;
     }
 
     private void updateNativeSkipPosition() {
-        if (nativeSkipBtn == null) return;
+        if (nativeSkipCard == null) return;
         boolean chromeUp = nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE;
-        ViewGroup.LayoutParams raw = nativeSkipBtn.getLayoutParams();
+        ViewGroup.LayoutParams raw = nativeSkipCard.getLayoutParams();
         if (!(raw instanceof FrameLayout.LayoutParams)) return;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-        int want = dp(chromeUp ? 168 : 48);
-        if (lp.bottomMargin != want) { lp.bottomMargin = want; nativeSkipBtn.setLayoutParams(lp); }
+        int want = dp(chromeUp ? 136 : 48);
+        if (lp.bottomMargin != want) { lp.bottomMargin = want; nativeSkipCard.setLayoutParams(lp); }
     }
 
     private void clearNativeSkipSegments() {
@@ -5095,10 +5139,10 @@ public class MainActivity extends Activity {
         nativeSkipUsedKeys.clear();
         nativeActiveSkipSegment = null;
         nativeSkipVisible = false;
-        if (nativeSkipBtn != null) {
-            nativeSkipBtn.animate().cancel();
-            nativeSkipBtn.setAlpha(1f);
-            nativeSkipBtn.setVisibility(View.GONE);
+        if (nativeSkipCard != null) {
+            nativeSkipCard.animate().cancel();
+            nativeSkipCard.setAlpha(1f);
+            nativeSkipCard.setVisibility(View.GONE);
         }
     }
 
@@ -5147,9 +5191,11 @@ public class MainActivity extends Activity {
             nativeActiveSkipSegment = null;
             if (nativeSkipVisible) {
                 nativeSkipVisible = false;
-                nativeSkipBtn.animate().cancel();
-                nativeSkipBtn.setAlpha(1f);
-                nativeSkipBtn.setVisibility(View.GONE);
+                if (nativeSkipCard != null) {
+                    nativeSkipCard.animate().cancel();
+                    nativeSkipCard.setAlpha(1f);
+                    nativeSkipCard.setVisibility(View.GONE);
+                }
             }
             return;
         }
@@ -5161,16 +5207,23 @@ public class MainActivity extends Activity {
             nativeSkipBtn.setContentDescription(match.label());
         }
         updateNativeSkipPosition();
-        if (!wasVisible) {
-            nativeSkipBtn.bringToFront();
-            nativeSkipBtn.setVisibility(View.VISIBLE);
+        if (!wasVisible && nativeSkipCard != null) {
+            nativeSkipCard.bringToFront();
+            nativeSkipCard.setVisibility(View.VISIBLE);
             nativeSkipVisible = true;
             nativeSkipBtn.setPadding(dp(18), dp(9), dp(18), dp(9));
             nativeSkipBtn.setMinHeight(dp(38));
-            nativeSkipBtn.setBackground(nativeUpNextPlayBg(nativeSkipBtn.hasFocus()));
-            nativeSkipBtn.animate().cancel();
-            nativeSkipBtn.setAlpha(0f);
-            nativeSkipBtn.animate().alpha(1f).setDuration(180).start();
+            boolean btnFoc = nativeSkipBtn.hasFocus();
+            nativeSkipBtn.setTextColor(btnFoc ? 0xFF0A0A0C : 0xFFEDEFF3);
+            nativeSkipBtn.setBackground(nativePillBg(btnFoc ? 0xFFFFFFFF : 0xEB1A1D24, btnFoc ? 0xFFFFFFFF : 0x30FFFFFF, dp(19)));
+            if (nativeSkipDismissBtn != null) {
+                boolean disFoc = nativeSkipDismissBtn.hasFocus();
+                nativeSkipDismissBtn.setTextColor(disFoc ? 0xFF0A0A0C : 0xCCEDEFF3);
+                nativeSkipDismissBtn.setBackground(nativePillBg(disFoc ? 0xFFFFFFFF : 0xE612141A, disFoc ? 0xFFFFFFFF : 0x30FFFFFF, dp(19)));
+            }
+            nativeSkipCard.animate().cancel();
+            nativeSkipCard.setAlpha(0f);
+            nativeSkipCard.animate().alpha(1f).setDuration(180).start();
             if (nativeChrome == null || nativeChrome.getVisibility() != View.VISIBLE) {
                 nativeSkipBtn.requestFocus();
             }
@@ -5181,10 +5234,15 @@ public class MainActivity extends Activity {
         if (nativeActiveSkipSegment != null) nativeSkipUsedKeys.add(nativeActiveSkipSegment.key());
         nativeActiveSkipSegment = null;
         nativeSkipVisible = false;
-        if (nativeSkipBtn != null) {
-            nativeSkipBtn.animate().cancel();
-            nativeSkipBtn.setAlpha(1f);
-            nativeSkipBtn.setVisibility(View.GONE);
+        if (nativeSkipCard != null) {
+            nativeSkipCard.animate().cancel();
+            nativeSkipCard.setAlpha(1f);
+            nativeSkipCard.setVisibility(View.GONE);
+        }
+        if (nativeChrome == null || nativeChrome.getVisibility() != View.VISIBLE) {
+            parkNativeHiddenFocusOnSeek();
+        } else {
+            focusNativeDefaultControl();
         }
     }
 
@@ -5205,20 +5263,48 @@ public class MainActivity extends Activity {
         nativeSeekToDisplayPosition(Math.max(0L, targetMs));
     }
 
+    private boolean isNativeSkipFocused() {
+        View cur = getCurrentFocus();
+        return cur != null && (cur == nativeSkipBtn || cur == nativeSkipDismissBtn);
+    }
+
     private boolean handleNativeSkipKey(KeyEvent e) {
         if (e == null || !nativeSkipVisible) return false;
         int code = e.getKeyCode();
         boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
                 || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A;
-        if (ok) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN) triggerNativeSkipSegment();
-            return true;
-        }
+        boolean nav = ok || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE;
+        if (!nav) return false;
+        // Swallow matching ACTION_UP so Skip/Close can never double-fire or fall through into chrome/seek.
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN) dismissNativeSkipSegment();
+            dismissNativeSkipSegment();
             return true;
         }
-        return handleNativeSurfaceKey(e);
+        if (ok) {
+            if (nativeSkipDismissBtn != null && nativeSkipDismissBtn.hasFocus()) dismissNativeSkipSegment();
+            else triggerNativeSkipSegment();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            if (nativeSkipBtn != null) nativeSkipBtn.requestFocus();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (nativeSkipDismissBtn != null) nativeSkipDismissBtn.requestFocus();
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (nativeChrome == null || nativeChrome.getVisibility() != View.VISIBLE) {
+                showNativeChrome(true);
+            } else {
+                focusNativeSeekControl();
+            }
+            return true;
+        }
+        return true; // DPAD_UP while already on skip card stays focused on skip card
     }
 
     private void applyNativeUpNextStill(String url) {
@@ -6238,6 +6324,9 @@ public class MainActivity extends Activity {
         parkNativeHiddenFocusOnSeek();
         setNativeSubtitleLift(false);
         updateNativeUpNextPosition();
+        if (nativeSkipVisible && nativeSkipBtn != null) {
+            nativeSkipBtn.requestFocus();
+        }
     }
 
     private boolean nativeChromeShowingForBack() {
@@ -6258,7 +6347,7 @@ public class MainActivity extends Activity {
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             if (e.getRepeatCount() == 0) nativeBackConsumedChromeDown = false;
             if (!nativeGuideMode && !nativeUpNextVisible && !nativeSheetOpen() && !nativeEpisodeStripOpen
-                    && !nativeAboutOpen
+                    && !nativeAboutOpen && !nativeSkipVisible
                     && dismissNativeChromeForBack()) {
                 nativeBackConsumedChromeDown = true;
                 lastSystemBackAt = SystemClock.uptimeMillis();
@@ -7840,6 +7929,11 @@ public class MainActivity extends Activity {
         // The Up Next card owns the remote while it's up — otherwise OK/arrows fell through to
         // toggle-chrome / seek and the user could never trigger Play Next (binge flow was broken).
         if (nativeUpNextVisible) return handleNativeUpNextKey(e);
+        // Same for Skip Recap / Skip Intro / Skip Credits: while OSD is hidden (or focus is on the
+        // Skip / X buttons), Left/Right switch between Skip and X, OK activates, Down opens chrome.
+        if (nativeSkipVisible && (nativeChrome == null || nativeChrome.getVisibility() != View.VISIBLE || isNativeSkipFocused())) {
+            if (handleNativeSkipKey(e)) return true;
+        }
         if (nativeGuideMode) return false;
         if ("live".equals(nativeMode) && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
             if (e.getAction() == KeyEvent.ACTION_UP) {
@@ -7889,6 +7983,10 @@ public class MainActivity extends Activity {
             }
             if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (code == KeyEvent.KEYCODE_DPAD_UP && nativeSkipVisible && nativeSkipBtn != null && getCurrentFocus() == nativeSeek) {
+                        nativeSkipBtn.requestFocus();
+                        return true;
+                    }
                     if (code == KeyEvent.KEYCODE_DPAD_DOWN && isNativeControl(getCurrentFocus()) && openNativeEpisodeStrip()) return true;
                     if (code == KeyEvent.KEYCODE_DPAD_DOWN && isNativeControl(getCurrentFocus()) && showNativeTitleInfo()) return true;
                     moveNativeVerticalFocus(code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
@@ -12079,6 +12177,7 @@ public class MainActivity extends Activity {
             else if (nativeUpNextVisible) dismissNativeUpNext(true);
             else if (nativeSheetOpen()) hideNativeSheet();
             else if (nativeRecentBarOpen) closeNativeRecentBar();
+            else if (nativeSkipVisible) dismissNativeSkipSegment();
             else if (nativeAboutOpen) hideNativeTitleInfo();
             else if (nativeEpisodeStripOpen) closeNativeEpisodeStrip();
             else if (!dismissNativeChromeForBack()) closeNativePlayback(true);

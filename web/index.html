@@ -5560,21 +5560,30 @@ body.mobileShell:not(.tv) .abPbg,
 body.mobileShell:not(.tv) .abDbg{filter:brightness(.36);transform:none}
 body.mobileShell:not(.tv) #abMini{-webkit-backdrop-filter:none;backdrop-filter:none}
 body.tv .pcard.adultBlur .art::before{top:-20%;right:-20%;bottom:-20%;left:-20%;filter:blur(22px)}
-/* Chapter-based Skip Intro / Recap / Credits pill inside #player. */
-#skipChapBtn{position:absolute;right:28px;bottom:232px;z-index:8;display:none;align-items:center;gap:8px;
-  height:40px;padding:0 18px;border:1px solid rgba(255,255,255,.22);border-radius:999px;cursor:pointer;
-  background:rgba(16,18,24,.86);color:#fff;font:700 14px/1 "Sora","Albert Sans",sans-serif;
-  letter-spacing:.01em;box-shadow:0 10px 28px rgba(0,0,0,.45);transition:bottom .22s ease,transform .14s ease,background .14s ease}
+/* Chapter-based Skip Intro / Recap / Credits pill + circular close button inside #player. */
+#skipChapWrap{position:absolute;right:28px;bottom:148px;z-index:8;display:none;align-items:center;gap:8px;transition:bottom .22s ease}
+#skipChapWrap.show{display:flex}
+#skipChapBtn{display:inline-flex;align-items:center;gap:8px;
+  height:40px;padding:0 18px;border:1px solid rgba(255,255,255,.20);border-radius:999px;cursor:pointer;
+  background:rgba(20,22,28,.90);color:#edeff3;font:700 14px/1 "Sora","Albert Sans",sans-serif;
+  letter-spacing:.01em;box-shadow:0 10px 28px rgba(0,0,0,.45);transition:transform .14s ease,background .14s ease,box-shadow .14s ease,color .14s ease}
 #skipChapBtn svg{width:15px;height:15px;flex:none}
-#skipChapBtn.show{display:inline-flex}
-#skipChapBtn:hover,#skipChapBtn:focus,#skipChapBtn.focus{outline:none;background:var(--btnPrimary);color:var(--onAccent);border-color:transparent;box-shadow:0 0 0 2px #fff}
-#player.osdHide #skipChapBtn{bottom:48px}
-#player.live #skipChapBtn{display:none!important}
-body.mobileShell #skipChapBtn{right:12px;bottom:148px;height:36px;padding:0 14px;font-size:13px}
-body.mobileShell #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
+#skipChapBtn:hover,#skipChapBtn:focus,#skipChapBtn.focus{outline:none;background:#fff!important;color:#0a0a0c!important;border-color:#fff!important;box-shadow:0 0 0 2px #fff,0 10px 28px rgba(0,0,0,.5)!important}
+#skipChapDismiss{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;cursor:pointer;
+  border:1px solid rgba(255,255,255,.20);background:rgba(20,22,28,.90);color:#edeff3;box-shadow:0 10px 28px rgba(0,0,0,.45);transition:box-shadow .14s ease,color .14s ease,background .14s ease}
+#skipChapDismiss svg{width:14px;height:14px}
+#skipChapDismiss:hover,#skipChapDismiss:focus,#skipChapDismiss.focus{outline:none;background:#fff!important;color:#0a0a0c!important;border-color:#fff!important;box-shadow:0 0 0 2px #fff!important}
+#player.osdHide #skipChapWrap{bottom:48px}
+#player.live #skipChapWrap{display:none!important}
+body.mobileShell #skipChapWrap{right:12px;bottom:136px}
+body.mobileShell #skipChapBtn{height:36px;padding:0 14px;font-size:13px}
+body.mobileShell #skipChapDismiss{width:36px;height:36px}
+body.mobileShell #player.osdHide #skipChapWrap{bottom:calc(20px + var(--safeB))}
 @media (max-width:600px){
-  #skipChapBtn{right:12px;bottom:148px;height:36px;padding:0 14px;font-size:13px}
-  #player.osdHide #skipChapBtn{bottom:calc(20px + var(--safeB))}
+  #skipChapWrap{right:12px;bottom:136px}
+  #skipChapBtn{height:36px;padding:0 14px;font-size:13px}
+  #skipChapDismiss{width:36px;height:36px}
+  #player.osdHide #skipChapWrap{bottom:calc(20px + var(--safeB))}
 }
 #sleepBtn.on{color:var(--amber)}
 </style>
@@ -7720,10 +7729,15 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
     </button>
   </div>
-  <button id="skipChapBtn" class="focusable" type="button" title="Skip chapter" aria-label="Skip intro">
-    <span id="skipChapLbl">Skip Intro</span>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 4 10 8-10 8V4z"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-  </button>
+  <div id="skipChapWrap">
+    <button id="skipChapBtn" class="focusable" type="button" title="Skip chapter" aria-label="Skip intro">
+      <span id="skipChapLbl">Skip Intro</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 4 10 8-10 8V4z"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+    </button>
+    <button id="skipChapDismiss" class="focusable" type="button" title="Dismiss skip" aria-label="Dismiss skip">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+  </div>
   <!-- Subtitles are painted HERE (not by the <track>): WebView's native cue rendering is
        unreliable — cues go active with nothing on screen. -->
   <div id="subOverlay" aria-live="off"></div>
@@ -18916,9 +18930,34 @@ function pushNativeSkipSegments(p) {
   try { window.TriboonTV.updateSkipSegments(JSON.stringify({ segments: segs })); } catch {}
 }
 function resetSkipChapterUi() {
+  const wrap = $('skipChapWrap');
   const btn = $('skipChapBtn');
+  if (wrap) wrap.classList.remove('show');
   if (btn) { btn.classList.remove('show'); delete btn.dataset.segKey; }
   pushNativeSkipSegments(null);
+}
+function skipChapterVisible() {
+  const wrap = $('skipChapWrap');
+  return !!(wrap && wrap.classList.contains('show'));
+}
+function dismissSkipChapter() {
+  const p = S.playing;
+  const btn = $('skipChapBtn');
+  const key = btn && btn.dataset.segKey;
+  if (p && key) {
+    p._skipUsed = p._skipUsed || {};
+    p._skipUsed[key] = true;
+  } else if (p) {
+    const seg = activeSkipSegment(p, currentTime());
+    if (seg) {
+      p._skipUsed = p._skipUsed || {};
+      p._skipUsed[`${seg.kind}:${Math.round(seg.startSec)}:${Math.round(seg.endSec)}`] = true;
+    }
+  }
+  const wrap = $('skipChapWrap');
+  if (wrap) wrap.classList.remove('show');
+  if (btn) { btn.classList.remove('show'); delete btn.dataset.segKey; }
+  clearFocus();
 }
 function activeSkipSegment(p, pos) {
   if (!p || !p.tracks || !Array.isArray(p.tracks.skipSegments) || !p.tracks.skipSegments.length) return null;
@@ -18932,17 +18971,19 @@ function activeSkipSegment(p, pos) {
   return null;
 }
 function updateSkipChapterBtn(pos) {
+  const wrap = $('skipChapWrap');
   const btn = $('skipChapBtn');
   const p = S.playing;
-  if (!btn) return;
+  if (!btn || !wrap) return;
   if (!p || p.usingNative || S.view !== 'player' || ($('upNext') && $('upNext').classList.contains('show'))) {
+    wrap.classList.remove('show');
     btn.classList.remove('show');
     return;
   }
   const seg = activeSkipSegment(p, pos);
-  if (!seg) { btn.classList.remove('show'); delete btn.dataset.segKey; return; }
+  if (!seg) { wrap.classList.remove('show'); btn.classList.remove('show'); delete btn.dataset.segKey; return; }
   const key = `${seg.kind}:${Math.round(seg.startSec)}:${Math.round(seg.endSec)}`;
-  if (p._skipUsed && p._skipUsed[key]) { btn.classList.remove('show'); return; }
+  if (p._skipUsed && p._skipUsed[key]) { wrap.classList.remove('show'); btn.classList.remove('show'); return; }
   const label = seg.kind === 'recap' ? 'Skip Recap' : (seg.kind === 'credits' ? 'Skip Credits' : 'Skip Intro');
   if (btn.dataset.segKey !== key) {
     btn.dataset.segKey = key;
@@ -18950,17 +18991,22 @@ function updateSkipChapterBtn(pos) {
     if (lbl) lbl.textContent = label;
     btn.setAttribute('aria-label', label);
   }
+  const wasShown = wrap.classList.contains('show');
+  wrap.classList.add('show');
   btn.classList.add('show');
+  if (!wasShown && $('osd') && $('osd').classList.contains('hide')) {
+    applyFocus(btn);
+  }
 }
 function activateSkipChapter() {
   const p = S.playing;
   if (!p || p.usingNative) return;
   const seg = activeSkipSegment(p, currentTime());
-  if (!seg) { resetSkipChapterUi(); return; }
+  if (!seg) { dismissSkipChapter(); return; }
   const key = `${seg.kind}:${Math.round(seg.startSec)}:${Math.round(seg.endSec)}`;
   p._skipUsed = p._skipUsed || {};
   p._skipUsed[key] = true;
-  resetSkipChapterUi();
+  dismissSkipChapter();
   if (seg.kind === 'credits' && $('nextEpBtn') && $('nextEpBtn').style.display !== 'none' && typeof playNextEpisode === 'function') {
     playNextEpisode();
     return;
@@ -18970,6 +19016,7 @@ function activateSkipChapter() {
   if (typeof seekTo === 'function') seekTo(target);
 }
 if ($('skipChapBtn')) $('skipChapBtn').addEventListener('click', (e) => { e.stopPropagation(); activateSkipChapter(); });
+if ($('skipChapDismiss')) $('skipChapDismiss').addEventListener('click', (e) => { e.stopPropagation(); dismissSkipChapter(); });
 
 const VIDEO_SLEEP_STEPS = [0, 15, 30, 45, 60];
 function syncVideoSleepUi() {
@@ -24368,7 +24415,8 @@ function hidePlayerOsdForBack() {
   const pp = ctlButtons().indexOf($('playPause'));
   S.ctlIdx = pp >= 0 ? pp : 0;
   if (S.zone === 'seek') S.zone = 'playerCtl';
-  clearFocus();
+  if (skipChapterVisible() && $('skipChapBtn')) applyFocus($('skipChapBtn'));
+  else clearFocus();
   return true;
 }
 $('player').addEventListener('mousemove', showOsd);
@@ -43108,6 +43156,16 @@ document.addEventListener('keydown', (e) => {
     // 3.5.1: the guide covers the controls; waking them on every guide key cost a redraw per press.
     // Never wake the OSD on Back/Escape, otherwise hidePlayerOsdForBack() sees the freshly shown
     // OSD and swallows Back forever instead of calling closePlayer().
+    const skipBtns = [$('skipChapBtn'), $('skipChapDismiss')];
+    const skipFocused = skipBtns.some((b) => b && b.classList.contains('focus'));
+    if (skipChapterVisible() && (osdWasHidden || skipFocused)) {
+      let si = skipBtns.findIndex((b) => b && b.classList.contains('focus')); if (si === -1) si = 0;
+      if (k === 'Escape' || k === 'Backspace') return dismissSkipChapter();
+      if (k === 'ArrowLeft' || k === 'ArrowRight') return applyFocus(skipBtns[k === 'ArrowLeft' ? 0 : 1]);
+      if (k === 'Enter' && !e.repeat) return skipBtns[si] && skipBtns[si].click();
+      if (k === 'ArrowDown') { showOsd(); return focusCtl(S.ctlIdx || 1); }
+      return;
+    }
     if (!$('pGuide').classList.contains('open') && k !== 'Escape' && k !== 'Backspace') showOsd();
     // Up-next popup outranks everything: ←/→ choose Play now / Dismiss, OK confirms,
     // Back dismisses — without this the popup is mouse-only and a remote is stuck.
@@ -43347,7 +43405,10 @@ document.addEventListener('keydown', (e) => {
     // so holding skips far), OK toggles play, DOWN returns to the controls.
     if (k === 'ArrowUp') {
       if (S.zone === 'playerCtl') return focusSeek();
-      if (S.zone === 'seek') return;
+      if (S.zone === 'seek') {
+        if (skipChapterVisible() && $('skipChapBtn')) return applyFocus($('skipChapBtn'));
+        return;
+      }
       return focusCtl(1);
     }
     if (k === 'ArrowDown') {

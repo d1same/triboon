@@ -546,6 +546,12 @@ final class IOSSessionController: ObservableObject {
         return nil
     }
 
+    func dismissActiveSkipSegment() {
+        guard let seg = activeSkipSegment(at: playback.currentTitleSeconds()) else { return }
+        usedSkipKeys.insert(skipKey(for: seg))
+        objectWillChange.send()
+    }
+
     func skipActiveSegment() {
         guard let seg = activeSkipSegment(at: playback.currentTitleSeconds()) else { return }
         usedSkipKeys.insert(skipKey(for: seg))

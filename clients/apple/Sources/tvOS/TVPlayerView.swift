@@ -132,6 +132,7 @@ struct TVPlayerView: View {
     @State private var focusTask: Task<Void, Never>?
     @FocusState private var focusedControl: ControlFocus?
     @FocusState private var wakeAnchorFocused: Bool
+    @FocusState private var skipButtonFocused: Bool
 
     private static let subtitleLanguages: [(code: String, name: String)] = [
         ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"),
@@ -205,9 +206,9 @@ struct TVPlayerView: View {
             TVVideoLayerView(player: playback.player, aspectMode: appState.playerAspectMode)
                 .ignoresSafeArea()
 
-            // Hidden focus anchor ONLY when OSD is collapsed so pressing Select / Arrows wakes controls
-            // without ever intercepting D-pad movement between OSD buttons when OSD is visible!
-            if !showOSD && !showLoader {
+            // Hidden focus anchor ONLY when OSD is collapsed AND no Skip button is active so pressing
+            // Select / Arrows wakes controls without stealing focus from Skip Recap / Skip Intro!
+            if !showOSD && !showLoader && appState.activeSkipSegment == nil {
                 Button {
                     revealOSD(focus: .playPause)
                 } label: {
@@ -297,11 +298,11 @@ struct TVPlayerView: View {
                 }
             }
 
-            // Floating Skip Intro / Skip Credits button when chapter skip segment is active
+            // Floating Skip Intro / Skip Recap / Skip Credits button + circular X dismiss button
             if !request.isLive, !showLoader, !anySheetOpen, let seg = appState.activeSkipSegment, appState.upNextCountdown == nil {
                 VStack {
                     Spacer()
-                    HStack {
+                    HStack(spacing: 12) {
                         Spacer()
                         Button {
                             appState.skipActiveSegment()
@@ -312,9 +313,31 @@ struct TVPlayerView: View {
                             }
                         }
                         .buttonStyle(TVQuietActionButtonStyle(prominent: true))
-                        .padding(.trailing, 56)
-                        .padding(.bottom, showOSD ? 230 : 64)
+                        .focused($skipButtonFocused)
+
+                        Button {
+                            appState.dismissActiveSkipSegment()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .accessibilityLabel("Dismiss skip")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                     }
+                    .onAppear {
+                        if !showOSD { skipButtonFocused = true }
+                    }
+                    .onChange(of: showOSD) { _, visible in
+                        if !visible && appState.activeSkipSegment != nil {
+                            skipButtonFocused = true
+                        }
+                    }
+                    .onMoveCommand { direction in
+                        if direction == .down && !showOSD {
+                            revealOSD(focus: .seekBar)
+                        }
+                    }
+                    .padding(.trailing, 56)
+                    .padding(.bottom, showOSD ? 230 : 64)
                 }
             }
 
@@ -383,6 +406,8 @@ struct TVPlayerView: View {
                 scheduleAutoHide()
             } else if appState.upNextCountdown != nil {
                 appState.dismissUpNext()
+            } else if appState.activeSkipSegment != nil {
+                appState.dismissActiveSkipSegment()
             } else if showOSD && !showLoader {
                 hideOSD()
             } else {

@@ -851,3 +851,47 @@ test('Cross-platform new player subtitles: z-order above scrims, non-stacking li
     'tvOS sidecar subtitle overlay must mount above playerOSDOverlay scrim');
   assert.match(tvos, /\.padding\(\.bottom, showOSD \? 224 : 58\)/);
 });
+
+test('Cross-platform Skip Recap / Skip Intro / Skip Credits: D-pad focus, click-to-skip, X close, and Back dismiss without exiting playback', () => {
+  const android = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
+  const web = read('web/index.html');
+  const rokuXml = read('clients/roku/components/MainScene.xml');
+  const rokuBrs = read('clients/roku/components/MainScene.brs');
+  const tvosState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const tvosView = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const iosApp = read('clients/apple/Sources/iOS/TriboonIOSApp.swift');
+  const iosView = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+  const winHtml = read('clients/windows-px8/ui/player.html');
+  const winJs = read('clients/windows-px8/ui/player.js');
+
+  // Android / Fire TV: 2-button Skip + X card wired into handleNativeSurfaceKey, handleNativeBackKey, and handleSystemBack
+  assert.match(android, /nativeSkipCard = buildNativeSkipCard\(\);/);
+  assert.match(android, /nativeSkipDismissBtn = dismiss;/);
+  assert.match(android, /if \(nativeSkipVisible && \(nativeChrome == null \|\| nativeChrome\.getVisibility\(\) != View\.VISIBLE \|\| isNativeSkipFocused\(\)\)\) \{\s*if \(handleNativeSkipKey\(e\)\) return true;/);
+  assert.match(android, /if \(nativeSkipDismissBtn != null && nativeSkipDismissBtn\.hasFocus\(\)\) dismissNativeSkipSegment\(\);\s*else triggerNativeSkipSegment\(\);/);
+  assert.match(android, /else if \(nativeSkipVisible\) dismissNativeSkipSegment\(\);/);
+
+  // Web / Tizen / webOS: #skipChapWrap with #skipChapBtn + #skipChapDismiss + D-pad Left/Right/Enter/Escape/Down/Up
+  assert.match(web, /<div id="skipChapWrap">[\s\S]{0,600}id="skipChapBtn"[\s\S]{0,600}id="skipChapDismiss"/);
+  assert.match(web, /if \(skipChapterVisible\(\) && \(osdWasHidden \|\| skipFocused\)\) \{[\s\S]{0,400}dismissSkipChapter\(\)/);
+  assert.match(web, /if \(skipChapterVisible\(\) && \$\('skipChapBtn'\)\) return applyFocus\(\$\('skipChapBtn'\)\);/);
+
+  // Roku TV: 2-button Skip + X pill, Left/Right switches focus, OK skips or dismisses, Back dismisses instead of exiting
+  assert.match(rokuXml, /id="playerSkipBg"[\s\S]{0,400}id="playerSkipCloseBg"/);
+  assert.match(rokuBrs, /sub dismissPlayerSkipSegment\(\)/);
+  assert.match(rokuBrs, /if m\.playerSkipFocusIdx = 1\s*dismissPlayerSkipSegment\(\)\s*else\s*triggerPlayerSkipSegment\(\)/);
+  assert.match(rokuBrs, /if m\.activeSkipSegment <> invalid and not m\.hudVisible\s*dismissPlayerSkipSegment\(\)\s*return true/);
+
+  // Apple TV & iOS: X dismiss button + dismissedSkipKeys + tvOS focus & Menu/Back exit command dismisses Skip first
+  assert.match(tvosState, /func dismissActiveSkipSegment\(\)/);
+  assert.match(tvosView, /if !showOSD && !showLoader && appState\.activeSkipSegment == nil/);
+  assert.match(tvosView, /appState\.dismissActiveSkipSegment\(\)/);
+  assert.match(tvosView, /else if appState\.activeSkipSegment != nil \{\s*appState\.dismissActiveSkipSegment\(\)/);
+  assert.match(iosApp, /func dismissActiveSkipSegment\(\)/);
+  assert.match(iosView, /session\.dismissActiveSkipSegment\(\)/);
+
+  // Windows: #skipChapWrap + #skipChapDismiss + handleSkipChapterKey + handleBack dismisses Skip first
+  assert.match(winHtml, /id="skipChapWrap"[\s\S]{0,300}id="skipChapDismiss"/);
+  assert.match(winJs, /if \(skipChapterVisible\(\)\) \{ dismissSkipChapter\(\); return; \}/);
+  assert.match(winJs, /if \(handleSkipChapterKey\(event, controlsWereHidden\)\) return;/);
+});
