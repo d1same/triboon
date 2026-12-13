@@ -137,6 +137,13 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.16 — Clean Immutable All-Platform Release for Wave 1 + Wave 2 (Build 510):
+- What changed:
+  - Removed 4 stray VOD `catch` failover lines in `clients/apple/Sources/tvOS/TVAppState.swift` so `tryLiveDuplicateFailover(for: channel)` is scoped strictly to `playIPTVChannel` (fixing tvOS Xcode CI compilation).
+  - Bumped all platforms in lockstep to `3.7.16` (build `510`) so GitHub Release, Docker, Google Play, Amazon Fire TV, Apple App Store (iPhone/iPad/tvOS), Microsoft Store, Samsung Tizen, LG webOS, and Roku stay on the exact same version.
+- Verification:
+  - `release-contract.test.js` (`TRIBOON_RELEASE_TAG=v3.7.16`), `apple-client.test.js`, `phase4.test.js` (Wave 1 + Wave 2): all pass.
+
 2026-12-13, v3.7.15 — TiviMate-Grade Live TV Wave 1 + Wave 2 Across All Platforms (Build 509):
 - What changed:
   - **Wave 1 (Web / Tizen / webOS / Android TV / Apple TV / Windows / Roku):**

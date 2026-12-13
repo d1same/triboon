@@ -1634,10 +1634,7 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled {
-                    if self.tryLiveDuplicateFailover(for: channel) { return }
-                    self.showError(for: error)
-                }
+                if !Task.isCancelled { self.showError(for: error) }
             }
         }
         playbackStartTask = task
@@ -1749,10 +1746,7 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled {
-                    if self.tryLiveDuplicateFailover(for: channel) { return }
-                    self.showError(for: error)
-                }
+                if !Task.isCancelled { self.showError(for: error) }
             }
         }
         playbackStartTask = task
@@ -1841,10 +1835,7 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled {
-                    if self.tryLiveDuplicateFailover(for: channel) { return }
-                    self.showError(for: error)
-                }
+                if !Task.isCancelled { self.showError(for: error) }
             }
         }
         playbackStartTask = task
@@ -1945,10 +1936,7 @@ final class TVAppState: ObservableObject {
                 self.isStartingPlayback = false
                 self.playback.load(req)
             } catch {
-                if !Task.isCancelled {
-                    if self.tryLiveDuplicateFailover(for: channel) { return }
-                    self.showError(for: error)
-                }
+                if !Task.isCancelled { self.showError(for: error) }
             }
         }
         playbackStartTask = task
