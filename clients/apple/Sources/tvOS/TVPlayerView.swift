@@ -18,7 +18,7 @@ struct TVPlayerLoadingOverlay: View {
 
             if let backdropURL {
                 GeometryReader { geo in
-                    TVCachedAsyncImage(url: backdropURL, maxPixelSize: 480) { img in
+                    TVCachedAsyncImage(url: backdropURL, maxPixelSize: 780) { img in
                         img.resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width, height: geo.size.height)

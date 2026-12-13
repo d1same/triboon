@@ -57,10 +57,11 @@ struct TVDetailView: View {
 
     private var resolvedBackdropURL: URL? {
         if let bg = shown.backdropURL(size: "w1280") { return bg }
-        guard let loc = localSource?.item, let origin = appState.serverOrigin else { return nil }
-        if let b = loc.backdrop, b.hasPrefix("/") { return URL(string: "https://image.tmdb.org/t/p/w1280\(b)") }
-        if let art = loc.artUrl, let u = TriboonServerURL.sanitizeMediaURL(art, baseOrigin: origin, requireSameOrigin: true) { return u }
-        if let thumb = loc.thumbUrl, let u = TriboonServerURL.sanitizeMediaURL(thumb, baseOrigin: origin, requireSameOrigin: true) { return u }
+        if let loc = localSource?.item, let origin = appState.serverOrigin {
+            if let b = loc.backdrop, b.hasPrefix("/") { return URL(string: "https://image.tmdb.org/t/p/w1280\(b)") }
+            if let art = loc.artUrl, let u = TriboonServerURL.sanitizeMediaURL(art, baseOrigin: origin, requireSameOrigin: true) { return u }
+            if let thumb = loc.thumbUrl, let u = TriboonServerURL.sanitizeMediaURL(thumb, baseOrigin: origin, requireSameOrigin: true) { return u }
+        }
         return shown.posterURL(size: "w780")
     }
 

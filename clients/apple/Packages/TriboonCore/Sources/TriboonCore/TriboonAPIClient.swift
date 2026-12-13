@@ -363,12 +363,27 @@ public final class TriboonAPIClient: Sendable {
         var items = [
             URLQueryItem(name: "sort_by", value: sortBy),
             URLQueryItem(name: "page", value: String(max(1, min(50, page)))),
+            URLQueryItem(name: "include_adult", value: "false"),
+            URLQueryItem(name: "without_keywords", value: "155477,190370,365656,159551,10053,325693"),
         ]
         if let genreId, genreId > 0 {
             items.append(URLQueryItem(name: "with_genres", value: String(genreId)))
         }
         if sortBy == "vote_average.desc" {
             items.append(URLQueryItem(name: "vote_count.gte", value: "200"))
+        } else if sortBy.contains("date") {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.timeZone = TimeZone(secondsFromGMT: 0)
+            df.dateFormat = "yyyy-MM-dd"
+            let today = df.string(from: Date())
+            items.append(URLQueryItem(
+                name: kind == "tv" ? "first_air_date.lte" : "primary_release_date.lte",
+                value: today
+            ))
+            items.append(URLQueryItem(name: "vote_count.gte", value: kind == "tv" ? "3" : "5"))
+        } else {
+            items.append(URLQueryItem(name: "vote_count.gte", value: kind == "tv" ? "10" : "15"))
         }
         if let profileId, !profileId.isEmpty {
             items.append(URLQueryItem(name: "_pf", value: profileId))

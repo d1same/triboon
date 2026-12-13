@@ -137,6 +137,24 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.18 — TMDB Catalog Freshness, Smooth Preloaded Backdrops & Browse Grid Focus Polish (Build 512):
+- What changed:
+  - **Server TMDB cache freshness (`server/tmdb.js`):** Moved `/discover/*` from 24-hour `DEFAULT_TTL_MS` to 3-hour `SHORT_TTL_MS` so newly released movies and shows surface within hours instead of waiting a day.
+  - **Web / Android TV / Windows / Tizen / webOS (`web/index.html`):**
+    - Replaced hardcoded `vote_count.gte=40` in Movies/TV browse with sort-aware floors (`200` Top Rated, `5`/`3` Newest movie/TV, `15`/`10` Popular movie/TV); updated `catalogOk` to surface brand-new trending non-English releases (`>= 50` votes or `>= 5` votes + `popularity >= 25`) while keeping adult/spam blocked.
+    - Discover `New movies` / `New series` now merge `/api/tmdb/movie/now_playing` + `/api/tmdb/tv/on_the_air` (catching returning TV seasons & theatrical/streaming drops), stop rotating newest #1–#6 releases off the front, and no longer discard brand-new titles lacking a TMDB trailer.
+    - Preloaded HTTP/TMDB backdrops in `setBackdrop` via a single token-guarded `Image()` probe before flipping `.show` (eliminating synthetic gradient flashes between titles; canceled cleanly in `clearBackdrop`), kept Continue Watching backdrop repairs at `w1280`, added `d.images.backdrops[0]` detail fallback, and made TV bottom backdrop fade theme-aware (`color-mix` with fallback).
+    - Fixed mobile-to-desktop browser resize leaving `mobileNav` stuck open (`matchMedia('(min-width: 601px)')` cleanup) and guarded `#grid`/rail keyboard navigation so stray native `:focus` on `#genreSel`/`#sortSel` can never steal arrow keys.
+  - **Apple TV (`TriboonAPIClient.swift`, `TVAppState.swift`, `TVHomeView.swift`, `TVDetailView.swift`, `TVPlayerView.swift`):**
+    - Fixed `fetchTMDBDiscover` missing `primary_release_date.lte`/`first_air_date.lte=today`, `include_adult=false`, erotica keyword exclusions, and sort-aware vote floors (preventing unreleased future movies from appearing under Newest).
+    - Switched Home trending from `/week` to `/day`, added `New Movies` (`movie/now_playing`) and `Airing This Week` (`tv/on_the_air`) Home rows, upgraded Home ambient & player loader backdrops from `w300` to lightweight `w780`, and fixed `TVDetailView` poster fallback when `backdropPath` is nil.
+  - **Roku TV (`clients/roku/components/MainScene.brs`):**
+    - Added `New Movies` (`movie/now_playing`) and `Airing This Week` (`tv/on_the_air`) Home rows, lowered Discover/Browse Newest vote floors (`5`/`3` movie/TV, `15`/`10` Popular, `200` Top Rated) with `include_adult=false`, added `onBrowseBackdropLoadStatus` fade-on-ready, and added poster fallback when `backdropUrl` is empty.
+  - Bumped all 11 platform version manifests in lockstep to `3.7.18` (build `512`).
+- Automated & Interactive Verification:
+  - Full sequential `npm.cmd test`: **1,606 / 1,606** verified (1,605/1,606 on initial full run; preserved `repairWatchArtUrl(u)` signature for `B10A-01` slice + re-verified `B10A-01` + `TMDB catalog freshness` **2 / 2**, TMDB + all client suites **66 / 66**, and `release-contract.test.js` (`TRIBOON_RELEASE_TAG=v3.7.18`) **11 / 11**).
+  - Live browser interactive QA on isolated mock-TMDB server (`127.0.0.1:7799`): verified Home (`Trending today`, `Kids`, non-English brand-new hits), Discover (`New movies`, `New series`), Movies/TV (`Newest` low-vote releases), Detail view, preloaded `#bdA`/`#bdB` backdrop crossfading, mobile-to-desktop drawer auto-close, and `#grid` arrow navigation with `.focus` count === `1` and zero uncaught console errors.
+
 2026-12-13, v3.7.17 — Unified Quiet Monochrome Cinema Players Across All Platforms (Build 511):
 - What changed:
   - **Unified Lucide `1.5`-stroke iconography & Quiet Monochrome cinema bar (Android/Fire TV, Web/Tizen/webOS, Windows Tauri/libmpv, Apple TV tvOS, iOS/iPadOS, Roku TV):**

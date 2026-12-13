@@ -414,15 +414,15 @@ private struct TVHomeShelfTab: View {
         ZStack(alignment: .topTrailing) {
             TVTheme.ink.ignoresSafeArea()
 
-            if let glowURL = ambientBackdropURL ?? appState.trendingMovies.first?.backdropURL(size: "w300") {
+            if let glowURL = ambientBackdropURL ?? appState.trendingMovies.first?.backdropURL(size: "w780") {
                 GeometryReader { geo in
-                    TVCachedAsyncImage(url: glowURL, maxPixelSize: 420) { img in
+                    TVCachedAsyncImage(url: glowURL, maxPixelSize: 640) { img in
                         img.resizable()
                             .scaledToFill()
                             .frame(width: geo.size.width, height: geo.size.height * 0.62, alignment: .topTrailing)
                             .clipped()
-                            .blur(radius: 42)
-                            .opacity(0.24)
+                            .blur(radius: 28)
+                            .opacity(0.30)
                             .overlay(
                                 LinearGradient(
                                     stops: [
@@ -479,7 +479,7 @@ private struct TVHomeShelfTab: View {
                                                 cardWidth: appState.landscapeCardWidth,
                                                 onFocus: {
                                                     lastFocusedCardKey = cardKey
-                                                    scheduleAmbientBackdrop(rowBackdropOrPosterURL(row, backdropSize: "w300"))
+                                                    scheduleAmbientBackdrop(rowBackdropOrPosterURL(row, backdropSize: "w780"))
                                                 }
                                             )
                                         }
@@ -513,6 +513,12 @@ private struct TVHomeShelfTab: View {
                     }
                     if !appState.trendingShows.isEmpty {
                         catalogRow(title: "Trending Shows", items: appState.trendingShows, preferFirstFocus: false)
+                    }
+                    if !appState.nowPlayingMovies.isEmpty {
+                        catalogRow(title: "New Movies", items: appState.nowPlayingMovies, preferFirstFocus: false)
+                    }
+                    if !appState.onTheAirShows.isEmpty {
+                        catalogRow(title: "Airing This Week", items: appState.onTheAirShows, preferFirstFocus: false)
                     }
                     if !appState.popularMovies.isEmpty {
                         catalogRow(title: "Popular Movies", items: appState.popularMovies, preferFirstFocus: false)
@@ -705,7 +711,7 @@ private struct TVHomeShelfTab: View {
                                 quietCaption: true,
                                 onFocus: {
                                     lastFocusedCardKey = cardKey
-                                    scheduleAmbientBackdrop(item.backdropURL(size: "w300"))
+                                    scheduleAmbientBackdrop(item.backdropURL(size: "w780"))
                                 }
                             )
                         }
@@ -963,8 +969,8 @@ private struct TVDiscoverTab: View {
         let soonFrom = df.string(from: Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now)
         let soonTo = df.string(from: Calendar.current.date(byAdding: .day, value: 365, to: now) ?? now)
 
-        async let nm = try? api.fetchTMDB("discover/movie?sort_by=primary_release_date.desc&vote_count.gte=20&primary_release_date.gte=\(recentFrom)&primary_release_date.lte=\(today)")
-        async let nt = try? api.fetchTMDB("discover/tv?sort_by=first_air_date.desc&vote_count.gte=8&first_air_date.gte=\(recentFrom)&first_air_date.lte=\(today)")
+        async let nm = try? api.fetchTMDB("discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=\(recentFrom)&primary_release_date.lte=\(today)")
+        async let nt = try? api.fetchTMDB("discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=\(recentFrom)&first_air_date.lte=\(today)")
         async let tm = try? api.fetchTMDB("discover/movie?sort_by=vote_average.desc&vote_count.gte=600&with_original_language=en")
         async let tt = try? api.fetchTMDB("discover/tv?sort_by=vote_average.desc&vote_count.gte=250&with_original_language=en")
         async let sm = try? api.fetchTMDB("discover/movie?sort_by=popularity.desc&primary_release_date.gte=\(soonFrom)&primary_release_date.lte=\(soonTo)")

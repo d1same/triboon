@@ -176,6 +176,7 @@ sub bindNodes()
 
     m.browseView = m.top.findNode("browseView")
     m.browseBackdrop = m.top.findNode("browseBackdrop")
+    if m.browseBackdrop <> invalid then m.browseBackdrop.observeField("loadStatus", "onBrowseBackdropLoadStatus")
     m.backdropFadeAnim = m.top.findNode("backdropFadeAnim")
     m.browseSectionLabel = m.top.findNode("browseSectionLabel")
     m.browseHeroTitle = m.top.findNode("browseHeroTitle")
@@ -1936,6 +1937,8 @@ sub loadTab(tabKey as String)
         apiRequest("home_watchlist", "GET", "/api/watchlist", invalid, true, 12)
         apiRequest("home_libs", "GET", "/api/libraries", invalid, true, 12)
         apiRequest("home_trending", "GET", "/api/tmdb/trending/all/day", invalid, true, 12)
+        apiRequest("home_now_playing", "GET", "/api/tmdb/movie/now_playing", invalid, true, 12)
+        apiRequest("home_on_air", "GET", "/api/tmdb/tv/on_the_air", invalid, true, 12)
         apiRequest("home_movies", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
         apiRequest("home_tv", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
     else if tabKey = "watchlist"
@@ -2406,6 +2409,12 @@ sub rebuildHomeRows()
     if m.homeRowsCache.DoesExist("home_trending")
         addTmdbRow(root, "Trending Today", m.homeRowsCache["home_trending"], "")
     end if
+    if m.homeRowsCache.DoesExist("home_now_playing")
+        addTmdbRow(root, "New Movies", m.homeRowsCache["home_now_playing"], "movie")
+    end if
+    if m.homeRowsCache.DoesExist("home_on_air")
+        addTmdbRow(root, "Airing This Week", m.homeRowsCache["home_on_air"], "tv")
+    end if
     if m.homeRowsCache.DoesExist("home_movies")
         addTmdbRow(root, "Popular Movies", m.homeRowsCache["home_movies"], "movie")
     end if
@@ -2574,8 +2583,8 @@ sub loadDiscoverTab()
     newFrom = isoDateWithDayOffset(-150)
     soonFrom = isoDateWithDayOffset(1)
     soonTo = isoDateWithDayOffset(365)
-    apiRequest("disc_tab_" + seqStr + "_newm", "GET", "/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=20&primary_release_date.gte=" + newFrom + "&primary_release_date.lte=" + today, invalid, true, 12)
-    apiRequest("disc_tab_" + seqStr + "_newt", "GET", "/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=8&first_air_date.gte=" + newFrom + "&first_air_date.lte=" + today, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_newm", "GET", "/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=" + newFrom + "&primary_release_date.lte=" + today, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_newt", "GET", "/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=" + newFrom + "&first_air_date.lte=" + today, invalid, true, 12)
     apiRequest("disc_tab_" + seqStr + "_trend", "GET", "/api/tmdb/trending/all/week", invalid, true, 12)
     apiRequest("disc_tab_" + seqStr + "_topm", "GET", "/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600", invalid, true, 12)
     apiRequest("disc_tab_" + seqStr + "_topt", "GET", "/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250", invalid, true, 12)
@@ -3131,9 +3140,14 @@ sub loadCatalogTabRows(tabKey as String)
         sortParam = "first_air_date.desc"
     end if
 
-    minVotes = "40"
-    if sortParam = "vote_average.desc" then minVotes = "200"
-    baseQ = "/api/tmdb/discover/" + mType + "?sort_by=" + sortParam + "&vote_count.gte=" + minVotes
+    minVotes = "15"
+    if mType = "tv" then minVotes = "10"
+    if sortParam = "vote_average.desc"
+        minVotes = "200"
+    else if Instr(1, sortParam, "date") > 0
+        if mType = "tv" then minVotes = "3" else minVotes = "5"
+    end if
+    baseQ = "/api/tmdb/discover/" + mType + "?sort_by=" + sortParam + "&vote_count.gte=" + minVotes + "&include_adult=false"
     if Instr(1, sortParam, "date") > 0
         if mType = "tv"
             baseQ = baseQ + "&first_air_date.lte=" + todayIsoDate()
@@ -4560,9 +4574,16 @@ sub onHeroBackdropTick()
     if bgUrl <> m.lastBackdropUrl
         m.lastBackdropUrl = bgUrl
         m.browseBackdrop.uri = bgUrl
-        if m.backdropFadeAnim <> invalid and bgUrl <> ""
+        if bgUrl <> "" and m.browseBackdrop.loadStatus = "ready" and m.backdropFadeAnim <> invalid
             m.backdropFadeAnim.control = "start"
         end if
+    end if
+end sub
+
+sub onBrowseBackdropLoadStatus()
+    if m.browseBackdrop = invalid or m.backdropFadeAnim = invalid then return
+    if m.browseBackdrop.loadStatus = "ready" and m.browseBackdrop.uri <> ""
+        m.backdropFadeAnim.control = "start"
     end if
 end sub
 
@@ -4639,6 +4660,8 @@ sub applyBrowseHeroItem(item as Object)
     bgUrl = ""
     if item.HasField("backdropUrl") and item.backdropUrl <> invalid and item.backdropUrl.ToStr() <> ""
         bgUrl = item.backdropUrl.ToStr()
+    else if item.HasField("hdPosterUrl") and item.hdPosterUrl <> invalid and item.hdPosterUrl.ToStr() <> ""
+        bgUrl = item.hdPosterUrl.ToStr()
     end if
     m.pendingBackdropUrl = bgUrl
     if m.heroBackdropTimer <> invalid

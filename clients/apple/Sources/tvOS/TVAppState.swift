@@ -88,6 +88,8 @@ final class TVAppState: ObservableObject {
     @Published var watchedKeys: Set<String> = []
     @Published var trendingMovies: [TMDBTitle] = []
     @Published var trendingShows: [TMDBTitle] = []
+    @Published var nowPlayingMovies: [TMDBTitle] = []
+    @Published var onTheAirShows: [TMDBTitle] = []
     @Published var popularMovies: [TMDBTitle] = []
     @Published var popularShows: [TMDBTitle] = []
     @Published var becauseYouWatchedTitle: String?
@@ -593,6 +595,8 @@ final class TVAppState: ObservableObject {
         watchedKeys = []
         trendingMovies = []
         trendingShows = []
+        nowPlayingMovies = []
+        onTheAirShows = []
         popularMovies = []
         popularShows = []
         kidsMovies = []
@@ -940,8 +944,10 @@ final class TVAppState: ObservableObject {
         async let watchTask = try? api.fetchWatchRows(profileId: activeProfileId)
         async let watchlistTask = try? api.fetchWatchlist()
         async let prefsTask = try? api.fetchProfilePrefs(profileId: activeProfileId)
-        async let tMoviesTask = try? api.fetchTMDB("trending/movie/week")
-        async let tShowsTask = try? api.fetchTMDB("trending/tv/week")
+        async let tMoviesTask = try? api.fetchTMDB("trending/movie/day")
+        async let tShowsTask = try? api.fetchTMDB("trending/tv/day")
+        async let npMoviesTask = try? api.fetchTMDB("movie/now_playing")
+        async let oaShowsTask = try? api.fetchTMDB("tv/on_the_air")
         async let pMoviesTask = try? api.fetchTMDB("movie/popular")
         async let pShowsTask = try? api.fetchTMDB("tv/popular")
         async let kidsMoviesTask = try? api.fetchTMDB("discover/movie?sort_by=popularity.desc&vote_count.gte=80&with_genres=16%7C10751&certification_country=US&certification.lte=PG")
@@ -950,9 +956,9 @@ final class TVAppState: ObservableObject {
         // Lightweight 1-channel probe at startup (<500B); full 9k+ channel list lazy-loads on Live TV / Search open.
         async let iptvProbeTask = try? api.fetchIPTVChannels(limit: 1)
 
-        let (srvInfo, rows, wl, srvPrefs, tMovies, tShows, pMovies, pShows, kMovies, kShows, libs, iptvProbe) = await (
+        let (srvInfo, rows, wl, srvPrefs, tMovies, tShows, npMovies, oaShows, pMovies, pShows, kMovies, kShows, libs, iptvProbe) = await (
             serverInfoTask, watchTask, watchlistTask, prefsTask, tMoviesTask, tShowsTask,
-            pMoviesTask, pShowsTask, kidsMoviesTask, kidsShowsTask, libsTask, iptvProbeTask
+            npMoviesTask, oaShowsTask, pMoviesTask, pShowsTask, kidsMoviesTask, kidsShowsTask, libsTask, iptvProbeTask
         )
 
         guard epoch == profileEpoch, !Task.isCancelled else { return }
@@ -1011,6 +1017,8 @@ final class TVAppState: ObservableObject {
         }
         if let tMovies { trendingMovies = tMovies.results }
         if let tShows { trendingShows = tShows.results }
+        if let npMovies { nowPlayingMovies = npMovies.results.filter { $0.posterPath != nil }.map { $0.withMediaType("movie") } }
+        if let oaShows { onTheAirShows = oaShows.results.filter { $0.posterPath != nil }.map { $0.withMediaType("tv") } }
         if let pMovies { popularMovies = pMovies.results }
         if let pShows { popularShows = pShows.results }
         if let kMovies {
@@ -1551,7 +1559,7 @@ final class TVAppState: ObservableObject {
         playbackStartTask?.cancel()
         isStartingPlayback = true
         errorBanner = nil
-        let loaderBG = item.backdropURL(size: "w300") ?? item.posterURL(size: "w342")
+        let loaderBG = item.backdropURL(size: "w780") ?? item.posterURL(size: "w500")
         let pending = TVPendingPlayback(
             title: item.displayTitle,
             subtitle: item.year.map(String.init) ?? "",
@@ -1654,7 +1662,7 @@ final class TVAppState: ObservableObject {
         playbackStartTask?.cancel()
         isStartingPlayback = true
         errorBanner = nil
-        let loaderBG = episode.stillURL(size: "w300") ?? show.backdropURL(size: "w300") ?? show.posterURL(size: "w342")
+        let loaderBG = episode.stillURL(size: "w780") ?? show.backdropURL(size: "w780") ?? show.posterURL(size: "w500")
         let pending = TVPendingPlayback(
             title: show.displayTitle,
             subtitle: "S\(season)E\(episode.episodeNumber) · \(episode.displayName)",
@@ -1759,7 +1767,7 @@ final class TVAppState: ObservableObject {
         isStartingPlayback = true
         errorBanner = nil
         let bgURL: URL? = {
-            if let b = item.backdrop, b.hasPrefix("/") { return URL(string: "https://image.tmdb.org/t/p/w300\(b)") }
+            if let b = item.backdrop, b.hasPrefix("/") { return URL(string: "https://image.tmdb.org/t/p/w780\(b)") }
             if let art = item.artUrl, let u = TriboonServerURL.sanitizeMediaURL(art, baseOrigin: origin, requireSameOrigin: true) { return u }
             if let thumb = item.thumbUrl, let u = TriboonServerURL.sanitizeMediaURL(thumb, baseOrigin: origin, requireSameOrigin: true) { return u }
             return nil
@@ -1899,7 +1907,7 @@ final class TVAppState: ObservableObject {
         playbackStartTask?.cancel()
         isStartingPlayback = true
         errorBanner = nil
-        let loaderBG = item.backdropURL(size: "w300") ?? item.posterURL(size: "w342")
+        let loaderBG = item.backdropURL(size: "w780") ?? item.posterURL(size: "w500")
         let pending = TVPendingPlayback(
             title: "\(item.displayTitle) — Trailer",
             subtitle: video.name ?? "Official Trailer",

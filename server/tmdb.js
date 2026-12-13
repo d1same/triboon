@@ -17,7 +17,7 @@ class TmdbProxy {
   }
 
   _ttlFor(path) {
-    if (/trending|search|popular|now_playing|on_the_air/.test(path)) return SHORT_TTL_MS;
+    if (/discover|trending|search|popular|now_playing|on_the_air/.test(path)) return SHORT_TTL_MS;
     // Weekly episodes land on /tv/{id} and /tv/{id}/season/{n}. A 24h cache hid tonight's
     // episode until the next day. Two hours is enough for Home next-up without hammering TMDB.
     if (/^\/tv\/\d+(\?|$)/.test(path) || /^\/tv\/\d+\/season\/\d+(\?|$)/.test(path)) return 2 * 3600 * 1000;

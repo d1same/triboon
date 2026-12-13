@@ -14181,3 +14181,54 @@ test('Live TV Wave 2: duplicate failover, show reminders, Xtream catch-up API, W
   assert.match(rokuMain, /function tryRokuLiveDuplicateFailover\(\) as Boolean/);
   assert.match(rokuMain, /function normalizeLiveChannelKeyRoku\(/);
 });
+
+test('TMDB catalog freshness & cross-platform backdrop polish (cache TTL, sort-aware floors, preloaded crossfade, Apple/Roku parity)', () => {
+  const { TmdbProxy } = require('../server/tmdb');
+  const proxy = new TmdbProxy({ read: () => ({}), update: () => {} }, () => 'dummy');
+  assert.strictEqual(proxy._ttlFor('/discover/movie?sort_by=primary_release_date.desc'), 3 * 3600 * 1000, 'discover/movie must refresh every 3h, not 24h');
+  assert.strictEqual(proxy._ttlFor('/discover/tv?sort_by=first_air_date.desc'), 3 * 3600 * 1000, 'discover/tv must refresh every 3h, not 24h');
+  assert.strictEqual(proxy._ttlFor('/movie/now_playing'), 3 * 3600 * 1000);
+  assert.strictEqual(proxy._ttlFor('/tv/on_the_air'), 3 * 3600 * 1000);
+  assert.strictEqual(proxy._ttlFor('/tv/1399'), 2 * 3600 * 1000);
+  assert.strictEqual(proxy._ttlFor('/movie/550'), 24 * 3600 * 1000);
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  // 1) Real behavioral check on catalogOk
+  const catStart = html.indexOf('function catalogOk(x) {');
+  const catEnd = html.indexOf('\n}', catStart) + 2;
+  const catalogOk = new Function(`${html.slice(catStart, catEnd)}; return catalogOk;`)();
+  assert.strictEqual(catalogOk({ adult: true, original_language: 'en', vote_count: 5000 }), false, 'adult always blocked');
+  assert.strictEqual(catalogOk({ adult: false, original_language: 'en', vote_count: 2 }), true, 'brand-new English release passes');
+  assert.strictEqual(catalogOk({ adult: false, original_language: 'ko', vote_count: 55, popularity: 12 }), true, 'non-English title with 50+ votes passes');
+  assert.strictEqual(catalogOk({ adult: false, original_language: 'ja', vote_count: 7, popularity: 42 }), true, 'brand-new trending non-English release passes');
+  assert.strictEqual(catalogOk({ adult: false, original_language: 'ko', vote_count: 4, popularity: 80 }), false, 'near-zero-vote scraped foreign spam still blocked');
+  assert.match(html, /if \(_ae && \(_ae === \$\('genreSel'\) \|\| _ae === \$\('sortSel'\)\)\)/);
+
+  // 2) Web browse sort-aware vote floors, Discover now_playing/on_the_air merge, preloaded backdrop crossfade & desktop resize drawer cleanup
+  assert.match(html, /const minVotes = sort === 'vote_average\.desc'\s*\?\s*200\s*:\s*sort\.includes\('date'\)\s*\?\s*\(type === 'tv' \? 3 : 5\)\s*:\s*\(type === 'tv' \? 10 : 15\);/);
+  assert.match(html, /api\('\/api\/tmdb\/movie\/now_playing'\)/);
+  assert.match(html, /api\('\/api\/tmdb\/tv\/on_the_air'\)/);
+  assert.match(html, /discoverCoverItems\(tmdbPosterResults\(newM\), 20, \{ current, requireTrailer: false, scan: 40 \}\)/);
+  assert.match(html, /const probe = new Image\(\);[\s\S]+probe\.onload = done;[\s\S]+probe\.onerror = done;/);
+  assert.match(html, /function clearBackdrop\(\) \{[\s\S]+_bdSeq\+\+;[\s\S]+if \(_bdProbe\)/);
+  assert.match(html, /window\.matchMedia && window\.matchMedia\('\(min-width: 601px\)'\)/);
+
+  // 3) Apple TV freshness, date cap on Newest, and sharper backdrops
+  const appleApi = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Packages', 'TriboonCore', 'Sources', 'TriboonCore', 'TriboonAPIClient.swift'), 'utf8');
+  assert.match(appleApi, /URLQueryItem\(name: "include_adult", value: "false"\)/);
+  assert.match(appleApi, /else if sortBy\.contains\("date"\)[\s\S]+primary_release_date\.lte[\s\S]+vote_count\.gte/);
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  assert.match(tvState, /fetchTMDB\("trending\/movie\/day"\)/);
+  assert.match(tvState, /fetchTMDB\("movie\/now_playing"\)/);
+  assert.match(tvState, /fetchTMDB\("tv\/on_the_air"\)/);
+  assert.match(tvState, /backdropURL\(size: "w780"\)/);
+  const tvDetail = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVDetailView.swift'), 'utf8');
+  assert.match(tvDetail, /if let loc = localSource\?\.item[\s\S]+return shown\.posterURL\(size: "w780"\)/);
+
+  // 4) Roku freshness, sort-aware vote floors, and fade-on-ready backdrop
+  const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+  assert.match(rokuMain, /apiRequest\("home_now_playing", "GET", "\/api\/tmdb\/movie\/now_playing"/);
+  assert.match(rokuMain, /apiRequest\("home_on_air", "GET", "\/api\/tmdb\/tv\/on_the_air"/);
+  assert.match(rokuMain, /if mType = "tv" then minVotes = "3" else minVotes = "5"/);
+  assert.match(rokuMain, /sub onBrowseBackdropLoadStatus\(\)/);
+});
