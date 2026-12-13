@@ -650,8 +650,17 @@
     }));
   }
 
+  let lastControlsVisible = null;
+  function notifyControlsVisible(visible) {
+    const next = !!visible;
+    if (lastControlsVisible === next) return;
+    lastControlsVisible = next;
+    send('controls_visible', { visible: next });
+  }
+
   function showControls(forceFocus) {
     document.body.classList.remove('controls-hidden');
+    notifyControlsVisible(true);
     scheduleHide();
     if (forceFocus && !isPanelOpen()) {
       setTimeout(() => {
@@ -674,6 +683,7 @@
     hideTimer = setTimeout(() => {
       if (canHideControls()) {
         document.body.classList.add('controls-hidden');
+        notifyControlsVisible(false);
         const active = document.activeElement;
         if (active && active.closest && active.closest('#controls') && active.blur) active.blur();
       }

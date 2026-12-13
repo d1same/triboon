@@ -982,6 +982,7 @@ enum ControlAction {
     LiveDigit(u8),
     LiveMultiview,
     Aspect(String),
+    ControlsVisible(bool),
     RequestState,
     OpenGuide,
     CloseGuide,
@@ -1183,6 +1184,12 @@ fn parse_control(
             };
             Ok(ControlAction::Aspect(clean))
         }
+        "controls_visible" => Ok(ControlAction::ControlsVisible(
+            payload
+                .as_bool()
+                .or_else(|| payload.get("visible").and_then(Value::as_bool))
+                .unwrap_or(false),
+        )),
         "request_state" => Ok(ControlAction::RequestState),
         "open_guide" => Ok(ControlAction::OpenGuide),
         "close_guide" => Ok(ControlAction::CloseGuide),
@@ -2773,6 +2780,7 @@ fn create_mpv(surface: i64) -> Result<libmpv2::Mpv, String> {
             init.set_option("terminal", "no")?;
             init.set_option("msg-level", "all=no")?;
             init.set_option("cache", "yes")?;
+            init.set_option("sub-margin-y", 34_i64)?;
             init.set_option("audio-client-name", "Triboon")?;
             Ok(())
         });
@@ -4283,6 +4291,11 @@ fn handle_control(
                     let _ = mpv.set_property("video-aspect-override", "-1");
                 }
             }
+        }
+        ControlAction::ControlsVisible(visible) => {
+            // Lift libmpv subtitles cleanly above the Quiet Monochrome bottom bar when controls open.
+            let margin: i64 = if visible { 128 } else { 34 };
+            let _ = mpv.set_property("sub-margin-y", margin);
         }
         ControlAction::OpenGuide => active.ui.guide = true,
         ControlAction::CloseGuide => active.ui.guide = false,

@@ -137,6 +137,21 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.20 — Cross-Platform New Player Subtitle Visibility, Z-Order & Bar-Clearance Polish (Build 514):
+- What changed:
+  - **Web / Tizen / webOS ([web/index.html](web/index.html)):** Added `#player:not(.osdHide) #subOverlay` fallback alongside `:has()` for older TV browsers, raised lifted bottom clearance to `max(15%, calc(var(--safeB) + 118px))` (`126px` non-graphite) so subtitles clear the Quiet Monochrome seek bar even on short `390px` landscape phones, and moved `#subOverlay` to `z-index: 5` (below `#osd`/`#trackMenu`).
+  - **Android / Fire TV ([android/app/src/main/java/app/triboon/tv/MainActivity.java](android/app/src/main/java/app/triboon/tv/MainActivity.java)):** Mounted `nativeSubtitleOverlay` above `nativeControlShade` (`430dp` bottom scrim) and below `nativeChrome`/`nativeSheet` so white subtitles never dim behind the scrim when OSD opens; fixed embedded `SubtitleView` double-lifting (`0.30f + dp(178)`) to fixed `0.06f`/`0.04f` + `dp(124)/dp(22)` (TV) / `dp(104)/dp(12)` (phone) and aligned sidecar `nativeSubtitleOverlay` bottom margin to `dp(132)/dp(46)` (TV) / `dp(108)/dp(24)` (phone).
+  - **Windows Native Tauri / libmpv ([clients/windows-px8/src-tauri/src/player.rs](clients/windows-px8/src-tauri/src/player.rs), [clients/windows-px8/ui/player.js](clients/windows-px8/ui/player.js)):** Set cinema default `sub-margin-y = 34` and added deduplicated `controls_visible` control action lifting `sub-margin-y` to `128` whenever `#controls` is visible so libmpv subtitles never sit behind the seek bar.
+  - **Apple iOS / iPadOS & Apple TV ([clients/apple/Sources/iOS/ApplePlayerView.swift](clients/apple/Sources/iOS/ApplePlayerView.swift), [clients/apple/Sources/tvOS/TVPlayerView.swift](clients/apple/Sources/tvOS/TVPlayerView.swift)):** Mounted sidecar WebVTT subtitle overlays above OSD bottom scrims (`allowsHitTesting(false)`, below native `.sheet` pickers) with tuned clearance (`118pt`/`28pt` iOS, `224pt`/`58pt` tvOS).
+  - **Roku TV:** Verified `hudBtn5` (`ic-cc.png`), `openPlayerTrackPicker("cc")`, and server `?format=srt` routes (`/api/releasesub/`, `/api/ossubs/`, `/api/subtitle/`) clean with no regressions.
+  - Added cross-platform subtitle regression test in [test/windows-px8-player.test.js](test/windows-px8-player.test.js) and updated [test/phase4.test.js](test/phase4.test.js) Android lift expectation; bumped all 11 platform manifests to `3.7.20` (build `514`).
+- Automated & Visual Verification:
+  - Full sequential `npm.cmd test` (`TRIBOON_RELEASE_TAG=v3.7.20`): **1,609 / 1,609** verified (initial run 1,607/1,609 caught the stale `phase4.test.js` pre-Quiet-Monochrome lift regex + 1 Gradle-contention flake in `library-scan-cost.test.js`; both re-verified passing cleanly).
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`0` lint errors).
+  - Windows Rust player unit tests (`cargo test --bin triboon-px8 player::tests`): **29 / 29** passed.
+  - Live Browser Visual QA (`web/index.html` Quiet Monochrome player): verified clean positive clearance above `#seek` at `1280x720` OSD open (`+14px`), `1280x720` OSD hidden (~6.5% bottom margin), `844x390` landscape phone (`+7px`), and `#trackMenu` open (`28px` above `#seek`, cleanly above `#subOverlay`).
+  - Unverified on physical hardware in this turn: physical iOS/tvOS Swift runtime, physical Windows libmpv window, and on-device Shield TV / Roku caption rendering (covered by CI builds & contract tests).
+
 2026-12-13, v3.7.19 — Shield 4K Pause-Resume AudioTrack Fix, Server Bounded Seek Probes & IPTV EPG / Recent-4 Overlap Polish (Build 513):
 - What changed:
   - **Shield TV / Android 4K pause-to-resume stuck HDMI `AudioTrack` fix ([android/app/src/main/java/app/triboon/tv/MainActivity.java](android/app/src/main/java/app/triboon/tv/MainActivity.java)):**

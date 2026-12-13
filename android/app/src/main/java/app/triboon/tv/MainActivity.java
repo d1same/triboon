@@ -3928,7 +3928,8 @@ public class MainActivity extends Activity {
         nativePlayerView.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
         if (nativePlayerView.getSubtitleView() != null) {
             nativePlayerView.getSubtitleView().setApplyEmbeddedStyles(false);
-            nativePlayerView.getSubtitleView().setBottomPaddingFraction(isTvDevice() ? 0.08f : 0.05f);
+            nativePlayerView.getSubtitleView().setBottomPaddingFraction(isTvDevice() ? 0.06f : 0.04f);
+            nativePlayerView.getSubtitleView().setPadding(0, 0, 0, dp(isTvDevice() ? 22 : 12));
             nativePlayerView.getSubtitleView().setStyle(new CaptionStyleCompat(
                     Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
                     CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW, Color.BLACK, Typeface.DEFAULT_BOLD));
@@ -3948,24 +3949,6 @@ public class MainActivity extends Activity {
         nativeGuidePipRevealScrim.setVisibility(View.GONE);
         nativePlayerLayer.addView(nativeGuidePipRevealScrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        nativeSubtitleOverlay = new TextView(this);
-        nativeSubtitleOverlay.setTextColor(Color.WHITE);
-        nativeSubtitleOverlay.setTextSize(25);
-        nativeSubtitleOverlay.setGravity(android.view.Gravity.CENTER);
-        nativeSubtitleOverlay.setMaxLines(SubtitleText.MAX_OVERLAY_LINES);
-        nativeSubtitleOverlay.setIncludeFontPadding(false);
-        nativeSubtitleOverlay.setTypeface(Typeface.DEFAULT_BOLD);
-        nativeSubtitleOverlay.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
-        boolean tvSub = isTvDevice();
-        nativeSubtitleOverlay.setPadding(dp(tvSub ? 24 : 12), dp(8), dp(tvSub ? 24 : 12), dp(8));
-        nativeSubtitleOverlay.setVisibility(View.GONE);
-        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
-        subLp.setMargins(dp(tvSub ? 64 : 18), 0, dp(tvSub ? 64 : 18), dp(tvSub ? 82 : 30));
-        nativePlayerLayer.addView(nativeSubtitleOverlay, subLp);
-        applyNativeSubtitleSize();
 
         nativeTopShade = new View(this);
         nativeTopShade.setBackground(new GradientDrawable(
@@ -4075,6 +4058,26 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(430),
                 android.view.Gravity.BOTTOM);
         nativePlayerLayer.addView(nativeControlShade, shadeLp);
+
+        // Mounted ABOVE nativeControlShade so white subtitles stay crisp over the bottom gradient
+        // when OSD is open, and BELOW nativeChrome/nativeSheet/nativeAboutOverlay so menus always win.
+        nativeSubtitleOverlay = new TextView(this);
+        nativeSubtitleOverlay.setTextColor(Color.WHITE);
+        nativeSubtitleOverlay.setTextSize(25);
+        nativeSubtitleOverlay.setGravity(android.view.Gravity.CENTER);
+        nativeSubtitleOverlay.setMaxLines(SubtitleText.MAX_OVERLAY_LINES);
+        nativeSubtitleOverlay.setIncludeFontPadding(false);
+        nativeSubtitleOverlay.setTypeface(Typeface.DEFAULT_BOLD);
+        nativeSubtitleOverlay.setShadowLayer(dp(2), 0, dp(1), Color.BLACK);
+        boolean tvSub = isTvDevice();
+        nativeSubtitleOverlay.setPadding(dp(tvSub ? 24 : 12), dp(8), dp(tvSub ? 24 : 12), dp(8));
+        nativeSubtitleOverlay.setVisibility(View.GONE);
+        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                android.view.Gravity.BOTTOM | android.view.Gravity.CENTER_HORIZONTAL);
+        subLp.setMargins(dp(tvSub ? 64 : 18), 0, dp(tvSub ? 64 : 18), dp(tvSub ? 46 : 24));
+        nativePlayerLayer.addView(nativeSubtitleOverlay, subLp);
+        applyNativeSubtitleSize();
 
         nativeMetaBar = new LinearLayout(this);
         nativeMetaBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -6281,20 +6284,22 @@ public class MainActivity extends Activity {
 
     private void setNativeSubtitleLift(boolean lift) {
         if (nativePlayerView != null && nativePlayerView.getSubtitleView() != null) {
+            // Keep bottomPaddingFraction fixed and adjust only bottom padding so embedded tracks
+            // never double-stack fraction + dp padding into the middle of the screen.
             if (isTvDevice()) {
-                nativePlayerView.getSubtitleView().setBottomPaddingFraction(lift ? 0.30f : 0.08f);
-                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(178) : dp(28));
+                nativePlayerView.getSubtitleView().setBottomPaddingFraction(0.06f);
+                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(124) : dp(22));
             } else {
-                nativePlayerView.getSubtitleView().setBottomPaddingFraction(lift ? 0.22f : 0.05f);
-                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(96) : dp(16));
+                nativePlayerView.getSubtitleView().setBottomPaddingFraction(0.04f);
+                nativePlayerView.getSubtitleView().setPadding(0, 0, 0, lift ? dp(104) : dp(12));
             }
         }
         if (nativeSubtitleOverlay != null) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) nativeSubtitleOverlay.getLayoutParams();
             if (isTvDevice()) {
-                lp.bottomMargin = lift ? dp(206) : dp(82);
+                lp.bottomMargin = lift ? dp(132) : dp(46);
             } else {
-                lp.bottomMargin = lift ? dp(110) : dp(34);
+                lp.bottomMargin = lift ? dp(108) : dp(24);
             }
             nativeSubtitleOverlay.setLayoutParams(lp);
         }

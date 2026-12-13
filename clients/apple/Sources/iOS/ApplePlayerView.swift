@@ -114,13 +114,6 @@ struct ApplePlayerView: View {
                 gestureLayer
             }
 
-            // Sidecar WebVTT captions (lift smoothly above OSD when visible, honors S/M/L preference)
-            SidecarSubtitleOverlay(
-                playback: playback,
-                sizeCode: session.subtitleSize,
-                bottomPadding: showOSD ? 112 : 28
-            )
-
             // Double-tap seek feedback pill
             if let skipIndicator {
                 Text(skipIndicator)
@@ -137,6 +130,16 @@ struct ApplePlayerView: View {
             if showOSD && !showLoader {
                 osdOverlay
                     .transition(.opacity)
+            }
+
+            // Sidecar WebVTT captions (mounted above OSD scrim so text stays crisp white,
+            // lifts cleanly above vodBottomBar when controls are visible, honors S/M/L preference)
+            if !showLoader {
+                SidecarSubtitleOverlay(
+                    playback: playback,
+                    sizeCode: session.subtitleSize,
+                    bottomPadding: showOSD ? 118 : 28
+                )
             }
 
             // Floating Skip Intro / Skip Recap / Skip Credits button

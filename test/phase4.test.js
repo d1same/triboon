@@ -6710,8 +6710,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'closing native playback clears the loader unless a VOD remount asked to keep it');
   assert.match(android, /nativePlayerLayer\.requestFocus\(\);[\s\S]+setNativeSubtitleLift\(false\)/,
     'native chrome should auto-hide even after a control kept focus');
-  assert.match(android, /setBottomPaddingFraction\(lift \? 0\.30f : 0\.08f\);[\s\S]+lift \? dp\(178\) : dp\(28\)[\s\S]+lp\.bottomMargin = lift \? dp\(206\) : dp\(82\)/,
-    'native subtitle lift should follow the higher controller band');
+  assert.match(android, /setBottomPaddingFraction\(0\.06f\);[\s\S]+lift \? dp\(124\) : dp\(22\)[\s\S]+lp\.bottomMargin = lift \? dp\(132\) : dp\(46\)/,
+    'native subtitle lift should clear the Quiet Monochrome controller band without double-stacking');
   assert.match(android, /if \(code == KeyEvent\.KEYCODE_DPAD_UP\) return focusNativeSeekControl\(\);[\s\S]+showNativeChrome\(true\);/,
     'D-pad Up from hidden native chrome should open directly on the seek bar');
   assert.match(android, /nativeIsWyzieTrack\(f\)/,

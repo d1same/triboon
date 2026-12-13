@@ -815,3 +815,39 @@ test('Windows audit Round 2: release binary sizing, mDNS SO_REUSEADDR, buffered 
   assert.match(bridgeJs, /castStop\(\)/);
   assert.match(playerJs, /if \(exitFullscreenFirst && currentWindow && typeof currentWindow\.isFullscreen === 'function'\)/);
 });
+
+test('Cross-platform new player subtitles: z-order above scrims, non-stacking lift, and mobile/TV bar clearance', () => {
+  const web = read('web/index.html');
+  const android = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
+  const winRs = read('clients/windows-px8/src-tauri/src/player.rs');
+  const winJs = read('clients/windows-px8/ui/player.js');
+  const ios = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+  const tvos = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+
+  // Web / Tizen / webOS: lifts with .osdHide fallback (no :has() required) and guarantees >=118px bar clearance
+  assert.match(web, /#player:not\(\.osdHide\) #subOverlay,#player:has\(#osd:not\(\.hide\)\) #subOverlay\{bottom:max\(18%,calc\(var\(--safeB\) \+ 126px\)\);max-height:24vh\}/);
+  assert.match(web, /body\[data-theme="graphite"\] #player:not\(\.osdHide\) #subOverlay,body\[data-theme="graphite"\] #player:has\(#osd:not\(\.hide\)\) #subOverlay\{bottom:max\(15%,calc\(var\(--safeB\) \+ 118px\)\)\}/);
+
+  // Android / Fire TV: sidecar overlay mounts AFTER nativeControlShade (above bottom scrim) and SubtitleView doesn't double-stack 0.30f + dp(178)
+  const shadeIdx = android.indexOf('nativePlayerLayer.addView(nativeControlShade, shadeLp);');
+  const subIdx = android.indexOf('nativePlayerLayer.addView(nativeSubtitleOverlay, subLp);');
+  const chromeIdx = android.indexOf('nativePlayerLayer.addView(nativeChrome, chromeLp);');
+  assert.ok(shadeIdx > 0 && subIdx > shadeIdx && chromeIdx > subIdx,
+    'Android nativeSubtitleOverlay must sit above nativeControlShade and below nativeChrome');
+  assert.match(android, /setBottomPaddingFraction\(0\.06f\)[\s\S]{0,120}setPadding\(0, 0, 0, lift \? dp\(124\) : dp\(22\)\)/);
+  assert.match(android, /lp\.bottomMargin = lift \? dp\(132\) : dp\(46\);/);
+
+  // Windows libmpv: sets cinema default sub-margin-y and lifts cleanly when controls show/hide
+  assert.match(winRs, /init\.set_option\("sub-margin-y", 34_i64\)\?/);
+  assert.match(winRs, /"controls_visible" => Ok\(ControlAction::ControlsVisible\(/);
+  assert.match(winRs, /ControlAction::ControlsVisible\(visible\) => \{[\s\S]{0,200}mpv\.set_property\("sub-margin-y", margin\)/);
+  assert.match(winJs, /send\('controls_visible', \{ visible: next \}\)/);
+
+  // Apple iOS / iPadOS & tvOS: sidecar captions sit AFTER OSD overlay (above dark scrim)
+  assert.ok(ios.indexOf('osdOverlay') < ios.indexOf('SidecarSubtitleOverlay('),
+    'iOS SidecarSubtitleOverlay must mount above osdOverlay scrim');
+  assert.match(ios, /bottomPadding: showOSD \? 118 : 28/);
+  assert.ok(tvos.indexOf('playerOSDOverlay') < tvos.indexOf('playback.activeSubtitleText'),
+    'tvOS sidecar subtitle overlay must mount above playerOSDOverlay scrim');
+  assert.match(tvos, /\.padding\(\.bottom, showOSD \? 224 : 58\)/);
+});

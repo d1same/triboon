@@ -1309,13 +1309,12 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 #player.guideMode #subOverlay{display:none}
 /* Self-rendered subtitles (WebView never painted native cues). Sized by the caption pref;
    lifts above the control bar while the OSD is visible so text never hides behind it. */
-#subOverlay{position:absolute;left:max(6%,calc(var(--safeL) + 12px));right:max(6%,calc(var(--safeR) + 12px));bottom:max(6.5%,calc(var(--safeB) + 12px));max-height:32vh;overflow:hidden;text-align:center;pointer-events:none;z-index:2;
+#subOverlay{position:absolute;left:max(6%,calc(var(--safeL) + 12px));right:max(6%,calc(var(--safeR) + 12px));bottom:max(6.5%,calc(var(--safeB) + 12px));max-height:32vh;overflow:hidden;text-align:center;pointer-events:none;z-index:5;
   font:600 var(--subFs,clamp(17px,4.4vmin,56px))/1.32 "Albert Sans";color:#fff;white-space:pre-line;display:flex;flex-direction:column;justify-content:flex-end;gap:.12em;
   text-shadow:0 0 5px rgba(0,0,0,.95),0 2px 8px rgba(0,0,0,.9);transition:bottom .25s}
 #subSizePreview{margin-top:10px;padding:12px 16px;border-radius:8px;background:rgba(0,0,0,.52);border:1px solid rgba(255,255,255,.08);text-align:center;
   font:600 var(--subPreviewFs,clamp(18px,3vmin,29px))/1.32 "Albert Sans";color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.92)}
-#player:has(#osd:not(.hide)) #subOverlay{bottom:max(19%,calc(var(--safeB) + 12px))}
-#player:has(#osd:not(.hide)) #subOverlay{max-height:24vh}
+#player:not(.osdHide) #subOverlay,#player:has(#osd:not(.hide)) #subOverlay{bottom:max(18%,calc(var(--safeB) + 126px));max-height:24vh}
 #subOverlay i{font-style:italic}
 #osd{position:absolute;top:0;right:0;bottom:0;left:0;z-index:6;display:flex;flex-direction:column;justify-content:space-between;padding:clamp(22px,3vw,42px) clamp(24px,3.6vw,52px) clamp(50px,6.2vw,78px);transition:opacity .35s;
   background:linear-gradient(180deg,rgba(0,0,0,.62),rgba(0,0,0,.24) 18%,transparent 32%)}
@@ -5188,6 +5187,7 @@ body[data-theme="graphite"] .sizePick button.sel{background:rgba(237,239,243,.16
    background at rest on secondary buttons (including Next Episode), circular Play/Pause, tight 34px
    white focus/rollover tile, monochrome seek/EPG bars, and zero floating help tooltips. */
 body[data-theme="graphite"] #osd{padding:clamp(16px,2.2vw,24px) clamp(20px,3vw,36px) clamp(18px,2.4vw,24px);background:linear-gradient(180deg,rgba(8,9,12,.84) 0%,rgba(8,9,12,.44) 16%,transparent 32%)}
+body[data-theme="graphite"] #player:not(.osdHide) #subOverlay,body[data-theme="graphite"] #player:has(#osd:not(.hide)) #subOverlay{bottom:max(15%,calc(var(--safeB) + 118px))}
 body[data-theme="graphite"] #osd .title,body[data-theme="graphite"] #osd #pEpisode,body[data-theme="graphite"] #osd .osdClock,body[data-theme="graphite"] #osd .osdClock #endsAt{text-shadow:none}
 body[data-theme="graphite"].tv #osd{padding:24px 42px 24px}
 body[data-theme="graphite"] #osd .playerMetaQuality{border:0;border-radius:4px;background:rgba(237,239,243,.10);color:rgba(237,239,243,.80);padding:3px 8px;font-size:11px;text-shadow:none}

@@ -205,24 +205,6 @@ struct TVPlayerView: View {
             TVVideoLayerView(player: playback.player, aspectMode: appState.playerAspectMode)
                 .ignoresSafeArea()
 
-            // Sidecar WebVTT subtitle overlay (Wyzie / OpenSubtitles / Release / Embedded + alass synced)
-            if !request.isLive, let subText = playback.activeSubtitleText, !subText.isEmpty, !showLoader {
-                VStack {
-                    Spacer()
-                    Text(subText)
-                        .font(.system(size: tvSubtitleFontSize, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .shadow(color: .black.opacity(0.95), radius: 4, x: 0, y: 2)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 10)
-                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .padding(.horizontal, 80)
-                        .padding(.bottom, showOSD ? 230 : 62)
-                }
-                .allowsHitTesting(false)
-            }
-
             // Hidden focus anchor ONLY when OSD is collapsed so pressing Select / Arrows wakes controls
             // without ever intercepting D-pad movement between OSD buttons when OSD is visible!
             if !showOSD && !showLoader {
@@ -271,6 +253,25 @@ struct TVPlayerView: View {
             if showOSD && !showLoader {
                 playerOSDOverlay
                     .transition(.opacity)
+            }
+
+            // Sidecar WebVTT subtitle overlay (above OSD bottom scrim so text stays crisp white,
+            // lifts cleanly above the Quiet Monochrome seek bar when OSD is visible)
+            if !request.isLive, let subText = playback.activeSubtitleText, !subText.isEmpty, !showLoader {
+                VStack {
+                    Spacer()
+                    Text(subText)
+                        .font(.system(size: tvSubtitleFontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .shadow(color: .black.opacity(0.95), radius: 4, x: 0, y: 2)
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.horizontal, 80)
+                        .padding(.bottom, showOSD ? 224 : 58)
+                }
+                .allowsHitTesting(false)
             }
 
             // Rich TiviMate-style Live TV Channel Banner on channel switch (auto-fades in 3.2s)
