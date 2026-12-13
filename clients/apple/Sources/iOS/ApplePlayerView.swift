@@ -303,11 +303,11 @@ struct ApplePlayerView: View {
             // Subtle top & bottom gradient scrims for crisp readability without heavy blur cost
             VStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.76), Color.black.opacity(0.28), .clear],
+                    colors: [Color.black.opacity(0.84), Color.black.opacity(0.42), .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .frame(height: 112)
+                .frame(height: 124)
                 Spacer()
                 LinearGradient(
                     colors: [.clear, Color.black.opacity(0.35), Color.black.opacity(0.84)],
@@ -339,32 +339,30 @@ struct ApplePlayerView: View {
         HStack(spacing: 12) {
             Button(action: closePlayer) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Color.black.opacity(0.48), in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                    .frame(width: 38, height: 38)
             }
             .accessibilityLabel("Close player")
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(request.title)
                     .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                     .lineLimit(1)
                 if !request.subtitle.isEmpty {
                     Text(request.subtitle)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.72))
+                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255).opacity(0.72))
                         .lineLimit(1)
                 }
             }
 
             Spacer(minLength: 10)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if request.isLive {
-                    topIconButton("backward.end.fill", label: "Previous channel") {
+                    topIconButton("chevron.left", label: "Previous channel") {
                         session.zapLive(-1)
                         scheduleAutoHide()
                     }
@@ -373,33 +371,36 @@ struct ApplePlayerView: View {
                         scheduleAutoHide()
                     } label: {
                         Image(systemName: session.liveFavorite ? "star.fill" : "star")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(session.liveFavorite ? Color.yellow : .white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.48), in: Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .font(.system(size: 16, weight: .regular))
+                            .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                            .frame(width: 36, height: 36)
                     }
                     .accessibilityLabel("Favorite channel")
-                    topIconButton("forward.end.fill", label: "Next channel") {
+                    topIconButton("chevron.right", label: "Next channel") {
                         session.zapLive(1)
                         scheduleAutoHide()
                     }
-                }
 
-                // Fit / Fill aspect zoom toggle
-                topIconButton(
-                    fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                    label: fillScreen ? "Fit video to screen" : "Fill screen"
-                ) {
-                    fillScreen.toggle()
-                    scheduleAutoHide()
+                    // Fit / Fill aspect zoom toggle (Live TV only, matching Android/Web/Windows/tvOS)
+                    topIconButton(
+                        fillScreen ? "arrow.down.right.and.arrow.up.left" : "aspectratio",
+                        label: fillScreen ? "Fit video to screen" : "Fill screen"
+                    ) {
+                        fillScreen.toggle()
+                        scheduleAutoHide()
+                    }
+                } else if playback.totalDurationSeconds > 1 {
+                    let remain = max(0, playback.totalDurationSeconds - max(0, playback.currentSeconds))
+                    let endsStr = Self.epgTimeFmt.string(from: Date().addingTimeInterval(remain))
+                    Text("Ends at \(endsStr)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255).opacity(0.72))
+                        .padding(.trailing, 4)
                 }
 
                 // Native AirPlay route picker
                 IOSAirPlayButton()
-                    .frame(width: 38, height: 38)
-                    .background(Color.black.opacity(0.48), in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    .frame(width: 36, height: 36)
 
                 // Native Picture-in-Picture button
                 if pipBridge.isPossible {
@@ -412,18 +413,16 @@ struct ApplePlayerView: View {
     }
 
     private var centerTransport: some View {
-        HStack(spacing: 34) {
+        HStack(spacing: 36) {
             if !request.isLive {
                 Button {
                     playback.seek(by: -10)
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: "gobackward.10")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
-                        .background(Color.black.opacity(0.42), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .font(.system(size: 25, weight: .regular))
+                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                        .frame(width: 48, height: 48)
                 }
                 .accessibilityLabel("Rewind 10 seconds")
             }
@@ -433,11 +432,9 @@ struct ApplePlayerView: View {
                 scheduleAutoHide()
             } label: {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 72, height: 72)
-                    .background(Color.black.opacity(0.52), in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1.5))
+                    .font(.system(size: 32, weight: .regular))
+                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                    .frame(width: 64, height: 64)
             }
             .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
 
@@ -447,11 +444,9 @@ struct ApplePlayerView: View {
                     scheduleAutoHide()
                 } label: {
                     Image(systemName: "goforward.10")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 54, height: 54)
-                        .background(Color.black.opacity(0.42), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .font(.system(size: 25, weight: .regular))
+                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                        .frame(width: 48, height: 48)
                 }
                 .accessibilityLabel("Forward 10 seconds")
 
@@ -459,12 +454,10 @@ struct ApplePlayerView: View {
                     Button {
                         session.playNextEpisode()
                     } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 46)
-                            .background(Color.black.opacity(0.42), in: Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        Image(systemName: "forward.end")
+                            .font(.system(size: 21, weight: .regular))
+                            .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                            .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Next episode")
                 }
@@ -483,40 +476,42 @@ struct ApplePlayerView: View {
         let progs = Array(session.liveEpgProgrammes.filter { $0.stop > nowMs }.prefix(2))
         return HStack(spacing: 10) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(Color(red: 235 / 255, green: 68 / 255, blue: 90 / 255))
-                    .frame(width: 8, height: 8)
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                 Text("LIVE")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
             .padding(.vertical, 8)
-            .background(Color.black.opacity(0.56), in: Capsule())
+            .background(Color(red: 14 / 255, green: 16 / 255, blue: 20 / 255).opacity(0.86), in: RoundedRectangle(cornerRadius: 6))
 
             ForEach(Array(progs.enumerated()), id: \.offset) { idx, prog in
                 let startText = Self.epgTimeFmt.string(from: Date(timeIntervalSince1970: prog.start / 1000))
                 HStack(spacing: 8) {
                     if idx == 0 {
                         Rectangle()
-                            .fill(Color(red: 193 / 255, green: 59 / 255, blue: 214 / 255))
+                            .fill(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                             .frame(width: 3, height: 22)
                             .clipShape(Capsule())
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         Text(prog.title)
                             .font(.system(size: 12, weight: idx == 0 ? .bold : .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                             .lineLimit(1)
                         Text(idx == 0 ? "Now · \(startText)" : "Next · \(startText)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.68))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255).opacity(0.72))
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(Color.black.opacity(idx == 0 ? 0.62 : 0.44), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .padding(.vertical, 7)
+                .background(
+                    (idx == 0 ? Color(red: 26 / 255, green: 29 / 255, blue: 36 / 255).opacity(0.92) : Color(red: 12 / 255, green: 14 / 255, blue: 18 / 255).opacity(0.84)),
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
             }
 
             Spacer()
@@ -551,7 +546,7 @@ struct ApplePlayerView: View {
                             .fill(Color.white.opacity(0.24))
                             .frame(height: isScrubbing ? 6 : 4)
                         Capsule()
-                            .fill(Color(red: 193 / 255, green: 59 / 255, blue: 214 / 255))
+                            .fill(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                             .frame(width: w * fraction, height: isScrubbing ? 6 : 4)
                         Circle()
                             .fill(.white)
@@ -637,10 +632,9 @@ struct ApplePlayerView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(state.seconds.map { $0 > 0 ? "UP NEXT IN \($0)S" : "UP NEXT" } ?? "UP NEXT")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(1.4)
-                        .foregroundStyle(Color(red: 193 / 255, green: 59 / 255, blue: 214 / 255))
+                    Text(state.seconds.map { $0 > 0 ? "Up next in \($0)s" : "Up next" } ?? "Up next")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255).opacity(0.72))
                     Text(state.title)
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
@@ -680,8 +674,7 @@ struct ApplePlayerView: View {
         }
         .padding(14)
         .frame(width: 270)
-        .background(Color(red: 20 / 255, green: 14 / 255, blue: 30 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .background(Color(red: 14 / 255, green: 16 / 255, blue: 20 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Picker Sheets (Subtitles, Audio, Episodes, Versions)
@@ -962,7 +955,7 @@ struct ApplePlayerView: View {
                                 if ch.fav == true {
                                     Image(systemName: "star.fill")
                                         .font(.system(size: 11))
-                                        .foregroundStyle(.yellow)
+                                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                                 }
                             }
                             if let grp = ch.group, !grp.isEmpty {
@@ -996,11 +989,9 @@ struct ApplePlayerView: View {
     private func topIconButton(_ systemName: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(Color.black.opacity(0.48), in: Circle())
-                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
+                .frame(width: 36, height: 36)
         }
         .accessibilityLabel(label)
     }
@@ -1009,18 +1000,17 @@ struct ApplePlayerView: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13, weight: .regular))
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
             }
-            .foregroundStyle(active ? Color(red: 20 / 255, green: 22 / 255, blue: 26 / 255) : .white)
+            .foregroundStyle(active ? Color(red: 20 / 255, green: 22 / 255, blue: 26 / 255) : Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(
-                active ? Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255) : Color.black.opacity(0.52),
-                in: Capsule()
+                active ? Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255) : Color(red: 14 / 255, green: 16 / 255, blue: 20 / 255).opacity(0.76),
+                in: RoundedRectangle(cornerRadius: 6)
             )
-            .overlay(Capsule().stroke(Color.white.opacity(active ? 0 : 0.16), lineWidth: 1))
         }
     }
 

@@ -1231,39 +1231,39 @@ body.tv #backdrop .layer.show{animation:none}
 #player.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
 #player.aspect-16-9:not(.guideMode):not(.splitMode) #video{width:100%;height:100%;object-fit:fill}
 #player.aspect-4-3:not(.guideMode):not(.splitMode) #video{width:min(100%,calc(100vh * 4 / 3));height:100%;margin:0 auto;display:block;object-fit:fill}
-#liveBanner{position:absolute;left:clamp(18px,3.2vw,48px);right:clamp(18px,3.2vw,48px);bottom:clamp(22px,3.4vh,42px);z-index:7;
-  display:none;align-items:center;gap:16px;padding:15px 20px;border-radius:12px;pointer-events:none;
-  background:rgba(16,18,24,.94);border:1px solid rgba(255,255,255,.14);color:#EDEFF3;box-shadow:0 22px 60px rgba(0,0,0,.64)}
+#liveBanner{position:absolute;left:clamp(18px,3.2vw,42px);right:clamp(18px,3.2vw,42px);bottom:clamp(18px,2.4vh,28px);z-index:7;
+  display:none;align-items:center;gap:14px;padding:14px 18px;border-radius:8px;pointer-events:none;
+  background:rgba(16,18,22,.94);border:0;color:#EDEFF3;box-shadow:0 18px 48px rgba(0,0,0,.58)}
 #liveBanner.open{display:flex}
-.lbLogo{width:52px;height:52px;border-radius:10px;flex:none;background:rgba(255,255,255,.08);display:flex;align-items:center;
-  justify-content:center;overflow:hidden;font:800 16px "Sora",sans-serif;color:#EDEFF3}
+.lbLogo{width:46px;height:46px;border-radius:6px;flex:none;background:rgba(237,239,243,.10);display:flex;align-items:center;
+  justify-content:center;overflow:hidden;font:800 15px "Sora",sans-serif;color:#EDEFF3}
 .lbLogo img{width:100%;height:100%;object-fit:contain;padding:5px}
-.lbMain{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
-.lbTop{display:flex;align-items:center;gap:10px;min-width:0}
-.lbNum{font:700 12px "JetBrains Mono",monospace;padding:2px 8px;border-radius:5px;background:rgba(237,239,243,.14);color:#EDEFF3;flex:none}
-.lbName{font:700 18px/1.15 "Sora",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lbNow{font:600 13.5px/1.25 "Albert Sans",sans-serif;color:rgba(237,239,243,.92);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lbProg{height:3px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;max-width:520px;margin:2px 0}
-.lbProgFill{height:100%;width:0%;background:linear-gradient(90deg,var(--magenta),var(--coral))}
-.lbNext{font:500 12px/1.2 "Albert Sans",sans-serif;color:rgba(237,239,243,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lbMeta{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
-.lbLivePill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:rgba(229,57,53,.18);
-  border:1px solid rgba(229,57,53,.45);font:700 11px "JetBrains Mono",monospace;letter-spacing:.08em;color:#FF7B78}
-.lbLiveDot{width:7px;height:7px;border-radius:50%;background:#FF5252}
-.lbTech{font:700 11px "JetBrains Mono",monospace;color:rgba(237,239,243,.78);padding:3px 8px;border-radius:5px;
-  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1)}
-#chNumOsd{position:absolute;top:clamp(22px,3.2vh,44px);right:clamp(22px,3.2vw,48px);z-index:9;display:none;flex-direction:column;
-  align-items:flex-end;gap:4px;padding:12px 18px;border-radius:10px;pointer-events:none;
-  background:rgba(16,18,24,.95);border:1px solid rgba(237,239,243,.28);color:#EDEFF3;box-shadow:0 18px 48px rgba(0,0,0,.6)}
+.lbMain{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.lbTop{display:flex;align-items:center;gap:8px;min-width:0}
+.lbNum{font:700 11.5px "JetBrains Mono",monospace;padding:2px 7px;border-radius:4px;background:rgba(237,239,243,.12);color:#EDEFF3;flex:none}
+.lbName{font:700 17px/1.15 "Sora",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbNow{font:500 13px/1.25 "Albert Sans",sans-serif;color:rgba(237,239,243,.86);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbProg{height:3px;border-radius:999px;background:rgba(237,239,243,.16);overflow:hidden;max-width:460px;margin:2px 0}
+.lbProgFill{height:100%;width:0%;background:#EDEFF3}
+.lbNext{font:500 12px/1.2 "Albert Sans",sans-serif;color:rgba(237,239,243,.56);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbMeta{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:none}
+.lbLivePill{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;background:rgba(237,239,243,.10);
+  border:0;font:700 11px "JetBrains Mono",monospace;letter-spacing:.06em;color:#EDEFF3}
+.lbLiveDot{width:6px;height:6px;border-radius:50%;background:#E55353}
+.lbTech{font:600 11px "JetBrains Mono",monospace;color:rgba(237,239,243,.68);padding:2px 7px;border-radius:4px;
+  background:rgba(237,239,243,.08);border:0}
+#chNumOsd{position:absolute;top:clamp(18px,2.4vh,30px);right:clamp(18px,3vw,42px);z-index:9;display:none;flex-direction:column;
+  align-items:flex-end;gap:4px;padding:10px 16px;border-radius:8px;pointer-events:none;
+  background:rgba(16,18,22,.94);border:0;color:#EDEFF3;box-shadow:0 16px 42px rgba(0,0,0,.56)}
 #chNumOsd.open{display:flex}
 .cnDigits{font:800 30px/1 "JetBrains Mono",monospace;letter-spacing:.08em}
 .cnMatch{font:600 13px/1.2 "Albert Sans",sans-serif;color:rgba(237,239,243,.78);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#liveReminderBanner{position:fixed;right:clamp(16px,2.4vw,34px);bottom:clamp(22px,3.2vh,40px);z-index:260;display:none;
-  align-items:center;gap:14px;padding:13px 16px;border-radius:12px;max-width:min(440px,calc(100vw - 32px));
-  background:rgba(16,18,24,.96);border:1px solid rgba(255,198,92,.42);color:#EDEFF3;box-shadow:0 20px 54px rgba(0,0,0,.68)}
+#liveReminderBanner{position:fixed;right:clamp(16px,2.4vw,34px);bottom:clamp(18px,2.4vh,28px);z-index:260;display:none;
+  align-items:center;gap:14px;padding:13px 16px;border-radius:8px;max-width:min(440px,calc(100vw - 32px));
+  background:rgba(16,18,22,.95);border:0;color:#EDEFF3;box-shadow:0 18px 48px rgba(0,0,0,.62)}
 #liveReminderBanner.open{display:flex}
 .lrbMain{min-width:0;flex:1}
-.lrbEy{font:700 10.5px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--amber)}
+.lrbEy{font:700 10.5px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:rgba(237,239,243,.62)}
 .lrbTitle{font:700 14.5px/1.25 "Sora",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .lrbSub{font:500 12px/1.25 "Albert Sans",sans-serif;color:rgba(237,239,243,.72);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrbBtns{display:flex;align-items:center;gap:8px;flex:none}
@@ -1380,12 +1380,9 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 #liveBar .liveTrackFill{position:absolute;left:0;top:0;bottom:0;width:100%;background:var(--coral);border-radius:999px}
 #liveBar .liveEdge{position:absolute;right:0;top:50%;width:7px;height:7px;margin-top:-3.5px;background:#ff5a5a;border-radius:50%}
 #liveBar .liveTag{font:600 11px "JetBrains Mono";color:#ff5a5a}
-#player.live #liveBtn{display:inline-flex;align-items:center;gap:6px;width:auto;padding:0 12px;border-radius:999px}
-#liveBtn .liveBtnDot{width:7px;height:7px;border-radius:50%;background:#ff5a5a;flex:none}
-#liveBtn .liveBtnTxt{font:700 11px "JetBrains Mono";letter-spacing:.08em}
-#player.live #liveBtn.behind{background:rgba(255,90,90,.16);box-shadow:inset 0 0 0 1px #ff5a5a}
-#player.live #liveBtn.atLive{opacity:.7}
-#player.live #liveBtn.atLive .liveBtnDot{animation:livePulse 2s infinite}
+#player.live #liveBtn{display:inline-flex;align-items:center;justify-content:center}
+#player.live #liveBtn.behind{background:rgba(237,239,243,.14)}
+#player.live #liveBtn.atLive{opacity:.78}
 @keyframes livePulse{0%,100%{opacity:1}50%{opacity:.35}}
 #favBtn.on,#splitBtn.on{color:var(--amber);box-shadow:0 0 0 2px rgba(255,198,92,.35),0 10px 28px rgba(0,0,0,.18)}
 
@@ -4967,12 +4964,14 @@ body[data-theme="graphite"] :is(#chGuideBtn,#chMultiBtn){border:0!important;bord
 /* 3.5.1 (owner pick option A): every player menu (Subtitles, Audio, Sound, Quality) and the Stats panel share one
    look on web, Android and Windows: a calm 6px card, a sentence-case title, roomy rows with the detail quieter,
    a ✓ on the chosen one (no tinted fill), white focus with dark text. */
-body[data-theme="graphite"] :is(#trackMenu,#playerStats){border:0;border-radius:6px;background:rgba(14,15,18,.9);box-shadow:none;padding:12px}
-body[data-theme="graphite"] #trackMenu{width:min(460px,calc(100vw - 88px))}
-body[data-theme="graphite"] #trackMenu .tmHead{font:600 20px "Sora",system-ui,sans-serif;letter-spacing:0;text-transform:none;color:var(--text);padding:8px 12px 12px}
+body[data-theme="graphite"] :is(#trackMenu,#playerStats){border:0;border-radius:8px;background:rgba(14,15,18,.92);box-shadow:none;padding:12px;bottom:108px;right:clamp(20px,3vw,36px);max-height:calc(100vh - 188px)}
+body[data-theme="graphite"].tv :is(#trackMenu,#playerStats){bottom:116px;right:42px;max-height:calc(100vh - 196px)}
+body[data-theme="graphite"] #trackMenu{width:min(440px,calc(100vw - 72px))}
+body[data-theme="graphite"] #playerStats{width:min(440px,calc(100vw - 72px))}
+body[data-theme="graphite"] #trackMenu .tmHead{font:600 17px "Sora",system-ui,sans-serif;letter-spacing:0;text-transform:none;color:var(--text);padding:6px 10px 10px}
 /* Brief 143: a section inside the subtitle menu ("Other languages") is a quiet label, not a second title. */
-body[data-theme="graphite"] #trackMenu .tmHead.tmSection{font:500 13px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.5);padding:12px 14px 4px}
-body[data-theme="graphite"] #trackMenu button{min-height:52px;border-radius:6px;padding:10px 14px;font:600 16px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.88);gap:10px}
+body[data-theme="graphite"] #trackMenu .tmHead.tmSection{font:500 12.5px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.5);padding:10px 12px 4px}
+body[data-theme="graphite"] #trackMenu button{min-height:44px;border-radius:6px;padding:8px 12px;font:600 14.5px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.88);gap:10px}
 body[data-theme="graphite"] #trackMenu button .tmName{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body[data-theme="graphite"] #trackMenu button .tmSub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 14px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.5)}
 body[data-theme="graphite"] #trackMenu button .mark{font:700 17px "Sora",system-ui,sans-serif}
@@ -5014,9 +5013,11 @@ body[data-theme="graphite"] .mvChLogo{border-radius:6px}
 body[data-theme="graphite"] #appClock{font:600 18px "Sora",system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:0;justify-content:flex-end;gap:6px;text-shadow:0 1px 8px rgba(0,0,0,.5)}
 body[data-theme="graphite"] #appClock .ampm{font:500 .62em "Albert Sans",system-ui,sans-serif;letter-spacing:.04em;color:rgba(237,239,243,.62)}
 body[data-theme="graphite"].tv #appClock{font-size:22px}
-body[data-theme="graphite"] #osd .osdClock{font:600 18px "Sora",system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:0;background:transparent;border:0;box-shadow:none;padding:0;align-items:baseline}
+body[data-theme="graphite"] #osd .osdClock{display:flex;flex-direction:column;align-items:flex-end;gap:4px;text-align:right;padding-top:2px;font:600 18px/1.15 "Sora",system-ui,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:0;background:transparent;border:0;box-shadow:none}
 body[data-theme="graphite"] #osd .osdClock .ampm{font:500 .62em "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.62);margin-left:4px}
-body[data-theme="graphite"] #osd .osdClock #endsAt{font:500 14px "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.62)}
+body[data-theme="graphite"] #osd .osdClock #endsAt{font:500 13.5px/1.2 "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.68)}
+body[data-theme="graphite"] #osd .osdClock #endsAt:empty{display:none}
+body[data-theme="graphite"] #osd #pEpisode{font:500 13.5px/1.2 "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.72);margin-top:4px}
 /* 3.5.1 (owner): Genre / Sort menus look like the platform: a calm 6px sheet, sentence-case title,
    even rows, white focus with dark text, a magenta tick on the chosen one. The bar buttons match. */
 body[data-theme="graphite"] #filterMenu{background:rgba(8,8,11,.72);backdrop-filter:none}
@@ -5180,22 +5181,113 @@ body[data-theme="graphite"] .row h2,body[data-theme="graphite"] #person h2,body[
 /* Settings choices: same chips, flat — no border, clearer selected state. */
 body[data-theme="graphite"] .sizePick button{border:0}
 body[data-theme="graphite"] .sizePick button.sel{background:rgba(237,239,243,.16);color:var(--text)}
-/* Player bar: bigger icons; the focused control turns white and shows its name under it. */
-body[data-theme="graphite"] #osd .cbtn svg{width:24px;height:24px}
-/* 3.5.1 (owner pick "cut-out"): each button is a lighter window in the player shade, not a darker
-   patch; no drop shadow. A faint icon shadow keeps the white icon readable over bright scenes.
-   Same tint on Android (nativeButtonBg) and Windows (.control). */
-body[data-theme="graphite"] #osd .cbtn,body[data-theme="graphite"] #osd .cbtn.big,body[data-theme="graphite"] #osd .cbtn.on{
-  background:rgba(237,239,243,.12);box-shadow:none}
-body[data-theme="graphite"] #osd .cbtn svg{filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
-body[data-theme="graphite"] #osd .cbtn.focusable.focus svg,body[data-theme="graphite"] #osd .cbtn:focus-visible svg{filter:none}
-/* Phones wrap the bar into two rows; a button name would sit on the row below, so names stay TV/desktop-only. */
-@media (max-width:600px){body[data-theme="graphite"] #osd .cbtn[data-label]::after{display:none}}
-body[data-theme="graphite"] #osd .cbtn.focusable.focus,body[data-theme="graphite"] #osd .cbtn:focus-visible{
+/* Player bar (Quiet Monochrome cinema polish): tight top/bottom padding, zero borders, zero
+   background at rest on secondary buttons (including Next Episode), circular Play/Pause, tight 34px
+   white focus/rollover tile, monochrome seek/EPG bars, and zero floating help tooltips. */
+body[data-theme="graphite"] #osd{padding:clamp(16px,2.2vw,24px) clamp(20px,3vw,36px) clamp(18px,2.4vw,24px);background:linear-gradient(180deg,rgba(8,9,12,.84) 0%,rgba(8,9,12,.44) 16%,transparent 32%)}
+body[data-theme="graphite"] #osd .title,body[data-theme="graphite"] #osd #pEpisode,body[data-theme="graphite"] #osd .osdClock,body[data-theme="graphite"] #osd .osdClock #endsAt{text-shadow:none}
+body[data-theme="graphite"].tv #osd{padding:24px 42px 24px}
+body[data-theme="graphite"] #osd .playerMetaQuality{border:0;border-radius:4px;background:rgba(237,239,243,.10);color:rgba(237,239,243,.80);padding:3px 8px;font-size:11px;text-shadow:none}
+body[data-theme="graphite"] #osd #endsAt{color:rgba(237,239,243,.56)}
+body[data-theme="graphite"] #osd .seekLine{margin-bottom:16px}
+body[data-theme="graphite"] #osd #seek{height:4px;background:rgba(237,239,243,.22)}
+body[data-theme="graphite"] #osd #seek .fill{background:#EDEFF3}
+body[data-theme="graphite"] #osd #seek .knob{width:12px;height:12px;background:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #osd #seek.focus{height:6px;background:rgba(237,239,243,.3)}
+body[data-theme="graphite"] #osd #seek.focus .knob{width:16px;height:16px;box-shadow:0 0 0 3px rgba(237,239,243,.32)}
+body[data-theme="graphite"] #osd #liveBar{padding:2px 0 0;margin-bottom:16px}
+body[data-theme="graphite"] #osd #liveBar .liveTrack{height:4px;background:rgba(237,239,243,.22)}
+body[data-theme="graphite"] #osd #liveBar .liveTrackFill{background:#EDEFF3}
+body[data-theme="graphite"] #osd #liveBar .liveEdge{background:#EDEFF3}
+body[data-theme="graphite"] #osd #liveEpgStrip{padding:0 0 12px;gap:8px}
+body[data-theme="graphite"] #osd .epgCell{border:0!important;border-radius:6px;background:rgba(12,14,18,.84);padding:8px 12px}
+body[data-theme="graphite"] #osd .epgCell.now{background:rgba(26,29,36,.92)}
+body[data-theme="graphite"] #osd .epgCell .epgProg{background:rgba(237,239,243,.11)}
+body[data-theme="graphite"] #osd .epgCell .epgWhen{color:rgba(237,239,243,.68)}
+body[data-theme="graphite"] #osd .epgCell.now .epgWhen{color:rgba(237,239,243,.86)}
+body[data-theme="graphite"] #osd .epgActChip.rem{background:rgba(237,239,243,.18);color:#EDEFF3}
+body[data-theme="graphite"] #osd .ctlGroup{gap:10px}
+body[data-theme="graphite"] #osd .volWrap{margin-left:6px;padding-left:12px;border-left:1px solid rgba(237,239,243,.14)}
+body[data-theme="graphite"] #osd .cbtn{width:34px;height:34px;flex:0 0 34px;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"].tv #osd .cbtn{width:34px;height:34px;flex:0 0 34px}
+body[data-theme="graphite"]:is(.mobileShell,.iosPhone) #osd .cbtn{width:38px;height:38px;flex:0 0 38px}
+body[data-theme="graphite"] #osd .cbtn svg{width:21px;height:21px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+body[data-theme="graphite"].tv #osd .cbtn svg{width:22px;height:22px}
+body[data-theme="graphite"] #osd .cbtn.big{width:42px;height:42px;flex:0 0 42px;border-radius:999px!important;background:transparent;color:#EDEFF3}
+body[data-theme="graphite"].tv #osd .cbtn.big{width:44px;height:44px;flex:0 0 44px}
+body[data-theme="graphite"]:is(.mobileShell,.iosPhone) #osd .cbtn.big{width:44px;height:44px;flex:0 0 44px}
+body[data-theme="graphite"] #osd .cbtn.big svg{width:22px;height:22px}
+body[data-theme="graphite"].tv #osd .cbtn.big svg{width:24px;height:24px}
+body[data-theme="graphite"] #osd .cbtn:not(.on)::before{display:none!important}
+body[data-theme="graphite"] #osd .cbtn.on{background:transparent;color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #osd .cbtn.on::before{content:"";display:block!important;position:absolute;top:auto;right:auto;bottom:1px;left:50%;width:4px;height:4px;padding:0;border:0;border-radius:50%;background:#EDEFF3;-webkit-mask:none;mask:none;transform:translateX(-50%);opacity:1!important;pointer-events:none}
+body[data-theme="graphite"] #osd #liveBtn{width:34px;height:34px;flex:0 0 34px;padding:0;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"].tv #osd #liveBtn{width:36px;height:36px;flex:0 0 36px}
+body[data-theme="graphite"] #osd #liveBtn.atLive{opacity:.72}
+body[data-theme="graphite"] #osd #liveBtn.behind{background:transparent;color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #osd #liveBtn.behind::before{content:"";display:block!important;position:absolute;top:auto;right:auto;bottom:1px;left:50%;width:4px;height:4px;padding:0;border:0;border-radius:50%;background:#EDEFF3;transform:translateX(-50%);opacity:1!important;pointer-events:none}
+body[data-theme="graphite"] #osd #liveBtn.behind:is(.focus,:focus-visible,:hover)::before{background:var(--btnFocusText)}
+body[data-theme="graphite"] #osd .cbtn.focusable.focus,body[data-theme="graphite"] #osd .cbtn:focus-visible,body[data-theme="graphite"]:not(.tv) #osd .cbtn:hover{
   background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
-body[data-theme="graphite"] #osd .cbtn[data-label]::after{content:attr(data-label);position:absolute;left:50%;top:calc(100% + 6px);
-  transform:translateX(-50%);font:600 12.5px "Sora",system-ui,sans-serif;color:var(--text);white-space:nowrap;opacity:0;pointer-events:none}
-body[data-theme="graphite"] #osd .cbtn[data-label].focusable.focus::after{opacity:1}
+body[data-theme="graphite"] #osd .cbtn.focusable.focus svg,body[data-theme="graphite"] #osd .cbtn:focus-visible svg,body[data-theme="graphite"]:not(.tv) #osd .cbtn:hover svg{filter:none}
+body[data-theme="graphite"] #osd .cbtn.on.focusable.focus::before,body[data-theme="graphite"] #osd .cbtn.on:focus-visible::before,body[data-theme="graphite"]:not(.tv) #osd .cbtn.on:hover::before{background:var(--btnFocusText)}
+body[data-theme="graphite"] #osd .cbtn[data-label]::after{display:none!important}
+body[data-theme="graphite"] #osd #sleepBtn{display:none!important}
+body[data-theme="graphite"] #pGuide .pgHint,body[data-theme="graphite"] #pRecent .prHint{display:none!important}
+body[data-theme="graphite"] #pRecent .prTitle{font:600 13px "Albert Sans",system-ui,sans-serif;letter-spacing:0;text-transform:none;color:rgba(237,239,243,.74)}
+body[data-theme="graphite"] #pRecent .prCard{border:0;border-radius:8px;background:rgba(16,18,24,.92)}
+body[data-theme="graphite"] #pRecent .prCard:hover,body[data-theme="graphite"] #pRecent .prCard.focus,body[data-theme="graphite"] #pRecent .prCard:focus-visible{background:#EDEFF3;color:#14161A;transform:none}
+/* Unified Quiet Monochrome player styling for Music, Audiobooks, Trailer, and Multiview players:
+   circular Play/Pause, transparent borderless secondary controls, crisp white focus/rollover, monochrome progress bars. */
+body[data-theme="graphite"] #musicNow .mnCollapse{width:36px;height:36px;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #musicNow .mnCollapse:is(:hover,.focus,:focus-visible){background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #musicNow .mnArtist,body[data-theme="graphite"] #musicNow .mnQueue h2,body[data-theme="graphite"] #musicNow .mnLyrics h2{color:rgba(237,239,243,.68)}
+body[data-theme="graphite"] #musicNow .mnCover{box-shadow:0 32px 72px rgba(0,0,0,.64);border-radius:14px}
+body[data-theme="graphite"] #musicNow .mnProg .mbBar,body[data-theme="graphite"] #musicBar .mbBar{height:4px;background:rgba(237,239,243,.22)}
+body[data-theme="graphite"] #musicNow .mnProg .mbFill,body[data-theme="graphite"] #musicBar .mbFill{background:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #musicNow .mnProg .mbFill::after{background:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #musicNow .mnProg .mbBar.focus{box-shadow:0 0 0 2px rgba(237,239,243,.45)}
+body[data-theme="graphite"] #musicNow .mnCtl .mbBtn,body[data-theme="graphite"] #musicBar .mbBtn{width:36px;height:36px;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #musicNow .mnCtl .mbPlay,body[data-theme="graphite"] #musicBar .mbPlay{width:46px;height:46px;border:0;border-radius:999px!important;background:transparent;color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #musicBar .mbPlay{width:40px;height:40px}
+body[data-theme="graphite"] :is(#musicNow,#musicBar) :is(.mbBtn,.mbPlay):is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) :is(#musicNow,#musicBar) :is(.mbBtn,.mbPlay):hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #musicNow .mnAction{min-height:36px;padding:0 14px;border:0;border-radius:6px!important;background:rgba(237,239,243,.09);color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #musicNow .mnAction:is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #musicNow .mnAction:hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #musicNow .mnTog.on{color:#EDEFF3}
+body[data-theme="graphite"] #musicNow .mnAction.mnTog.on{background:rgba(237,239,243,.18);color:#EDEFF3}
+body[data-theme="graphite"] #musicNow .mnCtl .mnTog.on::after{background:#EDEFF3;bottom:2px}
+body[data-theme="graphite"] #musicNow .mnCtl .mnTog.on:is(.focus,:focus-visible,:hover)::after{background:var(--btnFocusText)}
+body[data-theme="graphite"] #musicNow .mnQueue,body[data-theme="graphite"] #musicNow .mnLyrics{border:0;background:rgba(16,18,22,.88)}
+body[data-theme="graphite"] .mEq i{background:#EDEFF3}
+body[data-theme="graphite"] #abPlayer .abBack{width:36px;height:36px;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #abPlayer .abBack:is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #abPlayer .abBack:hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #abPlayer .abPcover{border:0;border-radius:14px}
+body[data-theme="graphite"] #abPlayer .abPchap{color:rgba(237,239,243,.78)}
+body[data-theme="graphite"] #abPlayer .abSeek .abBar{height:4px;background:rgba(237,239,243,.22)}
+body[data-theme="graphite"] #abPlayer .abSeek .abFill,body[data-theme="graphite"] #abMini .abMiniProg i{background:#EDEFF3}
+body[data-theme="graphite"] #abPlayer .abTransport{gap:18px}
+body[data-theme="graphite"] #abPlayer .abTransport button{width:40px;height:40px;border:0;border-radius:6px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #abPlayer .abTransport .abPlay{width:48px;height:48px;border:0;border-radius:999px!important;background:transparent;color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #abPlayer .abTransport button:is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #abPlayer .abTransport button:hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important;transform:none}
+body[data-theme="graphite"] #abPlayer .abTool{border:0;border-radius:7px!important;background:rgba(237,239,243,.09);color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #abPlayer .abTool.on{background:rgba(237,239,243,.20);color:#EDEFF3}
+body[data-theme="graphite"] #abPlayer .abTool:is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #abPlayer .abTool:hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #abMini{border-top:0;background:rgba(16,18,22,.94)}
+body[data-theme="graphite"] #abMini .abMiniCover{border:0;border-radius:6px}
+body[data-theme="graphite"] #abMini .abMiniPlay{width:42px;height:42px;border:0;border-radius:999px!important;background:transparent;color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #abMini .abMiniStop{width:38px;height:38px;border:0;border-radius:7px!important;background:transparent;color:rgba(237,239,243,.76);box-shadow:none}
+body[data-theme="graphite"] #abMini :is(.abMiniPlay,.abMiniStop):is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #abMini :is(.abMiniPlay,.abMiniStop):hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #trailer .trailerMeta{color:rgba(237,239,243,.68)}
+body[data-theme="graphite"] #trailer .trailerQuality{border:0;background:rgba(237,239,243,.10);color:rgba(237,239,243,.82)}
+body[data-theme="graphite"] #trailer .trailerBack{border:0;border-radius:7px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #trailer .trailerCtl{border:0;border-radius:7px!important;background:rgba(237,239,243,.09);color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #trailer #trailerPlay.btn.primary:not(.focus):not(:focus-visible){background:rgba(237,239,243,.18)!important;color:#EDEFF3!important;border-radius:999px!important}
+body[data-theme="graphite"] #trailer #trailerPlay.btn.primary:is(.focus,:focus-visible,:hover){border-radius:999px!important}
+body[data-theme="graphite"] #trailer :is(.trailerCtl,.trailerBack):is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #trailer :is(.trailerCtl,.trailerBack):hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
+body[data-theme="graphite"] #multiView .mvTop{border-bottom:0}
+body[data-theme="graphite"] #multiView :is(.mvLayout button,.mvIconBtn){border:0;border-radius:7px!important;background:transparent;color:rgba(237,239,243,.88);box-shadow:none}
+body[data-theme="graphite"] #multiView .mvLayout button.on{background:rgba(237,239,243,.16);color:#EDEFF3;box-shadow:none}
+body[data-theme="graphite"] #multiView :is(.mvLayout button,.mvIconBtn):is(.focus,:focus-visible),body[data-theme="graphite"]:not(.tv) #multiView :is(.mvLayout button,.mvIconBtn):hover{background:var(--btnHover)!important;color:var(--btnFocusText)!important;box-shadow:none!important}
 /* Player episode strip: the same flat white ring as posters; nothing lifts. The playing episode keeps
    a faint line so it stays findable. */
 body[data-theme="graphite"] #player #playerEpisodes .playerEpCard.focus,body[data-theme="graphite"] #player #playerEpisodes .playerEpCard:focus-visible{transform:translateZ(0);filter:none}
@@ -5295,14 +5387,18 @@ body[data-theme="graphite"] .playerMetaQuality{background:transparent;border:1px
   font-weight:600;text-shadow:none}
 /* Player boxes (3.5.1, owner: "E corners on the box over the player and the About panel"): crisp
    6px corners, no edge lines, no amber/mono capitals. Same on the Android player (native views). */
-body[data-theme="graphite"] .epgCell{border:0;border-radius:6px;background:rgba(237,239,243,.08)}
-body[data-theme="graphite"] .epgCell.now{background:rgba(237,239,243,.16);border:0}
-body[data-theme="graphite"] .epgCell .epgProg{background:rgba(237,239,243,.12);border-radius:6px 0 0 6px}
+body[data-theme="graphite"] .epgCell{border:0;border-radius:6px;background:rgba(12,14,18,.84)}
+body[data-theme="graphite"] .epgCell.now{background:rgba(26,29,36,.92);border:0}
+body[data-theme="graphite"] .epgCell .epgProg{background:rgba(237,239,243,.11);border-radius:6px 0 0 6px}
 body[data-theme="graphite"] .epgCell .epgWhen{font:600 11px "Albert Sans",system-ui,sans-serif;letter-spacing:0;text-transform:none}
 body[data-theme="graphite"] :is(.paPoster,.paCastPh){border-radius:6px}
 body[data-theme="graphite"] .paPoster{box-shadow:none}
 body[data-theme="graphite"] .paKicker{font:600 15px/1 "Sora",system-ui,sans-serif;letter-spacing:0;text-transform:none;color:var(--muted)}
-body[data-theme="graphite"] .paChip{font:600 13px/1 "Albert Sans",system-ui,sans-serif;border-radius:6px;background:transparent;border:1px solid rgba(237,239,243,.28)}
+body[data-theme="graphite"] .paTitle{font:700 clamp(24px,2.8vw,36px)/1.12 "Sora",system-ui,sans-serif;letter-spacing:-.015em;color:#EDEFF3}
+body[data-theme="graphite"] .paSub{font:500 14.5px/1.35 "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.78);margin-top:6px}
+body[data-theme="graphite"] .paPlot{font:400 15px/1.55 "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.82)}
+body[data-theme="graphite"] .paChip{font:500 12.5px/1 "Albert Sans",system-ui,sans-serif;border-radius:6px;background:rgba(237,239,243,.10);border:0;color:rgba(237,239,243,.84);padding:5px 10px}
+body[data-theme="graphite"] .paCastNm{font:500 12px/1.3 "Albert Sans",system-ui,sans-serif;color:rgba(237,239,243,.86)}
 /* Profiles (3.5.1, owner pick "Option 1"): the same characters on square tiles (the avatar SVGs now
    fill the square), crisp corners everywhere an avatar shows: menu chip, Settings rows, the avatar
    picker, Activity. */
@@ -6369,16 +6465,16 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
 <!-- Audiobook detail: cover, narrator/series, description, chapters, Play. -->
 <div id="abDetail">
   <div class="abDbg" id="abDbg"></div>
-  <button class="abBack focusable" id="abDetailBack" title="Back">
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 6 9 12l6 6"/></svg></button>
+  <button class="abBack focusable" id="abDetailBack" aria-label="Back">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
   <div class="abDwrap" id="abDwrap"></div>
 </div>
 
 <!-- Audiobook player: big cover, chapter-aware transport, speed, sleep timer, bookmarks. -->
 <div id="abPlayer">
   <div class="abPbg" id="abPbg"></div>
-  <button class="abBack focusable" id="abPlayerBack" title="Back">
-    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 6 9 12l6 6"/></svg></button>
+  <button class="abBack focusable" id="abPlayerBack" aria-label="Back">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
   <div class="abPwrap">
     <div class="abPcover" id="abPcover"></div>
     <div class="abPtitle" id="abPtitle"></div>
@@ -6391,17 +6487,17 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <span class="abTime" id="abDur">0:00</span>
     </div>
     <div class="abTransport">
-      <button class="focusable" id="abPrevChap" title="Previous chapter"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M6 6h2v12H6zM20 6v12L9 12z"/></svg></button>
-      <button class="focusable" id="abBack30" title="Back 30s"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5V2L7.5 6 12 10V7a6.5 6.5 0 1 1-6.5 6.5"/></svg><span class="abSkipLbl">30</span></button>
-      <button class="abPlay focusable" id="abPlayPause" title="Play/Pause"><svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
-      <button class="focusable" id="abFwd30" title="Forward 30s"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 5V2l4.5 4L12 10V7a6.5 6.5 0 1 0 6.5 6.5"/></svg><span class="abSkipLbl">30</span></button>
-      <button class="focusable" id="abNextChap" title="Next chapter"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M16 6h2v12h-2zM4 6l11 6L4 18z"/></svg></button>
+      <button class="focusable" id="abPrevChap" aria-label="Previous chapter"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></g></svg></button>
+      <button class="focusable" id="abBack30" aria-label="Back 30 seconds"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0 4.5)"><path d="M3 2v6h6"/><path d="M21 12A9 9 0 0 0 6 5.3L3 8"/></g></svg></button>
+      <button class="abPlay focusable" id="abPlayPause" aria-label="Play or pause"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></button>
+      <button class="focusable" id="abFwd30" aria-label="Forward 30 seconds"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0 4.5)"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></g></svg></button>
+      <button class="focusable" id="abNextChap" aria-label="Next chapter"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></g></svg></button>
     </div>
     <div class="abTools">
-      <button class="abTool focusable" id="abSpeed" title="Playback speed">1.0×</button>
-      <button class="abTool focusable" id="abSleep" title="Sleep timer">Sleep</button>
-      <button class="abTool focusable" id="abBookmark" title="Add bookmark">Bookmark</button>
-      <button class="abTool focusable" id="abChapList" title="Chapters">Chapters</button>
+      <button class="abTool focusable" id="abSpeed" aria-label="Playback speed">1.0×</button>
+      <button class="abTool focusable" id="abSleep" aria-label="Sleep timer">Sleep</button>
+      <button class="abTool focusable" id="abBookmark" aria-label="Add bookmark">Bookmark</button>
+      <button class="abTool focusable" id="abChapList" aria-label="Chapters">Chapters</button>
     </div>
   </div>
   <audio id="abAudio" preload="metadata" x-webkit-airplay="allow"></audio>
@@ -6413,9 +6509,9 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   <div class="abMiniProg"><i id="abMiniProgFill"></i></div>
   <div class="abMiniCover" id="abMiniCover"></div>
   <div class="abMiniInfo"><div class="abMiniTitle" id="abMiniTitle"></div><div class="abMiniAuthor" id="abMiniAuthor"></div></div>
-  <button class="abMiniPlay focusable" id="abMiniPlay" title="Play/Pause" aria-label="Play or pause"></button>
-  <button class="abMiniStop focusable" id="abMiniStop" title="Stop playback" aria-label="Stop playback">
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+  <button class="abMiniPlay focusable" id="abMiniPlay" aria-label="Play or pause"></button>
+  <button class="abMiniStop focusable" id="abMiniStop" aria-label="Stop playback">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
   </button>
 </div>
 
@@ -6423,8 +6519,8 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
      Back returns to music browsing; the audio never stops. -->
 <div id="musicNow" class="queueHidden">
   <div class="mnBg" id="mnBg"></div>
-  <button class="mnCollapse focusable" id="mnCollapse" title="Back to browsing">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 6 9 12l6 6"/><path d="M10 12h10"/></svg></button>
+  <button class="mnCollapse focusable" id="mnCollapse" aria-label="Back to browsing">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
   <div class="mnMain">
     <div class="mnCover" id="mnCover"></div>
     <div class="mnInfo">
@@ -6437,15 +6533,15 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
         <span class="mbT" id="mnDur">0:00</span>
       </div>
       <div class="mnCtl">
-        <button class="mbBtn mnTog focusable" id="mnShuffle" title="Shuffle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button>
-        <button class="mbBtn focusable" id="mnPrev"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5v14H5V5h2zm2 7 10 7V5l-10 7z"/></svg></button>
-        <button class="mbBtn mbPlay focusable" id="mnPlay"><svg viewBox="0 0 24 24" fill="currentColor" id="mnPlayIco"><path d="M8 5v14l11-7z"/></svg></button>
-        <button class="mbBtn focusable" id="mnNext"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M17 5v14h2V5h-2zm-2 7L5 5v14l10-7z"/></svg></button>
-        <button class="mbBtn mnTog focusable" id="mnRepeat" title="Repeat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="mnRepeatIco"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
+        <button class="mbBtn mnTog focusable" id="mnShuffle" aria-label="Shuffle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button>
+        <button class="mbBtn focusable" id="mnPrev" aria-label="Previous track"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/></g></svg></button>
+        <button class="mbBtn mbPlay focusable" id="mnPlay" aria-label="Play or pause"><svg viewBox="0 0 24 24" fill="currentColor" id="mnPlayIco"><path d="M8 5v14l11-7z"/></svg></button>
+        <button class="mbBtn focusable" id="mnNext" aria-label="Next track"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></g></svg></button>
+        <button class="mbBtn mnTog focusable" id="mnRepeat" aria-label="Repeat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" id="mnRepeatIco"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></button>
       </div>
       <div class="mnExtra">
         <button class="mnAction mnTog focusable" id="mnLike" title="Like" aria-label="Like">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.8 6.6a5.4 5.4 0 0 0-7.7 0L12 7.7l-1.1-1.1a5.4 5.4 0 0 0-7.7 7.7L12 23l8.8-8.7a5.4 5.4 0 0 0 0-7.7z"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 6.6a5.4 5.4 0 0 0-7.7 0L12 7.7l-1.1-1.1a5.4 5.4 0 0 0-7.7 7.7L12 23l8.8-8.7a5.4 5.4 0 0 0 0-7.7z"/></svg>
           <span>Like</span></button>
         <button class="mnAction mnTog focusable" id="mnLyrics" title="Lyrics" aria-label="Lyrics">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h7"/><path d="M16 13v6l4-2"/></svg>
@@ -7631,7 +7727,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   <div id="osd">
     <div class="top">
       <div class="topLeft">
-        <button class="cbtn focusable playerBackBtn" id="playerBackBtn" title="Back" data-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+        <button class="cbtn focusable playerBackBtn" id="playerBackBtn" aria-label="Back" data-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
         <div class="playerMetaRow">
           <div class="playerMetaText">
             <div class="title" id="pTitle"></div>
@@ -7659,38 +7755,37 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       </div>
       <div class="ctl">
         <div class="ctlGroup ctlLeft">
-          <button class="cbtn focusable" id="chGuide" title="TV guide" data-label="Guide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/><path d="m16 12 5 3-5 3v-6Z"/></svg></button>
-          <button class="cbtn focusable liveOnly" id="pMultiBtn" title="Add screen (Multiview)" aria-label="Multiview" data-label="Multiview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.8"/><rect x="13" y="4" width="8" height="7" rx="1.8"/><rect x="3" y="13" width="8" height="7" rx="1.8"/><rect x="13" y="13" width="8" height="7" rx="1.8"/></svg></button>
-          <button class="cbtn focusable" id="aboutBtn" title="About this title" aria-label="About this title" data-label="About"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7v10"/><path d="M6 5v14"/><rect width="12" height="18" x="10" y="3" rx="2"/></svg></button>
+          <button class="cbtn focusable" id="chGuide" aria-label="TV guide" data-label="Guide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/><path d="m16 12 5 3-5 3v-6Z"/></svg></button>
+          <button class="cbtn focusable" id="aboutBtn" aria-label="About this title" data-label="About"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7v10"/><path d="M6 5v14"/><rect width="12" height="18" x="10" y="3" rx="2"/></svg></button>
         </div>
         <div class="ctlGroup ctlCenter">
-          <button class="cbtn focusable" id="back10" title="Back 10s" aria-label="Back 10 seconds" data-label="Back 10s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v6h6"/><path d="M21 12A9 9 0 0 0 6 5.3L3 8"/></svg></button>
-          <button class="cbtn focusable liveOnly" id="chPrevBtn" title="Previous channel ([, PageDown)" aria-label="Previous channel" data-label="Prev ch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+          <button class="cbtn focusable" id="back10" aria-label="Back 10 seconds" data-label="Back 10s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0 4.5)"><path d="M3 2v6h6"/><path d="M21 12A9 9 0 0 0 6 5.3L3 8"/></g></svg></button>
+          <button class="cbtn focusable liveOnly" id="chPrevBtn" aria-label="Previous channel" data-label="Prev ch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
           <button class="cbtn big focusable" id="playPause" aria-label="Play / pause"><svg id="ppIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
-          <button class="cbtn focusable liveOnly" id="liveBtn" title="Go to live" data-label="Live"><span class="liveBtnDot"></span><span class="liveBtnTxt">LIVE</span></button>
-          <button class="cbtn focusable liveOnly" id="chNextBtn" title="Next channel (], PageUp)" aria-label="Next channel" data-label="Next ch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
-          <button class="cbtn focusable" id="fwd30" title="Forward 30s" aria-label="Forward 30 seconds" data-label="Forward 30s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></svg></button>
-          <button class="cbtn focusable" id="nextEpBtn" title="Next episode" style="display:none" data-label="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></g></svg></button>
+          <button class="cbtn focusable liveOnly" id="liveBtn" aria-label="Go to live" data-label="Live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg></button>
+          <button class="cbtn focusable liveOnly" id="chNextBtn" aria-label="Next channel" data-label="Next ch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
+          <button class="cbtn focusable" id="fwd30" aria-label="Forward 30 seconds" data-label="Forward 30s"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0 4.5)"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/></g></svg></button>
+          <button class="cbtn focusable" id="nextEpBtn" aria-label="Next episode" style="display:none" data-label="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(12 12) scale(0.78) translate(-12 -12)"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></g></svg></button>
         </div>
         <div class="ctlGroup ctlRight">
-          <button class="cbtn focusable" id="favBtn" title="Favorite channel" data-label="Favorite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9L12 3z"/></svg></button>
-          <button class="cbtn focusable" id="splitBtn" title="Split view (uses one extra Live TV stream)" data-label="Split"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="14" rx="2"/></svg></button>
-          <button class="cbtn focusable" id="ccBtn" title="Subtitles" aria-label="Subtitles" data-label="Subtitles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="M11.35 10.4a2.3 2.3 0 1 0 0 3.2M17.15 10.4a2.3 2.3 0 1 0 0 3.2"/></svg></button>
-          <button class="cbtn focusable" id="audBtn" title="Audio language" aria-label="Audio language" data-label="Audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></button>
-          <button class="cbtn focusable" id="srndBtn" title="Surround sound" style="display:none" data-label="Surround"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></button>
-          <button class="cbtn focusable" id="qualBtn" title="Quality" aria-label="Quality" data-label="Quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12H6"/><path d="M10 15V9"/><path d="M14 14.5a.5.5 0 0 0 .5.5h1a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 15.5 9h-1a.5.5 0 0 0-.5.5z"/><path d="M6 15V9"/><rect x="2" y="5" width="20" height="14" rx="2"/></svg></button>
-          <button class="cbtn focusable" id="sleepBtn" title="Sleep timer" aria-label="Sleep timer" data-label="Sleep"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
-          <button class="cbtn focusable" id="castBtn" title="Cast to TV" aria-label="Cast to TV" style="display:none" data-label="Cast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a8 8 0 0 1 8 8"/><path d="M2 16a4 4 0 0 1 4 4"/><path d="M2 20h.01"/></svg></button>
-          <button class="cbtn focusable" id="airplayBtn" title="AirPlay" aria-label="AirPlay" style="display:none" data-label="AirPlay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7l5-6Z"/></svg></button>
+          <button class="cbtn focusable" id="favBtn" aria-label="Favorite channel" data-label="Favorite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9L12 3z"/></svg></button>
+          <button class="cbtn focusable" id="splitBtn" aria-label="Split view" data-label="Split"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg></button>
+          <button class="cbtn focusable" id="ccBtn" aria-label="Subtitles" data-label="Subtitles"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="M11.35 10.4a2.3 2.3 0 1 0 0 3.2M17.15 10.4a2.3 2.3 0 1 0 0 3.2"/></svg></button>
+          <button class="cbtn focusable" id="audBtn" aria-label="Audio language" data-label="Audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg></button>
+          <button class="cbtn focusable" id="srndBtn" aria-label="Surround sound" style="display:none" data-label="Surround"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg></button>
+          <button class="cbtn focusable" id="qualBtn" aria-label="Quality" data-label="Quality"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 12H6"/><path d="M10 15V9"/><path d="M14 14.5a.5.5 0 0 0 .5.5h1a2.5 2.5 0 0 0 2.5-2.5v-1A2.5 2.5 0 0 0 15.5 9h-1a.5.5 0 0 0-.5.5z"/><path d="M6 15V9"/><rect x="2" y="5" width="20" height="14" rx="2"/></svg></button>
+          <button class="cbtn focusable" id="sleepBtn" aria-label="Sleep timer" data-label="Sleep" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></button>
+          <button class="cbtn focusable" id="castBtn" aria-label="Cast to TV" style="display:none" data-label="Cast"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a8 8 0 0 1 8 8"/><path d="M2 16a4 4 0 0 1 4 4"/><path d="M2 20h.01"/></svg></button>
+          <button class="cbtn focusable" id="airplayBtn" aria-label="AirPlay" style="display:none" data-label="AirPlay"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-1"/><path d="m12 15 5 6H7l5-6Z"/></svg></button>
           <div class="volWrap">
-            <button class="cbtn focusable" id="muteBtn" title="Mute" data-label="Mute"><svg id="volIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 9a4 4 0 0 1 0 6"/></svg></button>
-            <input type="range" id="volSlider" min="0" max="100" value="100" title="Volume">
+            <button class="cbtn focusable" id="muteBtn" aria-label="Mute" data-label="Mute"><svg id="volIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg></button>
+            <input type="range" id="volSlider" min="0" max="100" value="100" aria-label="Volume">
           </div>
-          <button class="cbtn focusable" id="extPlayBtn" title="Open in external player (Infuse / IINA / VLC)" aria-label="External player" data-label="Open in app" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>
-          <button class="cbtn focusable" id="tvSendBtn" title="Play on TV" aria-label="Play on TV" data-label="Play on TV" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="m10 9 5 2.5-5 2.5V9Z" fill="currentColor" stroke="none"/></svg></button>
-          <button class="cbtn focusable" id="aspectBtn" title="Aspect ratio / Zoom (Z)" aria-label="Aspect ratio" data-label="Fit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9v2h2M17 15v-2h-2"/></svg></button>
-          <button class="cbtn focusable" id="fsBtn" title="Fullscreen (F)" aria-label="Fullscreen" data-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-          <button class="cbtn focusable" id="statsBtn" title="Playback stats" aria-label="Playback stats" data-label="Stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v5h1"/></svg></button>
+          <button class="cbtn focusable" id="extPlayBtn" aria-label="External player" data-label="Open in app" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>
+          <button class="cbtn focusable" id="tvSendBtn" aria-label="Play on TV" data-label="Play on TV" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="m10 9 5 2.5-5 2.5V9Z" fill="currentColor" stroke="none"/></svg></button>
+          <button class="cbtn focusable liveOnly" id="aspectBtn" aria-label="Aspect ratio" data-label="Fit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M12 9v11"/><path d="M2 9h13a2 2 0 0 1 2 2v9"/></svg></button>
+          <button class="cbtn focusable" id="fsBtn" aria-label="Fullscreen" data-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
+          <button class="cbtn focusable" id="statsBtn" aria-label="Playback stats" data-label="Stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v5h1"/></svg></button>
         </div>
         <div class="time" id="pTime">0:00</div>
       </div>
@@ -26376,8 +26471,8 @@ function applyVolume() {
   else v.muted = state.muted;
   $('volSlider').value = state.pct;
   $('volIcon').innerHTML = state.muted || state.pct === 0
-    ? '<path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="m16 9 5 6M21 9l-5 6"/>'
-    : '<path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 9a4 4 0 0 1 0 6"/>';
+    ? '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>'
+    : '<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>';
 }
 $('volSlider').addEventListener('input', () => {
   try { // private-browsing localStorage throws — volume must still work
@@ -31698,7 +31793,7 @@ function liveChannelRecordFrom(it) {
     idx: it._channel,
     chid: String(it._chid || (full && full.id) || ''),
     name,
-    logo: String(it.poster || (full && full.logo) || ''),
+    logo: String(it._logo || it.logo || it.poster || (full && full.logo) || ''),
     group: String(it.genre || (full && full.group) || ''),
   };
 }
@@ -31758,11 +31853,15 @@ function getLiveRecentChannels(max = 4) {
         if (cached && cached.now && cached.now.title) epg = String(cached.now.title);
       } catch {}
       if (!epg && full && full.now && full.now.title) epg = String(full.now.title);
+      let rawLogo = String(x.logo || (full && full.logo) || '').trim();
+      if (rawLogo && !/^https?:\/\//i.test(rawLogo)) {
+        try { rawLogo = new URL(rawLogo, location.origin).href; } catch {}
+      }
       return {
         idx: x.idx,
         chid: x.chid || (full && full.id) || '',
         name: x.name || (full && (typeof liveChannelShortName === 'function' ? liveChannelShortName(full) : (full.name || full.title))) || 'Live TV',
-        logo: x.logo || (full && full.logo) || '',
+        logo: rawLogo,
         group: x.group || (full && full.group) || '',
         epg,
       };
@@ -31854,8 +31953,7 @@ function openLiveRecentBar() {
       ? `<div class="prLogo"><img src="${esc(safeUrl(ch.logo))}" alt="" onerror="this.remove()"></div>`
       : `<div class="prLogo">${mono}</div>`;
     const sub = ch.epg || ch.group || 'Live TV';
-    const badge = idx === 0 ? '<span class="prBadge">PREV</span>' : '';
-    btn.innerHTML = `${logoHtml}<div class="prMeta"><div class="prName">${esc(ch.name)}</div><div class="prEpg">${esc(sub)}</div></div>${badge}`;
+    btn.innerHTML = `${logoHtml}<div class="prMeta"><div class="prName">${esc(ch.name)}</div><div class="prEpg">${esc(sub)}</div></div>`;
     btn.addEventListener('click', () => {
       closeLiveRecentBar();
       const resolved = findLiveItemByEntry(ch);
@@ -42107,7 +42205,7 @@ function focusDrawer(i) {
 }
 function ctlButtons() {
   if (S.playing && S.playing.live) {
-    return ['chGuide', 'pMultiBtn', 'chPrevBtn', 'playPause', 'liveBtn', 'chNextBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']
+    return ['chGuide', 'chPrevBtn', 'playPause', 'liveBtn', 'chNextBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']
       .map((id) => $(id)).filter((b) => b && !b.hidden && !b.disabled && !b.classList.contains('disabled') && b.style.display !== 'none' && b.offsetParent !== null);
   }
   return ['chGuide', 'aboutBtn', 'back10', 'playPause', 'fwd30', 'nextEpBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']
@@ -45486,8 +45584,8 @@ function abStartSaveLoop() { clearInterval(AB.saveTimer); AB.saveTimer = setInte
 (function abWirePlayer() {
   const audio = $('abAudio');
   const setPlayIcon = (playing) => { $('abPlayPause').innerHTML = playing
-    ? '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
-    : '<svg viewBox="0 0 24 24" width="30" height="30" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>'; };
+    ? '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg>'
+    : '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>'; };
   audio.addEventListener('loadedmetadata', () => { try { audio.playbackRate = AB.speed; } catch {} });
   audio.addEventListener('play', () => { try { audio.playbackRate = AB.speed; } catch {} setPlayIcon(true); if (AB.now) AB.now.active = true; abNativeSession(true); updateAbMini(); });
   audio.addEventListener('pause', () => { setPlayIcon(false); abSaveWatch(); abNativeSession(false); updateAbMini(); });

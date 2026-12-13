@@ -226,6 +226,7 @@ public class MainActivity extends Activity {
             }
         }
     };
+    private View nativeTopShade;
     private View nativeControlShade;
     private LinearLayout nativeMetaBar;
     private LinearLayout nativeChrome;
@@ -273,8 +274,7 @@ public class MainActivity extends Activity {
     private final Runnable nativeHideDigitOverlay = () -> {
         if (nativeDigitOverlay != null) nativeDigitOverlay.setVisibility(View.GONE);
     };
-    private TextView nativeMultiBtn;
-    private TextView nativeAspectBtn;
+    private ImageButton nativeAspectBtn;
     private int nativeAspectMode = 0; // 0=Fit, 1=Fill, 2=16:9, 3=4:3
     private boolean nativeAutoFrameRate = true; // Android 11+ Match Content Frame Rate (AFR)
     private ImageButton nativeGuideBtn;
@@ -286,7 +286,7 @@ public class MainActivity extends Activity {
     private ImageButton nativeCastBtn;
     private ImageButton nativeNextBtn;
     private ImageButton nativeFavBtn;
-    private TextView nativeLiveBtn;          // live: red "LIVE" pill — jump back to the live edge
+    private ImageButton nativeLiveBtn;       // live: broadcast-waves icon — jump back to the live edge
     private LinearLayout nativeEpgStrip;     // live: channel schedule strip above the seek bar
     private org.json.JSONArray nativeEpgData; // programmes the web pushes via setLiveEpg()
     private boolean nativeLiveFav = false;
@@ -3967,76 +3967,92 @@ public class MainActivity extends Activity {
         nativePlayerLayer.addView(nativeSubtitleOverlay, subLp);
         applyNativeSubtitleSize();
 
+        nativeTopShade = new View(this);
+        nativeTopShade.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xD608090C, 0x7308090C, 0x0008090C}));
+        nativeTopShade.setVisibility(View.GONE);
+        nativeTopShade.setFocusable(false);
+        nativeTopShade.setClickable(false);
+        FrameLayout.LayoutParams topShadeLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(180),
+                android.view.Gravity.TOP);
+        nativePlayerLayer.addView(nativeTopShade, topShadeLp);
+
         nativeTop = new LinearLayout(this);
-        nativeTop.setOrientation(LinearLayout.VERTICAL);
-        nativeTop.setPadding(dp(36), dp(22), dp(36), dp(30));
+        nativeTop.setOrientation(LinearLayout.HORIZONTAL);
+        nativeTop.setGravity(android.view.Gravity.TOP);
+        nativeTop.setPadding(dp(34), dp(14), dp(34), dp(14));
         nativeTop.setBackgroundColor(Color.TRANSPARENT);
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setGravity(android.view.Gravity.START);
 
         nativePlayerTitle = new TextView(this);
-        nativePlayerTitle.setTextColor(Color.WHITE);
-        nativePlayerTitle.setTextSize(23);
-        nativePlayerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        nativePlayerTitle.setTextColor(0xFFEDEFF3);
+        nativePlayerTitle.setTextSize(22);
+        nativePlayerTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         nativePlayerTitle.setSingleLine(true);
-        nativePlayerTitle.setShadowLayer(6, 0, 2, Color.BLACK);
-        titleRow.addView(nativePlayerTitle, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-
-        LinearLayout metaCol = new LinearLayout(this);
-        metaCol.setOrientation(LinearLayout.VERTICAL);
-        metaCol.setGravity(android.view.Gravity.END);
-        metaCol.setPadding(dp(18), 0, 0, 0);
-
-        nativeClock = new TextView(this);
-        nativeClock.setTextColor(0xFFF9F4FF);
-        nativeClock.setTextSize(13);
-        nativeClock.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nativeClock.setGravity(android.view.Gravity.END);
-        metaCol.addView(nativeClock, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        nativeEndsAt = new TextView(this);
-        nativeEndsAt.setTextColor(0xB8F3EFF7);
-        nativeEndsAt.setTextSize(11);
-        nativeEndsAt.setTypeface(Typeface.DEFAULT_BOLD);
-        nativeEndsAt.setGravity(android.view.Gravity.END);
-        nativeEndsAt.setPadding(0, dp(3), 0, 0);
-        metaCol.addView(nativeEndsAt, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        titleRow.addView(metaCol, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        nativeTop.addView(titleRow, new LinearLayout.LayoutParams(
+        nativePlayerTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        leftCol.addView(nativePlayerTitle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout subRow = new LinearLayout(this);
         subRow.setOrientation(LinearLayout.HORIZONTAL);
         subRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        subRow.setPadding(0, dp(6), 0, 0);
+        subRow.setPadding(0, dp(4), 0, 0);
 
         nativePlayerBadge = new TextView(this);
         nativePlayerBadge.setTextColor(0xFFEDEFF3);
         nativePlayerBadge.setTextSize(10);
-        nativePlayerBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        nativePlayerBadge.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         nativePlayerBadge.setGravity(android.view.Gravity.CENTER);
-        nativePlayerBadge.setPadding(dp(9), dp(3), dp(9), dp(4));
-        nativePlayerBadge.setBackground(nativePillBg(0x00000000, 0x47EDEFF3, dp(6)));
-        subRow.addView(nativePlayerBadge, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        nativePlayerBadge.setPadding(dp(8), dp(2), dp(8), dp(3));
+        nativePlayerBadge.setBackground(nativePillBg(0x29EDEFF3, 0x00000000, dp(5)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.rightMargin = dp(8);
+        subRow.addView(nativePlayerBadge, badgeLp);
 
         nativePlayerSubline = new TextView(this);
-        nativePlayerSubline.setTextColor(0xB8F3EFF7);
-        nativePlayerSubline.setTextSize(11);
+        nativePlayerSubline.setTextColor(0xC4EDEFF3);
+        nativePlayerSubline.setTextSize(13.5f);
+        nativePlayerSubline.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
         nativePlayerSubline.setSingleLine(true);
-        nativePlayerSubline.setPadding(dp(10), 0, 0, 0);
+        nativePlayerSubline.setEllipsize(android.text.TextUtils.TruncateAt.END);
         subRow.addView(nativePlayerSubline, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        nativeTop.addView(subRow, new LinearLayout.LayoutParams(
+        leftCol.addView(subRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        nativeTop.addView(leftCol, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+
+        LinearLayout metaCol = new LinearLayout(this);
+        metaCol.setOrientation(LinearLayout.VERTICAL);
+        metaCol.setGravity(android.view.Gravity.END);
+        metaCol.setPadding(dp(20), dp(2), 0, 0);
+
+        nativeClock = new TextView(this);
+        nativeClock.setTextColor(0xFFEDEFF3);
+        nativeClock.setTextSize(16);
+        nativeClock.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        nativeClock.setGravity(android.view.Gravity.END);
+        metaCol.addView(nativeClock, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        nativeEndsAt = new TextView(this);
+        nativeEndsAt.setTextColor(0xB8EDEFF3);
+        nativeEndsAt.setTextSize(13.5f);
+        nativeEndsAt.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+        nativeEndsAt.setGravity(android.view.Gravity.END);
+        nativeEndsAt.setPadding(0, dp(4), 0, 0);
+        metaCol.addView(nativeEndsAt, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        nativeTop.addView(metaCol, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -4045,7 +4061,7 @@ public class MainActivity extends Activity {
 
         nativeChrome = new LinearLayout(this);
         nativeChrome.setOrientation(LinearLayout.VERTICAL);
-        nativeChrome.setPadding(dp(34), dp(12), dp(34), dp(18));
+        nativeChrome.setPadding(dp(34), dp(8), dp(34), dp(10));
         nativeChrome.setBackgroundColor(Color.TRANSPARENT);
         nativeChrome.setClipChildren(false);
         nativeChrome.setClipToPadding(false);
@@ -4172,7 +4188,7 @@ public class MainActivity extends Activity {
                 scheduleNativeChromeHide();
             }
         });
-        seekRow.addView(nativeSeek, new LinearLayout.LayoutParams(0, dp(40), 1));
+        seekRow.addView(nativeSeek, new LinearLayout.LayoutParams(0, dp(24), 1));
 
         nativeTime = new TextView(this);
         nativeTime.setTextColor(0xC8F3EFF7);
@@ -4187,7 +4203,7 @@ public class MainActivity extends Activity {
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        controls.setPadding(0, dp(18), 0, 0);
+        controls.setPadding(0, dp(10), 0, 0);
         controls.setClipChildren(false);
         controls.setClipToPadding(false);
 
@@ -4213,31 +4229,6 @@ public class MainActivity extends Activity {
         nativeGuideBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) openNativeLiveGuide(); });
         leftControls.addView(nativeGuideBtn);
 
-        nativeMultiBtn = new TextView(this);
-        nativeMultiBtn.setText("+ MULTI");
-        nativeMultiBtn.setTextColor(0xFFF3EFF7);
-        nativeMultiBtn.setTextSize(10);
-        nativeMultiBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nativeMultiBtn.setGravity(android.view.Gravity.CENTER);
-        nativeMultiBtn.setPadding(dp(11), 0, dp(11), 0);
-        nativeMultiBtn.setContentDescription("Add screen Multiview");
-        nativeMultiBtn.setBackground(nativeButtonBg(false, false));
-        nativeMultiBtn.setFocusable(true);
-        nativeMultiBtn.setClickable(true);
-        nativeMultiBtn.setVisibility(View.GONE);
-        nativeMultiBtn.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(nativeButtonBg(has, false));
-            ((TextView) v).setTextColor(has ? 0xFF14161A : 0xFFF3EFF7);
-            v.setElevation(has ? dp(4) : 0);
-            if (has) showNativeChrome(false);
-        });
-        nativeMultiBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) openNativeMultiview(); });
-        nativeMultiBtn.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
-        LinearLayout.LayoutParams multiLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        multiLp.setMargins(dp(8), 0, dp(4), 0);
-        leftControls.addView(nativeMultiBtn, multiLp);
-
         nativeAboutBtn = nativeButton(R.drawable.ic_player_about, "About this title", false);
         nativeAboutBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) showNativeTitleInfo(); });
         leftControls.addView(nativeAboutBtn);
@@ -4259,34 +4250,11 @@ public class MainActivity extends Activity {
         });
         centerControls.addView(nativePlayBtn);
 
-        // Live only: a neutral "LIVE" pill styled like the other transport controls (not a big red
-        // block) — just a small red dot signals live. Tap to jump back to the live edge after a
-        // pause/rewind and resume.
-        nativeLiveBtn = new TextView(this);
-        android.text.SpannableString liveLabel = new android.text.SpannableString("● LIVE");
-        liveLabel.setSpan(new android.text.style.ForegroundColorSpan(0xFFFF5A5A), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        nativeLiveBtn.setText(liveLabel);
-        nativeLiveBtn.setTextColor(0xFFF3EFF7);
-        nativeLiveBtn.setTextSize(10);
-        nativeLiveBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nativeLiveBtn.setGravity(android.view.Gravity.CENTER);
-        nativeLiveBtn.setPadding(dp(12), 0, dp(12), 0);
-        nativeLiveBtn.setContentDescription("Go to live");
-        nativeLiveBtn.setBackground(nativeButtonBg(false, false));
-        nativeLiveBtn.setFocusable(true);
-        nativeLiveBtn.setClickable(true);
-        nativeLiveBtn.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(nativeButtonBg(has, false));
-            ((TextView) v).setTextColor(has ? 0xFF14161A : 0xFFF3EFF7);
-            v.setElevation(has ? dp(4) : 0);
-            if (has) showNativeChrome(false);
-        });
+        // Live broadcast icon (Lucide radio waves): signals live without looking like a red REC dot.
+        // Tap to jump back to the live edge after a pause/rewind and resume.
+        nativeLiveBtn = nativeButton(R.drawable.ic_player_live, "Go to live", false);
         nativeLiveBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) goNativeLive(); });
-        nativeLiveBtn.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
-        LinearLayout.LayoutParams liveLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        liveLp.setMargins(dp(10), 0, dp(10), 0);
-        centerControls.addView(nativeLiveBtn, liveLp);
+        centerControls.addView(nativeLiveBtn);
 
         nativeChNextBtn = nativeButton(R.drawable.ic_player_ch_next, "Next channel", false);
         nativeChNextBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) zapNativeLiveChannel(1); });
@@ -4326,29 +4294,9 @@ public class MainActivity extends Activity {
         rightControls.addView(nativeQualityBtn);
 
         nativeAspectMode = getSharedPreferences("triboon_player", MODE_PRIVATE).getInt("aspect_mode", 0);
-        nativeAspectBtn = new TextView(this);
-        nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
-        nativeAspectBtn.setTextColor(0xFFF3EFF7);
-        nativeAspectBtn.setTextSize(10);
-        nativeAspectBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nativeAspectBtn.setGravity(android.view.Gravity.CENTER);
-        nativeAspectBtn.setPadding(dp(11), 0, dp(11), 0);
-        nativeAspectBtn.setContentDescription("Aspect ratio");
-        nativeAspectBtn.setBackground(nativeButtonBg(false, false));
-        nativeAspectBtn.setFocusable(true);
-        nativeAspectBtn.setClickable(true);
-        nativeAspectBtn.setOnFocusChangeListener((v, has) -> {
-            v.setBackground(nativeButtonBg(has, false));
-            ((TextView) v).setTextColor(has ? 0xFF14161A : 0xFFF3EFF7);
-            v.setElevation(has ? dp(4) : 0);
-            if (has) showNativeChrome(false);
-        });
+        nativeAspectBtn = nativeButton(R.drawable.ic_player_aspect, "Aspect ratio: " + nativeAspectLabel(nativeAspectMode), false);
         nativeAspectBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) cycleNativeAspectMode(); });
-        nativeAspectBtn.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
-        LinearLayout.LayoutParams aspectLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        aspectLp.setMargins(dp(4), 0, dp(4), 0);
-        rightControls.addView(nativeAspectBtn, aspectLp);
+        rightControls.addView(nativeAspectBtn);
         applyNativeAspectMode(nativeAspectMode, true);
 
         nativeStatsBtn = nativeButton(R.drawable.ic_player_info, "Playback stats", false);
@@ -4384,7 +4332,7 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams chromeLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 android.view.Gravity.BOTTOM);
-        chromeLp.setMargins(0, 0, 0, dp(28));
+        chromeLp.setMargins(0, 0, 0, dp(10));
         nativePlayerLayer.addView(nativeChrome, chromeLp);
 
         nativeAboutOverlay = buildNativeAboutOverlay();
@@ -4786,37 +4734,41 @@ public class MainActivity extends Activity {
 
         nativeAboutKicker = new TextView(this);
         nativeAboutKicker.setText("About");
-        nativeAboutKicker.setTextColor(0xB3EDEFF3);
+        nativeAboutKicker.setTextColor(0x99EDEFF3);
         nativeAboutKicker.setTextSize(12);
-        nativeAboutKicker.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        nativeAboutKicker.setLetterSpacing(0.12f);
+        nativeAboutKicker.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+        nativeAboutKicker.setLetterSpacing(0.02f);
         body.addView(nativeAboutKicker);
 
         nativeAboutTitle = new TextView(this);
-        nativeAboutTitle.setTextColor(0xFFF3EFF7);
-        nativeAboutTitle.setTextSize(34);
-        nativeAboutTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        nativeAboutTitle.setTextColor(0xFFEDEFF3);
+        nativeAboutTitle.setTextSize(26);
+        nativeAboutTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        nativeAboutTitle.setLetterSpacing(-0.01f);
         nativeAboutTitle.setMaxLines(2);
-        nativeAboutTitle.setPadding(0, dp(6), 0, 0);
+        nativeAboutTitle.setPadding(0, dp(4), 0, 0);
         body.addView(nativeAboutTitle);
 
         nativeAboutSubline = new TextView(this);
-        nativeAboutSubline.setTextColor(0xE6EDEFF3);
-        nativeAboutSubline.setTextSize(16);
-        nativeAboutSubline.setPadding(0, dp(8), 0, 0);
+        nativeAboutSubline.setTextColor(0xCCEDEFF3);
+        nativeAboutSubline.setTextSize(14);
+        nativeAboutSubline.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+        nativeAboutSubline.setPadding(0, dp(4), 0, 0);
         nativeAboutSubline.setVisibility(View.GONE);
         body.addView(nativeAboutSubline);
 
         nativeAboutMeta = new TextView(this);
-        nativeAboutMeta.setTextColor(0xDCF3EFF7);
+        nativeAboutMeta.setTextColor(0xB8EDEFF3);
         nativeAboutMeta.setTextSize(13);
-        nativeAboutMeta.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        nativeAboutMeta.setPadding(0, dp(10), 0, dp(10));
+        nativeAboutMeta.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+        nativeAboutMeta.setPadding(0, dp(8), 0, dp(10));
         body.addView(nativeAboutMeta);
 
         nativeAboutPlot = new TextView(this);
-        nativeAboutPlot.setTextColor(0xC8F3EFF7);
-        nativeAboutPlot.setTextSize(17);
+        nativeAboutPlot.setTextColor(0xD4EDEFF3);
+        nativeAboutPlot.setTextSize(14.5f);
+        nativeAboutPlot.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+        nativeAboutPlot.setLineSpacing(dp(3), 1.15f);
         nativeAboutPlot.setMaxLines(5);
         nativeAboutPlot.setEllipsize(android.text.TextUtils.TruncateAt.END);
         body.addView(nativeAboutPlot);
@@ -4884,7 +4836,7 @@ public class MainActivity extends Activity {
         if (!cert.isEmpty()) bits.add(cert);
         if (!rating.isEmpty()) bits.add("★ " + rating);
         if (nativeAboutMeta != null) {
-            nativeAboutMeta.setText(android.text.TextUtils.join("   ", bits));
+            nativeAboutMeta.setText(android.text.TextUtils.join("  ·  ", bits));
             nativeAboutMeta.setVisibility(bits.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (nativeAboutPlot != null) nativeAboutPlot.setText(d.optString("overview", ""));
@@ -4918,8 +4870,10 @@ public class MainActivity extends Activity {
                 if (!photo.isEmpty()) loadNativeEpisodeStill(ph, photo, 180, 240);
                 TextView nm = new TextView(this);
                 nm.setText(formatNativeAboutCastName(c.optString("name", "")));
-                nm.setTextColor(0xC8F3EFF7);
-                nm.setTextSize(11);
+                nm.setTextColor(0xD9EDEFF3);
+                nm.setTextSize(11.5f);
+                nm.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+                nm.setLineSpacing(dp(1), 1.08f);
                 nm.setMaxLines(2);
                 nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 nm.setGravity(android.view.Gravity.START);
@@ -5430,8 +5384,8 @@ public class MainActivity extends Activity {
         b.setClickable(true);
         b.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
         b.setTag(iconRes);
-        // 3.5.0 owner: smaller button backgrounds, same icon size (padding shrinks with the box).
-        b.setPadding(dp(primary ? 8 : 6), dp(primary ? 8 : 6), dp(primary ? 8 : 6), dp(primary ? 8 : 6));
+        // Quiet Monochrome cinema bar: keep crisp 22dp/24dp icons readable while tightening the focus background around the glyph (32dp tile / 40dp circular Play).
+        b.setPadding(dp(primary ? 8 : 5), dp(primary ? 8 : 5), dp(primary ? 8 : 5), dp(primary ? 8 : 5));
         b.setScaleType(ImageButton.ScaleType.CENTER_INSIDE);
         b.setCropToPadding(false);
         b.setClipToOutline(false);
@@ -5497,13 +5451,15 @@ public class MainActivity extends Activity {
     }
 
     private GradientDrawable nativeButtonBg(boolean focused, boolean primary) {
-        GradientDrawable d = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                focused
-                        ? new int[]{0xFFEDEFF3, 0xFFEDEFF3}
-                        : new int[]{0x1FEDEFF3, 0x1FEDEFF3}); // 3.5.1 owner pick "cut-out": a lighter window in the player shade (same tint as web/Windows)
-        d.setShape(GradientDrawable.RECTANGLE);
-        d.setCornerRadius(dp(6)); // crisp corner, same as every site button
+        int fill = focused ? 0xFFEDEFF3 : 0x00000000;
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        if (primary) {
+            d.setShape(GradientDrawable.OVAL);
+        } else {
+            d.setShape(GradientDrawable.RECTANGLE);
+            d.setCornerRadius(dp(6));
+        }
         d.setStroke(0, 0x00000000);
         return d;
     }
@@ -6094,10 +6050,9 @@ public class MainActivity extends Activity {
             nativePlayerBadge.setVisibility(chromeQuality.isEmpty() ? View.GONE : View.VISIBLE);
             if (nativeChromeQuality != null) nativeChromeQuality.setText("");
             if (nativeGuideBtn != null) nativeGuideBtn.setVisibility(View.VISIBLE);
-        if (nativeMultiBtn != null) nativeMultiBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
         if (nativeAspectBtn != null) {
-            nativeAspectBtn.setVisibility(View.VISIBLE);
-            nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+            nativeAspectBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
+            nativeAspectBtn.setContentDescription("Aspect ratio: " + nativeAspectLabel(nativeAspectMode));
         }
             if (nativeAboutBtn != null) nativeAboutBtn.setVisibility(isLiveMode || !nativeAboutAvailable ? View.GONE : View.VISIBLE);
             if (isLiveMode) hideNativeTitleInfo(false);
@@ -6216,6 +6171,7 @@ public class MainActivity extends Activity {
     private void showNativeChrome(boolean focusPlay) {
         if (nativeChrome == null) return;
         hideNativeLiveBannerNow();
+        if (nativeTopShade != null) nativeTopShade.setVisibility(View.VISIBLE);
         if (nativeControlShade != null) nativeControlShade.setVisibility(View.VISIBLE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         nativeChrome.setVisibility(View.VISIBLE);
@@ -6270,6 +6226,7 @@ public class MainActivity extends Activity {
     };
 
     private void hideNativeChromeNow() {
+        if (nativeTopShade != null) nativeTopShade.setVisibility(View.GONE);
         if (nativeControlShade != null) nativeControlShade.setVisibility(View.GONE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         if (nativeChrome != null) nativeChrome.setVisibility(View.GONE);
@@ -6935,6 +6892,32 @@ public class MainActivity extends Activity {
         if (nativeRecentBar != null) nativeRecentBar.setVisibility(View.GONE);
     }
 
+    private void styleNativeRecentTree(View node, boolean focused) {
+        if (node == null) return;
+        Object tag = node.getTag();
+        if ("logoBox".equals(tag)) {
+            GradientDrawable lbg = new GradientDrawable();
+            lbg.setColor(focused ? 0x1A14161A : 0x16EDEFF3);
+            lbg.setCornerRadius(dp(6));
+            node.setBackground(lbg);
+        } else if (node instanceof TextView) {
+            TextView tv = (TextView) node;
+            if ("sub".equals(tag)) {
+                tv.setTextColor(focused ? 0xB314161A : 0x99EDEFF3);
+            } else if ("mono".equals(tag)) {
+                tv.setTextColor(focused ? 0xFF14161A : 0xCCEDEFF3);
+            } else {
+                tv.setTextColor(focused ? 0xFF14161A : 0xFFEDEFF3);
+            }
+        }
+        if (node instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) node;
+            for (int c = 0; c < vg.getChildCount(); c++) {
+                styleNativeRecentTree(vg.getChildAt(c), focused);
+            }
+        }
+    }
+
     private void focusNativeRecentCard(int idx) {
         if (nativeRecentRow == null || nativeRecentRow.getChildCount() == 0) return;
         int count = nativeRecentRow.getChildCount();
@@ -6943,27 +6926,10 @@ public class MainActivity extends Activity {
             View card = nativeRecentRow.getChildAt(i);
             boolean focused = i == nativeRecentFocusIdx;
             GradientDrawable bg = new GradientDrawable();
-            bg.setColor(focused ? 0xFFEDEFF3 : 0xEB161920);
-            bg.setCornerRadius(dp(10));
-            bg.setStroke(dp(focused ? 2 : 1), focused ? 0xFFEDEFF3 : 0x26FFFFFF);
+            bg.setColor(focused ? 0xFFEDEFF3 : 0xEB14161C);
+            bg.setCornerRadius(dp(8));
             card.setBackground(bg);
-            if (card instanceof LinearLayout) {
-                LinearLayout ll = (LinearLayout) card;
-                for (int c = 0; c < ll.getChildCount(); c++) {
-                    View child = ll.getChildAt(c);
-                    if (child instanceof TextView) {
-                        TextView tv = (TextView) child;
-                        Object tag = tv.getTag();
-                        if ("badge".equals(tag)) {
-                            tv.setTextColor(focused ? 0xFF0E1014 : 0xB3EDEFF3);
-                        } else if ("sub".equals(tag)) {
-                            tv.setTextColor(focused ? 0xB30E1014 : 0x99EDEFF3);
-                        } else {
-                            tv.setTextColor(focused ? 0xFF0E1014 : 0xFFEDEFF3);
-                        }
-                    }
-                }
-            }
+            styleNativeRecentTree(card, focused);
         }
     }
 
@@ -6996,16 +6962,16 @@ public class MainActivity extends Activity {
                 if (nativeRecentBar == null) {
                     nativeRecentBar = new LinearLayout(this);
                     nativeRecentBar.setOrientation(LinearLayout.VERTICAL);
-                    nativeRecentBar.setPadding(dp(28), dp(18), dp(28), dp(26));
+                    nativeRecentBar.setPadding(dp(34), dp(18), dp(34), dp(22));
                     GradientDrawable shade = new GradientDrawable(
                             GradientDrawable.Orientation.TOP_BOTTOM,
                             new int[]{0x000A0C10, 0xEB0A0C10, 0xFA0A0C10});
                     nativeRecentBar.setBackground(shade);
                     TextView header = new TextView(this);
-                    header.setText("RECENT CHANNELS   ·   LEFT / RIGHT   ·   OK SWITCHES   ·   BACK CLOSES");
-                    header.setTextColor(0xB3EDEFF3);
-                    header.setTextSize(11);
-                    header.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                    header.setText("Recent channels");
+                    header.setTextColor(0xB8EDEFF3);
+                    header.setTextSize(13);
+                    header.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
                     header.setPadding(dp(2), 0, dp(2), dp(10));
                     nativeRecentBar.addView(header);
                     nativeRecentRow = new LinearLayout(this);
@@ -7026,6 +6992,7 @@ public class MainActivity extends Activity {
                     int chIdx = obj.optInt("idx", -1);
                     if (chIdx < 0) continue;
                     String chName = obj.optString("name", "Live TV");
+                    String chLogo = obj.optString("logo", "");
                     String chEpg = obj.optString("epg", "");
                     String chGroup = obj.optString("group", "Live TV");
                     String subText = !chEpg.isEmpty() ? chEpg : chGroup;
@@ -7033,17 +7000,35 @@ public class MainActivity extends Activity {
                     nativeRecentChannelIdxs.add(chIdx);
 
                     LinearLayout card = new LinearLayout(this);
-                    card.setOrientation(LinearLayout.VERTICAL);
-                    card.setPadding(dp(14), dp(12), dp(14), dp(12));
+                    card.setOrientation(LinearLayout.HORIZONTAL);
+                    card.setGravity(Gravity.CENTER_VERTICAL);
+                    card.setPadding(dp(12), dp(10), dp(14), dp(10));
                     card.setClickable(true);
                     card.setOnClickListener(v -> selectNativeRecentChannel(cardIndex));
 
-                    TextView badge = new TextView(this);
-                    badge.setTag("badge");
-                    badge.setText(cardIndex == 0 ? "PREV" : ("RECENT #" + (cardIndex + 1)));
-                    badge.setTextSize(10);
-                    badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                    card.addView(badge);
+                    FrameLayout logoBox = new FrameLayout(this);
+                    logoBox.setTag("logoBox");
+                    TextView mono = new TextView(this);
+                    mono.setTag("mono");
+                    String cleanName = chName.trim();
+                    mono.setText(cleanName.length() >= 2 ? cleanName.substring(0, 2).toUpperCase(Locale.US) : (cleanName.isEmpty() ? "TV" : cleanName.toUpperCase(Locale.US)));
+                    mono.setTextSize(12);
+                    mono.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                    mono.setGravity(Gravity.CENTER);
+                    logoBox.addView(mono, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                    ImageView logoImg = new ImageView(this);
+                    logoImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                    logoImg.setPadding(dp(4), dp(4), dp(4), dp(4));
+                    logoBox.addView(logoImg, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    if (!chLogo.isEmpty()) loadNativeLogo(logoImg, chLogo, mono);
+                    card.addView(logoBox, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+                    LinearLayout textCol = new LinearLayout(this);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+                    textCol.setPadding(dp(12), 0, 0, 0);
 
                     TextView title = new TextView(this);
                     title.setTag("title");
@@ -7052,8 +7037,7 @@ public class MainActivity extends Activity {
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     title.setTextSize(14);
                     title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-                    title.setPadding(0, dp(4), 0, dp(2));
-                    card.addView(title);
+                    textCol.addView(title);
 
                     TextView sub = new TextView(this);
                     sub.setTag("sub");
@@ -7061,7 +7045,12 @@ public class MainActivity extends Activity {
                     sub.setSingleLine(true);
                     sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     sub.setTextSize(12);
-                    card.addView(sub);
+                    sub.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
+                    sub.setPadding(0, dp(2), 0, 0);
+                    textCol.addView(sub);
+
+                    card.addView(textCol, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                     LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -7136,7 +7125,9 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        if (nativeAspectBtn != null) nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+        if (nativeAspectBtn != null) {
+            nativeAspectBtn.setContentDescription("Aspect ratio: " + nativeAspectLabel(nativeAspectMode));
+        }
         try {
             getSharedPreferences("triboon_player", MODE_PRIVATE).edit().putInt("aspect_mode", nativeAspectMode).apply();
         } catch (Exception ignored) {}
@@ -7157,16 +7148,6 @@ public class MainActivity extends Activity {
                             : C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
             );
         } catch (Throwable ignored) {}
-    }
-
-    private void openNativeMultiview() {
-        if (web == null) return;
-        cancelNativeRightHold();
-        closeNativeRecentBar();
-        hideNativeLiveBannerNow();
-        hideNativeLiveDigitsNow();
-        closeNativePlayback(false);
-        web.evaluateJavascript("window.__tvNativeLiveMultiview && window.__tvNativeLiveMultiview()", null);
     }
 
     private void hideNativeLiveBannerNow() {
@@ -7217,9 +7198,9 @@ public class MainActivity extends Activity {
                 nativeLiveBanner.setGravity(Gravity.CENTER_VERTICAL);
                 nativeLiveBanner.setPadding(dp(18), dp(14), dp(18), dp(14));
                 GradientDrawable bg = new GradientDrawable();
-                bg.setColor(0xF0101218);
-                bg.setCornerRadius(dp(12));
-                bg.setStroke(dp(1), 0x26FFFFFF);
+                bg.setColor(0xF0101216);
+                bg.setCornerRadius(dp(8));
+                bg.setStroke(0, 0x00000000);
                 nativeLiveBanner.setBackground(bg);
 
                 LinearLayout left = new LinearLayout(this);
@@ -7264,7 +7245,8 @@ public class MainActivity extends Activity {
                 trBg.setCornerRadius(dp(2));
                 track.setBackground(trBg);
                 nativeBannerProgFill = new View(this);
-                GradientDrawable fillBg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFFC13BD6, 0xFFFB8B3C});
+                GradientDrawable fillBg = new GradientDrawable();
+                fillBg.setColor(0xFFEDEFF3);
                 fillBg.setCornerRadius(dp(2));
                 nativeBannerProgFill.setBackground(fillBg);
                 track.addView(nativeBannerProgFill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -7287,27 +7269,29 @@ public class MainActivity extends Activity {
                 right.setOrientation(LinearLayout.VERTICAL);
                 right.setGravity(Gravity.END);
                 TextView livePill = new TextView(this);
-                livePill.setText("● LIVE");
-                livePill.setTextColor(0xFFFF7B78);
+                android.text.SpannableString banLive = new android.text.SpannableString("● LIVE");
+                banLive.setSpan(new android.text.style.ForegroundColorSpan(0xFFE55353), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                livePill.setText(banLive);
+                livePill.setTextColor(0xFFEDEFF3);
                 livePill.setTextSize(10);
                 livePill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                livePill.setPadding(dp(9), dp(3), dp(9), dp(3));
+                livePill.setPadding(dp(8), dp(3), dp(8), dp(3));
                 GradientDrawable lpBg = new GradientDrawable();
-                lpBg.setColor(0x2EE53935);
-                lpBg.setCornerRadius(dp(99));
-                lpBg.setStroke(dp(1), 0x73E53935);
+                lpBg.setColor(0x1AEDEEF3);
+                lpBg.setCornerRadius(dp(4));
+                lpBg.setStroke(0, 0x00000000);
                 livePill.setBackground(lpBg);
                 right.addView(livePill);
 
                 nativeBannerTech = new TextView(this);
-                nativeBannerTech.setTextColor(0xCCEDEFF3);
+                nativeBannerTech.setTextColor(0xB3EDEFF3);
                 nativeBannerTech.setTextSize(10);
                 nativeBannerTech.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                nativeBannerTech.setPadding(dp(8), dp(3), dp(8), dp(3));
+                nativeBannerTech.setPadding(dp(7), dp(2), dp(7), dp(2));
                 GradientDrawable tBg = new GradientDrawable();
-                tBg.setColor(0x14FFFFFF);
-                tBg.setCornerRadius(dp(5));
-                tBg.setStroke(dp(1), 0x1AFFFFFF);
+                tBg.setColor(0x14EDEFF3);
+                tBg.setCornerRadius(dp(4));
+                tBg.setStroke(0, 0x00000000);
                 nativeBannerTech.setBackground(tBg);
                 LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 tlp.topMargin = dp(6);
@@ -7463,6 +7447,7 @@ public class MainActivity extends Activity {
         nativeGuideMode = true;
         nativeProgress.removeCallbacks(nativeHideChrome);
         if (nativeSheet != null) nativeSheet.setVisibility(View.GONE);
+        if (nativeTopShade != null) nativeTopShade.setVisibility(View.GONE);
         if (nativeTop != null) nativeTop.setVisibility(View.GONE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         if (nativeChrome != null) nativeChrome.setVisibility(View.GONE);
@@ -7614,20 +7599,21 @@ public class MainActivity extends Activity {
             boolean isNow = start <= now && stop > now;
             LinearLayout cell = new LinearLayout(this);
             cell.setOrientation(LinearLayout.VERTICAL);
-            cell.setPadding(dp(10), dp(6), dp(10), dp(7));
-            // 3.5.1 (owner): crisp 6dp corners, no edge line; Now is a soft fill, like the site.
-            cell.setBackground(nativePillBg(isNow ? 0x33EDEFF3 : 0x14EDEFF3, 0x00000000, dp(6)));
+            cell.setPadding(dp(12), dp(8), dp(12), dp(9));
+            // Dark smoked charcoal pill so Now / Next guide text stays crisp over bright video frames.
+            cell.setBackground(nativePillBg(isNow ? 0xE61A1D24 : 0xD4101217, 0x00000000, dp(6)));
             TextView when = new TextView(this);
-            when.setTextColor(0xCCBFBFBF);
-            when.setTextSize(9);
-            when.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            when.setTextColor(isNow ? 0xC4EDEFF3 : 0x99EDEFF3);
+            when.setTextSize(10.5f);
+            when.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            when.setPadding(0, 0, 0, dp(2));
             when.setText(isNow ? "Now" : fmtNativeClock(start));
             cell.addView(when, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             TextView title = new TextView(this);
-            title.setTextColor(0xFFF3EFF7);
-            title.setTextSize(12.5f);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
+            title.setTextColor(isNow ? 0xFFEDEFF3 : 0xD9EDEFF3);
+            title.setTextSize(13f);
+            title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             title.setText(p.optString("title", ""));
@@ -7635,7 +7621,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, isNow ? 2.4f : 1f);
-            if (shown > 0) lp.setMargins(dp(5), 0, 0, 0);
+            if (shown > 0) lp.setMargins(dp(6), 0, 0, 0);
             nativeEpgStrip.addView(cell, lp);
             shown++;
         }
@@ -7654,7 +7640,7 @@ public class MainActivity extends Activity {
     private View[] nativeControlButtons() {
         if ("live".equals(nativeMode)) {
             return new View[]{
-                    nativeGuideBtn, nativeMultiBtn, nativeChPrevBtn, nativePlayBtn, nativeLiveBtn, nativeChNextBtn,
+                    nativeGuideBtn, nativeChPrevBtn, nativePlayBtn, nativeLiveBtn, nativeChNextBtn,
                     nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeAspectBtn, nativeStatsBtn
             };
         }
@@ -8079,10 +8065,9 @@ public class MainActivity extends Activity {
         }
         boolean isVideo = "video".equals(nativeMode);
         if (nativeGuideBtn != null) nativeGuideBtn.setVisibility(View.VISIBLE);
-        if (nativeMultiBtn != null) nativeMultiBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
         if (nativeAspectBtn != null) {
-            nativeAspectBtn.setVisibility(View.VISIBLE);
-            nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+            nativeAspectBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
+            nativeAspectBtn.setContentDescription("Aspect ratio: " + nativeAspectLabel(nativeAspectMode));
         }
         if (nativeAboutBtn != null) nativeAboutBtn.setVisibility(isLive || !nativeAboutAvailable ? View.GONE : View.VISIBLE);
         if (nativeRewBtn != null) nativeRewBtn.setVisibility(isLive ? View.GONE : View.VISIBLE);
@@ -9650,6 +9635,81 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void loadNativeLogo(ImageView view, String rawUrl, TextView fallbackView) {
+        if (view == null || rawUrl == null || rawUrl.isEmpty()) return;
+        String resolved = rawUrl.trim();
+        if (resolved.startsWith("/") && web != null) {
+            String pageUrl = web.getUrl();
+            if (pageUrl != null && !pageUrl.isEmpty()) {
+                try {
+                    URL base = new URL(pageUrl);
+                    resolved = new URL(base, resolved).toString();
+                } catch (Exception ignored) {}
+            }
+        }
+        if (!(resolved.startsWith("http://") || resolved.startsWith("https://"))) return;
+        final String url = resolved;
+        if (nativeStillCache == null) {
+            nativeStillCache = new android.util.LruCache<String, Bitmap>(12 * 1024 * 1024) {
+                @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount(); }
+            };
+        }
+        final String cacheKey = url + "#logo120";
+        nativeStillWant.put(view, url);
+        Bitmap hit = nativeStillCache.get(cacheKey);
+        if (hit != null) {
+            view.setImageBitmap(hit);
+            if (fallbackView != null) fallbackView.setVisibility(View.GONE);
+            return;
+        }
+        if (nativeStillPool == null) nativeStillPool = java.util.concurrent.Executors.newFixedThreadPool(3, r -> {
+            Thread t = new Thread(r, "TriboonNativeStill");
+            t.setDaemon(true);
+            return t;
+        });
+        nativeStillPool.execute(() -> {
+            Bitmap bm = nativeStillCache.get(cacheKey);
+            if (bm == null) {
+                HttpURLConnection c = null;
+                try {
+                    c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setConnectTimeout(4000);
+                    c.setReadTimeout(5500);
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestProperty("Accept", "image/*,*/*");
+                    try {
+                        String cookie = android.webkit.CookieManager.getInstance().getCookie(url);
+                        if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+                    } catch (Exception ignored2) {}
+                    byte[] bytes = readLimitedBytes(c.getInputStream(), 512 * 1024);
+                    if (bytes != null && bytes.length > 0) {
+                        BitmapFactory.Options bounds = new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds = true;
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inSampleSize = 1;
+                        while ((bounds.outWidth / opts.inSampleSize) > 120 || (bounds.outHeight / opts.inSampleSize) > 120) {
+                            opts.inSampleSize *= 2;
+                        }
+                        opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                        bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (c != null) try { c.disconnect(); } catch (Exception ignored3) {}
+                }
+                if (bm != null) nativeStillCache.put(cacheKey, bm);
+            }
+            final Bitmap finalBm = bm;
+            if (finalBm != null) runOnUiThread(() -> {
+                if (nativePlayerOpen() && url.equals(nativeStillWant.get(view))) {
+                    view.setImageBitmap(finalBm);
+                    if (fallbackView != null) fallbackView.setVisibility(View.GONE);
+                }
+            });
+        });
+    }
+
     // Load stills only around the focused card — the ones the viewer can actually see — and let
     // D-pad movement pull the next window in. A 60-episode strip costs a handful of images, not 60.
     private void loadNativeEpisodeStillsAround(int idx) {
@@ -10416,29 +10476,27 @@ public class MainActivity extends Activity {
 
     private int nativeSheetWidthPx() {
         int screen = Math.max(1, getResources().getDisplayMetrics().widthPixels);
-        if (isTvDevice()) return dp(328);
-        return Math.max(dp(260), Math.min(dp(328), screen - dp(32)));
+        if (isTvDevice()) return dp(360);
+        return Math.max(dp(260), Math.min(dp(348), screen - dp(32)));
     }
 
     private int nativeSheetSideMarginPx() {
-        return isTvDevice() ? dp(42) : dp(16);
+        return isTvDevice() ? dp(34) : dp(16);
     }
 
-    // 3.5.0 (owner, Shield): on TV the popup sat only 96dp up, over the end of the seek bar and the
-    // time. It now ends just above the seek bar (28% of the screen height up, which tracks the bar on
-    // every TV size) and its rows fit between the title block (top 17%) and that line.
+    // Sits cleanly right above the tighter seek bar (~92dp top edge on TV), maximizing height so
+    // CC, Audio, HD, and Playback stats fit in view without needing to scroll.
     private int nativeSheetBottomMarginPx() {
         int screen = Math.max(1, getResources().getDisplayMetrics().heightPixels);
-        if (isTvDevice()) return Math.round(screen * 0.28f);
-        return Math.max(dp(68), Math.min(dp(96), screen / 5));
+        if (isTvDevice()) return dp(102);
+        return Math.max(dp(74), Math.min(dp(96), screen / 5));
     }
 
     private int nativeSheetVerticalReservePx() {
         if (isTvDevice()) {
-            int screen = Math.max(1, getResources().getDisplayMetrics().heightPixels);
-            return nativeSheetBottomMarginPx() + Math.round(screen * 0.17f) + dp(64); // + sheet title and padding
+            return nativeSheetBottomMarginPx() + dp(56) + dp(46); // top title bar + sheet header/padding
         }
-        return dp(190);
+        return dp(176);
     }
 
     private void updateNativeSheetLayout() {
@@ -10456,7 +10514,7 @@ public class MainActivity extends Activity {
 
     private int nativeSheetRowsViewportHeight(int count) {
         int screen = Math.max(1, getResources().getDisplayMetrics().heightPixels);
-        int max = Math.max(dp(96), Math.min(dp(360), screen - nativeSheetVerticalReservePx()));
+        int max = Math.max(dp(120), Math.min(dp(380), screen - nativeSheetVerticalReservePx()));
         int needed = Math.max(dp(43), count * dp(43) + dp(6));
         return Math.min(max, needed);
     }
@@ -10672,11 +10730,11 @@ public class MainActivity extends Activity {
     // The theme track is only a few pixels tall. Insetting that track again wiped the bar
     // out on the phone and the TV, so the line between the times disappeared.
     private void styleNativeSeekTrack() {
-        int track = dp(6);
+        int track = dp(4);
         float radius = track / 2f;
-        GradientDrawable background = nativeSeekTrack(0x99F3EFF7, radius);
-        GradientDrawable loaded = nativeSeekTrack(0xE6F3EFF7, radius);
-        GradientDrawable played = nativeSeekTrack(0xFFC13BD6, radius);
+        GradientDrawable background = nativeSeekTrack(0x38EDEFF3, radius);
+        GradientDrawable loaded = nativeSeekTrack(0x66EDEFF3, radius);
+        GradientDrawable played = nativeSeekTrack(0xFFEDEFF3, radius);
         ClipDrawable loadedClip = new ClipDrawable(loaded, android.view.Gravity.START, ClipDrawable.HORIZONTAL);
         ClipDrawable playedClip = new ClipDrawable(played, android.view.Gravity.START, ClipDrawable.HORIZONTAL);
         LayerDrawable layers = new LayerDrawable(new android.graphics.drawable.Drawable[] { background, loadedClip, playedClip });
@@ -11148,6 +11206,7 @@ public class MainActivity extends Activity {
         hideNativeTitleInfo(false);
         nativeUpNextVisible = false;
         hideNativeUpNextCard();
+        if (nativeTopShade != null) nativeTopShade.setVisibility(View.GONE);
         if (nativeControlShade != null) nativeControlShade.setVisibility(View.GONE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         nativeSheetReturnFocus = null;

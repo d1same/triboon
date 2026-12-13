@@ -4694,7 +4694,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'native stats button should be the last ExoPlayer right-side control after CC/audio/quality');
   assert.match(android, /private ScrollView nativeSheetScroll;[\s\S]+private LinearLayout nativeSheetRows;/,
     'native ExoPlayer choice sheets should have a dedicated scroll viewport');
-  assert.match(android, /private int nativeSheetWidthPx\(\) \{[\s\S]+if \(isTvDevice\(\)\) return dp\(328\);[\s\S]+screen - dp\(32\)[\s\S]+private int nativeSheetBottomMarginPx\(\) \{[\s\S]+if \(isTvDevice\(\)\) return Math\.round\(screen \* 0\.28f\);[\s\S]+screen \/ 5[\s\S]+private int nativeSheetRowsViewportHeight\(int count\) \{[\s\S]+screen - nativeSheetVerticalReservePx\(\)[\s\S]+return Math\.min\(max, needed\);[\s\S]+\}/,
+  assert.match(android, /private int nativeSheetWidthPx\(\) \{[\s\S]+if \(isTvDevice\(\)\) return dp\(360\);[\s\S]+screen - dp\(32\)[\s\S]+private int nativeSheetBottomMarginPx\(\) \{[\s\S]+if \(isTvDevice\(\)\) return dp\(102\);[\s\S]+screen \/ 5[\s\S]+private int nativeSheetRowsViewportHeight\(int count\) \{[\s\S]+screen - nativeSheetVerticalReservePx\(\)[\s\S]+return Math\.min\(max, needed\);[\s\S]+\}/,
     'native ExoPlayer subtitle/audio/quality sheets should stay bounded on smaller screens');
   assert.match(android, /nativeSheetScroll = new ScrollView\(this\);[\s\S]+nativeSheetRows = new LinearLayout\(this\);[\s\S]+nativeSheetRows\.addView\(row\);[\s\S]+nativeSheet\.addView\(nativeSheetScroll, new LinearLayout\.LayoutParams\([\s\S]+nativeSheetRowsViewportHeight\(labels\.length\)\)\);/,
     'native ExoPlayer choice rows should scroll inside the bounded sheet instead of growing offscreen');
@@ -5373,15 +5373,15 @@ test('Android native player: direct source and native chrome stay out of the web
     'native ExoPlayer should show the controller shade and top metadata cluster with the controls');
   assert.match(android, /nativeControlShade\.setVisibility\(View\.GONE\);[\s\S]+nativeMetaBar\.setVisibility\(View\.GONE\);[\s\S]+nativeChrome\.setVisibility\(View\.GONE\);/,
     'native ExoPlayer should hide the controller shade and metadata bar with the controls');
-  assert.match(android, /private GradientDrawable nativeButtonBg\(boolean focused, boolean primary\) \{[\s\S]+new int\[\]\{0xFFEDEFF3, 0xFFEDEFF3\}[\s\S]+new int\[\]\{0x1FEDEFF3, 0x1FEDEFF3\}[\s\S]+d\.setCornerRadius\(dp\(6\)\);/,
-    'native ExoPlayer buttons use the site button: a lighter see-through window (3.5.1 cut-out), crisp 6dp, fully light on focus');
+  assert.match(android, /private GradientDrawable nativeButtonBg\(boolean focused, boolean primary\) \{[\s\S]+int fill = focused \? 0xFFEDEFF3 : 0x00000000;[\s\S]+d\.setShape\(GradientDrawable\.OVAL\);[\s\S]+d\.setCornerRadius\(dp\(6\)\);/,
+    'native ExoPlayer buttons use Quiet Monochrome: transparent rest on all controls, circular Play/Pause on focus, crisp 6dp tight white tile on focus');
   const ui351 = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
-  assert.match(ui351, /body\[data-theme="graphite"\] #osd \.cbtn,body\[data-theme="graphite"\] #osd \.cbtn\.big,body\[data-theme="graphite"\] #osd \.cbtn\.on\{\s*background:rgba\(237,239,243,\.12\);box-shadow:none\}/,
-    'web player buttons use the same light see-through tint as Android and Windows (3.5.1 cut-out)');
-  assert.match(android, /nativeChrome\.setPadding\(dp\(34\), dp\(12\), dp\(34\), dp\(18\)\);[\s\S]+controls\.setPadding\(0, dp\(18\), 0, 0\);/,
-    'native ExoPlayer control row should balance the play button spacing above and below');
-  assert.match(android, /FrameLayout\.LayoutParams chromeLp = new FrameLayout\.LayoutParams\([\s\S]+android\.view\.Gravity\.BOTTOM\);[\s\S]+chromeLp\.setMargins\(0, 0, 0, dp\(28\)\);/,
-    'native ExoPlayer controls should sit a bit higher above the bottom edge');
+  assert.match(ui351, /body\[data-theme="graphite"\] #osd \.cbtn\{width:34px;height:34px;flex:0 0 34px;border:0;border-radius:6px!important;background:transparent;/,
+    'web player secondary buttons hug 21px/22px icons tightly with transparent 34px rest tiles and zero borders');
+  assert.match(android, /nativeChrome\.setPadding\(dp\(34\), dp\(8\), dp\(34\), dp\(10\)\);[\s\S]+controls\.setPadding\(0, dp\(10\), 0, 0\);/,
+    'native ExoPlayer control row should keep tight cinema spacing above and below');
+  assert.match(android, /FrameLayout\.LayoutParams chromeLp = new FrameLayout\.LayoutParams\([\s\S]+android\.view\.Gravity\.BOTTOM\);[\s\S]+chromeLp\.setMargins\(0, 0, 0, dp\(10\)\);/,
+    'native ExoPlayer controls should sit cleanly near the bottom edge with TV overscan clearance');
   assert.match(android, /controls\.addView\(leftControls, new LinearLayout\.LayoutParams\([\s\S]+controls\.addView\(centerControls, new LinearLayout\.LayoutParams\([\s\S]+controls\.addView\(rightControls, new LinearLayout\.LayoutParams/,
     'native ExoPlayer should separate Guide left, playback center, and secondary controls right');
   assert.match(ui, /const cards = document\.createElement\('div'\); cards\.className = 'cards';\s+edgeScroll\(cards\);/,
@@ -6306,10 +6306,10 @@ test('Android native player: direct source and native chrome stay out of the web
     'native player should keep Guide left, playback centered, and CC/audio/HD before the final stats/info button');
   assert.match(android, /return new View\[\]\{\s+nativeGuideBtn, nativeAboutBtn, nativeRewBtn, nativePlayBtn, nativeLiveBtn, nativeFwdBtn,\s+nativeNextBtn, nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeAspectBtn, nativeStatsBtn\s+\};/,
     'native player D-pad traversal (View[] — the Go-live LIVE pill is a TextView) must include About, nativeFavBtn, nativeLiveBtn, nativeAspectBtn, and the Cast button');
-  // Native live: a red "LIVE" text pill (matching the web overlay) — NOT a skip icon — that seeks to
-  // the live edge. It is a TextView, which is why nativeControlButtons() is View[] not ImageButton[].
-  assert.match(android, /nativeLiveBtn = new TextView\(this\);[\s\S]*?SpannableString liveLabel = new android\.text\.SpannableString\("● LIVE"\)[\s\S]*?ForegroundColorSpan\(0xFFFF5A5A\)[\s\S]*?nativeLiveBtn\.setText\(liveLabel\)[\s\S]*?nativeLiveBtn\.setBackground\(nativeButtonBg\(false, false\)\)/,
-    'the native Go-live control is a NEUTRAL "● LIVE" text pill (only a small red dot) styled like the transport buttons — not a big red-filled pill');
+  // Native live: a monochrome Lucide radio broadcast icon (matching the web overlay) — never a red
+  // recording dot — that seeks to the live edge.
+  assert.match(android, /nativeLiveBtn = nativeButton\(R\.drawable\.ic_player_live, "Go to live", false\);/,
+    'the native Go-live control must use the monochrome Lucide radio broadcast icon button');
   assert.match(android, /private void goNativeLive\(\) \{[\s\S]+"live"\.equals\(nativeMode\)[\s\S]+nativePlayer\.seekToDefaultPosition\(\)[\s\S]+nativePlayer\.play\(\)/,
     'goNativeLive should seek to the live edge and resume');
   // Phone/tablet: native player buttons must respond to a touch tap. consumeNativeControlClick gated
@@ -6346,8 +6346,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'web player D-pad focus should skip disabled controls');
   assert.match(android, /setNativeButtonIcon\(ImageButton b, int iconRes, boolean primary, boolean focused\) \{[\s\S]+!b\.isEnabled\(\) \? 0x88EDEFF3 : \(focused \? 0xFF14161A : 0xFFEDEFF3\)/,
     'native player icons should turn dark when the focused button switches to light mode');
-  assert.match(android, /focused[\s\S]+\? new int\[\]\{0xFFEDEFF3, 0xFFEDEFF3\}[\s\S]+: new int\[\]\{0x1FEDEFF3, 0x1FEDEFF3\}/,
-    'native player buttons should use a very transparent fill normally and full light fill while focused');
+  assert.match(android, /int fill = focused \? 0xFFEDEFF3 : 0x00000000;/,
+    'native player buttons should be transparent at rest and full light fill while focused');
   // CC/audio enabled-state is LATCHED per playback: a server-seek (remux/transcode) respawns the
   // stream and options momentarily clear — without the latch the buttons dimmed→undimmed on every
   // skip ("buttons keep flashing") and a focused button could bounce focus. Fresh playbacks with
@@ -6581,10 +6581,10 @@ test('Android native player: direct source and native chrome stay out of the web
     'native top-right chrome should leave Live TV status to the single LIVE badge');
   assert.match(android, /nativeTime\.setMinWidth\(dp\(72\)\);[\s\S]+seekRow\.addView\(nativeTime, new LinearLayout\.LayoutParams\(dp\(76\), dp\(28\)\)\);/,
     'native right-side seek timer should have enough reserved width for movie durations');
-  assert.match(android, /nativeChrome\.setPadding\(dp\(34\), dp\(12\), dp\(34\), dp\(18\)\)/,
-    'native player seek bar should use wider horizontal space');
+  assert.match(android, /nativeChrome\.setPadding\(dp\(34\), dp\(8\), dp\(34\), dp\(10\)\)/,
+    'native player seek bar should use wider horizontal space and tight bottom padding');
   assert.match(android, /dp\(primary \? 40 : 32\)/,
-    'native player buttons stay compact (3.5.0 owner: smaller backgrounds, same icon size)');
+    'native player buttons keep large 22dp/24dp icons inside tight 40dp circular Play/Pause and 32dp secondary focus tiles');
   assert.doesNotMatch(android, /setScale[XY]\(hasFocus/,
     'native player focus should not scale buttons and clip the circle');
   assert.match(android, /private void updateNativeSheetLayout\(\) \{[\s\S]+lp\.width = nativeSheetWidthPx\(\);[\s\S]+lp\.gravity = android\.view\.Gravity\.END \| android\.view\.Gravity\.BOTTOM;[\s\S]+lp\.setMargins\(side, 0, side, nativeSheetBottomMarginPx\(\)\);[\s\S]+nativeSheet\.setLayoutParams\(lp\);[\s\S]+\}/,
@@ -6972,7 +6972,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'CSS must not hide the Personal IPTV panel after JavaScript enables the Preferences tab');
   assert.match(ui, /function toggleFav\(ch, star\) \{[\s\S]+isPersonalChannel\(ch\)[\s\S]+PERSONAL_IPTV_FAV_KEY[\s\S]+api\('\/api\/iptv\/fav'/,
     'personal IPTV favorites should stay local while server IPTV favorites still use the server API');
-  assert.ok(ui.includes('id="favBtn" title="Favorite channel"')
+  assert.ok(ui.includes('id="favBtn" aria-label="Favorite channel"')
       && ui.includes('id="chMultiBtn" class="focusable" title="Open multiview" aria-label="Open multiview"')
       && ui.includes('id="pgMultiBtn" class="mvIconBtn focusable" type="button" title="Open multiview" aria-label="Open multiview"')
       && ui.includes('<span>Multiview</span>'),
@@ -12072,12 +12072,16 @@ test('Quiet Graphite (3.5.0): flat Graphite look, labelled buttons, other themes
   assert.match(block, /\.seasonTab\{min-height:52px;/, 'season buttons match the other buttons');
   assert.match(block, /:is\(\.btn,\.iconBtn,\.cbtn,[\s\S]*?\.seasonTab,[\s\S]*?\)\{border-radius:6px!important\}/, 'crisp 6px corners on every control (owner pick E)');
   assert.match(block, /\.seasonTab\.sel\.focus,[^{]*\{\s*background:var\(--btnHover\);color:var\(--btnFocusText\)/);
-  // Player: the focused control shows its short name, positioned so the bar never changes height.
+  // Player: Quiet Monochrome cinema bar — zero overlay tooltips, circular Play/Pause, transparent rest
+  // state on secondary controls, hidden Sleep button, and live-only Aspect/Fit control.
   for (const id of ['ccBtn', 'audBtn', 'qualBtn', 'back10', 'fwd30', 'fsBtn']) {
     assert.match(ui, new RegExp(`<button [^>]*id="${id}"[^>]* data-label="[^"]+">`), `${id} carries a short label`);
   }
-  assert.match(block, /#osd \.cbtn\[data-label\]::after\{content:attr\(data-label\);position:absolute;[^}]*opacity:0;pointer-events:none\}/);
-  assert.match(block, /#osd \.cbtn\[data-label\]\.focusable\.focus::after\{opacity:1\}/);
+  assert.match(block, /#osd \.cbtn\[data-label\]::after\{display:none!important\}/);
+  assert.match(block, /#osd \.cbtn\.big\{[^}]*border-radius:999px!important/);
+  assert.match(block, /#osd #sleepBtn\{display:none!important\}/);
+  assert.match(block, /#pGuide \.pgHint,[^{]*#pRecent \.prHint\{display:none!important\}/);
+  assert.match(ui, /<button class="cbtn focusable liveOnly" id="aspectBtn"/, 'Aspect/Fit is Live TV only on Web');
   // Player episode strip (web/TV-web): flat white ring, no lift.
   // Same specificity as the base #player #playerEpisodes rules (which carry !important on the shadow).
   assert.match(block, /#player #playerEpisodes \.playerEpCard\.focus,[^{]*\{transform:translateZ\(0\);filter:none\}/);
@@ -13925,7 +13929,7 @@ test('Live TV TiviMate controls: 3s anti-surf dwell, previous channel A/B flip-f
   assert.match(tvState, /var recentOtherIPTVChannels:\s*\[IPTVChannel\]/);
   assert.match(tvPlayer, /if direction == \.right \{\s*appState\.switchToPreviousIPTVChannel\(\)/);
   assert.match(tvPlayer, /if direction == \.left \{\s*hideTask\?\.cancel\(\)\s*showChannelDrawer = true/);
-  assert.match(tvPlayer, /Text\("RECENT CHANNELS"\)/);
+  assert.match(tvPlayer, /Text\("Recent channels"\)/);
 
   const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
   assert.match(rokuMain, /sub openLiveRecentPicker\(\)/);
@@ -14021,7 +14025,7 @@ test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-
   // 4) Cross-platform Wave 1 presence + live-QA regression guards (Web, Android, Apple TV, Windows, Roku)
   assert.match(html, /id="liveBanner"/);
   assert.match(html, /id="chNumOsd"/);
-  assert.match(html, /id="pMultiBtn"/);
+  assert.doesNotMatch(html, /id="pMultiBtn"/, 'Multi-screen button is removed from the Live TV player bar');
   assert.match(html, /id="aspectBtn"/);
   assert.match(html, /'z', 'Z', 'w', 'W',\s*'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'/,
     'keydown allowlist must admit Z/z aspect shortcut, W/w watch-from-start, and all 0-9 channel entry digits');
@@ -14038,7 +14042,14 @@ test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-
   assert.match(androidJava, /public void showLiveBanner\(String json\)/);
   assert.match(androidJava, /public void showLiveDigits\(String digits, String matchName\)/);
   assert.match(androidJava, /private void cycleNativeAspectMode\(\)/);
-  assert.match(androidJava, /private void openNativeMultiview\(\)/);
+  assert.doesNotMatch(androidJava, /nativeMultiBtn/, 'Multi-screen button is removed from the Android Live TV player bar');
+  assert.match(androidJava, /nativeButton\(R\.drawable\.ic_player_aspect/, 'Android Aspect must use Lucide vector drawable');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'res', 'drawable', 'ic_player_aspect.xml')));
+  const winHtml = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.html'), 'utf8');
+  assert.doesNotMatch(winHtml, /<button id="multiview"/, 'Multi-screen button is removed from the Windows Live TV player bar');
+  assert.match(winHtml, /id="i-aspect"/, 'Windows player must include Lucide proportions aspect symbol');
+  assert.match(winHtml, /<button id="aspect"[^>]*><svg><use href="#i-aspect"\/><\/svg><\/button>/, 'Windows aspect button must use Lucide SVG icon, not bare text');
+  assert.match(html, /id="aspectBtn"[^>]*><svg[^>]*><rect width="20" height="16" x="2" y="4" rx="2"\/>/, 'Web Aspect uses Lucide proportions');
 
   const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
   const tvPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVPlayerView.swift'), 'utf8');
@@ -14053,6 +14064,16 @@ test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-
   assert.match(winRs, /ControlAction::LiveDigit\(digit\)/);
   assert.match(winJs, /send\('aspect'/);
   assert.match(winJs, /send\('live_digit'/);
+  assert.match(winJs, /\$\('aspect'\)\.hidden = state\.mode !== 'live'/, 'Windows Aspect/Fit is Live TV only');
+  const winCss = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.css'), 'utf8');
+  assert.match(winCss, /\.control\.primary \{[^}]*border-radius: 999px;/, 'Windows Play/Pause is circular');
+  assert.match(winCss, /\.control \{[^}]*background: transparent;/, 'Windows secondary player buttons have transparent rest state');
+  assert.match(androidJava, /nativeAspectBtn\.setVisibility\("live"\.equals\(nativeMode\) \? View\.VISIBLE : View\.GONE\)/, 'Android Aspect/Fit is Live TV only');
+  assert.match(androidJava, /if \(primary\) \{\s*d\.setShape\(GradientDrawable\.OVAL\);/, 'Android Play/Pause is circular');
+  assert.match(androidJava, /int fill = focused \? 0xFFEDEFF3 : 0x00000000;/, 'Android player controls are transparent at rest');
+  assert.match(tvPlayer, /struct TVPlayerBarButtonStyle: ButtonStyle/, 'Apple TV player uses circular Play + borderless transparent-at-rest bar buttons');
+  assert.ok(!tvPlayer.includes('Press Left / Right to seek 15s'), 'Apple TV seek bar omits overlay help text');
+  assert.strictEqual((tvPlayer.match(/systemName: "aspectratio"/g) || []).length, 1, 'Apple TV Aspect/Fit is Live TV only');
 
   const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
   assert.match(rokuMain, /prefsObj\.liveRecent/);

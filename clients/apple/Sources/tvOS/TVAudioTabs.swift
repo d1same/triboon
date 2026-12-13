@@ -684,12 +684,14 @@ struct TVMusicTab: View {
                     audio.playPreviousTrack(api: api, baseOrigin: origin)
                 }
             } label: { Image(systemName: "backward.fill") }
-            .buttonStyle(TVQuietIconButtonStyle(size: 46))
+            .accessibilityLabel("Previous track")
+            .buttonStyle(TVPlayerBarButtonStyle())
 
             Button {
                 audio.togglePlayPause()
             } label: { Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill") }
-            .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+            .accessibilityLabel(audio.isPlaying ? "Pause" : "Play")
+            .buttonStyle(TVPlayerBarButtonStyle(prominent: true))
             .disabled(audio.isLoading)
 
             Button {
@@ -697,16 +699,17 @@ struct TVMusicTab: View {
                     audio.playNextTrack(api: api, baseOrigin: origin)
                 }
             } label: { Image(systemName: "forward.fill") }
-            .buttonStyle(TVQuietIconButtonStyle(size: 46))
+            .accessibilityLabel("Next track")
+            .buttonStyle(TVPlayerBarButtonStyle())
 
             Button {
                 audio.stop()
             } label: { Image(systemName: "stop.fill") }
-            .buttonStyle(TVQuietIconButtonStyle(size: 46))
+            .accessibilityLabel("Stop")
+            .buttonStyle(TVPlayerBarButtonStyle())
         }
         .padding(18)
-        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+        .background(Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func trackShelf(shelf: MusicShelf) -> some View {
@@ -1066,22 +1069,27 @@ struct TVAudiobooksTab: View {
             Spacer()
             if audio.isMultiTrackAudiobook {
                 Button { audio.playPreviousAudiobookTrack() } label: { Image(systemName: "backward.end.fill") }
-                    .buttonStyle(TVQuietIconButtonStyle(size: 44))
+                    .accessibilityLabel("Previous chapter")
+                    .buttonStyle(TVPlayerBarButtonStyle())
             }
-            Button("-30s") { audio.seek(by: -30) }
-                .buttonStyle(TVQuietActionButtonStyle())
+            Button { audio.seek(by: -30) } label: { Image(systemName: "gobackward.30") }
+                .accessibilityLabel("Back 30 seconds")
+                .buttonStyle(TVPlayerBarButtonStyle())
                 .disabled(audio.isLoading)
             Button {
                 audio.togglePlayPause()
             } label: { Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill") }
-            .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+            .accessibilityLabel(audio.isPlaying ? "Pause" : "Play")
+            .buttonStyle(TVPlayerBarButtonStyle(prominent: true))
             .disabled(audio.isLoading)
-            Button("+30s") { audio.seek(by: 30) }
-                .buttonStyle(TVQuietActionButtonStyle())
+            Button { audio.seek(by: 30) } label: { Image(systemName: "goforward.30") }
+                .accessibilityLabel("Forward 30 seconds")
+                .buttonStyle(TVPlayerBarButtonStyle())
                 .disabled(audio.isLoading)
             if audio.isMultiTrackAudiobook {
                 Button { audio.playNextAudiobookTrack() } label: { Image(systemName: "forward.end.fill") }
-                    .buttonStyle(TVQuietIconButtonStyle(size: 44))
+                    .accessibilityLabel("Next chapter")
+                    .buttonStyle(TVPlayerBarButtonStyle())
             }
             Button(String(format: "%.2g×", audio.speed)) { audio.cycleSpeed() }
                 .buttonStyle(TVQuietActionButtonStyle())
@@ -1090,11 +1098,11 @@ struct TVAudiobooksTab: View {
                     .buttonStyle(TVQuietActionButtonStyle())
             }
             Button { audio.stop() } label: { Image(systemName: "stop.fill") }
-                .buttonStyle(TVQuietIconButtonStyle(size: 46))
+                .accessibilityLabel("Stop")
+                .buttonStyle(TVPlayerBarButtonStyle())
         }
         .padding(16)
-        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+        .background(Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func formatAudioTime(_ sec: Double) -> String {

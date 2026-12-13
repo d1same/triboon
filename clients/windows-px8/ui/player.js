@@ -305,6 +305,7 @@
     $('audio').hidden = state.mode === 'live' || (state.audioTracks.length < 2 && !state.otherVersions.length);
     $('captions').hidden = state.mode === 'live';
     $('guide').hidden = false;
+    if ($('aspect')) $('aspect').hidden = state.mode !== 'live';
     if ($('chPrev')) $('chPrev').hidden = state.mode !== 'live';
     if ($('chNext')) $('chNext').hidden = state.mode !== 'live';
     $('cast').hidden = state.mode === 'live';
@@ -1044,6 +1045,10 @@
       closePanels();
       nativeInvoke('windows_player_open_guide', {}).catch(() => showToast('The TV guide could not be opened.'));
     });
+    if ($('multiview')) $('multiview').addEventListener('click', () => {
+      closePanels();
+      send('live_multiview');
+    });
     $('favorite').addEventListener('click', () => send('favorite', { on: !state.favorite }));
     $('cast').addEventListener('click', () => {
       showToast('Looking for TVs…');
@@ -1051,8 +1056,8 @@
     });
     $('fullscreen').addEventListener('click', toggleFullscreen);
     const ASPECT_MODES = [
-      { id: 'fit', label: 'FIT' },
-      { id: 'fill', label: 'FILL' },
+      { id: 'fit', label: 'Fit' },
+      { id: 'fill', label: 'Fill' },
       { id: '16:9', label: '16:9' },
       { id: '4:3', label: '4:3' },
     ];
@@ -1063,12 +1068,20 @@
         return idx >= 0 ? idx : 0;
       } catch { return 0; }
     })();
-    if ($('aspect')) $('aspect').textContent = ASPECT_MODES[aspectIdx].label;
+    function syncAspectButton() {
+      const cur = ASPECT_MODES[aspectIdx] || ASPECT_MODES[0];
+      const btn = $('aspect');
+      if (!btn) return;
+      btn.removeAttribute('title');
+      btn.setAttribute('aria-label', `Aspect ratio: ${cur.label}`);
+      btn.classList.toggle('active', cur.id !== 'fit');
+    }
+    syncAspectButton();
     function cycleAspect() {
       aspectIdx = (aspectIdx + 1) % ASPECT_MODES.length;
       const cur = ASPECT_MODES[aspectIdx];
       try { localStorage.setItem('triboon_win_aspect', cur.id); } catch {}
-      if ($('aspect')) $('aspect').textContent = cur.label;
+      syncAspectButton();
       send('aspect', { mode: cur.id });
       showToast(`Aspect: ${cur.label}`);
     }

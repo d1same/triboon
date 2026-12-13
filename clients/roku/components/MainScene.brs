@@ -284,11 +284,20 @@ sub bindNodes()
     m.playerLiveBadge = m.top.findNode("playerLiveBadge")
     m.playerTitle = m.top.findNode("playerTitle")
     m.playerStatus = m.top.findNode("playerStatus")
+    m.playerClock = m.top.findNode("playerClock")
+    m.playerEndsAt = m.top.findNode("playerEndsAt")
+    m.playerEpgCards = m.top.findNode("playerEpgCards")
+    m.playerEpgNowWhen = m.top.findNode("playerEpgNowWhen")
+    m.playerEpgNowTitle = m.top.findNode("playerEpgNowTitle")
+    m.playerEpgNextCard = m.top.findNode("playerEpgNextCard")
+    m.playerEpgNextWhen = m.top.findNode("playerEpgNextWhen")
+    m.playerEpgNextTitle = m.top.findNode("playerEpgNextTitle")
     m.playerEpgLine = m.top.findNode("playerEpgLine")
     m.playerScrubGroup = m.top.findNode("playerScrubGroup")
     m.playerTimeElapsed = m.top.findNode("playerTimeElapsed")
     m.playerTimeTotal = m.top.findNode("playerTimeTotal")
     m.playerBarFill = m.top.findNode("playerBarFill")
+    m.playerBarKnob = m.top.findNode("playerBarKnob")
     m.playerControls = m.top.findNode("playerControls")
     m.playerBtnHint = m.top.findNode("playerBtnHint")
     m.playerSkipPill = m.top.findNode("playerSkipPill")
@@ -299,12 +308,14 @@ sub bindNodes()
     m.hudBtnFocus = []
     m.hudBtnIdle = []
     m.hudIcons = []
+    m.hudBtns = []
     for i = 0 to 6
+        m.hudBtns.Push(m.top.findNode("hudBtn" + i.ToStr()))
         m.hudBtnFocus.Push(m.top.findNode("hudBtnFocus" + i.ToStr()))
         m.hudBtnIdle.Push(m.top.findNode("hudBtnIdle" + i.ToStr()))
         m.hudIcons.Push(m.top.findNode("hudIcon" + i.ToStr()))
     end for
-    m.hudBtnIdx = 1
+    m.hudBtnIdx = 2
     m.hudVisible = false
     m.hudIdleTicks = 0
     m.hudTrackMode = ""
@@ -6090,7 +6101,7 @@ sub showPlaybackLoadingScreen(title as String, statusMsg as String, isLive as Bo
     if m.playerBarFill <> invalid then m.playerBarFill.width = 0
     if m.playerTimeElapsed <> invalid then m.playerTimeElapsed.text = "0:00"
     if m.playerTimeTotal <> invalid then m.playerTimeTotal.text = "0:00"
-    m.hudBtnIdx = 1
+    m.hudBtnIdx = 2
     hidePlayerHud()
     showPlaybackSpinner(title, statusMsg, true, backdropUrl)
     showView("player")
@@ -6486,36 +6497,31 @@ function tryRokuLiveDuplicateFailover() as Boolean
 end function
 
 sub updateLivePlayerEpgLine()
-    if m.playerEpgLine = invalid then return
-    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid
+    if m.playerEpgLine <> invalid
         m.playerEpgLine.visible = false
         m.playerEpgLine.text = ""
+    end if
+    if m.playerEpgCards = invalid then return
+    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid
+        m.playerEpgCards.visible = false
         return
     end if
     k = m.playContext.channelIdx.ToStr()
     if m.liveGuideBatchCache.DoesExist(k) and isLiveGuideCacheFresh(m.liveGuideBatchCache[k])
         ep = m.liveGuideBatchCache[k]
-        parts = []
-        if m.liveChannelPos >= 0
-            parts.Push("#" + (m.liveChannelPos + 1).ToStr())
-        end if
         if ep.nowTitle <> ""
-            nowPart = "On Now: " + ep.nowTitle
-            if ep.nowTime <> "" then nowPart = nowPart + " (" + ep.nowTime + ")"
-            parts.Push(nowPart)
-        end if
-        if ep.nextTitle <> ""
-            nxtPart = "Up Next: " + ep.nextTitle
-            parts.Push(nxtPart)
-        end if
-        if parts.Count() > 0
-            m.playerEpgLine.text = parts.Join("   •   ")
-            m.playerEpgLine.visible = true
+            nowWhen = "Now"
+            if ep.nowTime <> "" then nowWhen = "Now  ·  " + ep.nowTime
+            if m.playerEpgNowWhen <> invalid then m.playerEpgNowWhen.text = nowWhen
+            if m.playerEpgNowTitle <> invalid then m.playerEpgNowTitle.text = ep.nowTitle
+            hasNext = (ep.nextTitle <> "")
+            if m.playerEpgNextCard <> invalid then m.playerEpgNextCard.visible = hasNext
+            if hasNext and m.playerEpgNextTitle <> invalid then m.playerEpgNextTitle.text = ep.nextTitle
+            m.playerEpgCards.visible = true
             return
         end if
     end if
-    m.playerEpgLine.text = "UP/DOWN Surf  •  RIGHT Prev (Hold: Recent 4)  •  LEFT Guide  •  OK Controls"
-    m.playerEpgLine.visible = true
+    m.playerEpgCards.visible = false
 end sub
 
 function getLiveRecentChoices() as Object
@@ -6548,9 +6554,7 @@ sub openLiveRecentPicker()
     btns = []
     for i = 0 to choices.Count() - 1
         ch = choices[i]
-        prefix = ""
-        if i = 0 then prefix = "PREV · "
-        btns.Push(prefix + TriboonFormatText(ch.title))
+        btns.Push(TriboonFormatText(ch.title))
     end for
     dlg.buttons = btns
     dlg.observeField("buttonSelected", "onLiveRecentDialogSelected")
@@ -6659,7 +6663,7 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
     if m.playerEpgLine <> invalid then m.playerEpgLine.visible = isLive
     if isLive then updateLivePlayerEpgLine()
     if m.playerScrubGroup <> invalid then m.playerScrubGroup.visible = not isLive
-    m.hudBtnIdx = 1
+    m.hudBtnIdx = 2
     hidePlayerHud()
     bgMeta = invalid
     if m.playContext <> invalid and m.playContext.meta <> invalid then bgMeta = m.playContext.meta
@@ -6774,73 +6778,105 @@ sub triggerPlayerSkipSegment()
     m.videoPlayer.seek = targetLocal
 end sub
 
+function formatLocalClock12(offsetSec as Integer) as String
+    dt = CreateObject("roDateTime")
+    if offsetSec > 0
+        dt.FromSeconds(dt.AsSeconds() + offsetSec)
+    end if
+    dt.ToLocalTime()
+    hr24 = dt.GetHours()
+    mn = dt.GetMinutes()
+    ampm = "AM"
+    if hr24 >= 12 then ampm = "PM"
+    hr12 = hr24 mod 12
+    if hr12 = 0 then hr12 = 12
+    mnTxt = mn.ToStr()
+    if mn < 10 then mnTxt = "0" + mnTxt
+    return hr12.ToStr() + ":" + mnTxt + " " + ampm
+end function
+
+function isPlayerHudSlotEnabled(slotIdx as Integer, isLive as Boolean, nxtEp as Dynamic) as Boolean
+    if not isLive and slotIdx = 4 and nxtEp = invalid then return false
+    return true
+end function
+
 sub updatePlayerHudVisuals()
     isLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
     isPaused = (m.videoPlayer <> invalid and m.videoPlayer.state = "paused")
     if m.playerScrubGroup <> invalid then m.playerScrubGroup.visible = not isLive
-    if m.playerEpgLine <> invalid then m.playerEpgLine.visible = isLive
-    if isLive then updateLivePlayerEpgLine()
-
-    isCurFav = false
-    if isLive and m.playContext.channelId <> invalid and m.liveFavIds.DoesExist(m.playContext.channelId)
-        isCurFav = true
+    if m.playerLiveBadge <> invalid then m.playerLiveBadge.visible = isLive
+    if m.playerTitle <> invalid
+        if isLive
+            m.playerTitle.translation = [174, 32]
+            m.playerTitle.width = 1174
+        else
+            m.playerTitle.translation = [68, 32]
+            m.playerTitle.width = 1280
+        end if
     end if
+    if m.playerClock <> invalid then m.playerClock.text = formatLocalClock12(0)
+    if isLive
+        updateLivePlayerEpgLine()
+        if m.playerEndsAt <> invalid then m.playerEndsAt.text = ""
+    else
+        if m.playerEpgCards <> invalid then m.playerEpgCards.visible = false
+    end if
+
     nxtEp = getNextEpisodeNode()
+    if not isPlayerHudSlotEnabled(m.hudBtnIdx, isLive, nxtEp) then m.hudBtnIdx = 2
 
     if m.hudIcons <> invalid and m.hudIcons.Count() >= 7
-        if isPaused
-            m.hudIcons[1].uri = "pkg:/images/ui/ic-play.png"
-        else
-            m.hudIcons[1].uri = "pkg:/images/ui/ic-pause.png"
-        end if
         if isLive
-            m.hudIcons[3].uri = "pkg:/images/ui/ic-star.png"
-            m.hudIcons[4].uri = "pkg:/images/ui/ic-refresh.png"
-            m.hudIcons[5].uri = "pkg:/images/ui/ic-audio.png"
-            m.hudIcons[6].uri = "pkg:/images/ui/ic-back.png"
+            m.hudIcons[0].uri = "pkg:/images/ui/ic-guide.png"
+            m.hudIcons[1].uri = "pkg:/images/ui/ic-ch-prev.png"
+            m.hudIcons[3].uri = "pkg:/images/ui/ic-ch-next.png"
+            m.hudIcons[4].uri = "pkg:/images/ui/ic-live.png"
+            m.hudIcons[5].uri = "pkg:/images/ui/ic-star.png"
+            m.hudIcons[6].uri = "pkg:/images/ui/ic-audio.png"
         else
-            m.hudIcons[3].uri = "pkg:/images/ui/ic-next.png"
-            m.hudIcons[4].uri = "pkg:/images/ui/ic-cc.png"
-            m.hudIcons[5].uri = "pkg:/images/ui/ic-audio.png"
-            m.hudIcons[6].uri = "pkg:/images/ui/ic-back.png"
+            m.hudIcons[0].uri = "pkg:/images/ui/ic-back.png"
+            m.hudIcons[1].uri = "pkg:/images/ui/ic-rew.png"
+            m.hudIcons[3].uri = "pkg:/images/ui/ic-fwd.png"
+            m.hudIcons[4].uri = "pkg:/images/ui/ic-next.png"
+            m.hudIcons[5].uri = "pkg:/images/ui/ic-cc.png"
+            m.hudIcons[6].uri = "pkg:/images/ui/ic-audio.png"
+        end if
+        if isPaused
+            m.hudIcons[2].uri = "pkg:/images/ui/ic-play.png"
+        else
+            m.hudIcons[2].uri = "pkg:/images/ui/ic-pause.png"
         end if
     end if
-
-    if isLive
-        favLbl = "Add to Favorites"
-        if isCurFav then favLbl = "Remove Favorite"
-        hints = ["Previous Channel", "Pause", "Next Channel", favLbl, "Reload / Switch Stream", "Audio / Captions", "Back to Guide"]
-    else
-        nxtLbl = "Next Episode (End of Season)"
-        if nxtEp <> invalid then nxtLbl = "Next Episode: " + nxtEp.title
-        hints = ["Rewind 10s", "Pause", "Forward 10s", nxtLbl, "Subtitles (CC)", "Audio Track", "Back"]
-    end if
-    if isPaused then hints[1] = "Resume"
 
     for i = 0 to 6
-        foc = (i = m.hudBtnIdx)
+        slotVis = isPlayerHudSlotEnabled(i, isLive, nxtEp)
+        if m.hudBtns <> invalid and i < m.hudBtns.Count() and m.hudBtns[i] <> invalid
+            m.hudBtns[i].visible = slotVis
+        end if
+        foc = (i = m.hudBtnIdx and slotVis)
         if m.hudBtnFocus[i] <> invalid then m.hudBtnFocus[i].visible = foc
-        if m.hudBtnIdle[i] <> invalid then m.hudBtnIdle[i].visible = true
+        if m.hudBtnIdle[i] <> invalid then m.hudBtnIdle[i].visible = false
         if m.hudIcons[i] <> invalid
-            if isLive and i = 3 and isCurFav
-                m.hudIcons[i].blendColor = "0xC13BD6FF"
-            else if not isLive and i = 3 and nxtEp = invalid and not foc
-                m.hudIcons[i].blendColor = "0x666873FF"
-            else if foc
+            if foc
                 m.hudIcons[i].blendColor = "0x14161AFF"
             else
                 m.hudIcons[i].blendColor = "0xEDEFF3FF"
             end if
         end if
     end for
-    if m.playerBtnHint <> invalid and m.hudBtnIdx >= 0 and m.hudBtnIdx < hints.Count()
-        m.playerBtnHint.text = hints[m.hudBtnIdx]
+    if m.playerBtnHint <> invalid
+        m.playerBtnHint.text = ""
+        m.playerBtnHint.visible = false
     end if
 end sub
 
 sub updatePlayerHudProgress()
     if m.videoPlayer = invalid or m.playContext = invalid then return
-    if m.playContext.kind = "livetv" then return
+    if m.playerClock <> invalid then m.playerClock.text = formatLocalClock12(0)
+    if m.playContext.kind = "livetv"
+        if m.playerEndsAt <> invalid then m.playerEndsAt.text = ""
+        return
+    end if
     offsetSec = 0
     if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
     rawPos = m.videoPlayer.position
@@ -6853,6 +6889,14 @@ sub updatePlayerHudProgress()
     if effDur < 0 then effDur = 0
     if m.playerTimeElapsed <> invalid then m.playerTimeElapsed.text = formatClockSec(effPos)
     if m.playerTimeTotal <> invalid then m.playerTimeTotal.text = formatClockSec(effDur)
+    if m.playerEndsAt <> invalid
+        if effDur > effPos + 5
+            remSec = Int(effDur - effPos)
+            m.playerEndsAt.text = "Ends at " + formatLocalClock12(remSec)
+        else
+            m.playerEndsAt.text = ""
+        end if
+    end if
     if m.playerBarFill <> invalid
         pct = 0.0
         if effDur > 1
@@ -6860,7 +6904,9 @@ sub updatePlayerHudProgress()
             if pct < 0.0 then pct = 0.0
             if pct > 1.0 then pct = 1.0
         end if
-        m.playerBarFill.width = Int(1512 * pct)
+        fillW = Int(1568 * pct)
+        m.playerBarFill.width = fillW
+        if m.playerBarKnob <> invalid then m.playerBarKnob.translation = [108 + fillW - 8, -1]
     end if
 end sub
 
@@ -7018,30 +7064,30 @@ end sub
 sub onPlayerHudButton(idx as Integer)
     isLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
     if idx = 0
-        seekPlayerRelative(-10)
+        saveWatchProgress(false)
+        stopPlayerAndReturn()
     else if idx = 1
-        togglePlayerPause()
+        seekPlayerRelative(-10)
     else if idx = 2
-        seekPlayerRelative(10)
+        togglePlayerPause()
     else if idx = 3
+        seekPlayerRelative(10)
+    else if idx = 4
+        if isLive
+            reloadOrSwitchLiveStream()
+        else
+            playNextEpisode()
+        end if
+    else if idx = 5
         if isLive
             if m.playContext.channelId <> invalid and m.playContext.channelId <> ""
                 toggleLiveChannelFav(m.playContext.channelId, m.playContext.title)
             end if
         else
-            playNextEpisode()
-        end if
-    else if idx = 4
-        if isLive
-            reloadOrSwitchLiveStream()
-        else
             openPlayerTrackPicker("cc")
         end if
-    else if idx = 5
-        openPlayerTrackPicker("audio")
     else if idx = 6
-        saveWatchProgress(false)
-        stopPlayerAndReturn()
+        openPlayerTrackPicker("audio")
     end if
 end sub
 
@@ -8255,12 +8301,24 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if m.hudVisible
             if key = "left"
-                if m.hudBtnIdx > 0 then m.hudBtnIdx = m.hudBtnIdx - 1
+                isLiveNav = (m.playContext <> invalid and m.playContext.kind = "livetv")
+                nxtEpNav = getNextEpisodeNode()
+                tryIdx = m.hudBtnIdx - 1
+                while tryIdx >= 0 and not isPlayerHudSlotEnabled(tryIdx, isLiveNav, nxtEpNav)
+                    tryIdx = tryIdx - 1
+                end while
+                if tryIdx >= 0 then m.hudBtnIdx = tryIdx
                 m.hudIdleTicks = 0
                 updatePlayerHudVisuals()
                 return true
             else if key = "right"
-                if m.hudBtnIdx < 6 then m.hudBtnIdx = m.hudBtnIdx + 1
+                isLiveNav = (m.playContext <> invalid and m.playContext.kind = "livetv")
+                nxtEpNav = getNextEpisodeNode()
+                tryIdx = m.hudBtnIdx + 1
+                while tryIdx <= 6 and not isPlayerHudSlotEnabled(tryIdx, isLiveNav, nxtEpNav)
+                    tryIdx = tryIdx + 1
+                end while
+                if tryIdx <= 6 then m.hudBtnIdx = tryIdx
                 m.hudIdleTicks = 0
                 updatePlayerHudVisuals()
                 return true
@@ -8275,7 +8333,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             triggerPlayerSkipSegment()
             return true
         else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right" or key = "options"
-            m.hudBtnIdx = 1
+            m.hudBtnIdx = 2
             showPlayerHud()
             return true
         end if

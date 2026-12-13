@@ -420,12 +420,16 @@ struct TVPlayerView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
                         if request.isLive {
-                            Text("LIVE")
-                                .font(.system(size: 14, weight: .heavy))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(Color(red: 229 / 255, green: 45 / 255, blue: 68 / 255), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            HStack(spacing: 5) {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("LIVE")
+                                    .font(.system(size: 13, weight: .bold))
+                            }
+                            .foregroundStyle(TVTheme.text)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         Text(request.title)
                             .font(.system(size: 32, weight: .bold))
@@ -440,7 +444,17 @@ struct TVPlayerView: View {
                     }
                 }
                 Spacer()
-                TVTopClockView()
+                VStack(alignment: .trailing, spacing: 6) {
+                    TVTopClockView()
+                    if !request.isLive, playback.totalDurationSeconds > 1 {
+                        let remain = max(0, playback.totalDurationSeconds - max(0, playback.currentSeconds))
+                        let endsStr = Self.epgTimeFormatter.string(from: Date().addingTimeInterval(remain))
+                        Text("Ends at \(endsStr)")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(TVTheme.muted)
+                            .lineLimit(1)
+                    }
+                }
             }
             .padding(.horizontal, 56)
             .padding(.top, 36)
@@ -456,49 +470,55 @@ struct TVPlayerView: View {
             Spacer()
 
             // Bottom Controls + Seek Bar / Live EPG Strip Scrim
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 18) {
                 if request.isLive {
                     liveOSDEpgStrip
                 } else {
                     vodSeekBar
                 }
 
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     if request.isLive {
                         Button {
                             scheduleAutoHide()
                             appState.zapIPTV(direction: -1)
                         } label: {
-                            Label("Ch -", systemImage: "chevron.left")
+                            Image(systemName: "chevron.left")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Previous channel")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .prevCh)
 
                         Button {
                             playback.togglePlayPause()
                             scheduleAutoHide()
                         } label: {
-                            Label(playback.isPlaying ? "Pause" : "Play", systemImage: playback.isPlaying ? "pause.fill" : "play.fill")
+                            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+                        .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+                        .buttonStyle(TVPlayerBarButtonStyle(prominent: true))
                         .focused($focusedControl, equals: .playPause)
 
                         Button {
                             scheduleAutoHide()
                             appState.zapIPTV(direction: 1)
                         } label: {
-                            Label("Ch +", systemImage: "chevron.right")
+                            Image(systemName: "chevron.right")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Next channel")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .nextCh)
+
+                        Spacer()
 
                         Button {
                             hideTask?.cancel()
                             showChannelDrawer = true
                         } label: {
-                            Label("Channels", systemImage: "list.bullet")
+                            Image(systemName: "list.bullet")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Channels")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .channels)
 
                         if !appState.recentOtherIPTVChannels.isEmpty {
@@ -506,9 +526,10 @@ struct TVPlayerView: View {
                                 scheduleAutoHide()
                                 appState.switchToPreviousIPTVChannel()
                             } label: {
-                                Label("Prev Ch", systemImage: "arrow.uturn.backward")
+                                Image(systemName: "arrow.uturn.backward")
                             }
-                            .buttonStyle(TVQuietActionButtonStyle())
+                            .accessibilityLabel("Previous watched channel")
+                            .buttonStyle(TVPlayerBarButtonStyle())
                             .focused($focusedControl, equals: .recentCh)
                         }
 
@@ -516,9 +537,10 @@ struct TVPlayerView: View {
                             hideTask?.cancel()
                             appState.enterLivePiP()
                         } label: {
-                            Label("PiP Guide", systemImage: "pip.enter")
+                            Image(systemName: "pip.enter")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("PiP Guide")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .pip)
 
                         if let ch = currentChannel {
@@ -526,9 +548,10 @@ struct TVPlayerView: View {
                                 scheduleAutoHide()
                                 Task { await appState.toggleIPTVFavorite(ch) }
                             } label: {
-                                Label(ch.fav == true ? "Favorited" : "Favorite", systemImage: ch.fav == true ? "star.fill" : "star")
+                                Image(systemName: ch.fav == true ? "star.fill" : "star")
                             }
-                            .buttonStyle(TVQuietActionButtonStyle(active: ch.fav == true))
+                            .accessibilityLabel(ch.fav == true ? "Remove from favorites" : "Favorite")
+                            .buttonStyle(TVPlayerBarButtonStyle(active: ch.fav == true))
                             .focused($focusedControl, equals: .favCh)
                         }
 
@@ -536,37 +559,40 @@ struct TVPlayerView: View {
                             scheduleAutoHide()
                             appState.cyclePlayerAspect()
                         } label: {
-                            Label(appState.playerAspectLabel, systemImage: "aspectratio")
+                            Image(systemName: "aspectratio")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle(active: appState.playerAspectMode != "fit"))
+                        .accessibilityLabel(appState.playerAspectLabel)
+                        .buttonStyle(TVPlayerBarButtonStyle(active: appState.playerAspectMode != "fit"))
                         .focused($focusedControl, equals: .aspect)
                     } else {
                         Button {
                             playback.seek(by: -10)
                             scheduleAutoHide()
                         } label: {
-                            Label("-10s", systemImage: "gobackward.10")
+                            Image(systemName: "gobackward.10")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Back 10 seconds")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .back10)
 
                         Button {
                             playback.togglePlayPause()
                             scheduleAutoHide()
                         } label: {
-                            Label(playback.isPlaying ? "Pause" : "Play", systemImage: playback.isPlaying ? "pause.fill" : "play.fill")
-                                .frame(minWidth: 118)
+                            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+                        .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
+                        .buttonStyle(TVPlayerBarButtonStyle(prominent: true))
                         .focused($focusedControl, equals: .playPause)
 
                         Button {
                             playback.seek(by: 10)
                             scheduleAutoHide()
                         } label: {
-                            Label("+10s", systemImage: "goforward.10")
+                            Image(systemName: "goforward.10")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Forward 10 seconds")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .fwd10)
 
                         Spacer()
@@ -576,9 +602,10 @@ struct TVPlayerView: View {
                                 hideTask?.cancel()
                                 appState.playNextEpisodeNow()
                             } label: {
-                                Label("Next Ep", systemImage: "forward.end.fill")
+                                Image(systemName: "forward.end.fill")
                             }
-                            .buttonStyle(TVQuietActionButtonStyle())
+                            .accessibilityLabel("Next episode")
+                            .buttonStyle(TVPlayerBarButtonStyle())
                             .focused($focusedControl, equals: .nextEp)
                         }
 
@@ -587,9 +614,10 @@ struct TVPlayerView: View {
                                 hideTask?.cancel()
                                 showEpisodesSheet = true
                             } label: {
-                                Label("Episodes", systemImage: "list.bullet.rectangle")
+                                Image(systemName: "list.bullet.rectangle")
                             }
-                            .buttonStyle(TVQuietActionButtonStyle())
+                            .accessibilityLabel("Episodes")
+                            .buttonStyle(TVPlayerBarButtonStyle())
                             .focused($focusedControl, equals: .episodes)
                         }
 
@@ -597,18 +625,20 @@ struct TVPlayerView: View {
                             hideTask?.cancel()
                             showSubtitlesSheet = true
                         } label: {
-                            Label(appState.isSyncingSubtitles ? "Syncing…" : "Subtitles", systemImage: appState.activeSubtitleId != "off" ? "captions.bubble.fill" : "captions.bubble")
+                            Image(systemName: appState.activeSubtitleId != "off" ? "captions.bubble.fill" : "captions.bubble")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle(active: appState.activeSubtitleId != "off"))
+                        .accessibilityLabel("Subtitles")
+                        .buttonStyle(TVPlayerBarButtonStyle(active: appState.activeSubtitleId != "off"))
                         .focused($focusedControl, equals: .subtitles)
 
                         Button {
                             hideTask?.cancel()
                             showAudioSheet = true
                         } label: {
-                            Label("Audio", systemImage: "waveform")
+                            Image(systemName: "waveform")
                         }
-                        .buttonStyle(TVQuietActionButtonStyle())
+                        .accessibilityLabel("Audio")
+                        .buttonStyle(TVPlayerBarButtonStyle())
                         .focused($focusedControl, equals: .audio)
 
                         if appState.activePlaybackContext?.tmdbId != nil {
@@ -616,18 +646,19 @@ struct TVPlayerView: View {
                                 hideTask?.cancel()
                                 showVersionsSheet = true
                             } label: {
-                                Label("Versions", systemImage: "square.stack")
+                                Image(systemName: "square.stack")
                             }
-                            .buttonStyle(TVQuietActionButtonStyle())
+                            .accessibilityLabel("Versions")
+                            .buttonStyle(TVPlayerBarButtonStyle())
                             .focused($focusedControl, equals: .versions)
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 56)
-            .padding(.top, 52)
-            .padding(.bottom, 44)
+            .padding(.horizontal, 52)
+            .padding(.top, 28)
+            .padding(.bottom, 30)
             .background(
                 LinearGradient(
                     colors: [.clear, Color.black.opacity(0.68), Color.black.opacity(0.92)],
@@ -658,7 +689,7 @@ struct TVPlayerView: View {
                                 .fill(Color.white.opacity(0.24))
                                 .frame(height: trackH)
                             Capsule()
-                                .fill(seekFocused ? TVTheme.focusWhite : TVTheme.magenta)
+                                .fill(TVTheme.focusWhite)
                                 .frame(width: max(trackH, geo.size.width * frac), height: trackH)
                             if seekFocused {
                                 Circle()
@@ -677,26 +708,16 @@ struct TVPlayerView: View {
                             .font(.system(size: 19, weight: .semibold).monospacedDigit())
                             .foregroundStyle(TVTheme.text)
                         Spacer()
-                        if seekFocused {
-                            Text("Press Left / Right to seek 15s")
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(TVTheme.focusWhite.opacity(0.85))
-                            Spacer()
-                        }
                         Text(dur > 1 ? formatTime(dur) : "--:--")
                             .font(.system(size: 19, weight: .semibold).monospacedDigit())
                             .foregroundStyle(TVTheme.muted)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
                 .background(
                     seekFocused ? Color.white.opacity(0.08) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(seekFocused ? TVTheme.focusWhite.opacity(0.55) : Color.clear, lineWidth: 1.5)
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                 )
             }
             .buttonStyle(TVQuietCardButtonStyle())
@@ -740,8 +761,8 @@ struct TVPlayerView: View {
                     HStack(spacing: 10) {
                         if idx == 0 {
                             Rectangle()
-                                .fill(TVTheme.magenta)
-                                .frame(width: 4, height: 34)
+                                .fill(TVTheme.focusWhite)
+                                .frame(width: 3, height: 32)
                                 .clipShape(Capsule())
                         }
                         VStack(alignment: .leading, spacing: 3) {
@@ -759,12 +780,8 @@ struct TVPlayerView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .background(
-                        (idx == 0 ? TVTheme.surface : TVTheme.ink).opacity(0.86),
+                        (idx == 0 ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.92) : Color(red: 0.05, green: 0.06, blue: 0.08).opacity(0.84)),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(idx == 0 ? TVTheme.line : TVTheme.subtleLine, lineWidth: 1)
                     )
                 }
             }
@@ -1301,8 +1318,8 @@ struct TVPlayerView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.white.opacity(0.16)).frame(width: 460, height: 5)
                             Capsule()
-                                .fill(LinearGradient(colors: [TVTheme.magenta, TVTheme.coral], startPoint: .leading, endPoint: .trailing))
-                                .frame(width: max(8, 460 * progress), height: 5)
+                                .fill(TVTheme.focusWhite)
+                                .frame(width: max(8, 460 * progress), height: 4)
                         }
                     }
 
@@ -1315,22 +1332,20 @@ struct TVPlayerView: View {
                 }
                 Spacer()
                 HStack(spacing: 8) {
-                    Circle().fill(Color(red: 1.0, green: 0.32, blue: 0.32)).frame(width: 9, height: 9)
+                    Circle().fill(Color(red: 0.90, green: 0.33, blue: 0.33)).frame(width: 8, height: 8)
                     Text("LIVE")
                         .font(.system(size: 15, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.47))
+                        .foregroundStyle(TVTheme.text)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color.red.opacity(0.18), in: Capsule())
-                .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .padding(.horizontal, 30)
-            .padding(.vertical, 22)
-            .background(TVTheme.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
-            .padding(.horizontal, 60)
-            .padding(.bottom, 44)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 18)
+            .background(Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.94), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 52)
+            .padding(.bottom, 30)
         }
     }
 
@@ -1343,8 +1358,8 @@ struct TVPlayerView: View {
 
             if !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("RECENT CHANNELS")
-                        .font(.system(size: 14, weight: .bold, design: .monospaced))
+                    Text("Recent channels")
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(TVTheme.muted)
                     let nowMs = Date().timeIntervalSince1970 * 1000
                     HStack(spacing: 14) {
@@ -1354,23 +1369,40 @@ struct TVPlayerView: View {
                                 showChannelDrawer = false
                                 Task { await appState.playIPTVChannel(ch, fromZap: false) }
                             } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(idx == 0 ? "PREV" : "RECENT #\(idx + 1)")
-                                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                        .opacity(0.75)
-                                    Text(ch.name)
-                                        .font(.system(size: 20, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text(epgNow ?? ch.group ?? "Live TV")
-                                        .font(.system(size: 15))
-                                        .opacity(0.7)
-                                        .lineLimit(1)
+                                HStack(spacing: 14) {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(Color.white.opacity(0.08))
+                                        if let logo = ch.logoURL(baseOrigin: appState.serverOrigin) {
+                                            TVCachedAsyncImage(url: logo, maxPixelSize: 96) { img in
+                                                img.resizable().scaledToFit().padding(6)
+                                            } placeholder: {
+                                                Text(String(ch.name.prefix(2)).uppercased())
+                                                    .font(.system(size: 16, weight: .bold))
+                                                    .opacity(0.75)
+                                            }
+                                        } else {
+                                            Text(String(ch.name.prefix(2)).uppercased())
+                                                .font(.system(size: 16, weight: .bold))
+                                                .opacity(0.75)
+                                        }
+                                    }
+                                    .frame(width: 48, height: 48)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(ch.name)
+                                            .font(.system(size: 20, weight: .semibold))
+                                            .lineLimit(1)
+                                        Text(epgNow ?? ch.group ?? "Live TV")
+                                            .font(.system(size: 15))
+                                            .opacity(0.7)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 18)
+                                .padding(.horizontal, 16)
                                 .padding(.vertical, 14)
                             }
-                            .buttonStyle(TVQuietRowButtonStyle(selected: idx == 0))
+                            .buttonStyle(TVQuietRowButtonStyle(selected: false))
                         }
                     }
                 }
@@ -1533,6 +1565,53 @@ private struct TVVideoLayerView: UIViewRepresentable {
             } else {
                 playerLayer.frame = bounds
             }
+        }
+    }
+}
+
+/// Quiet Monochrome player bar button: transparent at rest for secondary controls (zero box, zero border),
+/// circular Play/Pause centerpiece, and crisp solid `#EDEFF3` focus tile with dark icon.
+struct TVPlayerBarButtonStyle: ButtonStyle {
+    var prominent: Bool = false
+    var active: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PlayerBarBody(configuration: configuration, prominent: prominent, active: active)
+    }
+
+    private struct PlayerBarBody: View {
+        let configuration: Configuration
+        let prominent: Bool
+        let active: Bool
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            let side: CGFloat = prominent ? 58 : 46
+            let iconSize: CGFloat = prominent ? 30 : 28
+            let fill: Color = isFocused ? TVTheme.focusWhite : Color.clear
+            let fg: Color = isFocused ? TVTheme.focusDark : TVTheme.text
+
+            ZStack(alignment: .bottom) {
+                configuration.label
+                    .font(.system(size: iconSize, weight: .regular))
+                    .foregroundStyle(fg)
+                    .frame(width: side, height: side)
+                if active && !prominent {
+                    Circle()
+                        .fill(isFocused ? TVTheme.focusDark : TVTheme.focusWhite)
+                        .frame(width: 5, height: 5)
+                        .padding(.bottom, 5)
+                }
+            }
+            .background {
+                if prominent {
+                    Circle().fill(fill)
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(fill)
+                }
+            }
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: isFocused)
         }
     }
 }

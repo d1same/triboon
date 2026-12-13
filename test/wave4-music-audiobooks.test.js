@@ -815,8 +815,8 @@ test('audiobooks UI v3.6.3: theme-matched styling, genre chips, runtime badges, 
   assert.ok(detailSrc.includes("? ' playing' : ''"), 'currently playing chapter highlighted in detail chapter list');
   assert.ok(detailSrc.includes('id="abPlayBtnLbl"') && detailSrc.includes('Starting…') && detailSrc.includes('Resume · '), 'Play CTA shows Resume progress and loading state');
 
-  // 4. Player UI: -30/+30 badges, remaining time, mini-player live progress bar, desktop shortcuts
-  assert.ok(webSrc.includes('class="abSkipLbl">30</span>'), 'skip buttons show 30s badge');
+  // 4. Player UI: unified Lucide skip icons, remaining time, mini-player live progress bar, desktop shortcuts
+  assert.ok(webSrc.includes('id="abBack30" aria-label="Back 30 seconds"') && webSrc.includes('id="abFwd30" aria-label="Forward 30 seconds"'), 'audiobook skip buttons use clean Lucide rewind/forward icons with accessible 30s labels');
   assert.ok(webSrc.includes('id="abRem"'), 'player shows remaining time / part indicator');
   assert.ok(webSrc.includes('id="abMiniProgFill"'), 'mini-player shows live progress hairline');
   assert.ok(webSrc.includes("e.key === '[' || e.key === ']'") && webSrc.includes("e.key === 'b' || e.key === 'B'"), 'desktop player supports speed and bookmark shortcuts');

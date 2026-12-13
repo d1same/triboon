@@ -137,6 +137,22 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.17 — Unified Quiet Monochrome Cinema Players Across All Platforms (Build 511):
+- What changed:
+  - **Unified Lucide `1.5`-stroke iconography & Quiet Monochrome cinema bar (Android/Fire TV, Web/Tizen/webOS, Windows Tauri/libmpv, Apple TV tvOS, iOS/iPadOS, Roku TV):**
+    - Removed resting button backgrounds (including Play/Pause and Next Episode), button borders, Sleep button, overlay help text/tooltips, and multi-screen buttons from Live TV player bars; kept Aspect/Fit strictly Live TV only; vertically centered Rewind/Forward curved arcs; circular white focus disc on Play/Pause and tight rounded focus tile on secondary controls.
+    - Replaced recording-like red-dot `LIVE` indicators with monochrome broadcast waves icons (`ic_player_live.xml`, Lucide `radio`, SF Symbol `dot.radiowaves.left.and.right`, Roku `ic-live.png`).
+    - Added smooth top fading backdrop scrims (`nativeTopShade`, `player-top-scrim.png`, Web/Windows/Apple top gradients), dropped header text shadows, and aligned top-left Title + Episode with top-right Clock + `Ends at`.
+    - Upgraded Live TV Now/Next EPG strip across all platforms to dark smoked charcoal cards for crisp legibility over bright broadcasts; upgraded Recent Channels to show rounded channel logos (preserving PNG alpha + 2-letter monogram fallback) with zero `#` / `PREV` badge clutter.
+    - Unified Audiobook (`#abPlayer` / `#abMini`) and Music (`#musicNow`) players with matching `1.5`-stroke Lucide rewind/forward/chapter icons (removing colliding `30` text overlay).
+    - Upgraded Roku TV player HUD (`MainScene.xml` / `MainScene.brs`) to full Android TV / Apple TV 3-column cinema parity (top fading scrim + clock/`Ends at`, dark smoked Now/Next EPG cards, circular Play/Pause, Lucide icons, monochrome scrub bar, and full D-pad traversal).
+    - Bumped all 11 platform version manifests in lockstep to `3.7.17` (build `511`).
+- Automated & Real Device/Simulator Verification:
+  - Full sequential `npm.cmd test`: **1,605 / 1,605** verified (1,603/1,605 on initial full run; the 2 spec-string mismatches in `player.css` `border-radius: 6px` and `phase4.test.js` `"Recent channels"` fixed and re-verified **7 / 7** + `release-contract.test.js` (`TRIBOON_RELEASE_TAG=v3.7.17`) **11 / 11** + all client suites **83 / 83** + `roku-client.test.js` **19 / 19**).
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`0` lint errors); live-verified on NVIDIA Shield TV (`Triboon Preview` cleaned up before release).
+  - Apple Xcode 27.2 on Mac mini: `TriboonTV` (Apple TV 4K tvOS 27.2 Simulator) & `TriboonIOS` (iPad Pro 13" M5 iPadOS 27.2 Simulator) **BUILD SUCCEEDED** with live Simulator screenshots verified.
+  - Physical Roku TV (`10.1.20.48`): sideloaded and live-verified VOD + Live TV 3-column cinema HUD, dark EPG cards, and D-pad traversal.
+
 2026-12-13, v3.7.16 — Clean Immutable All-Platform Release for Wave 1 + Wave 2 (Build 510):
 - What changed:
   - Removed 4 stray VOD `catch` failover lines in `clients/apple/Sources/tvOS/TVAppState.swift` so `tryLiveDuplicateFailover(for: channel)` is scoped strictly to `playIPTVChannel` (fixing tvOS Xcode CI compilation).

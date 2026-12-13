@@ -15,13 +15,13 @@
             android:strokeColor="#FFFFFFFF"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
-            android:strokeWidth="1.8" />
+            android:strokeWidth="1.5" />
         <path
             android:fillColor="@android:color/transparent"
             android:pathData="M5,19 V5"
             android:strokeColor="#FFFFFFFF"
             android:strokeLineCap="round"
             android:strokeLineJoin="round"
-            android:strokeWidth="1.8" />
+            android:strokeWidth="1.5" />
     </group>
 </vector>

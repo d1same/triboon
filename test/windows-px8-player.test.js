@@ -421,10 +421,10 @@ test('Windows client: native chrome matches the web player loader and transport'
     'the solid loader only covers startup');
   assert.doesNotMatch(css, /data-state="buffering"\] \.loading/,
     'mid-play cache pauses must not flash the full-page loader');
-  assert.match(css, /\.control\.primary \{ width: 58px; height: 58px; background: rgba\(237,239,243,\.12\)/,
-    'play is the web-style see-through square (3.5.1 cut-out), not a solid white Windows button');
-  assert.match(css, /\.control \{[^}]*border-radius: 6px; background: rgba\(237,239,243,\.12\)/,
-    'Windows buttons are the same 6px light see-through squares as web and Android (3.5.1)');
+  assert.match(css, /\.control\.primary \{ width: 42px; height: 42px; border-radius: 999px; background: transparent;/,
+    'play is a tight 42px circular centerpiece around a 22px icon, transparent at rest');
+  assert.match(css, /\.control \{[^}]*border: 0; border-radius: 6px; background: transparent;/,
+    'Windows secondary player buttons hug 21px icons tightly with transparent 34px rounded tiles at rest and zero borders');
   assert.match(js, /PLAYER_LOADING_STAGES = \['Preparing', 'Finding source', 'Mounting', 'Checking health\.\.\.', 'Starting stream'\]/,
     'Windows startup stages match the web player');
   assert.match(js, /if \(hot\) \{[\s\S]+setLoadingStage\(2\);[\s\S]+\[500, 1100\][\s\S]+\[650, 1400, 2200, 3000\]/,
@@ -743,8 +743,8 @@ test('Platform UX & performance polish contracts hold across Web, Android, and W
     'ProcessOnce exposes peek() so cancel never initializes SimpleCache on the UI thread');
   assert.match(androidJava, /nativePendingTouchSeekMs/,
     'Android phone touch-scrubbing previews during drag and commits on release');
-  assert.match(androidJava, /nativeLiveBtn\.setOnFocusChangeListener[\s\S]{0,200}0xFF14161A/,
-    'Android LIVE pill switches to dark text on bright focus background');
+  assert.match(androidJava, /nativeLiveBtn = nativeButton\(R\.drawable\.ic_player_live, "Go to live", false\)/,
+    'Android Go-live button uses shared Quiet Monochrome icon focus behavior (dark icon on white focus)');
   assert.match(androidJava, /nativeLastSubtitleText[\s\S]+nativeLastEpgKey/,
     'Android memoizes subtitle overlay and live EPG strip updates');
   assert.match(androidJava, /if \(isInPictureInPictureMode\)[\s\S]{0,260}hideNativeSheet\(\)[\s\S]{0,120}hideNativeTitleInfo\(false\)/,
