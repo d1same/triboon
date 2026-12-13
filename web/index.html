@@ -1228,6 +1228,57 @@ body.tv #backdrop .layer.show{animation:none}
 #player{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:#000;display:none}
 #player.open{display:block}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
+#player.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
+#player.aspect-16-9:not(.guideMode):not(.splitMode) #video{width:100%;height:100%;object-fit:fill}
+#player.aspect-4-3:not(.guideMode):not(.splitMode) #video{width:min(100%,calc(100vh * 4 / 3));height:100%;margin:0 auto;display:block;object-fit:fill}
+#liveBanner{position:absolute;left:clamp(18px,3.2vw,48px);right:clamp(18px,3.2vw,48px);bottom:clamp(22px,3.4vh,42px);z-index:7;
+  display:none;align-items:center;gap:16px;padding:15px 20px;border-radius:12px;pointer-events:none;
+  background:rgba(16,18,24,.94);border:1px solid rgba(255,255,255,.14);color:#EDEFF3;box-shadow:0 22px 60px rgba(0,0,0,.64)}
+#liveBanner.open{display:flex}
+.lbLogo{width:52px;height:52px;border-radius:10px;flex:none;background:rgba(255,255,255,.08);display:flex;align-items:center;
+  justify-content:center;overflow:hidden;font:800 16px "Sora",sans-serif;color:#EDEFF3}
+.lbLogo img{width:100%;height:100%;object-fit:contain;padding:5px}
+.lbMain{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.lbTop{display:flex;align-items:center;gap:10px;min-width:0}
+.lbNum{font:700 12px "JetBrains Mono",monospace;padding:2px 8px;border-radius:5px;background:rgba(237,239,243,.14);color:#EDEFF3;flex:none}
+.lbName{font:700 18px/1.15 "Sora",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbNow{font:600 13.5px/1.25 "Albert Sans",sans-serif;color:rgba(237,239,243,.92);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbProg{height:3px;border-radius:999px;background:rgba(255,255,255,.14);overflow:hidden;max-width:520px;margin:2px 0}
+.lbProgFill{height:100%;width:0%;background:linear-gradient(90deg,var(--magenta),var(--coral))}
+.lbNext{font:500 12px/1.2 "Albert Sans",sans-serif;color:rgba(237,239,243,.62);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lbMeta{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+.lbLivePill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:rgba(229,57,53,.18);
+  border:1px solid rgba(229,57,53,.45);font:700 11px "JetBrains Mono",monospace;letter-spacing:.08em;color:#FF7B78}
+.lbLiveDot{width:7px;height:7px;border-radius:50%;background:#FF5252}
+.lbTech{font:700 11px "JetBrains Mono",monospace;color:rgba(237,239,243,.78);padding:3px 8px;border-radius:5px;
+  background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.1)}
+#chNumOsd{position:absolute;top:clamp(22px,3.2vh,44px);right:clamp(22px,3.2vw,48px);z-index:9;display:none;flex-direction:column;
+  align-items:flex-end;gap:4px;padding:12px 18px;border-radius:10px;pointer-events:none;
+  background:rgba(16,18,24,.95);border:1px solid rgba(237,239,243,.28);color:#EDEFF3;box-shadow:0 18px 48px rgba(0,0,0,.6)}
+#chNumOsd.open{display:flex}
+.cnDigits{font:800 30px/1 "JetBrains Mono",monospace;letter-spacing:.08em}
+.cnMatch{font:600 13px/1.2 "Albert Sans",sans-serif;color:rgba(237,239,243,.78);max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#liveReminderBanner{position:fixed;right:clamp(16px,2.4vw,34px);bottom:clamp(22px,3.2vh,40px);z-index:260;display:none;
+  align-items:center;gap:14px;padding:13px 16px;border-radius:12px;max-width:min(440px,calc(100vw - 32px));
+  background:rgba(16,18,24,.96);border:1px solid rgba(255,198,92,.42);color:#EDEFF3;box-shadow:0 20px 54px rgba(0,0,0,.68)}
+#liveReminderBanner.open{display:flex}
+.lrbMain{min-width:0;flex:1}
+.lrbEy{font:700 10.5px "JetBrains Mono",monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--amber)}
+.lrbTitle{font:700 14.5px/1.25 "Sora",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.lrbSub{font:500 12px/1.25 "Albert Sans",sans-serif;color:rgba(237,239,243,.72);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lrbBtns{display:flex;align-items:center;gap:8px;flex:none}
+.lrbBtn{padding:7px 12px;border-radius:7px;font:700 12px "Albert Sans",sans-serif;background:rgba(237,239,243,.14);color:#EDEFF3}
+.lrbBtn.pri{background:#EDEFF3;color:#14161A}
+.lrbBtn:hover,.lrbBtn.focus{background:#EDEFF3;color:#14161A}
+.gArchiveTag{display:inline-flex;align-items:center;justify-content:center;font:700 10px "JetBrains Mono",monospace;
+  padding:1px 5px;border-radius:4px;background:rgba(124,230,160,.16);color:#7CE6A0;margin-left:5px;flex:none}
+.gProg.catchup{cursor:pointer;border-left:2px solid rgba(124,230,160,.7)}
+.gProg.reminded{border-left:2px solid var(--amber)!important;background:rgba(255,198,92,.14)!important}
+.epgCell.clickable{cursor:pointer}
+.epgCell.reminded{border-color:rgba(255,198,92,.55)!important}
+.epgActChip{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:1px 6px;border-radius:4px;
+  font:700 10px "JetBrains Mono",monospace;background:rgba(237,239,243,.14);color:#EDEFF3;vertical-align:middle}
+.epgActChip.rem{background:rgba(255,198,92,.22);color:var(--amber)}
 #liveSplitVideo{display:none}
 #liveSplitHud{display:none}
 #player.live.splitMode.open{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(8px,1.1vw,16px);padding:clamp(8px,1.1vw,16px);box-sizing:border-box;background:#030205}
@@ -7609,6 +7660,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <div class="ctl">
         <div class="ctlGroup ctlLeft">
           <button class="cbtn focusable" id="chGuide" title="TV guide" data-label="Guide"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/><path d="m16 12 5 3-5 3v-6Z"/></svg></button>
+          <button class="cbtn focusable liveOnly" id="pMultiBtn" title="Add screen (Multiview)" aria-label="Multiview" data-label="Multiview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="8" height="7" rx="1.8"/><rect x="13" y="4" width="8" height="7" rx="1.8"/><rect x="3" y="13" width="8" height="7" rx="1.8"/><rect x="13" y="13" width="8" height="7" rx="1.8"/></svg></button>
           <button class="cbtn focusable" id="aboutBtn" title="About this title" aria-label="About this title" data-label="About"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7v10"/><path d="M6 5v14"/><rect width="12" height="18" x="10" y="3" rx="2"/></svg></button>
         </div>
         <div class="ctlGroup ctlCenter">
@@ -7636,6 +7688,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
           </div>
           <button class="cbtn focusable" id="extPlayBtn" title="Open in external player (Infuse / IINA / VLC)" aria-label="External player" data-label="Open in app" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M10 14L20 4"/><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5"/></svg></button>
           <button class="cbtn focusable" id="tvSendBtn" title="Play on TV" aria-label="Play on TV" data-label="Play on TV" style="display:none"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="m10 9 5 2.5-5 2.5V9Z" fill="currentColor" stroke="none"/></svg></button>
+          <button class="cbtn focusable" id="aspectBtn" title="Aspect ratio / Zoom (Z)" aria-label="Aspect ratio" data-label="Fit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9v2h2M17 15v-2h-2"/></svg></button>
           <button class="cbtn focusable" id="fsBtn" title="Fullscreen (F)" aria-label="Fullscreen" data-label="Fullscreen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
           <button class="cbtn focusable" id="statsBtn" title="Playback stats" aria-label="Playback stats" data-label="Stats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v5h1"/></svg></button>
         </div>
@@ -7668,6 +7721,9 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="prHead"><span class="prTitle">Recent channels</span><span class="prHint">Left / Right · OK switches · Back closes</span></div>
     <div class="prGrid" id="prGrid"></div>
   </div>
+  <div id="liveBanner" aria-hidden="true"></div>
+  <div id="chNumOsd" aria-hidden="true"><div class="cnDigits" id="cnDigits"></div><div class="cnMatch" id="cnMatch"></div></div>
+  <div id="liveReminderBanner" aria-live="polite" aria-hidden="true"></div>
   <div id="vlcPanel"><div class="gateCard">
     <h1 id="vlcTitle">Open in a video player</h1>
     <div class="sub">This browser can't decode the file. Paste the stream URL into VLC (Media → Open Network Stream) — seeking works.</div>
@@ -12345,7 +12401,9 @@ function openLiveChannelMenu(it, card, list) {
   const ch = liveChannelForItem(it);
   if (!ch || !ch.id) return;
   const m = $('cwMenu');
+  const liveNowTitle = (typeof currentLiveNowTitleFor === 'function') ? currentLiveNowTitleFor(ch.idx ?? it._channel) : '';
   m.innerHTML = actionMenuButton('play', 'play', 'Play channel') +
+    (liveNowTitle ? actionMenuButton('vod', 'play', `Watch from start · ${liveNowTitle.slice(0, 26)}`) : '') +
     actionMenuButton('fav', ch.fav ? 'star' : 'starOff', ch.fav ? 'Remove favorite' : 'Add favorite');
   const r = card ? card.getBoundingClientRect() : { left: innerWidth / 2 - 120, top: innerHeight / 2 - 80, height: 0 };
   m.style.left = Math.max(8, Math.min(innerWidth - 260, r.left + 10)) + 'px';
@@ -12360,6 +12418,7 @@ function openLiveChannelMenu(it, card, list) {
     const act = btn.dataset.act;
     e.stopPropagation(); closeCwMenu();
     if (act === 'play') playChannel(it, list);
+    else if (act === 'vod' && typeof watchLiveShowFromStart === 'function') watchLiveShowFromStart(liveNowTitle);
     else if (act === 'fav') {
       await toggleFav(ch);
       it.fav = ch.fav;
@@ -16578,7 +16637,13 @@ function revealWebPlayerShell(it) {
   $('player').classList.add('open');
   $('player').classList.toggle('live', it.type === 'live');
   $('playerLoader').classList.add('show');
-  showOsd();
+  if (it.type === 'live') {
+    if (S.osdTimer) { clearTimeout(S.osdTimer); S.osdTimer = null; }
+    $('osd').classList.add('hide');
+    $('player').classList.add('osdHide');
+  } else {
+    showOsd();
+  }
   tick();
 }
 function revealNativeGuideShell() {
@@ -16865,9 +16930,15 @@ function startLiveMseSource(url, opts = {}) {
     };
     sb.addEventListener('updateend', () => {
       appending = false;
+      if (!active() || ms.readyState !== 'open') return;
       // Zap speed: start playback as soon as ~0.35s of video is actually buffered (or 250KB fallback)
       // instead of waiting for 700KB (which stalls SD/720p channels by 2.5-3.5s).
-      const bufferedReady = sb.buffered.length > 0 && (sb.buffered.end(0) - sb.buffered.start(0)) >= 0.35;
+      let bufferedReady = false;
+      try {
+        bufferedReady = sb.buffered.length > 0 && (sb.buffered.end(0) - sb.buffered.start(0)) >= 0.35;
+      } catch {
+        return;
+      }
       if (!started && (bufferedReady || appended > 250000)) {
         started = true;
         requestLivePlay();
@@ -21853,6 +21924,7 @@ function attemptLiveAutoRetune() {
   return startSource('direct', 0) === true; // on failure it already shows the live error panel
 }
 function showLiveProviderError(reason) {
+  if (typeof tryLiveDuplicateFailover === 'function' && tryLiveDuplicateFailover(reason)) return;
   const msg = document.querySelector('#vlcPanel .sub');
   clearTimeout(S._waitT);
   clearTimeout(S._liveVlcT);
@@ -23399,6 +23471,8 @@ async function closePlayer(opts = {}) {
   cancelPendingLiveZap();
   cancelLiveRightHold();
   closeLiveRecentBar();
+  hideLiveBanner();
+  clearLiveDigit();
   commitLiveDwell(false);
   cancelLiveTune('main');
   cancelLiveTune('split:0');
@@ -23642,7 +23716,11 @@ function requestVideoPlay(v, opts = {}) {
   return r.then(() => {
     cancelPauseWarmAhead();
     $('playerLoader').classList.remove('show');
-    if (opts.livePrompt) showOsd();
+    if (opts.livePrompt && S.playing && S.playing.item && S.playing.item.type === 'live') {
+      if ($('liveBanner') && $('liveBanner').classList.contains('open') && typeof showLiveBanner === 'function') {
+        showLiveBanner(S.playing.item);
+      }
+    }
   }).catch((e) => {
     if (opts.livePrompt) showLivePlayPrompt();
     else showVodPlayPrompt();
@@ -23898,13 +23976,31 @@ function paintLiveEpgStrip() {
   const maxCells = window.innerWidth < 560 ? 2 : 4;
   const progs = (_liveEpgProgs || []).filter((p) => p.stop > now && p.start < horizon).slice(0, maxCells);
   if (!progs.length) { if (strip.innerHTML) strip.innerHTML = ''; return; }
-  strip.innerHTML = progs.map((p) => {
+  strip.innerHTML = progs.map((p, idxP) => {
     const isNow = p.start <= now && p.stop > now;
     const pct = isNow ? Math.max(0, Math.min(100, ((now - p.start) / Math.max(1, p.stop - p.start)) * 100)) : 0;
-    return `<div class="epgCell${isNow ? ' now' : ''}">${isNow ? `<div class="epgProg" style="width:${pct.toFixed(1)}%"></div>` : ''}`
-      + `<div class="epgRel"><div class="epgWhen">${isNow ? 'Now' : esc(fmtT(p.start))}</div>`
+    const reminded = !isNow && typeof isLiveProgrammeReminded === 'function' && isLiveProgrammeReminded(_liveEpgIdx, p.start);
+    const chip = isNow
+      ? '<span class="epgActChip" title="Search on-demand catalog to watch from 0:00 (W)">↺ From start</span>'
+      : (reminded ? '<span class="epgActChip rem">🔔 Reminded</span>' : '<span class="epgActChip">🔔 Remind</span>');
+    return `<div class="epgCell${isNow ? ' now' : ''} clickable${reminded ? ' reminded' : ''}" data-epg-i="${idxP}">${isNow ? `<div class="epgProg" style="width:${pct.toFixed(1)}%"></div>` : ''}`
+      + `<div class="epgRel"><div class="epgWhen">${isNow ? 'Now' : esc(fmtT(p.start))}${chip}</div>`
       + `<div class="epgT">${esc(p.title || '')}</div></div></div>`;
   }).join('');
+  strip.onclick = (ev) => {
+    const cell = ev.target && ev.target.closest ? ev.target.closest('.epgCell[data-epg-i]') : null;
+    if (!cell) return;
+    ev.stopPropagation();
+    const p = progs[Number(cell.dataset.epgI)];
+    if (!p) return;
+    const isNow = p.start <= Date.now() && p.stop > Date.now();
+    if (isNow) {
+      if (typeof watchLiveShowFromStart === 'function') watchLiveShowFromStart(p.title);
+    } else if (typeof toggleLiveReminder === 'function') {
+      const ch = liveChannelByIdx(_liveEpgIdx);
+      if (ch) { toggleLiveReminder(ch, p); paintLiveEpgStrip(); }
+    }
+  };
 }
 function liveBufferedEdge(v) {
   return v && v.buffered && v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0;
@@ -24101,6 +24197,7 @@ function seekTo(seconds) {
 function showOsd() {
   $('osd').classList.remove('hide');
   $('player').classList.remove('osdHide'); // mirrored for CSS (#upNext raises above the transport)
+  if (typeof hideLiveBanner === 'function') hideLiveBanner();
   updateClocks(); // fresh "Ends at" whenever the OSD appears (covers seeks too)
   if (S.osdTimer) clearTimeout(S.osdTimer);
   S.osdTimer = setTimeout(() => {
@@ -24231,6 +24328,10 @@ async function loadProfilePrefs() {
       try { renderThemePicker('themePick'); renderThemePicker('themePickSet'); } catch {} // reflect the applied theme in any open picker
       try { resetScreensaverIdle(); } catch {}        // re-apply the loaded screensaver delay now
       try { applyMenuPrefs(); } catch {}              // Kids/menu hide follows this profile, not the last person on the device
+      S.liveRecent = null;                            // reload synced recent Live TV channels from profile prefs
+      S.liveReminders = null;                         // reload synced Live TV show reminders
+      try { if (typeof applyPlayerAspect === 'function') applyPlayerAspect(loadPlayerAspect(), { silent: true }); } catch {}
+      try { if (typeof applyPlayerAfr === 'function') applyPlayerAfr(loadPlayerAfr(), { silent: true }); } catch {}
     } else {
       syncProfilePrefsUp();                           // first time on this account → migrate this device's prefs up
     }
@@ -26204,6 +26305,14 @@ if ($('pgSearch')) {
 }
 $('mvClose').addEventListener('click', closeMultiView);
 $('multiView').addEventListener('pointerdown', () => { if (S.multiView && S.multiView.open) bumpMultiViewChrome(); }); // tap wakes the chrome on phone/mouse
+let _mvMouseAt = 0;
+$('multiView').addEventListener('mousemove', () => {
+  if (!(S.multiView && S.multiView.open)) return;
+  const now = Date.now();
+  if (now - _mvMouseAt < 200) return;
+  _mvMouseAt = now;
+  bumpMultiViewChrome();
+});
 $('mvPickerClose').addEventListener('click', () => { closeMultiViewPicker(); setMultiViewActiveSlot(multiViewActiveSlot()); });
 [2, 3, 4].forEach((n) => $('mvCount' + n).addEventListener('click', () => setMultiViewCount(n)));
 document.querySelectorAll('.mvSlot').forEach((el) => {
@@ -30876,7 +30985,18 @@ function tryNativeLivePlayer(it, guide = false) {
       channels: liveChannelChoices,
       guide,
     }));
-    if (!guide) { setNativeLivePlaybackState(it); updateLiveFavoriteButton(); } // seed the native favorite star
+    if (!guide) {
+      setNativeLivePlaybackState(it);
+      updateLiveFavoriteButton();
+      if (typeof showLiveBanner === 'function') {
+        showLiveBanner(it);
+        if (S.liveEpg && typeof fetchEpg === 'function') {
+          fetchEpg(it._channel).then((nn) => {
+            if (nn && S.liveCur === it._channel) showLiveBanner(it, nn);
+          }).catch(() => {});
+        }
+      }
+    } // seed the native favorite star + channel-switch info banner
     return true;
   } catch (e) {
     S.nativeLivePending = null;
@@ -31009,6 +31129,7 @@ window.__tvNativeLiveError = (msg) => {
   $('player').classList.remove('guideMode');
   closePlayerGuide({ fromNative: true });
   const reason = msg || 'provider rejected this channel';
+  if (typeof tryLiveDuplicateFailover === 'function' && tryLiveDuplicateFailover(reason)) return;
   // Android NEVER falls back to the web/MSE live player (same rule as playChannel + nativeLiveRequired).
   // On a native runtime crash, tear down the native session and return to Live TV with a toast — do
   // NOT reveal the browser player's error panel (that was the "ExoPlayer crashed -> web player" leak).
@@ -31055,11 +31176,20 @@ const LIVE_RECENT_KEY = 'triboon_live_recent_v1';
 const LIVE_RECENT_MAX = 5;
 const LIVE_DWELL_MS = 3000;
 const LIVE_RIGHT_HOLD_MS = 420;
+const PLAYER_ASPECT_MODES = [
+  { id: 'fit', label: 'Fit' },
+  { id: 'fill', label: 'Fill' },
+  { id: '16:9', label: '16:9' },
+  { id: '4:3', label: '4:3' },
+];
+function liveRecentStorageKey() {
+  return (typeof profilePrefKey === 'function') ? profilePrefKey('liveRecent') : LIVE_RECENT_KEY;
+}
 function loadLiveRecent() {
   if (Array.isArray(S.liveRecent)) return S.liveRecent;
   let arr = [];
   try {
-    const raw = localStorage.getItem(LIVE_RECENT_KEY);
+    const raw = localStorage.getItem(liveRecentStorageKey()) || localStorage.getItem(LIVE_RECENT_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     if (Array.isArray(parsed)) {
       arr = parsed.filter((x) => x && x.idx !== undefined && x.idx !== null && x.name).slice(0, LIVE_RECENT_MAX);
@@ -31070,8 +31200,495 @@ function loadLiveRecent() {
 }
 function saveLiveRecent() {
   try {
-    localStorage.setItem(LIVE_RECENT_KEY, JSON.stringify((S.liveRecent || []).slice(0, LIVE_RECENT_MAX)));
+    const compact = (S.liveRecent || []).slice(0, LIVE_RECENT_MAX).map((x) => ({
+      idx: x.idx, chid: x.chid || '', name: x.name || 'Live TV', logo: x.logo || '', group: x.group || '',
+    }));
+    const raw = JSON.stringify(compact);
+    localStorage.setItem(liveRecentStorageKey(), raw);
+    localStorage.setItem(LIVE_RECENT_KEY, raw);
+    if (typeof syncProfilePrefsUp === 'function') syncProfilePrefsUp();
   } catch {}
+}
+function loadPlayerAspect() {
+  try {
+    const k = (typeof profilePrefKey === 'function') ? profilePrefKey('playerAspect') : 'triboon.playerAspect';
+    const v = localStorage.getItem(k) || localStorage.getItem('triboon.playerAspect') || 'fit';
+    return PLAYER_ASPECT_MODES.some((m) => m.id === v) ? v : 'fit';
+  } catch { return 'fit'; }
+}
+function applyPlayerAspect(mode, { silent = false } = {}) {
+  const spec = PLAYER_ASPECT_MODES.find((m) => m.id === mode) || PLAYER_ASPECT_MODES[0];
+  S.playerAspect = spec.id;
+  const p = $('player');
+  if (p) {
+    p.classList.remove('aspect-fit', 'aspect-fill', 'aspect-16-9', 'aspect-4-3');
+    p.classList.add('aspect-' + spec.id.replace(':', '-'));
+  }
+  const btn = $('aspectBtn');
+  if (btn) {
+    btn.dataset.label = spec.label;
+    btn.title = `Aspect ratio: ${spec.label} (Z)`;
+    btn.classList.toggle('on', spec.id !== 'fit');
+  }
+  try {
+    const k = (typeof profilePrefKey === 'function') ? profilePrefKey('playerAspect') : 'triboon.playerAspect';
+    localStorage.setItem(k, spec.id);
+    localStorage.setItem('triboon.playerAspect', spec.id);
+    if (!silent && typeof syncProfilePrefsUp === 'function') syncProfilePrefsUp();
+  } catch {}
+  if (!silent) showLiveNotice(`Aspect: ${spec.label}`);
+  return spec.id;
+}
+function cyclePlayerAspect() {
+  const cur = S.playerAspect || loadPlayerAspect();
+  const idx = PLAYER_ASPECT_MODES.findIndex((m) => m.id === cur);
+  const next = PLAYER_ASPECT_MODES[(idx + 1) % PLAYER_ASPECT_MODES.length];
+  return applyPlayerAspect(next.id, { silent: false });
+}
+function liveChannelNumberFor(it) {
+  if (!it) return null;
+  const target = it._channel ?? it.idx;
+  const list = (S.liveChannels && S.liveChannels.length) ? S.liveChannels : (S.liveList || []);
+  const i = list.findIndex((x) => x && String(x._channel ?? x.idx) === String(target));
+  if (i >= 0) return i + 1;
+  const fallback = (S.liveList && S.liveList.length) ? S.liveList : [];
+  const j = fallback.findIndex((x) => x && String(x._channel ?? x.idx) === String(target));
+  return j >= 0 ? j + 1 : null;
+}
+function liveChannelByNumber(num) {
+  const n = parseInt(num, 10);
+  if (!Number.isFinite(n) || n < 1) return null;
+  const all = (S.liveChannels && S.liveChannels.length) ? S.liveChannels : null;
+  const primary = (S.liveList && S.liveList.length) ? S.liveList : null;
+  if (all && n <= all.length) {
+    const raw = all[n - 1];
+    const item = typeof liveItemForPlayerGuide === 'function' ? liveItemForPlayerGuide(raw) : liveItemPayload(raw);
+    const navList = primary || all.map((c) => (typeof liveItemForPlayerGuide === 'function' ? liveItemForPlayerGuide(c) : liveItemPayload(c)));
+    return { item, list: navList, num: n };
+  }
+  if (primary && n <= primary.length) return { item: primary[n - 1], list: primary, num: n };
+  return null;
+}
+function buildLiveBannerPayload(it, epgOverride = null) {
+  if (!it) return null;
+  const rec = liveChannelRecordFrom(it);
+  if (!rec) return null;
+  const num = liveChannelNumberFor(it);
+  const full = typeof liveChannelByIdx === 'function' ? liveChannelByIdx(rec.idx) : null;
+  let nn = epgOverride;
+  if (nn && (nn.now || nn.next)) {
+    S._liveBannerEpg = { idx: String(rec.idx), nn };
+  }
+  if (!nn && S._liveBannerEpg && S._liveBannerEpg.idx === String(rec.idx)) {
+    nn = S._liveBannerEpg.nn;
+  }
+  if (!nn && typeof epgMemo !== 'undefined' && epgMemo && typeof epgMemo.get === 'function') {
+    try {
+      const pKey = `p:${(full && full.id) || rec.chid || rec.idx}`;
+      const cid = typeof liveChannelStableId === 'function' ? liveChannelStableId(full) : (rec.chid || '');
+      const sKey = `s:${rec.idx}:${encodeURIComponent(cid)}`;
+      const hit = epgMemo.get(pKey) || epgMemo.get(sKey) || null;
+      if (hit && hit.data) nn = hit.data;
+    } catch {}
+  }
+  const nowObj = (nn && nn.now) || (full && full.now) || null;
+  const nextObj = (nn && nn.next) || (full && full.next) || null;
+  let progress = 0;
+  let timeRange = '';
+  if (nowObj && nowObj.start && nowObj.stop && nowObj.stop > nowObj.start) {
+    const nowMs = Date.now();
+    progress = Math.max(0, Math.min(100, Math.round(((nowMs - nowObj.start) / (nowObj.stop - nowObj.start)) * 100)));
+    if (typeof fmtT === 'function') timeRange = `${fmtT(nowObj.start)}–${fmtT(nowObj.stop)}`;
+  }
+  const v = $('video');
+  const vh = (v && Number(v.videoHeight)) || 0;
+  const tech = vh >= 2000 ? '4K' : (vh >= 1000 ? '1080p' : (vh >= 680 ? '720p' : (vh > 0 ? `${vh}p` : '')));
+  return {
+    idx: rec.idx,
+    num,
+    name: rec.name,
+    logo: rec.logo,
+    group: rec.group,
+    nowTitle: (nowObj && nowObj.title) ? String(nowObj.title) : '',
+    nextTitle: (nextObj && nextObj.title) ? String(nextObj.title) : '',
+    progress,
+    timeRange,
+    tech,
+  };
+}
+function hideLiveBanner() {
+  if (S._liveBannerT) { clearTimeout(S._liveBannerT); S._liveBannerT = null; }
+  const el = $('liveBanner');
+  if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); }
+}
+function showLiveBanner(it, epgOverride = null) {
+  const payload = buildLiveBannerPayload(it, epgOverride);
+  if (!payload) return;
+  if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.showLiveBanner === 'function') {
+    try { window.TriboonTV.showLiveBanner(JSON.stringify(payload)); } catch {}
+    return;
+  }
+  const el = $('liveBanner');
+  if (!el || typeof esc !== 'function') return;
+  if ($('pGuide') && $('pGuide').classList.contains('open')) return;
+  if ($('pRecent') && $('pRecent').classList.contains('open')) return;
+  const mono = esc(String(payload.name || 'TV').slice(0, 2).toUpperCase());
+  const logoHtml = payload.logo
+    ? `<div class="lbLogo"><img src="${esc(safeUrl(payload.logo))}" alt="" onerror="this.remove()"></div>`
+    : `<div class="lbLogo">${mono}</div>`;
+  const numHtml = payload.num ? `<span class="lbNum">#${payload.num}</span>` : '';
+  const nowLine = payload.nowTitle
+    ? `${esc(payload.nowTitle)}${payload.timeRange ? ` · ${esc(payload.timeRange)}` : ''}`
+    : esc(payload.group || 'Live TV');
+  const progHtml = payload.nowTitle && payload.progress > 0
+    ? `<div class="lbProg"><div class="lbProgFill" style="width:${payload.progress}%"></div></div>`
+    : '';
+  const nextHtml = payload.nextTitle ? `<div class="lbNext">Next · ${esc(payload.nextTitle)}</div>` : '';
+  const techHtml = payload.tech ? `<span class="lbTech">${esc(payload.tech)}</span>` : '';
+  el.innerHTML = `${logoHtml}<div class="lbMain"><div class="lbTop">${numHtml}<div class="lbName">${esc(payload.name)}</div></div><div class="lbNow">${nowLine}</div>${progHtml}${nextHtml}</div><div class="lbMeta"><span class="lbLivePill"><span class="lbLiveDot"></span>LIVE</span>${techHtml}</div>`;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+  if (S._liveBannerT) clearTimeout(S._liveBannerT);
+  S._liveBannerT = setTimeout(() => hideLiveBanner(), 3200);
+}
+function clearLiveDigit() {
+  if (S._liveDigitT) { clearTimeout(S._liveDigitT); S._liveDigitT = null; }
+  S._liveDigits = '';
+  const el = $('chNumOsd');
+  if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); }
+  if (typeof window !== 'undefined' && window.TriboonTV && typeof window.TriboonTV.showLiveDigits === 'function') {
+    try { window.TriboonTV.showLiveDigits('', ''); } catch {}
+  }
+}
+function renderLiveDigitOsd() {
+  const digits = String(S._liveDigits || '');
+  const el = $('chNumOsd');
+  if (!digits) { clearLiveDigit(); return; }
+  const hit = liveChannelByNumber(digits);
+  const matchName = hit && hit.item ? liveChannelShortName(hit.item) : 'Channel not found';
+  if (S.playing && S.playing.usingNative && window.TriboonTV && typeof window.TriboonTV.showLiveDigits === 'function') {
+    try { window.TriboonTV.showLiveDigits(digits, matchName); } catch {}
+    return;
+  }
+  if (!el) return;
+  if ($('cnDigits')) $('cnDigits').textContent = digits;
+  if ($('cnMatch')) $('cnMatch').textContent = matchName;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+}
+function commitLiveDigit() {
+  const digits = String(S._liveDigits || '');
+  clearLiveDigit();
+  if (!digits) return false;
+  const hit = liveChannelByNumber(digits);
+  if (!hit || !hit.item) {
+    showLiveNotice(`Channel #${digits} not found`);
+    return false;
+  }
+  playChannel(hit.item, hit.list);
+  return true;
+}
+function pushLiveDigit(d) {
+  const ch = String(d || '').replace(/\D/g, '');
+  if (!ch) return;
+  const cur = String(S._liveDigits || '');
+  S._liveDigits = (cur.length >= 4 ? ch : (cur + ch));
+  renderLiveDigitOsd();
+  if (S._liveDigitT) clearTimeout(S._liveDigitT);
+  S._liveDigitT = setTimeout(() => commitLiveDigit(), 1200);
+}
+function backspaceLiveDigit() {
+  const cur = String(S._liveDigits || '');
+  if (!cur) return false;
+  S._liveDigits = cur.slice(0, -1);
+  if (!S._liveDigits) { clearLiveDigit(); return true; }
+  renderLiveDigitOsd();
+  if (S._liveDigitT) clearTimeout(S._liveDigitT);
+  S._liveDigitT = setTimeout(() => commitLiveDigit(), 1200);
+  return true;
+}
+// ---- Wave 2: Duplicate-Stream Auto-Failover, Show Reminders, Xtream Catch-Up, Watch from Start, Android AFR ----
+function normalizeLiveChannelKey(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/^(us|uk|ca|au|de|fr|es|it|nl|ir|ar|tr|in|mx|br|pt|pl|se|no|dk|fi)\s*[:|/-]\s*/i, '')
+    .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h265|h264|60fps|50fps|30fps|raw|vip|backup|bak|alt|east|west|low|hq|lq|stream|tv)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, '')
+    .trim();
+}
+function findBackupLiveChannel(curItem, triedKeys = new Set()) {
+  if (!curItem) return null;
+  const all = Array.isArray(S.liveChannels) ? S.liveChannels : [];
+  if (all.length < 2) return null;
+  const curIdx = curItem._channel ?? curItem.idx;
+  const curId = String(curItem._chid || curItem.id || '');
+  const curFull = typeof liveChannelByIdx === 'function' ? liveChannelByIdx(curIdx) : null;
+  const curTvg = String((curItem.tvgId || (curFull && curFull.tvgId) || '')).trim().toLowerCase();
+  const curSource = String((curItem.sourceId || (curFull && curFull.sourceId) || '')).trim();
+  const curName = curItem.title || curItem.name || (curFull && curFull.name) || '';
+  const curKey = normalizeLiveChannelKey(curName);
+  const notTried = (c) => {
+    if (!c) return false;
+    const cid = String(c.id || c._chid || '');
+    const cidx = String(c.idx ?? c._channel ?? '');
+    if (cidx === String(curIdx) || (curId && cid === curId)) return false;
+    if (triedKeys.has(`i:${cidx}`) || (cid && triedKeys.has(`c:${cid}`))) return false;
+    return true;
+  };
+  let candidates = [];
+  if (curTvg) {
+    candidates = all.filter((c) => notTried(c) && String(c.tvgId || '').trim().toLowerCase() === curTvg);
+  }
+  if (!candidates.length && curKey.length >= 3) {
+    candidates = all.filter((c) => notTried(c) && normalizeLiveChannelKey(c.name || c.title || '') === curKey);
+  }
+  if (!candidates.length) return null;
+  // Prefer a healthy channel from a DIFFERENT IPTV source first, then another stream on the same source.
+  const crossSource = curSource ? candidates.find((c) => String(c.sourceId || '') !== curSource) : null;
+  const pick = crossSource || candidates[0];
+  return typeof liveItemForPlayerGuide === 'function' ? liveItemForPlayerGuide(pick) : liveItemPayload(pick);
+}
+function resetLiveFailoverState() {
+  if (S._liveFailoverResetT) { clearTimeout(S._liveFailoverResetT); S._liveFailoverResetT = null; }
+  S._liveFailoverTried = new Set();
+  S._liveFailoverHops = 0;
+}
+function tryLiveDuplicateFailover(reason = '') {
+  const p = S.playing;
+  if (!p || !p.item || p.item.type !== 'live') return false;
+  if (S._liveFailoverHops >= 2) return false;
+  if (!S._liveFailoverTried) S._liveFailoverTried = new Set();
+  const curIdx = p.item._channel ?? p.item.idx;
+  const curId = String(p.item._chid || p.item.id || '');
+  S._liveFailoverTried.add(`i:${curIdx}`);
+  if (curId) S._liveFailoverTried.add(`c:${curId}`);
+  const backup = findBackupLiveChannel(p.item, S._liveFailoverTried);
+  if (!backup) return false;
+  S._liveFailoverHops = (S._liveFailoverHops || 0) + 1;
+  S._liveFailoverTried.add(`i:${backup._channel ?? backup.idx}`);
+  if (backup._chid) S._liveFailoverTried.add(`c:${backup._chid}`);
+  const name = typeof liveChannelShortName === 'function' ? liveChannelShortName(backup) : (backup.title || 'backup stream');
+  showLiveNotice(`Switched to backup stream · ${name}`);
+  setTimeout(() => {
+    S._nextPlayFromFailover = true;
+    playChannel(backup, S.liveList || []);
+  }, 60);
+  return true;
+}
+function loadLiveReminders() {
+  if (Array.isArray(S.liveReminders)) return S.liveReminders;
+  try {
+    const raw = localStorage.getItem(profilePrefKey('liveReminders'));
+    const arr = raw ? JSON.parse(raw) : [];
+    const now = Date.now();
+    S.liveReminders = Array.isArray(arr)
+      ? arr.filter((r) => r && Number(r.start) > now - 120000 && r.title).slice(0, 20)
+      : [];
+  } catch {
+    S.liveReminders = [];
+  }
+  return S.liveReminders;
+}
+function saveLiveReminders(list) {
+  const now = Date.now();
+  const clean = (Array.isArray(list) ? list : [])
+    .filter((r) => r && Number(r.start) > now - 120000 && r.title)
+    .sort((a, b) => a.start - b.start)
+    .slice(0, 20);
+  S.liveReminders = clean;
+  try {
+    localStorage.setItem(profilePrefKey('liveReminders'), JSON.stringify(clean));
+    if (typeof syncProfilePrefsUp === 'function') syncProfilePrefsUp();
+  } catch {}
+  return clean;
+}
+function isLiveProgrammeReminded(chIdx, startMs) {
+  const list = loadLiveReminders();
+  return list.some((r) => String(r.idx) === String(chIdx) && Math.abs(Number(r.start) - Number(startMs)) < 60000);
+}
+function toggleLiveReminder(ch, prog) {
+  if (!ch || !prog || !prog.start || !prog.title) return false;
+  const idx = ch._channel ?? ch.idx;
+  const chid = String(ch._chid || ch.id || '');
+  const name = typeof liveChannelShortName === 'function' ? liveChannelShortName(ch) : String(ch.title || ch.name || 'Live TV');
+  const list = loadLiveReminders().slice();
+  const existing = list.findIndex((r) => String(r.idx) === String(idx) && Math.abs(Number(r.start) - Number(prog.start)) < 60000);
+  if (existing >= 0) {
+    list.splice(existing, 1);
+    saveLiveReminders(list);
+    showLiveNotice(`Reminder removed · ${prog.title}`);
+    return false;
+  }
+  list.push({
+    idx,
+    chid,
+    name,
+    title: String(prog.title).slice(0, 120),
+    start: Number(prog.start),
+    stop: Number(prog.stop) || (Number(prog.start) + 3600000),
+  });
+  saveLiveReminders(list);
+  const when = typeof fmtT === 'function' ? fmtT(prog.start) : '';
+  showLiveNotice(`🔔 Reminder set · ${prog.title}${when ? ` (${when})` : ''}`);
+  startLiveReminderLoop();
+  return true;
+}
+function dismissLiveReminderBanner() {
+  const el = $('liveReminderBanner');
+  if (el) { el.classList.remove('open'); el.setAttribute('aria-hidden', 'true'); }
+}
+function showLiveReminderBanner(rem) {
+  const el = $('liveReminderBanner');
+  if (!el || !rem || typeof esc !== 'function') return;
+  const mins = Math.max(0, Math.round((Number(rem.start) - Date.now()) / 60000));
+  const whenTxt = mins <= 0 ? 'Starting now' : `Starts in ${mins} min`;
+  el.innerHTML = `<div class="lrbMain"><div class="lrbEy">🔔 Show Reminder · ${esc(whenTxt)}</div>`
+    + `<div class="lrbTitle">${esc(rem.title)}</div>`
+    + `<div class="lrbSub">${esc(rem.name || 'Live TV')}</div></div>`
+    + `<div class="lrbBtns"><button class="lrbBtn pri" id="lrbWatch">Watch</button><button class="lrbBtn" id="lrbDismiss">Dismiss</button></div>`;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+  const watchBtn = $('lrbWatch');
+  const dismissBtn = $('lrbDismiss');
+  if (dismissBtn) dismissBtn.onclick = () => dismissLiveReminderBanner();
+  if (watchBtn) {
+    watchBtn.onclick = () => {
+      dismissLiveReminderBanner();
+      const hit = typeof findLiveItemByEntry === 'function' ? findLiveItemByEntry({ idx: rem.idx, chid: rem.chid, name: rem.name }) : null;
+      if (hit && hit.item) playChannel(hit.item, hit.list);
+    };
+  }
+  clearTimeout(S._liveRemBannerT);
+  S._liveRemBannerT = setTimeout(dismissLiveReminderBanner, 25000);
+}
+function checkLiveReminders() {
+  const list = loadLiveReminders();
+  if (!list.length) return;
+  const now = Date.now();
+  let changed = false;
+  const remaining = [];
+  for (const r of list) {
+    if (r.start <= now + 65000 && r.start > now - 120000) {
+      changed = true;
+      showLiveReminderBanner(r);
+    } else if (r.start > now + 65000) {
+      remaining.push(r);
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) saveLiveReminders(remaining);
+}
+function startLiveReminderLoop() {
+  if (S._liveReminderInterval) return;
+  S._liveReminderInterval = setInterval(() => {
+    if (S.user) checkLiveReminders();
+  }, 15000);
+}
+async function playLiveCatchup(ch, prog) {
+  if (!ch || !prog || !prog.start) return false;
+  const idx = ch._channel ?? ch.idx;
+  const cid = String(ch._chid || ch.id || '');
+  const dur = Math.max(5, Math.min(360, Math.round(((Number(prog.stop) || (Number(prog.start) + 3600000)) - Number(prog.start)) / 60000)));
+  try {
+    const res = await api(`/api/iptv/catchup/${idx}?cid=${encodeURIComponent(cid)}&start=${Number(prog.start)}&dur=${dur}`);
+    if (!res || !res.streamUrl) {
+      showLiveNotice('Catch-up not available for this programme');
+      return false;
+    }
+    const base = typeof liveItemForPlayerGuide === 'function' ? liveItemForPlayerGuide(ch) : { ...ch };
+    const catchupItem = {
+      ...base,
+      title: `${liveChannelShortName(base)} · ${prog.title || 'Catch-up'}`,
+      _streamUrl: res.streamUrl,
+      _nativeUrl: res.nativeUrl || res.streamUrl,
+      _nativeMime: res.nativeMime || 'video/mp2t',
+      _hlsUrl: '',
+      _nativeFallbackUrl: '',
+      _catchup: true,
+    };
+    showLiveNotice(`↺ Catch-up · ${prog.title || liveChannelShortName(base)}`);
+    await playChannel(catchupItem, S.liveList || []);
+    return true;
+  } catch (e) {
+    showLiveNotice((e && e.message) || 'Catch-up playback unavailable');
+    return false;
+  }
+}
+function cleanLiveTitleForVod(raw) {
+  return String(raw || '')
+    .replace(/\s*[—–|-]\s*(S\d+E\d+|Season\s*\d+|Ep\.?\s*\d+|Part\s*\d+|Live|Encore|New|Repeat).*$/i, '')
+    .replace(/\s*\(\d{4}\)\s*/g, ' ')
+    .replace(/\b(S\d+E\d+|NEW|LIVE|RPT|HD)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function currentLiveNowTitleFor(chIdx) {
+  if (S._liveBannerEpg && String(S._liveBannerEpg.idx) === String(chIdx) && S._liveBannerEpg.nn && S._liveBannerEpg.nn.now && S._liveBannerEpg.nn.now.title) {
+    return String(S._liveBannerEpg.nn.now.title);
+  }
+  if (_liveEpgIdx !== null && String(_liveEpgIdx) === String(chIdx) && Array.isArray(_liveEpgProgs)) {
+    const now = Date.now();
+    const cur = _liveEpgProgs.find((p) => p && p.start <= now && p.stop > now);
+    if (cur && cur.title) return String(cur.title);
+  }
+  return '';
+}
+async function watchLiveShowFromStart(titleOverride = '') {
+  const rawTitle = String(titleOverride || currentLiveNowTitleFor(S.liveCur) || '').trim();
+  const query = cleanLiveTitleForVod(rawTitle);
+  if (!query || query.length < 2) {
+    showLiveNotice('No programme title available to search on-demand');
+    return false;
+  }
+  showLiveNotice(`Searching on-demand for “${query}”…`);
+  try {
+    const [tmdbRes, libRes] = await Promise.all([
+      api('/api/tmdb/search?q=' + encodeURIComponent(query)).catch(() => null),
+      api('/api/libraries/search?q=' + encodeURIComponent(query)).catch(() => null),
+    ]);
+    const libHits = (libRes && Array.isArray(libRes.items)) ? libRes.items : [];
+    const tmdbHits = (tmdbRes && Array.isArray(tmdbRes.results))
+      ? tmdbRes.results.filter((x) => x && (x.media_type === 'movie' || x.media_type === 'tv') && (typeof passesMaturity !== 'function' || passesMaturity(x)))
+      : [];
+    let match = null;
+    if (tmdbHits.length && typeof mapTmdb === 'function') {
+      match = mapTmdb(tmdbHits[0]);
+    } else if (libHits.length) {
+      match = libHits[0];
+    }
+    if (!match) {
+      showLiveNotice(`No on-demand match found for “${query}”`);
+      return false;
+    }
+    if (typeof closePlayerGuide === 'function') closePlayerGuide();
+    if (typeof closePlayer === 'function') closePlayer();
+    if (typeof openDetail === 'function') openDetail(match);
+    return true;
+  } catch {
+    showLiveNotice(`Could not look up “${query}”`);
+    return false;
+  }
+}
+function loadPlayerAfr() {
+  try {
+    const raw = localStorage.getItem(profilePrefKey('playerAfr'));
+    return raw === null ? true : raw !== '0';
+  } catch { return true; }
+}
+function applyPlayerAfr(enabled, { silent = false } = {}) {
+  const on = enabled !== false;
+  S.playerAfr = on;
+  try {
+    localStorage.setItem(profilePrefKey('playerAfr'), on ? '1' : '0');
+    if (!silent && typeof syncProfilePrefsUp === 'function') syncProfilePrefsUp();
+  } catch {}
+  if (typeof window !== 'undefined' && window.TriboonTV && typeof window.TriboonTV.setAutoFrameRate === 'function') {
+    try { window.TriboonTV.setAutoFrameRate(on); } catch {}
+  }
+  if (!silent) toast(`Auto Frame Rate: ${on ? 'On' : 'Off'}`);
+  return on;
 }
 function liveChannelRecordFrom(it) {
   if (!it || it._channel === undefined || it._channel === null) return null;
@@ -31217,6 +31834,7 @@ function focusLiveRecentCard(idx) {
   try { cards[next].focus({ preventScroll: true }); } catch { try { cards[next].focus(); } catch {} }
 }
 function openLiveRecentBar() {
+  hideLiveBanner();
   const el = $('pRecent');
   const grid = $('prGrid');
   if (!el || !grid) return false;
@@ -31264,7 +31882,10 @@ function handleLiveRecentKey(k, e) {
 }
 async function playChannel(it, list) {
   const fromZap = !!S._nextPlayFromZap;
+  const fromFailover = !!S._nextPlayFromFailover;
   S._nextPlayFromZap = false;
+  S._nextPlayFromFailover = false;
+  if (!fromFailover && typeof resetLiveFailoverState === 'function') resetLiveFailoverState();
   cancelPendingLiveZap();
   closeLiveRecentBar();
   if (typeof stopAllBackgroundAudio === 'function') stopAllBackgroundAudio();
@@ -31376,13 +31997,16 @@ async function playChannelWeb(it) {
     schedulePlayerGuideFocusRestore(it._channel);
   }
   $('player').classList.add('live');
+  applyPlayerAspect(loadPlayerAspect(), { silent: true });
   $('pHealth').innerHTML = ''; // live status shows by the title (+ the GO LIVE control) — no duplicate badge by the clock
   renderLiveEpgStrip(S.liveCur);
   $('pSrc').textContent = it.genre || '';
+  showLiveBanner(it);
   if (S.liveEpg) {
     const nn = await fetchEpg(it._channel);
     if (nn && nn.now && nn.now.title && S.liveCur === it._channel) {
       $('pSrc').textContent = `Now · ${nn.now.title}${nn.now.stop ? ` (until ${fmtT(nn.now.stop)})` : ''}${nn.next && nn.next.title ? `  ·  Next · ${nn.next.title}` : ''}`;
+      if ($('liveBanner') && $('liveBanner').classList.contains('open')) showLiveBanner(it, nn);
     }
   }
 }
@@ -31489,6 +32113,31 @@ window.__tvNativeLiveSelect = (chIdx) => {
   const resolved = findLiveItemByEntry({ idx });
   if (resolved && resolved.item) playChannel(resolved.item, resolved.list, { fromZap: false });
 };
+window.__tvNativeLiveMultiview = () => {
+  openMultiViewFromGuide();
+};
+window.__tvNativeLiveDigit = (digit) => {
+  if (!(S.playing && S.playing.item && S.playing.item.type === 'live')) return;
+  pushLiveDigit(digit);
+};
+window.__tvNativeLiveDigitCommit = () => {
+  if (!(S.playing && S.playing.item && S.playing.item.type === 'live')) return;
+  commitLiveDigit();
+};
+window.__tvNativeLiveFailover = () => {
+  return tryLiveDuplicateFailover('native stream failed');
+};
+window.__tvNativeWatchFromStart = () => {
+  watchLiveShowFromStart();
+};
+startLiveReminderLoop();
+if ($('pMultiBtn')) $('pMultiBtn').addEventListener('click', () => { hideLiveBanner(); openMultiViewFromGuide(); });
+if ($('aspectBtn')) $('aspectBtn').addEventListener('click', () => cyclePlayerAspect());
+if ($('video')) $('video').addEventListener('loadedmetadata', () => {
+  if (S.playing && S.playing.item && S.playing.item.type === 'live' && $('liveBanner') && $('liveBanner').classList.contains('open')) {
+    showLiveBanner(S.playing.item);
+  }
+});
 function playerGuideRowByChannel(channel) {
   if (channel === undefined || channel === null) return null;
   return [...document.querySelectorAll('.pgGuideMain .pgRow[data-guide-channel]')]
@@ -31633,13 +32282,17 @@ function liveItemForPlayerGuide(ch) {
   if (!ch) return null;
   if (ch._channel !== undefined) {
     const full = liveChannelByIdx(ch._channel);
-    return full ? { ...ch, sourceId: full.sourceId, xtreamId: full.xtreamId, tvgId: full.tvgId } : ch;
+    return full ? { ...ch, sourceId: full.sourceId, xtreamId: full.xtreamId, tvgId: full.tvgId, _archive: !!full.archive, _archiveDays: full.archiveDays || 0 } : ch;
   }
   return {
     key: ch.key || ('live:' + ch.idx),
     title: ch.name || ch.title || 'Live channel',
     _channel: ch.idx,
     _logo: ch.logo || '',
+    _archive: !!ch.archive,
+    _archiveDays: ch.archiveDays || 0,
+    tvgId: ch.tvgId || '',
+    sourceId: ch.sourceId || '',
     _streamUrl: ch.streamUrl,
     _hlsUrl: ch.hlsUrl || '',
     _nativeUrl: ch.nativeUrl,
@@ -31874,8 +32527,12 @@ async function renderPlayerGuideTimeline(pg, list) {
       const live = p.start <= now && p.stop > now;
       if (p.synthetic) continue; // 3.5.1 guide C: a filler block only repeated the channel name
       const past = p.stop <= now;
-      blocks += `<div class="gProg p${pi++ % 5}${live ? ' live' : ''}${past ? ' past' : ''}${progFitClass(w)}" data-s="${+p.start || 0}" data-e="${+p.stop || 0}" style="left:${l}%;width:${w}%" title="${esc(p.title)} (${fmtH(p.start)}-${fmtH(p.stop)})">
-        <span class="gpT">${esc(p.title)}</span><span class="gpS">${fmtH(p.start)}</span></div>`;
+      const canCatchup = past && !!(ch._archive || ch.archive);
+      const isUpcoming = p.start > now;
+      const reminded = isUpcoming && typeof isLiveProgrammeReminded === 'function' && isLiveProgrammeReminded(ch._channel, p.start);
+      const tag = canCatchup ? '↺ ' : (reminded ? '🔔 ' : '');
+      blocks += `<div class="gProg p${pi++ % 5}${live ? ' live' : ''}${past ? ' past' : ''}${canCatchup ? ' catchup' : ''}${reminded ? ' reminded' : ''}${progFitClass(w)}" data-s="${+p.start || 0}" data-e="${+p.stop || 0}" data-title="${esc(p.title)}"${canCatchup ? ' data-catchup="1"' : ''}${isUpcoming ? ' data-upcoming="1"' : ''} style="left:${l}%;width:${w}%" title="${esc(p.title)} (${fmtH(p.start)}-${fmtH(p.stop)})${canCatchup ? ' · Click to play Catch-up' : (isUpcoming ? ' · Click to set reminder' : '')}">
+        <span class="gpT">${tag}${esc(p.title)}</span><span class="gpS">${fmtH(p.start)}</span></div>`;
     }
     return blocks || '<div class="gProg empty" style="left:0;width:100%"><span class="gpT">No guide info</span></div>';
   };
@@ -31887,7 +32544,8 @@ async function renderPlayerGuideTimeline(pg, list) {
       return;
     }
     const logo = safeUrl(ch._logo);
-    row.innerHTML = `<div class="gCh">${logo ? `<img src="${logo}" loading="lazy">` : `<span class="pgInit">${esc((liveNameParts(ch.title).name || '?')[0])}</span>`}${liveChannelLabelHtml(ch.title)}</div>
+    const archTag = (ch._archive || ch.archive) ? '<span class="gArchiveTag" title="Catch-up archive available">↺</span>' : '';
+    row.innerHTML = `<div class="gCh">${logo ? `<img src="${logo}" loading="lazy">` : `<span class="pgInit">${esc((liveNameParts(ch.title).name || '?')[0])}</span>`}${liveChannelLabelHtml(ch.title)}${archTag}</div>
       <div class="gTl">${tlHtml}</div>`;
   };
   // Progressive channel loading. The in-player guide used to hard-slice the category to
@@ -31910,6 +32568,29 @@ async function renderPlayerGuideTimeline(pg, list) {
       S.pgCatDpadMode = false;
       setPlayerGuideVisualFocus(ch._channel);
     });
+    row.addEventListener('click', (ev) => {
+      const progEl = ev && ev.target && ev.target.closest ? ev.target.closest('.gProg[data-s]') : null;
+      if (progEl && progEl.dataset.catchup === '1' && typeof playLiveCatchup === 'function') {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        playLiveCatchup(ch, {
+          title: progEl.dataset.title || '',
+          start: Number(progEl.dataset.s),
+          stop: Number(progEl.dataset.e),
+        });
+        return;
+      }
+      if (progEl && progEl.dataset.upcoming === '1' && typeof toggleLiveReminder === 'function') {
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+        toggleLiveReminder(ch, {
+          title: progEl.dataset.title || '',
+          start: Number(progEl.dataset.s),
+          stop: Number(progEl.dataset.e),
+        });
+        fillPlayerGuideRow(row, ch, false);
+      }
+    }, true);
     row.addEventListener('click', async () => {
       setPlayerGuideVisualFocus(ch._channel);
       await playChannel(ch, selectedList);
@@ -41426,10 +42107,10 @@ function focusDrawer(i) {
 }
 function ctlButtons() {
   if (S.playing && S.playing.live) {
-    return ['chGuide', 'chPrevBtn', 'playPause', 'liveBtn', 'chNextBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'fsBtn', 'statsBtn']
+    return ['chGuide', 'pMultiBtn', 'chPrevBtn', 'playPause', 'liveBtn', 'chNextBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']
       .map((id) => $(id)).filter((b) => b && !b.hidden && !b.disabled && !b.classList.contains('disabled') && b.style.display !== 'none' && b.offsetParent !== null);
   }
-  return ['chGuide', 'aboutBtn', 'back10', 'playPause', 'fwd30', 'nextEpBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'fsBtn', 'statsBtn']
+  return ['chGuide', 'aboutBtn', 'back10', 'playPause', 'fwd30', 'nextEpBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']
     .map((id) => $(id)).filter((b) => b && !b.hidden && !b.disabled && !b.classList.contains('disabled') && b.style.display !== 'none' && b.offsetParent !== null);
 }
 function focusSeek() {
@@ -41922,10 +42603,13 @@ document.addEventListener('keydown', (e) => {
   const onSearchMicPrintable = S.view === 'search'
     && k.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey
     && (document.activeElement === $('micBtn') || ($('micBtn') && $('micBtn').classList.contains('focus')));
-  if (!onSearchMicPrintable && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', ' ', 'f', 'F', '2', '3', '4', 'PageUp', 'PageDown', '[', ']',
+  if (!onSearchMicPrintable && !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Backspace', ' ', 'f', 'F', 'z', 'Z', 'w', 'W',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'PageUp', 'PageDown', '[', ']',
     'ChannelUp', 'ChannelDown',
     'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious', 'MediaNextTrack', 'MediaPreviousTrack'].includes(k)) return;
-  if ((k === 'f' || k === 'F') && S.view !== 'player') return; // F = fullscreen, player only
+  if ((k === 'f' || k === 'F' || k === 'z' || k === 'Z') && S.view !== 'player') return; // F = fullscreen, Z = aspect ratio, player only
+  if ((k === 'w' || k === 'W') && !(S.view === 'player' && $('player').classList.contains('live'))) return; // W = watch from start, Live TV only
+  if (/^[0156789]$/.test(k) && !(S.view === 'player' && $('player').classList.contains('live'))) return;
   if ((k === '[' || k === ']' || k === 'ChannelUp' || k === 'ChannelDown') && !(S.view === 'player' && $('player').classList.contains('live'))) return;
   if ($('pwModal').classList.contains('open')) {
     e.preventDefault();
@@ -41951,7 +42635,6 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   if ((k === 'ChannelUp' || k === 'ChannelDown') && S.view === 'player' && $('player').classList.contains('live')) {
     zapChannel(k === 'ChannelUp' ? 1 : -1);
-    showOsd();
     return;
   }
   if (/^Media(PlayPause|Play|Pause|Stop|TrackNext|TrackPrevious|NextTrack|PreviousTrack)$/.test(k)) {
@@ -42197,6 +42880,14 @@ document.addEventListener('keydown', (e) => {
       handleLiveRecentKey(k, e);
       return;
     }
+    if (isLivePlayer && !$('pGuide').classList.contains('open')) {
+      if (/^[0-9]$/.test(k)) { pushLiveDigit(k); return; }
+      if (S._liveDigits) {
+        if (k === 'Enter' && !e.repeat) { commitLiveDigit(); return; }
+        if (k === 'Backspace') { backspaceLiveDigit(); return; }
+        if (k === 'Escape') { clearLiveDigit(); return; }
+      }
+    }
     const liveOverlayFree = isLivePlayer && osdWasHidden && !$('pGuide').classList.contains('open')
       && !$('trackMenu').classList.contains('open') && !$('vlcPanel').classList.contains('show')
       && !$('upNext').classList.contains('show') && !liveSplitEnabled();
@@ -42216,6 +42907,13 @@ document.addEventListener('keydown', (e) => {
           openLiveRecentBar();
         }, LIVE_RIGHT_HOLD_MS);
       }
+      return;
+    }
+    // Quiet Live TV shortcuts handled BEFORE waking full OSD so #liveBanner and aspect toast stay unobscured.
+    if (k === 'z' || k === 'Z') { cyclePlayerAspect(); return; }
+    if ((k === 'w' || k === 'W') && isLivePlayer && !$('pGuide').classList.contains('open')) { watchLiveShowFromStart(); return; }
+    if (isLivePlayer && !$('pGuide').classList.contains('open') && (k === 'PageUp' || k === 'PageDown' || k === '[' || k === ']')) {
+      zapChannel((k === 'PageUp' || k === ']') ? 1 : -1);
       return;
     }
     // 3.5.1: the guide covers the controls; waking them on every guide key cost a redraw per press.
@@ -42428,6 +43126,8 @@ document.addEventListener('keydown', (e) => {
       return closePlayer();
     }
     if (k === 'f' || k === 'F') return toggleFullscreen();
+    if (k === 'z' || k === 'Z') return cyclePlayerAspect();
+    if ((k === 'w' || k === 'W') && $('player').classList.contains('live')) return watchLiveShowFromStart();
     if (k === ' ') return togglePlay();
     if (k === 'ArrowLeft') {
       if (liveSplitEnabled() && !playerControlButtonFocused()) return setLiveSplitPaneFocus(0);

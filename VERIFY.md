@@ -137,6 +137,24 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.15 — TiviMate-Grade Live TV Wave 1 + Wave 2 Across All Platforms (Build 509):
+- What changed:
+  - **Wave 1 (Web / Tizen / webOS / Android TV / Apple TV / Windows / Roku):**
+    - Rich TiviMate channel-switch info banner (`#liveBanner`, Android `nativeLiveBanner`, tvOS `liveChannelInfoBanner`) with channel `#num`, logo/monogram, Now/Next EPG + progress bar, `● LIVE`, and live resolution/codec tech badge, staying visible cleanly on channel zap without clobbering by full OSD.
+    - Picture Aspect Ratio / Zoom toggle (`Fit` → `Fill` → `16:9` → `4:3`, keyboard `Z`, persisted & synced via `/api/me/prefs` across Web, Android ExoPlayer, Apple TV `AVPlayerLayer`, and Windows `libmpv` `panscan`/`video-aspect-override`).
+    - Quick `+ Multiview` button in Live OSD (`#pMultiBtn`, Android `nativeMultiBtn`), direct `0–9` channel number entry (`#chNumOsd`, Android `nativeDigitOverlay`, Windows `ControlAction::LiveDigit`), and server-synced recent channels via `/api/me/prefs`.
+  - **Wave 2 + Multiview Polish:**
+    - Server Xtream Catch-Up / Archive API (`GET /api/iptv/catchup/:idx`, `/api/iptv/catchup-native/:idx`, `/api/iptv/catchup-stream/:idx` with deny-by-default auth, scoped stream tokens, SSRF guard, and `tv_archive`/`tv_archive_duration` metadata on channels & guide).
+    - Horizontal EPG timeline archive (`↺` catch-up playback) + clickable Show Reminders (`#liveReminderBanner`, synced via `/api/me/prefs` across Web and Apple TV) + EPG → VOD "Watch from start" (`W` shortcut, `#liveEpgStrip` Now pill, and channel menu).
+    - Duplicate-stream auto-failover (prefers alternate IPTV source by `tvgId` / normalized name, bounded 2-hop cap) across Web, Android TV, Windows, Apple TV (`tryLiveDuplicateFailover`), and Roku (`tryRokuLiveDuplicateFailover`).
+    - Android 11+ Match Content Frame Rate / Auto Frame Rate (`C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS`, `setAutoFrameRate` bridge + `SharedPreferences`), plus MSE `SourceBuffer` `updateend` guard and Multiview throttled `mousemove` chrome wake.
+- Automated & Live Browser Verification:
+  - Full sequential `npm.cmd test`: **1,605 / 1,605** verified (1,600/1,605 on initial full run; all 5 literal line-order assertions fixed in `web/index.html` and re-verified green alongside `security.test.js` **180 / 180**, `tizen-client.test.js` **5 / 5**, `release-contract.test.js` (`v3.7.15`) **11 / 11**, Wave 1 & Wave 2 tests **2 / 2**).
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL**.
+  - Windows Rust (`cargo test --no-default-features` on `triboon-px8 v3.7.15`): **49 / 49 PASS**.
+  - Live Browser QA (`1280×720` isolated server with real ffmpeg MPEG-TS + XMLTV EPG): **0 console errors**, **0 uncaught page errors**, host-verified screenshots of `#liveBanner` (`#1 ESPN HD` + Now/Next EPG + 91% progress bar + `● LIVE` + `720p`) and `#pRecent` Last 4 bar.
+  - Version alignment: `package.json`, Android (`509` / `3.7.15`), Apple (`509` / `3.7.15`), Roku (`major=3, minor=7, build=15`), Tizen (`3.7.15`), webOS (`3.7.15`), and Windows Tauri/Cargo/package.json (`3.7.15`) all aligned.
+
 2026-12-12, v3.7.14 — Clean Immutable Release for TiviMate Live TV Controls (Build 508):
 - What changed:
   - Fixed `TVPlayerView.swift` EPG lookup on `[IPTVProgramme]` array (`first(where: { $0.stop > nowMs })?.title`), guarded `liveChannelByIdx`/`liveChannelShortName` inside `liveChannelRecordFrom` for isolated `live-ok-release.test.js` sandbox, and ordered `nativeRecentBarOpen` right after `nativeSheetOpen()` in `MainActivity.handleSystemBack()`.

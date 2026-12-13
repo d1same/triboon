@@ -981,6 +981,33 @@ final class TVAppState: ObservableObject {
                 menuPrefs = decoded
                 UserDefaults.standard.set(menuRaw, forKey: localMenuPrefsKey())
             }
+            if let recentRaw = srvPrefs["liveRecent"],
+               let data = recentRaw.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                let idxs = arr.compactMap { ($0["idx"] as? Int) ?? (($0["idx"] as? String).flatMap(Int.init)) }
+                if !idxs.isEmpty {
+                    recentLiveChannelIdxs = Array(idxs.prefix(5))
+                    UserDefaults.standard.set(recentLiveChannelIdxs, forKey: Self.recentLiveKey)
+                }
+            }
+            if let asp = srvPrefs["playerAspect"], ["fit", "fill", "16:9", "4:3"].contains(asp) {
+                playerAspectMode = asp
+                UserDefaults.standard.set(asp, forKey: Self.playerAspectKey)
+            }
+            if let remRaw = srvPrefs["liveReminders"],
+               let data = remRaw.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                let nowMs = Date().timeIntervalSince1970 * 1000
+                liveReminders = arr.compactMap { item -> LiveShowReminder? in
+                    guard let title = item["title"] as? String,
+                          let start = (item["start"] as? Double) ?? (item["start"] as? Int).map(Double.init),
+                          start > nowMs - 120_000 else { return nil }
+                    let idx = (item["idx"] as? Int) ?? ((item["idx"] as? String).flatMap(Int.init)) ?? -1
+                    let name = (item["name"] as? String) ?? "Live TV"
+                    let stop = (item["stop"] as? Double) ?? (start + 3_600_000)
+                    return LiveShowReminder(idx: idx, channelName: name, title: title, start: start, stop: stop)
+                }
+            }
         }
         if let tMovies { trendingMovies = tMovies.results }
         if let tShows { trendingShows = tShows.results }
@@ -1607,7 +1634,10 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled { self.showError(for: error) }
+                if !Task.isCancelled {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
+                    self.showError(for: error)
+                }
             }
         }
         playbackStartTask = task
@@ -1719,7 +1749,10 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled { self.showError(for: error) }
+                if !Task.isCancelled {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
+                    self.showError(for: error)
+                }
             }
         }
         playbackStartTask = task
@@ -1808,7 +1841,10 @@ final class TVAppState: ObservableObject {
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
             } catch {
-                if !Task.isCancelled { self.showError(for: error) }
+                if !Task.isCancelled {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
+                    self.showError(for: error)
+                }
             }
         }
         playbackStartTask = task
@@ -1909,7 +1945,10 @@ final class TVAppState: ObservableObject {
                 self.isStartingPlayback = false
                 self.playback.load(req)
             } catch {
-                if !Task.isCancelled { self.showError(for: error) }
+                if !Task.isCancelled {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
+                    self.showError(for: error)
+                }
             }
         }
         playbackStartTask = task
@@ -2375,13 +2414,18 @@ final class TVAppState: ObservableObject {
 
     @Published var activeLiveChannelIdx: Int?
     @Published var liveZapToast: String?
+    @Published var liveBannerVisible: Bool = false
     @Published var recentLiveChannelIdxs: [Int] = []
+    @Published var playerAspectMode: String = UserDefaults.standard.string(forKey: "triboon.tv.playerAspect") ?? "fit"
     private static let recentLiveKey = "triboon.tv.recentLiveChannels"
+    private static let playerAspectKey = "triboon.tv.playerAspect"
     private var liveDwellChannelIdx: Int?
     private var liveDwellStartedAt: Date?
     private var liveDwellIntentional: Bool = false
     private var liveDwellTask: Task<Void, Never>?
     private var liveZapToastTask: Task<Void, Never>?
+    private var liveBannerTask: Task<Void, Never>?
+    private var livePrefsSyncTask: Task<Void, Never>?
     private var liveZapTask: Task<Void, Never>?
     private var errorBannerTask: Task<Void, Never>?
 
@@ -2436,6 +2480,144 @@ final class TVAppState: ObservableObject {
         if next.count > 5 { next = Array(next.prefix(5)) }
         recentLiveChannelIdxs = next
         UserDefaults.standard.set(next, forKey: Self.recentLiveKey)
+        let compact: [[String: Any]] = next.compactMap { cid in
+            guard let ch = channel(forIdx: cid) else { return ["idx": cid, "name": "Live TV"] }
+            return ["idx": ch.idx, "chid": ch.id, "name": ch.name, "group": ch.group ?? ""]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: compact),
+           let json = String(data: data, encoding: .utf8) {
+            syncServerProfilePref(key: "liveRecent", value: json)
+        }
+    }
+
+    private func syncServerProfilePref(key: String, value: String) {
+        serverProfilePrefs[key] = value
+        let snapshot = serverProfilePrefs
+        let pid = activeProfileId
+        let client = api
+        livePrefsSyncTask?.cancel()
+        livePrefsSyncTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled, let client else { return }
+            try? await client.saveProfilePrefs(profileId: pid, prefs: snapshot)
+        }
+    }
+
+    var playerAspectLabel: String {
+        switch playerAspectMode {
+        case "fill": return "Fill"
+        case "16:9": return "16:9"
+        case "4:3": return "4:3"
+        default: return "Fit"
+        }
+    }
+
+    func cyclePlayerAspect() {
+        let order = ["fit", "fill", "16:9", "4:3"]
+        let cur = order.firstIndex(of: playerAspectMode) ?? 0
+        let next = order[(cur + 1) % order.count]
+        playerAspectMode = next
+        UserDefaults.standard.set(next, forKey: Self.playerAspectKey)
+        syncServerProfilePref(key: "playerAspect", value: next)
+        showLiveZapToast("Aspect: \(playerAspectLabel)")
+    }
+
+    func showLiveChannelBanner() {
+        liveBannerVisible = true
+        liveBannerTask?.cancel()
+        liveBannerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard !Task.isCancelled else { return }
+            self?.liveBannerVisible = false
+        }
+    }
+
+    func hideLiveChannelBanner() {
+        liveBannerTask?.cancel()
+        liveBannerTask = nil
+        liveBannerVisible = false
+    }
+
+    struct LiveShowReminder: Identifiable, Equatable {
+        let idx: Int
+        let channelName: String
+        let title: String
+        let start: Double
+        let stop: Double
+        var id: String { "\(idx):\(Int(start))" }
+    }
+
+    @Published var liveReminders: [LiveShowReminder] = []
+    private var liveFailoverTriedIdxs: Set<Int> = []
+    private var liveFailoverHops: Int = 0
+
+    func normalizeLiveChannelKey(_ raw: String) -> String {
+        let lowered = raw.lowercased()
+            .replacingOccurrences(of: #"\[[^\]]*\]|\([^)]*\)"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"^(us|uk|ca|au|de|fr|es|it|nl|ir|ar|tr)\s*[:|/-]\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\b(4k|uhd|fhd|hd|sd|hevc|h265|60fps|50fps|raw|vip|backup|alt|east|west|tv)\b"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "", options: .regularExpression)
+        return lowered
+    }
+
+    func findBackupLiveChannel(for channel: IPTVChannel, excluding tried: Set<Int>) -> IPTVChannel? {
+        let curKey = normalizeLiveChannelKey(channel.name)
+        guard curKey.count >= 3 else { return nil }
+        let curSrc = channel.id.split(separator: ":").first.map(String.init) ?? ""
+        let pool = iptvChannels.filter { $0.idx != channel.idx && !tried.contains($0.idx) }
+        let nameMatches = pool.filter { normalizeLiveChannelKey($0.name) == curKey }
+        if !curSrc.isEmpty,
+           let cross = nameMatches.first(where: { ($0.id.split(separator: ":").first.map(String.init) ?? "") != curSrc }) {
+            return cross
+        }
+        return nameMatches.first
+    }
+
+    func tryLiveDuplicateFailover(for channel: IPTVChannel) -> Bool {
+        guard liveFailoverHops < 2 else { return false }
+        liveFailoverTriedIdxs.insert(channel.idx)
+        guard let backup = findBackupLiveChannel(for: channel, excluding: liveFailoverTriedIdxs) else { return false }
+        liveFailoverHops += 1
+        liveFailoverTriedIdxs.insert(backup.idx)
+        showLiveZapToast("Switched to backup · \(backup.name)")
+        Task { await playIPTVChannel(backup, fromZap: false, fromFailover: true) }
+        return true
+    }
+
+    func resetLiveFailover() {
+        liveFailoverTriedIdxs.removeAll()
+        liveFailoverHops = 0
+    }
+
+    func toggleLiveReminder(channel: IPTVChannel, programme: IPTVProgramme) {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var next = liveReminders.filter { $0.start > nowMs - 120_000 }
+        if let existing = next.firstIndex(where: { $0.idx == channel.idx && abs($0.start - programme.start) < 60_000 }) {
+            next.remove(at: existing)
+            showLiveZapToast("Reminder removed · \(programme.title)")
+        } else {
+            next.append(LiveShowReminder(idx: channel.idx, channelName: channel.name, title: programme.title, start: programme.start, stop: programme.stop))
+            next.sort { $0.start < $1.start }
+            if next.count > 20 { next = Array(next.prefix(20)) }
+            showLiveZapToast("Reminder set · \(programme.title)")
+        }
+        liveReminders = next
+        let serialized: [[String: Any]] = next.map {
+            ["idx": $0.idx, "name": $0.channelName, "title": $0.title, "start": $0.start, "stop": $0.stop]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: serialized),
+           let json = String(data: data, encoding: .utf8) {
+            syncServerProfilePref(key: "liveReminders", value: json)
+        }
+    }
+
+    func channelNumber(for idx: Int?) -> Int? {
+        guard let idx else { return nil }
+        let scoped = channels(inCategory: activeLiveZapCategory)
+        let list = scoped.isEmpty ? iptvChannels : scoped
+        if let pos = list.firstIndex(where: { $0.idx == idx }) { return pos + 1 }
+        if let pos = iptvChannels.firstIndex(where: { $0.idx == idx }) { return pos + 1 }
+        return nil
     }
 
     private func commitLiveDwell(force: Bool = false) {
@@ -2491,8 +2673,9 @@ final class TVAppState: ObservableObject {
         }
     }
 
-    func playIPTVChannel(_ channel: IPTVChannel, zapScopeCategory: String? = nil, fromZap: Bool = false) async {
+    func playIPTVChannel(_ channel: IPTVChannel, zapScopeCategory: String? = nil, fromZap: Bool = false, fromFailover: Bool = false) async {
         guard let api, let origin = serverOrigin else { return }
+        if !fromFailover { resetLiveFailover() }
         if let zapScopeCategory, !zapScopeCategory.isEmpty {
             activeLiveZapCategory = zapScopeCategory
         }
@@ -2501,6 +2684,7 @@ final class TVAppState: ObservableObject {
         isStartingPlayback = true
         errorBanner = nil
         activeLiveChannelIdx = channel.idx
+        showLiveChannelBanner()
         // Ensure Now/Next EPG is populated for the Live TV player OSD strip.
         if iptvGuideByIdx[channel.idx] == nil {
             Task { @MainActor [weak self] in
@@ -2533,6 +2717,7 @@ final class TVAppState: ObservableObject {
                 guard !Task.isCancelled, self.activeLiveChannelIdx == channel.idx else { return }
                 let urls = resp.orderedAppleURLs(baseOrigin: origin)
                 guard !urls.isEmpty else {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
                     self.showError("Live TV stream is unavailable.")
                     return
                 }
@@ -2555,7 +2740,10 @@ final class TVAppState: ObservableObject {
                 self.startActivityLoop()
                 self.reportPresenceNow(state: "watching", title: "Live TV", view: "livetv")
             } catch {
-                if !Task.isCancelled { self.showError(for: error) }
+                if !Task.isCancelled {
+                    if self.tryLiveDuplicateFailover(for: channel) { return }
+                    self.showError(for: error)
+                }
             }
         }
         playbackStartTask = task
@@ -2580,6 +2768,7 @@ final class TVAppState: ObservableObject {
 
     func stopPlayback(saveProgress: Bool = true) {
         commitLiveDwell(force: false)
+        hideLiveChannelBanner()
         liveZapTask?.cancel()
         liveZapTask = nil
         clearPlaybackSideTasks()

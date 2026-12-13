@@ -178,6 +178,7 @@ body.controls-hidden .controls { opacity: 0; transform: translateY(18px); pointe
 .control:hover svg, .control:focus-visible svg { filter: none; }
 .control.primary:hover, .control.primary:focus-visible { background: #edeff3; }
 .control.optional[hidden] { display: none; }
+#aspect { width: auto; min-width: 46px; padding: 0 9px; font: 700 11px/1 ui-monospace, 'Cascadia Mono', Consolas, monospace; letter-spacing: .04em; }
 .favorite-on { color: var(--amber); }
 .volume-wrap { display: flex; align-items: center; }
 #volume { width: 75px; height: 20px; appearance: none; background: transparent; }

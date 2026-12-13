@@ -256,6 +256,27 @@ public class MainActivity extends Activity {
         nativeRightHoldTriggered = true;
         openNativeRecentChannels();
     };
+    private LinearLayout nativeLiveBanner;
+    private TextView nativeBannerNum;
+    private TextView nativeBannerTitle;
+    private TextView nativeBannerNow;
+    private View nativeBannerProgTrack;
+    private View nativeBannerProgFill;
+    private TextView nativeBannerNext;
+    private TextView nativeBannerTech;
+    private final Runnable nativeHideLiveBanner = () -> {
+        if (nativeLiveBanner != null) nativeLiveBanner.setVisibility(View.GONE);
+    };
+    private LinearLayout nativeDigitOverlay;
+    private TextView nativeDigitText;
+    private TextView nativeDigitMatch;
+    private final Runnable nativeHideDigitOverlay = () -> {
+        if (nativeDigitOverlay != null) nativeDigitOverlay.setVisibility(View.GONE);
+    };
+    private TextView nativeMultiBtn;
+    private TextView nativeAspectBtn;
+    private int nativeAspectMode = 0; // 0=Fit, 1=Fill, 2=16:9, 3=4:3
+    private boolean nativeAutoFrameRate = true; // Android 11+ Match Content Frame Rate (AFR)
     private ImageButton nativeGuideBtn;
     private ImageButton nativeAboutBtn;
     private ImageButton nativeCcBtn;
@@ -1964,6 +1985,45 @@ public class MainActivity extends Activity {
                 final String msg = message == null ? "" : message.trim();
                 if (msg.isEmpty()) return;
                 runOnUiThread(() -> Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show());
+            }
+
+            @android.webkit.JavascriptInterface
+            public void showLiveBanner(String json) {
+                if (!trustedBridgeOrigin() || json == null) return;
+                final String raw = json;
+                runOnUiThread(() -> showNativeLiveBannerFromJson(raw));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void showLiveDigits(String digits, String matchName) {
+                if (!trustedBridgeOrigin()) return;
+                final String d = digits == null ? "" : digits.trim();
+                final String m = matchName == null ? "" : matchName.trim();
+                runOnUiThread(() -> showNativeLiveDigitsOverlay(d, m));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void setAutoFrameRate(boolean enabled) {
+                if (!trustedBridgeOrigin()) return;
+                runOnUiThread(() -> {
+                    nativeAutoFrameRate = enabled;
+                    try {
+                        getSharedPreferences("triboon_player", MODE_PRIVATE)
+                                .edit().putBoolean("auto_frame_rate", enabled).apply();
+                    } catch (Throwable ignored) {}
+                    applyNativeAutoFrameRate();
+                });
+            }
+
+            @android.webkit.JavascriptInterface
+            public boolean getAutoFrameRate() {
+                if (!trustedBridgeOrigin()) return true;
+                try {
+                    return getSharedPreferences("triboon_player", MODE_PRIVATE)
+                            .getBoolean("auto_frame_rate", true);
+                } catch (Throwable ignored) {
+                    return nativeAutoFrameRate;
+                }
             }
 
             @android.webkit.JavascriptInterface
@@ -4153,6 +4213,31 @@ public class MainActivity extends Activity {
         nativeGuideBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) openNativeLiveGuide(); });
         leftControls.addView(nativeGuideBtn);
 
+        nativeMultiBtn = new TextView(this);
+        nativeMultiBtn.setText("+ MULTI");
+        nativeMultiBtn.setTextColor(0xFFF3EFF7);
+        nativeMultiBtn.setTextSize(10);
+        nativeMultiBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        nativeMultiBtn.setGravity(android.view.Gravity.CENTER);
+        nativeMultiBtn.setPadding(dp(11), 0, dp(11), 0);
+        nativeMultiBtn.setContentDescription("Add screen Multiview");
+        nativeMultiBtn.setBackground(nativeButtonBg(false, false));
+        nativeMultiBtn.setFocusable(true);
+        nativeMultiBtn.setClickable(true);
+        nativeMultiBtn.setVisibility(View.GONE);
+        nativeMultiBtn.setOnFocusChangeListener((v, has) -> {
+            v.setBackground(nativeButtonBg(has, false));
+            ((TextView) v).setTextColor(has ? 0xFF14161A : 0xFFF3EFF7);
+            v.setElevation(has ? dp(4) : 0);
+            if (has) showNativeChrome(false);
+        });
+        nativeMultiBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) openNativeMultiview(); });
+        nativeMultiBtn.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
+        LinearLayout.LayoutParams multiLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        multiLp.setMargins(dp(8), 0, dp(4), 0);
+        leftControls.addView(nativeMultiBtn, multiLp);
+
         nativeAboutBtn = nativeButton(R.drawable.ic_player_about, "About this title", false);
         nativeAboutBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) showNativeTitleInfo(); });
         leftControls.addView(nativeAboutBtn);
@@ -4239,6 +4324,32 @@ public class MainActivity extends Activity {
         nativeQualityBtn = nativeButton(R.drawable.ic_player_quality, "Quality", false);
         nativeQualityBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) showNativeQualityMenu(); });
         rightControls.addView(nativeQualityBtn);
+
+        nativeAspectMode = getSharedPreferences("triboon_player", MODE_PRIVATE).getInt("aspect_mode", 0);
+        nativeAspectBtn = new TextView(this);
+        nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+        nativeAspectBtn.setTextColor(0xFFF3EFF7);
+        nativeAspectBtn.setTextSize(10);
+        nativeAspectBtn.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        nativeAspectBtn.setGravity(android.view.Gravity.CENTER);
+        nativeAspectBtn.setPadding(dp(11), 0, dp(11), 0);
+        nativeAspectBtn.setContentDescription("Aspect ratio");
+        nativeAspectBtn.setBackground(nativeButtonBg(false, false));
+        nativeAspectBtn.setFocusable(true);
+        nativeAspectBtn.setClickable(true);
+        nativeAspectBtn.setOnFocusChangeListener((v, has) -> {
+            v.setBackground(nativeButtonBg(has, false));
+            ((TextView) v).setTextColor(has ? 0xFF14161A : 0xFFF3EFF7);
+            v.setElevation(has ? dp(4) : 0);
+            if (has) showNativeChrome(false);
+        });
+        nativeAspectBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) cycleNativeAspectMode(); });
+        nativeAspectBtn.setOnKeyListener((v, code, e) -> handleNativeSurfaceKey(e));
+        LinearLayout.LayoutParams aspectLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        aspectLp.setMargins(dp(4), 0, dp(4), 0);
+        rightControls.addView(nativeAspectBtn, aspectLp);
+        applyNativeAspectMode(nativeAspectMode, true);
 
         nativeStatsBtn = nativeButton(R.drawable.ic_player_info, "Playback stats", false);
         nativeStatsBtn.setOnClickListener(v -> { if (consumeNativeControlClick(v)) showNativeStatsSheet(); });
@@ -5668,6 +5779,11 @@ public class MainActivity extends Activity {
                         // second behind, so a hiccup made the picture play that second again.
                         .setSeekParameters(SeekParameters.EXACT)
                         .build();
+                try {
+                    nativeAutoFrameRate = getSharedPreferences("triboon_player", MODE_PRIVATE)
+                            .getBoolean("auto_frame_rate", true);
+                } catch (Throwable ignored) {}
+                applyNativeAutoFrameRate();
                 nativePlayer.setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -5978,6 +6094,11 @@ public class MainActivity extends Activity {
             nativePlayerBadge.setVisibility(chromeQuality.isEmpty() ? View.GONE : View.VISIBLE);
             if (nativeChromeQuality != null) nativeChromeQuality.setText("");
             if (nativeGuideBtn != null) nativeGuideBtn.setVisibility(View.VISIBLE);
+        if (nativeMultiBtn != null) nativeMultiBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
+        if (nativeAspectBtn != null) {
+            nativeAspectBtn.setVisibility(View.VISIBLE);
+            nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+        }
             if (nativeAboutBtn != null) nativeAboutBtn.setVisibility(isLiveMode || !nativeAboutAvailable ? View.GONE : View.VISIBLE);
             if (isLiveMode) hideNativeTitleInfo(false);
             nativeNextBtn.setVisibility(hasNext ? View.VISIBLE : View.GONE);
@@ -6094,6 +6215,7 @@ public class MainActivity extends Activity {
 
     private void showNativeChrome(boolean focusPlay) {
         if (nativeChrome == null) return;
+        hideNativeLiveBannerNow();
         if (nativeControlShade != null) nativeControlShade.setVisibility(View.VISIBLE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         nativeChrome.setVisibility(View.VISIBLE);
@@ -6982,9 +7104,309 @@ public class MainActivity extends Activity {
         return code == KeyEvent.KEYCODE_DPAD_DOWN;
     }
 
+    private String nativeAspectLabel(int mode) {
+        switch (mode) {
+            case 1: return "FILL";
+            case 2: return "16:9";
+            case 3: return "4:3";
+            default: return "FIT";
+        }
+    }
+
+    private void applyNativeAspectMode(int mode, boolean silent) {
+        nativeAspectMode = ((mode % 4) + 4) % 4;
+        if (nativePlayerView != null) {
+            View frame = nativePlayerView.findViewById(androidx.media3.ui.R.id.exo_content_frame);
+            if (nativeAspectMode == 1) {
+                nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+            } else if (nativeAspectMode == 2) {
+                nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
+            } else if (nativeAspectMode == 3) {
+                nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                if (frame instanceof AspectRatioFrameLayout) {
+                    ((AspectRatioFrameLayout) frame).setAspectRatio(4f / 3f);
+                }
+            } else {
+                nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+                if (frame instanceof AspectRatioFrameLayout && nativePlayer != null) {
+                    androidx.media3.common.VideoSize vs = nativePlayer.getVideoSize();
+                    if (vs.width > 0 && vs.height > 0) {
+                        ((AspectRatioFrameLayout) frame).setAspectRatio((vs.width * vs.pixelWidthHeightRatio) / (float) vs.height);
+                    }
+                }
+            }
+        }
+        if (nativeAspectBtn != null) nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+        try {
+            getSharedPreferences("triboon_player", MODE_PRIVATE).edit().putInt("aspect_mode", nativeAspectMode).apply();
+        } catch (Exception ignored) {}
+        if (!silent) showNativePlayerToast("Aspect: " + nativeAspectLabel(nativeAspectMode));
+    }
+
+    private void cycleNativeAspectMode() {
+        applyNativeAspectMode((nativeAspectMode + 1) % 4, false);
+        scheduleNativeChromeHide();
+    }
+
+    private void applyNativeAutoFrameRate() {
+        if (nativePlayer == null) return;
+        try {
+            nativePlayer.setVideoChangeFrameRateStrategy(
+                    nativeAutoFrameRate
+                            ? C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                            : C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            );
+        } catch (Throwable ignored) {}
+    }
+
+    private void openNativeMultiview() {
+        if (web == null) return;
+        cancelNativeRightHold();
+        closeNativeRecentBar();
+        hideNativeLiveBannerNow();
+        hideNativeLiveDigitsNow();
+        closeNativePlayback(false);
+        web.evaluateJavascript("window.__tvNativeLiveMultiview && window.__tvNativeLiveMultiview()", null);
+    }
+
+    private void hideNativeLiveBannerNow() {
+        nativeToastHandler.removeCallbacks(nativeHideLiveBanner);
+        if (nativeLiveBanner != null) nativeLiveBanner.setVisibility(View.GONE);
+    }
+
+    private void hideNativeLiveDigitsNow() {
+        nativeToastHandler.removeCallbacks(nativeHideDigitOverlay);
+        if (nativeDigitOverlay != null) nativeDigitOverlay.setVisibility(View.GONE);
+    }
+
+    private String currentNativeTechBadge() {
+        if (nativePlayer == null) return "";
+        try {
+            androidx.media3.common.Format vf = nativePlayer.getVideoFormat();
+            androidx.media3.common.Format af = nativePlayer.getAudioFormat();
+            java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+            if (vf != null && vf.height > 0) {
+                parts.add(vf.height >= 2000 ? "4K" : (vf.height >= 1000 ? "1080p" : (vf.height >= 680 ? "720p" : (vf.height + "p"))));
+                if (vf.frameRate > 1f && vf.frameRate < 240f) parts.add(Math.round(vf.frameRate) + "fps");
+            }
+            if (af != null && af.channelCount >= 6) parts.add("5.1");
+            return android.text.TextUtils.join(" · ", parts);
+        } catch (Exception ignored) { return ""; }
+    }
+
+    private void showNativeLiveBannerFromJson(String raw) {
+        if (!nativePlayerOpen() || !"live".equals(nativeMode) || nativeGuideMode || nativeRecentBarOpen
+                || nativePlayerLayer == null || (nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE)) {
+            return;
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(raw);
+            int num = obj.optInt("num", 0);
+            String name = obj.optString("name", "Live TV");
+            String group = obj.optString("group", "Live TV");
+            String nowTitle = obj.optString("nowTitle", "");
+            String nextTitle = obj.optString("nextTitle", "");
+            String timeRange = obj.optString("timeRange", "");
+            int progress = Math.max(0, Math.min(100, obj.optInt("progress", 0)));
+            String tech = currentNativeTechBadge();
+            if (tech.isEmpty()) tech = obj.optString("tech", "");
+
+            if (nativeLiveBanner == null) {
+                nativeLiveBanner = new LinearLayout(this);
+                nativeLiveBanner.setOrientation(LinearLayout.HORIZONTAL);
+                nativeLiveBanner.setGravity(Gravity.CENTER_VERTICAL);
+                nativeLiveBanner.setPadding(dp(18), dp(14), dp(18), dp(14));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(0xF0101218);
+                bg.setCornerRadius(dp(12));
+                bg.setStroke(dp(1), 0x26FFFFFF);
+                nativeLiveBanner.setBackground(bg);
+
+                LinearLayout left = new LinearLayout(this);
+                left.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout topRow = new LinearLayout(this);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+                nativeBannerNum = new TextView(this);
+                nativeBannerNum.setTextColor(0xFFEDEFF3);
+                nativeBannerNum.setTextSize(11);
+                nativeBannerNum.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                nativeBannerNum.setPadding(dp(8), dp(2), dp(8), dp(2));
+                GradientDrawable numBg = new GradientDrawable();
+                numBg.setColor(0x24EDEFF3);
+                numBg.setCornerRadius(dp(5));
+                nativeBannerNum.setBackground(numBg);
+                LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                nlp.rightMargin = dp(10);
+                topRow.addView(nativeBannerNum, nlp);
+
+                nativeBannerTitle = new TextView(this);
+                nativeBannerTitle.setTextColor(0xFFEDEFF3);
+                nativeBannerTitle.setTextSize(17);
+                nativeBannerTitle.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+                nativeBannerTitle.setSingleLine(true);
+                nativeBannerTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                topRow.addView(nativeBannerTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                left.addView(topRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                nativeBannerNow = new TextView(this);
+                nativeBannerNow.setTextColor(0xEBEDEFF3);
+                nativeBannerNow.setTextSize(13);
+                nativeBannerNow.setSingleLine(true);
+                nativeBannerNow.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                nativeBannerNow.setPadding(0, dp(4), 0, dp(3));
+                left.addView(nativeBannerNow);
+
+                FrameLayout track = new FrameLayout(this);
+                GradientDrawable trBg = new GradientDrawable();
+                trBg.setColor(0x24FFFFFF);
+                trBg.setCornerRadius(dp(2));
+                track.setBackground(trBg);
+                nativeBannerProgFill = new View(this);
+                GradientDrawable fillBg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{0xFFC13BD6, 0xFFFB8B3C});
+                fillBg.setCornerRadius(dp(2));
+                nativeBannerProgFill.setBackground(fillBg);
+                track.addView(nativeBannerProgFill, new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT));
+                nativeBannerProgTrack = track;
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(420), dp(3));
+                plp.topMargin = dp(2);
+                plp.bottomMargin = dp(4);
+                left.addView(track, plp);
+
+                nativeBannerNext = new TextView(this);
+                nativeBannerNext.setTextColor(0x99EDEFF3);
+                nativeBannerNext.setTextSize(12);
+                nativeBannerNext.setSingleLine(true);
+                nativeBannerNext.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                left.addView(nativeBannerNext);
+
+                nativeLiveBanner.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                LinearLayout right = new LinearLayout(this);
+                right.setOrientation(LinearLayout.VERTICAL);
+                right.setGravity(Gravity.END);
+                TextView livePill = new TextView(this);
+                livePill.setText("● LIVE");
+                livePill.setTextColor(0xFFFF7B78);
+                livePill.setTextSize(10);
+                livePill.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                livePill.setPadding(dp(9), dp(3), dp(9), dp(3));
+                GradientDrawable lpBg = new GradientDrawable();
+                lpBg.setColor(0x2EE53935);
+                lpBg.setCornerRadius(dp(99));
+                lpBg.setStroke(dp(1), 0x73E53935);
+                livePill.setBackground(lpBg);
+                right.addView(livePill);
+
+                nativeBannerTech = new TextView(this);
+                nativeBannerTech.setTextColor(0xCCEDEFF3);
+                nativeBannerTech.setTextSize(10);
+                nativeBannerTech.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                nativeBannerTech.setPadding(dp(8), dp(3), dp(8), dp(3));
+                GradientDrawable tBg = new GradientDrawable();
+                tBg.setColor(0x14FFFFFF);
+                tBg.setCornerRadius(dp(5));
+                tBg.setStroke(dp(1), 0x1AFFFFFF);
+                nativeBannerTech.setBackground(tBg);
+                LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tlp.topMargin = dp(6);
+                right.addView(nativeBannerTech, tlp);
+
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rlp.leftMargin = dp(16);
+                nativeLiveBanner.addView(right, rlp);
+
+                FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+                blp.setMargins(dp(28), 0, dp(28), dp(26));
+                nativePlayerLayer.addView(nativeLiveBanner, blp);
+            }
+
+            if (num > 0) {
+                nativeBannerNum.setText("#" + num);
+                nativeBannerNum.setVisibility(View.VISIBLE);
+            } else {
+                nativeBannerNum.setVisibility(View.GONE);
+            }
+            nativeBannerTitle.setText(name);
+            String nowLine = !nowTitle.isEmpty()
+                    ? (nowTitle + (timeRange.isEmpty() ? "" : (" · " + timeRange)))
+                    : group;
+            nativeBannerNow.setText(nowLine);
+            if (!nowTitle.isEmpty() && progress > 0) {
+                nativeBannerProgTrack.setVisibility(View.VISIBLE);
+                ViewGroup.LayoutParams flp = nativeBannerProgFill.getLayoutParams();
+                flp.width = Math.max(dp(6), Math.round(dp(420) * (progress / 100f)));
+                nativeBannerProgFill.setLayoutParams(flp);
+            } else {
+                nativeBannerProgTrack.setVisibility(View.GONE);
+            }
+            if (!nextTitle.isEmpty()) {
+                nativeBannerNext.setText("Next · " + nextTitle);
+                nativeBannerNext.setVisibility(View.VISIBLE);
+            } else {
+                nativeBannerNext.setVisibility(View.GONE);
+            }
+            if (!tech.isEmpty()) {
+                nativeBannerTech.setText(tech);
+                nativeBannerTech.setVisibility(View.VISIBLE);
+            } else {
+                nativeBannerTech.setVisibility(View.GONE);
+            }
+            nativeLiveBanner.setVisibility(View.VISIBLE);
+            nativeLiveBanner.bringToFront();
+            nativeToastHandler.removeCallbacks(nativeHideLiveBanner);
+            nativeToastHandler.postDelayed(nativeHideLiveBanner, 3200L);
+        } catch (Exception ignored) {}
+    }
+
+    private void showNativeLiveDigitsOverlay(String digits, String matchName) {
+        if (!nativePlayerOpen() || !"live".equals(nativeMode) || nativePlayerLayer == null) return;
+        if (digits.isEmpty()) { hideNativeLiveDigitsNow(); return; }
+        if (nativeDigitOverlay == null) {
+            nativeDigitOverlay = new LinearLayout(this);
+            nativeDigitOverlay.setOrientation(LinearLayout.VERTICAL);
+            nativeDigitOverlay.setGravity(Gravity.END);
+            nativeDigitOverlay.setPadding(dp(18), dp(12), dp(18), dp(12));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xF2101218);
+            bg.setCornerRadius(dp(10));
+            bg.setStroke(dp(1), 0x47EDEFF3);
+            nativeDigitOverlay.setBackground(bg);
+
+            nativeDigitText = new TextView(this);
+            nativeDigitText.setTextColor(0xFFEDEFF3);
+            nativeDigitText.setTextSize(28);
+            nativeDigitText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            nativeDigitOverlay.addView(nativeDigitText);
+
+            nativeDigitMatch = new TextView(this);
+            nativeDigitMatch.setTextColor(0xCCEDEFF3);
+            nativeDigitMatch.setTextSize(13);
+            nativeDigitMatch.setSingleLine(true);
+            nativeDigitMatch.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nativeDigitMatch.setMaxWidth(dp(260));
+            nativeDigitOverlay.addView(nativeDigitMatch);
+
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.END);
+            dlp.setMargins(0, dp(26), dp(28), 0);
+            nativePlayerLayer.addView(nativeDigitOverlay, dlp);
+        }
+        nativeDigitText.setText(digits);
+        nativeDigitMatch.setText(matchName);
+        nativeDigitOverlay.setVisibility(View.VISIBLE);
+        nativeDigitOverlay.bringToFront();
+        nativeToastHandler.removeCallbacks(nativeHideDigitOverlay);
+        nativeToastHandler.postDelayed(nativeHideDigitOverlay, 1500L);
+    }
+
     private void openNativeLiveGuide() {
         cancelNativeRightHold();
         closeNativeRecentBar();
+        hideNativeLiveBannerNow();
+        hideNativeLiveDigitsNow();
         if (nativePlayer != null && "video".equals(nativeMode) && !nativePercentResumePending) {
             web.evaluateJavascript("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
                     + nativePosSecondsPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ")", null);
@@ -7232,13 +7654,13 @@ public class MainActivity extends Activity {
     private View[] nativeControlButtons() {
         if ("live".equals(nativeMode)) {
             return new View[]{
-                    nativeGuideBtn, nativeChPrevBtn, nativePlayBtn, nativeLiveBtn, nativeChNextBtn,
-                    nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeStatsBtn
+                    nativeGuideBtn, nativeMultiBtn, nativeChPrevBtn, nativePlayBtn, nativeLiveBtn, nativeChNextBtn,
+                    nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeAspectBtn, nativeStatsBtn
             };
         }
         return new View[]{
                 nativeGuideBtn, nativeAboutBtn, nativeRewBtn, nativePlayBtn, nativeLiveBtn, nativeFwdBtn,
-                nativeNextBtn, nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeStatsBtn
+                nativeNextBtn, nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeAspectBtn, nativeStatsBtn
         };
     }
 
@@ -7420,6 +7842,17 @@ public class MainActivity extends Activity {
         if (code == KeyEvent.KEYCODE_GUIDE || code == KeyEvent.KEYCODE_TV) {
             if (e.getAction() == KeyEvent.ACTION_UP) openNativeLiveGuide();
             return true;
+        }
+        if ("live".equals(nativeMode) && web != null) {
+            int digit = -1;
+            if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9) digit = code - KeyEvent.KEYCODE_0;
+            else if (code >= KeyEvent.KEYCODE_NUMPAD_0 && code <= KeyEvent.KEYCODE_NUMPAD_9) digit = code - KeyEvent.KEYCODE_NUMPAD_0;
+            if (digit >= 0) {
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                    web.evaluateJavascript("window.__tvNativeLiveDigit && window.__tvNativeLiveDigit(" + digit + ")", null);
+                }
+                return true;
+            }
         }
         if (nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE) {
             if (handleNativeSeekBarKey(e)) return true;
@@ -7646,6 +8079,11 @@ public class MainActivity extends Activity {
         }
         boolean isVideo = "video".equals(nativeMode);
         if (nativeGuideBtn != null) nativeGuideBtn.setVisibility(View.VISIBLE);
+        if (nativeMultiBtn != null) nativeMultiBtn.setVisibility("live".equals(nativeMode) ? View.VISIBLE : View.GONE);
+        if (nativeAspectBtn != null) {
+            nativeAspectBtn.setVisibility(View.VISIBLE);
+            nativeAspectBtn.setText(nativeAspectLabel(nativeAspectMode));
+        }
         if (nativeAboutBtn != null) nativeAboutBtn.setVisibility(isLive || !nativeAboutAvailable ? View.GONE : View.VISIBLE);
         if (nativeRewBtn != null) nativeRewBtn.setVisibility(isLive ? View.GONE : View.VISIBLE);
         if (nativeFwdBtn != null) nativeFwdBtn.setVisibility(isLive ? View.GONE : View.VISIBLE);
@@ -8978,6 +9416,8 @@ public class MainActivity extends Activity {
     private void clearNativeEpisodes() {
         cancelNativeRightHold();
         closeNativeRecentBar();
+        hideNativeLiveBannerNow();
+        hideNativeLiveDigitsNow();
         nativeEpisodeStripOpen = false;
         nativeEpisodeScrollAtMs = 0L;
         if (nativeEpisodeStrip != null) {

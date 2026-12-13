@@ -2023,6 +2023,22 @@ function xtChannelUrls(s, streamId) {
     nativeFallbackMime: 'application/x-mpegURL',
   };
 }
+function xtChannelCatchupUrls(s, streamId, startMs, durMin) {
+  const base = String((s && s.xtHost) || '').replace(/\/+$/, '');
+  const u = encodeURIComponent((s && s.xtUser) || '');
+  const p = encodeURIComponent((s && s.xtPass) || '');
+  const dur = Math.max(5, Math.min(360, Math.round(Number(durMin) || 60)));
+  const d = new Date(Number(startMs) || Date.now());
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}:${pad(d.getUTCHours())}-${pad(d.getUTCMinutes())}`;
+  const sid = encodeURIComponent(String(streamId || ''));
+  return {
+    nativeUrl: `${base}/timeshift/${u}/${p}/${dur}/${stamp}/${sid}.ts`,
+    fallbackUrl: `${base}/timeshift/${u}/${p}/${dur}/${stamp}/${sid}.m3u8`,
+    stamp,
+    dur,
+  };
+}
 function hydrateXtreamCachedChannels(s, rawChannels) {
   if (!Array.isArray(rawChannels)) return [];
   return rawChannels
@@ -3804,12 +3820,17 @@ async function fetchIptvChannels(s, key) {
       } catch {
         throw new Error('xtream stream list returned invalid JSON (check host/credentials)');
       }
-      channels = streams.slice(0, 20000).map((x, i) => ({
-        idx: i, id: 'xt' + x.stream_id, name: x.name || 'Channel ' + x.stream_id,
-        logo: x.stream_icon || '', group: cats[String(x.category_id)] || 'Other',
-        tvgId: x.epg_channel_id || '', xtreamId: x.stream_id,
-        ...xtChannelUrls(s, x.stream_id),
-      }));
+      channels = streams.slice(0, 20000).map((x, i) => {
+        const hasArchive = Number(x.tv_archive) > 0;
+        const archiveDays = hasArchive ? Math.max(1, Math.min(30, parseInt(x.tv_archive_duration || '1', 10) || 1)) : 0;
+        return {
+          idx: i, id: 'xt' + x.stream_id, name: x.name || 'Channel ' + x.stream_id,
+          logo: x.stream_icon || '', group: cats[String(x.category_id)] || 'Other',
+          tvgId: x.epg_channel_id || '', xtreamId: x.stream_id,
+          ...(hasArchive ? { archive: true, archiveDays } : {}),
+          ...xtChannelUrls(s, x.stream_id),
+        };
+      });
     } catch (panelError) {
       let fallback = [];
       try {
@@ -9510,6 +9531,7 @@ const H = {
               sourceName: c.sourceName || '',
               nativeMime: c.nativeMime || iptvNativeMime(c.nativeUrl || c.url),
               nativeFallbackMime: c.nativeFallbackMime || (c.nativeFallbackUrl ? iptvNativeMime(c.nativeFallbackUrl) : ''),
+              ...(c.archive ? { archive: true, archiveDays: c.archiveDays || 1 } : {}),
               fav: favs.has(c.id),
             })),
           };
@@ -9646,11 +9668,146 @@ const H = {
         nativeMime,
         nativeFallbackUrl: ch.nativeFallbackUrl ? `/api/iptv/native/${ch.idx}?alt=1&cid=${cid}&t=${token}` : undefined,
         nativeFallbackMime,
+        ...(ch.archive ? { archive: true, archiveDays: ch.archiveDays || 1 } : {}),
       });
     } catch (e) {
       console.error('[iptv play]', e.message);
       return send(ctx.res, 502, { error: 'live stream unavailable' });
     }
+  },
+
+  iptvCatchup: async (ctx) => {
+    const pf = ctx.url.searchParams.get('_pf');
+    if (!iptvAllowedForProfile(ctx.user, pf !== null ? pf : null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
+    const idx = parseInt(ctx.m[1], 10);
+    const s = settings.get();
+    const sources = iptvSourcesForUser(ctx.user, s);
+    if (!sources.length) return send(ctx.res, 404, { error: 'live tv not configured' });
+    const startRaw = ctx.url.searchParams.get('start') || '';
+    const startMs = /^\d+$/.test(startRaw) ? Number(startRaw) : Date.parse(startRaw);
+    const durMin = Math.max(5, Math.min(360, parseInt(ctx.url.searchParams.get('dur') || '60', 10) || 60));
+    if (!Number.isFinite(startMs) || startMs <= 0) {
+      return send(ctx.res, 400, { error: 'valid catch-up start timestamp is required' });
+    }
+    const nowMs = Date.now();
+    if (startMs > nowMs + 60000) {
+      return send(ctx.res, 400, { error: 'cannot play catch-up for a future programme' });
+    }
+    try {
+      const state = await ensureIptvChannelStateForUser(ctx.user);
+      const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
+      const cidParam = ctx.url.searchParams.get('cid') || '';
+      if (!ch) return send(ctx.res, 404, { error: 'channel not found' });
+      if (cidParam && String(ch.id) !== cidParam) return send(ctx.res, 404, { error: 'channel changed - reopen Live TV' });
+      const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
+      if (iptvChannelHiddenFor(ctx.user, ch, s, matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
+      const src = sourceForIptvChannel(ch);
+      if (!src || src.iptvMode !== 'xtream' || !ch.xtreamId || !ch.archive) {
+        return send(ctx.res, 404, { error: 'catch-up archive is not available for this channel' });
+      }
+      const maxDays = Math.max(1, Math.min(30, Number(ch.archiveDays) || 1));
+      if (nowMs - startMs > maxDays * 86400000 + 3600000) {
+        return send(ctx.res, 400, { error: `catch-up is only available for the last ${maxDays} day${maxDays === 1 ? '' : 's'}` });
+      }
+      const startMin = Math.floor(startMs / 60000);
+      const scope = `iptv-catchup:${ch.idx}:${ch.id}:${startMin}:${durMin}`;
+      const token = auth.streamToken(ctx.user.id, scope, iptvDeviceClaim(ctx));
+      const cid = encodeURIComponent(ch.id);
+      const qs = `cid=${cid}&start=${startMin * 60000}&dur=${durMin}&t=${token}`;
+      return send(ctx.res, 200, {
+        idx: ch.idx,
+        id: ch.id,
+        name: ch.name,
+        start: startMin * 60000,
+        duration: durMin,
+        archiveDays: maxDays,
+        streamUrl: `/api/iptv/catchup-stream/${ch.idx}?${qs}`,
+        nativeUrl: `/api/iptv/catchup-native/${ch.idx}?${qs}`,
+        nativeMime: 'video/mp2t',
+      });
+    } catch (e) {
+      console.error('[iptv catchup]', e.message);
+      return send(ctx.res, 502, { error: 'catch-up unavailable' });
+    }
+  },
+
+  iptvCatchupNative: async (ctx) => {
+    const idx = parseInt(ctx.m[1], 10);
+    const cid = ctx.url.searchParams.get('cid') || '';
+    const startMs = Number(ctx.url.searchParams.get('start') || 0);
+    const durMin = Math.max(5, Math.min(360, parseInt(ctx.url.searchParams.get('dur') || '60', 10) || 60));
+    const startMin = Math.floor(startMs / 60000);
+    if (!Number.isFinite(startMs) || startMs <= 0 || !streamScopeOk(ctx, `iptv-catchup:${idx}:${cid}:${startMin}:${durMin}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this catch-up stream' });
+    }
+    const user = ctx.user || auth.getUser(ctx.claims.uid);
+    if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
+    if (!ch || (cid && String(ch.id) !== cid)) return send(ctx.res, 404, { error: 'channel not found' });
+    const src = sourceForIptvChannel(ch);
+    if (!src || src.iptvMode !== 'xtream' || !ch.xtreamId || !ch.archive) {
+      return send(ctx.res, 404, { error: 'catch-up not available' });
+    }
+    const urls = xtChannelCatchupUrls(src, ch.xtreamId, startMs, durMin);
+    const target = ctx.url.searchParams.get('alt') === '1' ? urls.fallbackUrl : urls.nativeUrl;
+    return proxyIptvNative(ctx, target, 0, {
+      idx: ch.idx,
+      id: ch.id,
+      ch,
+      name: `${ch.name} (Catch-up)`,
+      alt: ctx.url.searchParams.get('alt') === '1',
+      sourceId: ch.sourceId,
+    });
+  },
+
+  iptvCatchupStream: async (ctx) => {
+    const idx = parseInt(ctx.m[1], 10);
+    const cid = ctx.url.searchParams.get('cid') || '';
+    const startMs = Number(ctx.url.searchParams.get('start') || 0);
+    const durMin = Math.max(5, Math.min(360, parseInt(ctx.url.searchParams.get('dur') || '60', 10) || 60));
+    const startMin = Math.floor(startMs / 60000);
+    if (!Number.isFinite(startMs) || startMs <= 0 || !streamScopeOk(ctx, `iptv-catchup:${idx}:${cid}:${startMin}:${durMin}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this catch-up stream' });
+    }
+    const user = ctx.user || auth.getUser(ctx.claims.uid);
+    if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    let state;
+    try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
+    const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
+    if (!ch || (cid && String(ch.id) !== cid)) return send(ctx.res, 404, { error: 'channel not found' });
+    const src = sourceForIptvChannel(ch);
+    if (!src || src.iptvMode !== 'xtream' || !ch.xtreamId || !ch.archive) {
+      return send(ctx.res, 404, { error: 'catch-up not available' });
+    }
+    if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg required for Catch-up playback' });
+    const urls = xtChannelCatchupUrls(src, ch.xtreamId, startMs, durMin);
+    const iptvSrc = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
+    const isPersonalIptv = !!(iptvSrc && iptvSrc.ownerUserId);
+    try { await validatePublicIptvUrl(urls.nativeUrl, { personal: isPersonalIptv }); }
+    catch { return send(ctx.res, 403, { error: 'blocked upstream catch-up address' }); }
+    const ff = spawn('ffmpeg', [
+      '-hide_banner', '-loglevel', 'error',
+      '-user_agent', IPTV_NATIVE_PROXY_UA,
+      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3',
+      '-i', urls.nativeUrl,
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
+      '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      'pipe:1',
+    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ctx.res.writeHead(200, {
+      'content-type': 'video/mp4',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    ff.stdout.pipe(ctx.res);
+    const stop = () => { try { ff.kill('SIGKILL'); } catch {} };
+    ctx.req.on('close', stop);
+    ctx.res.on('close', stop);
+    ff.on('error', () => { if (!ctx.res.headersSent) send(ctx.res, 502, { error: 'catch-up remux failed' }); else try { ctx.res.end(); } catch {} });
   },
 
   iptvSourcesList: async (ctx) => {
@@ -9968,7 +10125,11 @@ const H = {
         if (fallback) progs = [fallback];
       }
       // Key by the idx the CLIENT requested so a drifted-index resolve still maps to its row.
-      return { idx: reqIdx, programmes: progs.slice(0, 24) };
+      return {
+        idx: reqIdx,
+        ...(ch.archive ? { archive: true, archiveDays: ch.archiveDays || 1 } : {}),
+        programmes: progs.slice(0, 24),
+      };
     });
     flushPendingXtreamEpgPersists();
     send(ctx.res, 200, { from, to, channels });
@@ -16041,6 +16202,9 @@ const ROUTES = [
   { m: 'POST', re: /^\/api\/iptv\/refresh$/, auth: 'admin', h: H.iptvSyncRefresh },
   { m: 'GET', re: /^\/api\/iptv\/channels$/, auth: 'user', h: H.iptvChannels },
   { m: 'GET', re: /^\/api\/iptv\/play\/(\d+)$/, auth: 'user', h: H.iptvPlay },
+  { m: 'GET', re: /^\/api\/iptv\/catchup\/(\d+)$/, auth: 'user', h: H.iptvCatchup },
+  { m: 'GET', re: /^\/api\/iptv\/catchup-native\/(\d+)$/, auth: 'stream', h: H.iptvCatchupNative },
+  { m: 'GET', re: /^\/api\/iptv\/catchup-stream\/(\d+)$/, auth: 'stream', h: H.iptvCatchupStream },
   { m: 'POST', re: /^\/api\/iptv\/fav$/, auth: 'user', h: H.iptvFav },
   { m: 'GET', re: /^\/api\/iptv\/epg\/(\d+)$/, auth: 'user', h: H.iptvEpg },
   { m: 'GET', re: /^\/api\/iptv\/guide$/, auth: 'user', h: H.iptvGuide },

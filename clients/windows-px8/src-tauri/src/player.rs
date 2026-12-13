@@ -979,6 +979,9 @@ enum ControlAction {
     LiveFavoriteToggle,
     LiveZap(i32),
     LivePrev,
+    LiveDigit(u8),
+    LiveMultiview,
+    Aspect(String),
     RequestState,
     OpenGuide,
     CloseGuide,
@@ -1163,6 +1166,23 @@ fn parse_control(
             Ok(ControlAction::LiveZap(if direction < 0.0 { -1 } else { 1 }))
         }
         "live_prev" => Ok(ControlAction::LivePrev),
+        "live_digit" => {
+            let d = number_from_payload(&payload, &["digit", "value"]).unwrap_or(-1.0);
+            if (0.0..=9.0).contains(&d) {
+                Ok(ControlAction::LiveDigit(d as u8))
+            } else {
+                Err("invalid live digit".to_string())
+            }
+        }
+        "live_multiview" => Ok(ControlAction::LiveMultiview),
+        "aspect" => {
+            let mode = string_from_payload(&payload, &["mode", "value"]).unwrap_or_else(|| "fit".to_string());
+            let clean = match mode.as_str() {
+                "fill" | "16:9" | "4:3" => mode,
+                _ => "fit".to_string(),
+            };
+            Ok(ControlAction::Aspect(clean))
+        }
         "request_state" => Ok(ControlAction::RequestState),
         "open_guide" => Ok(ControlAction::OpenGuide),
         "close_guide" => Ok(ControlAction::CloseGuide),
@@ -4232,6 +4252,36 @@ fn handle_control(
         ControlAction::LivePrev => {
             if active.mode == SessionMode::Live {
                 eval_callback(app, "__tvNativeLivePrev", Vec::new());
+            }
+        }
+        ControlAction::LiveDigit(digit) => {
+            if active.mode == SessionMode::Live {
+                eval_callback(app, "__tvNativeLiveDigit", vec![json!(digit)]);
+            }
+        }
+        ControlAction::LiveMultiview => {
+            if active.mode == SessionMode::Live {
+                eval_callback(app, "__tvNativeLiveMultiview", Vec::new());
+            }
+        }
+        ControlAction::Aspect(mode) => {
+            match mode.as_str() {
+                "fill" => {
+                    let _ = mpv.set_property("video-aspect-override", "-1");
+                    let _ = mpv.set_property("panscan", 1.0_f64);
+                }
+                "16:9" => {
+                    let _ = mpv.set_property("panscan", 0.0_f64);
+                    let _ = mpv.set_property("video-aspect-override", "16:9");
+                }
+                "4:3" => {
+                    let _ = mpv.set_property("panscan", 0.0_f64);
+                    let _ = mpv.set_property("video-aspect-override", "4:3");
+                }
+                _ => {
+                    let _ = mpv.set_property("panscan", 0.0_f64);
+                    let _ = mpv.set_property("video-aspect-override", "-1");
+                }
             }
         }
         ControlAction::OpenGuide => active.ui.guide = true,

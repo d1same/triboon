@@ -1050,6 +1050,30 @@
       send('cast');
     });
     $('fullscreen').addEventListener('click', toggleFullscreen);
+    const ASPECT_MODES = [
+      { id: 'fit', label: 'FIT' },
+      { id: 'fill', label: 'FILL' },
+      { id: '16:9', label: '16:9' },
+      { id: '4:3', label: '4:3' },
+    ];
+    let aspectIdx = (() => {
+      try {
+        const saved = localStorage.getItem('triboon_win_aspect');
+        const idx = ASPECT_MODES.findIndex((m) => m.id === saved);
+        return idx >= 0 ? idx : 0;
+      } catch { return 0; }
+    })();
+    if ($('aspect')) $('aspect').textContent = ASPECT_MODES[aspectIdx].label;
+    function cycleAspect() {
+      aspectIdx = (aspectIdx + 1) % ASPECT_MODES.length;
+      const cur = ASPECT_MODES[aspectIdx];
+      try { localStorage.setItem('triboon_win_aspect', cur.id); } catch {}
+      if ($('aspect')) $('aspect').textContent = cur.label;
+      send('aspect', { mode: cur.id });
+      showToast(`Aspect: ${cur.label}`);
+    }
+    if ($('aspect')) $('aspect').addEventListener('click', cycleAspect);
+    window.__triboonCycleAspect = cycleAspect;
     $('upNextPlay').addEventListener('click', () => send('next'));
     $('upNextDismiss').addEventListener('click', () => send('up_next_dismiss'));
     if ($('skipChapBtn')) $('skipChapBtn').addEventListener('click', activateSkipChapter);
@@ -1141,6 +1165,16 @@
     const rangeFocused = tag === 'INPUT' && document.activeElement.type === 'range';
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+    if (state.mode === 'live' && /^[0-9]$/.test(event.key) && !isPanelOpen() && !upNextVisible()) {
+      event.preventDefault();
+      send('live_digit', { digit: Number(event.key) });
+      return;
+    }
+    if (key === 'z') {
+      event.preventDefault();
+      if (typeof window.__triboonCycleAspect === 'function') window.__triboonCycleAspect();
+      return;
+    }
     const controlsWereHidden = document.body.classList.contains('controls-hidden');
     if (state.mode === 'live' && controlsWereHidden && !isPanelOpen() && !upNextVisible()
       && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {

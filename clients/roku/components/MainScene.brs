@@ -74,6 +74,9 @@ sub init()
     m.liveDwellSpan = invalid
     m.liveDwellIntentional = false
     m.nextTuneFromZap = false
+    m.nextTuneFromFailover = false
+    m.liveFailoverTried = {}
+    m.liveFailoverHops = 0
     m.liveRightDown = false
     m.liveRightHeld = false
     m.liveRightHoldTimer = CreateObject("roSGNode", "Timer")
@@ -705,6 +708,25 @@ sub handleProfilePrefs(res as Object)
             TriboonRegWrite("menu_prefs_" + m.profileId, FormatJson(m.menuPrefs))
             rebuildSidebarWithLibraries(m.librariesMeta)
             if m.menuEditorOpen then renderMenuEditorList(-1)
+        end if
+    end if
+    if prefsObj.liveRecent <> invalid and prefsObj.liveRecent.ToStr() <> ""
+        rParsed = ParseJson(prefsObj.liveRecent.ToStr())
+        if rParsed <> invalid and type(rParsed) = "roArray"
+            loaded = []
+            for each rItem in rParsed
+                if rItem <> invalid and type(rItem) = "roAssociativeArray" and rItem.idx <> invalid and loaded.Count() < 5
+                    rTitle = "Live TV"
+                    if rItem.name <> invalid and rItem.name.ToStr() <> "" then rTitle = rItem.name.ToStr()
+                    rChId = ""
+                    if rItem.chid <> invalid then rChId = rItem.chid.ToStr()
+                    loaded.Push({ idx: Int(Val(rItem.idx.ToStr())), id: rChId, title: rTitle, chPos: -1 })
+                end if
+            end for
+            if loaded.Count() > 0
+                m.liveRecentChannels = loaded
+                m.lastLiveChannel = loaded[0]
+            end if
         end if
     end if
 end sub
@@ -6362,6 +6384,15 @@ sub recordLiveRecentChannel(chIdx as Integer, chId as String, chTitle as String,
     end if
     m.liveRecentChannels = nextList
     m.lastLiveChannel = entry
+    if m.profileId <> invalid and m.profileId <> ""
+        compact = []
+        for each item in nextList
+            if item <> invalid
+                compact.Push({ idx: item.idx, chid: item.id, name: item.title })
+            end if
+        end for
+        apiRequest("save_profile_prefs", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { liveRecent: FormatJson(compact) } }, true, 10)
+    end if
 end sub
 
 sub commitLiveDwellIfReady()
@@ -6375,7 +6406,13 @@ end sub
 
 sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
     fromZap = (m.nextTuneFromZap = true)
+    fromFailover = (m.nextTuneFromFailover = true)
     m.nextTuneFromZap = false
+    m.nextTuneFromFailover = false
+    if not fromFailover
+        m.liveFailoverTried = {}
+        m.liveFailoverHops = 0
+    end if
     if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
         if m.playContext.channelIdx <> channelIdx
             commitLiveDwellIfReady()
@@ -6398,6 +6435,56 @@ sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
     end if
 end sub
 
+function normalizeLiveChannelKeyRoku(rawName as String) as String
+    clean = LCase(rawName)
+    reBracket = CreateObject("roRegex", "\[[^\]]*\]|\([^)]*\)", "i")
+    clean = reBracket.ReplaceAll(clean, " ")
+    rePrefix = CreateObject("roRegex", "^(us|uk|ca|au|de|fr|es|it|nl|ir|ar|tr)\s*[:|/-]\s*", "i")
+    clean = rePrefix.ReplaceAll(clean, "")
+    reQual = CreateObject("roRegex", "\b(4k|uhd|fhd|hd|sd|hevc|h265|60fps|50fps|raw|vip|backup|alt|east|west|tv)\b", "i")
+    clean = reQual.ReplaceAll(clean, " ")
+    reNonAlpha = CreateObject("roRegex", "[^a-z0-9]+", "i")
+    clean = reNonAlpha.ReplaceAll(clean, "")
+    return clean
+end function
+
+function tryRokuLiveDuplicateFailover() as Boolean
+    if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid then return false
+    if m.liveFailoverHops = invalid then m.liveFailoverHops = 0
+    if m.liveFailoverHops >= 2 then return false
+    if m.liveFailoverTried = invalid then m.liveFailoverTried = {}
+    curIdxStr = m.playContext.channelIdx.ToStr()
+    m.liveFailoverTried[curIdxStr] = true
+    curTitle = ""
+    if m.playContext.title <> invalid then curTitle = m.playContext.title
+    curKey = normalizeLiveChannelKeyRoku(curTitle)
+    if curKey.Len() < 3 then return false
+    pool = m.liveAllChannels
+    if pool = invalid or pool.Count() < 2 then pool = m.liveChannels
+    if pool = invalid or pool.Count() < 2 then return false
+    for each candCh in pool
+        if candCh <> invalid and candCh.idx <> invalid
+            candKeyStr = candCh.idx.ToStr()
+            if not m.liveFailoverTried.DoesExist(candKeyStr)
+                candName = ""
+                if candCh.name <> invalid then candName = candCh.name
+                if candName = "" and candCh.title <> invalid then candName = candCh.title
+                if normalizeLiveChannelKeyRoku(candName) = curKey
+                    m.liveFailoverHops = m.liveFailoverHops + 1
+                    m.liveFailoverTried[candKeyStr] = true
+                    m.nextTuneFromFailover = true
+                    candId = ""
+                    if candCh.id <> invalid then candId = candCh.id
+                    m.playerStatus.text = "Switched to backup: " + candName
+                    tuneLiveChannel(candCh.idx, candId, candName)
+                    return true
+                end if
+            end if
+        end if
+    end for
+    return false
+end function
+
 sub updateLivePlayerEpgLine()
     if m.playerEpgLine = invalid then return
     if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid
@@ -6409,6 +6496,9 @@ sub updateLivePlayerEpgLine()
     if m.liveGuideBatchCache.DoesExist(k) and isLiveGuideCacheFresh(m.liveGuideBatchCache[k])
         ep = m.liveGuideBatchCache[k]
         parts = []
+        if m.liveChannelPos >= 0
+            parts.Push("#" + (m.liveChannelPos + 1).ToStr())
+        end if
         if ep.nowTitle <> ""
             nowPart = "On Now: " + ep.nowTitle
             if ep.nowTime <> "" then nowPart = nowPart + " (" + ep.nowTime + ")"
@@ -7048,6 +7138,7 @@ sub onVideoStateChanged()
                 startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
                 return
             end if
+            if tryRokuLiveDuplicateFailover() then return
         else if m.playContext <> invalid and m.playContext.kind = "vod"
             candLbl = currentVodCandidateLabel()
             nextIdx = m.vodCandidateIdx + 1

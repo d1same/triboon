@@ -110,7 +110,7 @@ struct TVPlayerLoadingOverlay: View {
 
 struct TVPlayerView: View {
     private enum ControlFocus: Hashable {
-        case seekBar, back10, playPause, fwd10, nextEp, episodes, subtitles, audio, versions
+        case seekBar, back10, playPause, fwd10, nextEp, episodes, subtitles, audio, versions, aspect
         case prevCh, channels, recentCh, pip, favCh, nextCh
     }
 
@@ -155,6 +155,7 @@ struct TVPlayerView: View {
     }
 
     private func revealOSD(focus target: ControlFocus? = nil) {
+        appState.hideLiveChannelBanner()
         focusTask?.cancel()
         showOSD = true
         wakeAnchorFocused = false
@@ -201,7 +202,7 @@ struct TVPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TVVideoLayerView(player: playback.player)
+            TVVideoLayerView(player: playback.player, aspectMode: appState.playerAspectMode)
                 .ignoresSafeArea()
 
             // Sidecar WebVTT subtitle overlay (Wyzie / OpenSubtitles / Release / Embedded + alass synced)
@@ -270,6 +271,14 @@ struct TVPlayerView: View {
             if showOSD && !showLoader {
                 playerOSDOverlay
                     .transition(.opacity)
+            }
+
+            // Rich TiviMate-style Live TV Channel Banner on channel switch (auto-fades in 3.2s)
+            if request.isLive && appState.liveBannerVisible && !showOSD && !showLoader && !showChannelDrawer,
+               let ch = currentChannel {
+                liveChannelInfoBanner(channel: ch)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
             }
 
             // Live channel zap toast or playback status toast (auto-sync, audio switch, auto-advance)
@@ -522,6 +531,15 @@ struct TVPlayerView: View {
                             .buttonStyle(TVQuietActionButtonStyle(active: ch.fav == true))
                             .focused($focusedControl, equals: .favCh)
                         }
+
+                        Button {
+                            scheduleAutoHide()
+                            appState.cyclePlayerAspect()
+                        } label: {
+                            Label(appState.playerAspectLabel, systemImage: "aspectratio")
+                        }
+                        .buttonStyle(TVQuietActionButtonStyle(active: appState.playerAspectMode != "fit"))
+                        .focused($focusedControl, equals: .aspect)
                     } else {
                         Button {
                             playback.seek(by: -10)
@@ -1244,6 +1262,78 @@ struct TVPlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private func liveChannelInfoBanner(channel: IPTVChannel) -> some View {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let progs = (appState.iptvGuideByIdx[channel.idx] ?? []).filter { $0.stop > nowMs }
+        let nowProg = progs.first
+        let nextProg = progs.dropFirst().first
+        let chNum = appState.channelNumber(for: channel.idx)
+        let progress: Double = {
+            guard let p = nowProg, p.stop > p.start else { return 0 }
+            return min(1, max(0, (nowMs - p.start) / (p.stop - p.start)))
+        }()
+        VStack {
+            Spacer()
+            HStack(spacing: 22) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 12) {
+                        if let chNum {
+                            Text("#\(chNum)")
+                                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                .foregroundStyle(TVTheme.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        Text(channel.name)
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(TVTheme.text)
+                            .lineLimit(1)
+                    }
+
+                    Text(nowProg?.title ?? channel.group ?? "Live TV")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(TVTheme.text.opacity(0.9))
+                        .lineLimit(1)
+
+                    if nowProg != nil && progress > 0 {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.16)).frame(width: 460, height: 5)
+                            Capsule()
+                                .fill(LinearGradient(colors: [TVTheme.magenta, TVTheme.coral], startPoint: .leading, endPoint: .trailing))
+                                .frame(width: max(8, 460 * progress), height: 5)
+                        }
+                    }
+
+                    if let nextTitle = nextProg?.title, !nextTitle.isEmpty {
+                        Text("Next · \(nextTitle)")
+                            .font(.system(size: 17))
+                            .foregroundStyle(TVTheme.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                HStack(spacing: 8) {
+                    Circle().fill(Color(red: 1.0, green: 0.32, blue: 0.32)).frame(width: 9, height: 9)
+                    Text("LIVE")
+                        .font(.system(size: 15, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.47))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.red.opacity(0.18), in: Capsule())
+                .overlay(Capsule().stroke(Color.red.opacity(0.45), lineWidth: 1))
+            }
+            .padding(.horizontal, 30)
+            .padding(.vertical, 22)
+            .background(TVTheme.surface.opacity(0.95), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+            .padding(.horizontal, 60)
+            .padding(.bottom, 44)
+        }
+    }
+
     private var liveChannelDrawerSheet: some View {
         let recent = appState.recentOtherIPTVChannels
         return VStack(alignment: .leading, spacing: 24) {
@@ -1390,12 +1480,31 @@ struct TVLivePiPOverlay: View {
 /// AVPlayerViewController never steals D-pad focus from our Quiet Graphite OSD or PiP controls.
 private struct TVVideoLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var aspectMode: String = "fit"
+
+    private func applyGravity(to view: PlayerLayerUIView) {
+        switch aspectMode {
+        case "fill":
+            view.playerLayer.videoGravity = .resizeAspectFill
+            view.forceFourThree = false
+        case "16:9":
+            view.playerLayer.videoGravity = .resize
+            view.forceFourThree = false
+        case "4:3":
+            view.playerLayer.videoGravity = .resize
+            view.forceFourThree = true
+        default:
+            view.playerLayer.videoGravity = .resizeAspect
+            view.forceFourThree = false
+        }
+        view.setNeedsLayout()
+    }
 
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view = PlayerLayerUIView()
         view.backgroundColor = .black
-        view.playerLayer.videoGravity = .resizeAspect
         view.playerLayer.player = player
+        applyGravity(to: view)
         return view
     }
 
@@ -1403,6 +1512,7 @@ private struct TVVideoLayerView: UIViewRepresentable {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
         }
+        applyGravity(to: uiView)
     }
 
     static func dismantleUIView(_ uiView: PlayerLayerUIView, coordinator: ()) {
@@ -1412,6 +1522,17 @@ private struct TVVideoLayerView: UIViewRepresentable {
     final class PlayerLayerUIView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        var forceFourThree: Bool = false
         override var canBecomeFocused: Bool { false }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if forceFourThree && bounds.height > 0 {
+                let targetW = min(bounds.width, bounds.height * (4.0 / 3.0))
+                let x = (bounds.width - targetW) / 2.0
+                playerLayer.frame = CGRect(x: x, y: 0, width: targetW, height: bounds.height)
+            } else {
+                playerLayer.frame = bounds
+            }
+        }
     }
 }

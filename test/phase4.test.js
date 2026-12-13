@@ -4362,7 +4362,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'person known-for pages should lazy-render all filtered credits in batches instead of slicing to a fixed cap');
   assert.match(ui, /\$\('person'\)\.addEventListener\('scroll', maybeLoadMorePersonWorks, \{ passive: true \}\);[\s\S]+if \(S\.view === 'person' && S\.gridIdx >= \(S\.gridItems \|\| \[\]\)\.length - Math\.max\(2, gridCols\(\) \* 2\)\) \{[\s\S]+loadMorePersonWorks\(false\);/,
     'person known-for lazy loading should work for both scrolling and D-pad focus near the loaded edge');
-  assert.ok(ui.includes('id="statsBtn"') && ui.includes("return ['chGuide', 'aboutBtn', 'back10', 'playPause', 'fwd30', 'nextEpBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'fsBtn', 'statsBtn']")
+  assert.ok(ui.includes('id="statsBtn"') && ui.includes("return ['chGuide', 'aboutBtn', 'back10', 'playPause', 'fwd30', 'nextEpBtn', 'favBtn', 'splitBtn', 'ccBtn', 'audBtn', 'srndBtn', 'qualBtn', 'castBtn', 'airplayBtn', 'muteBtn', 'aspectBtn', 'fsBtn', 'statsBtn']")
     && ui.includes('function collectPlayerStats()') && ui.includes('window.__tvNativeVideoStats'),
     'web player stats must be the last D-pad reachable control and accept native ExoPlayer stats');
   assert.ok(ui.includes('Server target') && ui.includes('Server read-ahead')
@@ -6304,8 +6304,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'native player controls should keep playback centered with secondary controls on the right');
   assert.match(android, /leftControls\.addView\(nativeGuideBtn\);[\s\S]+centerControls\.addView\(nativeRewBtn\);[\s\S]+centerControls\.addView\(nativePlayBtn\);[\s\S]+centerControls\.addView\(nativeFwdBtn\);[\s\S]+centerControls\.addView\(nativeNextBtn\);[\s\S]+rightControls\.addView\(nativeCcBtn\);[\s\S]+rightControls\.addView\(nativeAudioBtn\);[\s\S]+rightControls\.addView\(nativeQualityBtn\);[\s\S]+rightControls\.addView\(nativeStatsBtn\);/,
     'native player should keep Guide left, playback centered, and CC/audio/HD before the final stats/info button');
-  assert.match(android, /return new View\[\]\{\s+nativeGuideBtn, nativeAboutBtn, nativeRewBtn, nativePlayBtn, nativeLiveBtn, nativeFwdBtn,\s+nativeNextBtn, nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeStatsBtn\s+\};/,
-    'native player D-pad traversal (View[] — the Go-live LIVE pill is a TextView) must include About, nativeFavBtn, nativeLiveBtn, and the Cast button');
+  assert.match(android, /return new View\[\]\{\s+nativeGuideBtn, nativeAboutBtn, nativeRewBtn, nativePlayBtn, nativeLiveBtn, nativeFwdBtn,\s+nativeNextBtn, nativeFavBtn, nativeCcBtn, nativeAudioBtn, nativeCastBtn, nativeQualityBtn, nativeAspectBtn, nativeStatsBtn\s+\};/,
+    'native player D-pad traversal (View[] — the Go-live LIVE pill is a TextView) must include About, nativeFavBtn, nativeLiveBtn, nativeAspectBtn, and the Cast button');
   // Native live: a red "LIVE" text pill (matching the web overlay) — NOT a skip icon — that seeks to
   // the live edge. It is a TextView, which is why nativeControlButtons() is View[] not ImageButton[].
   assert.match(android, /nativeLiveBtn = new TextView\(this\);[\s\S]*?SpannableString liveLabel = new android\.text\.SpannableString\("● LIVE"\)[\s\S]*?ForegroundColorSpan\(0xFFFF5A5A\)[\s\S]*?nativeLiveBtn\.setText\(liveLabel\)[\s\S]*?nativeLiveBtn\.setBackground\(nativeButtonBg\(false, false\)\)/,
@@ -13936,4 +13936,227 @@ test('Live TV TiviMate controls: 3s anti-surf dwell, previous channel A/B flip-f
   const winJs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.js'), 'utf8');
   assert.match(winRs, /ControlAction::LivePrev[\s\S]+?__tvNativeLivePrev/);
   assert.match(winJs, /send\('live_prev'\)/);
+});
+
+test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-9 channel entry, quick Multiview, and server-synced recent channels', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('const LIVE_RECENT_KEY =');
+  const end = html.indexOf('function showLiveNotice(', start);
+  assert.ok(start > 0 && end > start);
+  const snippet = html.slice(start, end);
+
+  const classes = new Set();
+  const store = new Map();
+  let syncCalls = 0;
+  let notices = [];
+  const fakePlayer = { classList: { remove: (...a) => a.forEach((c) => classes.delete(c)), add: (...a) => a.forEach((c) => classes.add(c)) } };
+  const fakeAspectBtn = { dataset: {}, title: '', classList: { toggle: () => {} } };
+  const S = {
+    profile: { id: 'p1' },
+    liveCur: 20,
+    liveList: [
+      { _channel: 10, _chid: 'espn', title: 'ESPN HD', genre: 'Sports' },
+      { _channel: 20, _chid: 'cnn', title: 'CNN', genre: 'News' },
+    ],
+    liveChannels: [],
+  };
+  const api = new Function('S', '$', 'Date', 'localStorage', 'profilePrefKey', 'syncProfilePrefsUp', 'liveChannelByIdx', 'liveChannelShortName', 'liveSplitEnabled', 'activeLiveChannelIdx', 'showLiveNotice', 'fmtT', 'setTimeout', 'clearTimeout',
+    `${snippet}\nreturn { cyclePlayerAspect, applyPlayerAspect, loadPlayerAspect, buildLiveBannerPayload, liveChannelByNumber, pushLiveDigit, backspaceLiveDigit, clearLiveDigit };`)(
+    S,
+    (id) => (id === 'player' ? fakePlayer : (id === 'aspectBtn' ? fakeAspectBtn : (id === 'video' ? { videoHeight: 1080 } : null))),
+    { now: () => 1500 },
+    { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) },
+    (k) => `triboon.profile.p1.${k}`,
+    () => { syncCalls++; },
+    () => null,
+    (it) => it.title,
+    () => false,
+    () => S.liveCur,
+    (msg) => notices.push(msg),
+    (ms) => `T${ms}`,
+    () => 1,
+    () => {},
+  );
+
+  // 1) Aspect ratio cycles Fit -> Fill -> 16:9 -> 4:3 -> Fit, persists to profile prefs, and syncs up
+  assert.strictEqual(api.cyclePlayerAspect(), 'fill');
+  assert.ok(classes.has('aspect-fill'));
+  assert.strictEqual(store.get('triboon.profile.p1.playerAspect'), 'fill');
+  assert.strictEqual(api.cyclePlayerAspect(), '16:9');
+  assert.ok(classes.has('aspect-16-9'));
+  assert.strictEqual(api.cyclePlayerAspect(), '4:3');
+  assert.ok(classes.has('aspect-4-3'));
+  assert.strictEqual(api.cyclePlayerAspect(), 'fit');
+  assert.ok(classes.has('aspect-fit'));
+  assert.ok(syncCalls >= 4, 'aspect changes sync to server profile prefs');
+
+  // 2) Rich live banner payload includes channel #, Now/Next EPG, progress %, and resolution badge
+  const banner = api.buildLiveBannerPayload(S.liveList[1], {
+    now: { title: 'Evening News', start: 1000, stop: 2000 },
+    next: { title: 'Late Report', start: 2000, stop: 3000 },
+  });
+  assert.strictEqual(banner.num, 2);
+  assert.strictEqual(banner.name, 'CNN');
+  assert.strictEqual(banner.nowTitle, 'Evening News');
+  assert.strictEqual(banner.nextTitle, 'Late Report');
+  assert.strictEqual(banner.progress, 50);
+  assert.strictEqual(banner.tech, '1080p');
+  // Follow-up refresh (e.g. loadedmetadata adding 720p/1080p) without epgOverride must preserve cached EPG
+  const bannerRefresh = api.buildLiveBannerPayload(S.liveList[1]);
+  assert.strictEqual(bannerRefresh.nowTitle, 'Evening News');
+  assert.strictEqual(bannerRefresh.nextTitle, 'Late Report');
+  assert.strictEqual(bannerRefresh.progress, 50);
+
+  // 3) Direct 0-9 channel entry resolves 1-based channel number & supports backspace
+  const hit1 = api.liveChannelByNumber('1');
+  assert.strictEqual(hit1.item.title, 'ESPN HD');
+  api.pushLiveDigit('1');
+  api.pushLiveDigit('2');
+  assert.strictEqual(S._liveDigits, '12');
+  api.backspaceLiveDigit();
+  assert.strictEqual(S._liveDigits, '1');
+  api.clearLiveDigit();
+  assert.strictEqual(S._liveDigits, '');
+
+  // 4) Cross-platform Wave 1 presence + live-QA regression guards (Web, Android, Apple TV, Windows, Roku)
+  assert.match(html, /id="liveBanner"/);
+  assert.match(html, /id="chNumOsd"/);
+  assert.match(html, /id="pMultiBtn"/);
+  assert.match(html, /id="aspectBtn"/);
+  assert.match(html, /'z', 'Z', 'w', 'W',\s*'0', '1', '2', '3', '4', '5', '6', '7', '8', '9'/,
+    'keydown allowlist must admit Z/z aspect shortcut, W/w watch-from-start, and all 0-9 channel entry digits');
+  assert.match(html, /sb\.addEventListener\('updateend', \(\) => \{[\s\S]{0,120}if \(!active\(\) \|\| ms\.readyState !== 'open'\) return;/,
+    'MSE updateend must guard against removed SourceBuffer after rapid channel switch');
+  const quietIdx = html.indexOf("if (k === 'z' || k === 'Z') { cyclePlayerAspect(); return; }");
+  const osdWakeIdx = html.indexOf("if (!$('pGuide').classList.contains('open') && k !== 'Escape' && k !== 'Backspace') showOsd();");
+  assert.ok(quietIdx > 0 && osdWakeIdx > quietIdx,
+    'Live zap and aspect keys must return before waking full OSD so #liveBanner is not clobbered');
+  assert.match(html, /function clearLiveDigit\(\) \{[\s\S]{0,360}window\.TriboonTV\.showLiveDigits\('', ''\)/,
+    'clearLiveDigit must also dismiss the native Android TV digit overlay');
+
+  const androidJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(androidJava, /public void showLiveBanner\(String json\)/);
+  assert.match(androidJava, /public void showLiveDigits\(String digits, String matchName\)/);
+  assert.match(androidJava, /private void cycleNativeAspectMode\(\)/);
+  assert.match(androidJava, /private void openNativeMultiview\(\)/);
+
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  const tvPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVPlayerView.swift'), 'utf8');
+  assert.match(tvState, /func cyclePlayerAspect\(\)/);
+  assert.match(tvState, /syncServerProfilePref\(key: "liveRecent"/);
+  assert.match(tvPlayer, /private func liveChannelInfoBanner\(channel: IPTVChannel\)/);
+  assert.match(tvPlayer, /var forceFourThree: Bool = false/);
+
+  const winRs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'src-tauri', 'src', 'player.rs'), 'utf8');
+  const winJs = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.js'), 'utf8');
+  assert.match(winRs, /ControlAction::Aspect\(mode\)/);
+  assert.match(winRs, /ControlAction::LiveDigit\(digit\)/);
+  assert.match(winJs, /send\('aspect'/);
+  assert.match(winJs, /send\('live_digit'/);
+
+  const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+  assert.match(rokuMain, /prefsObj\.liveRecent/);
+  assert.match(rokuMain, /prefs: \{ liveRecent: FormatJson\(compact\) \}/);
+});
+
+test('Live TV Wave 2: duplicate failover, show reminders, Xtream catch-up API, Watch-from-Start, Android AFR, and Multiview hover wake', async () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+
+  // Extract Wave 2 web helpers and run real behavioral assertions
+  const startIdx = html.indexOf('function normalizeLiveChannelKey(');
+  const endIdx = html.indexOf('function liveChannelRecordFrom(');
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'Wave 2 helpers should exist before liveChannelRecordFrom');
+  const snippet = html.slice(startIdx, endIdx);
+
+  const store = new Map();
+  let syncCalls = 0;
+  const notices = [];
+  let firedReminder = null;
+  let nowMs = 1_700_000_000_000;
+  const S = {
+    user: { id: 'u1' },
+    liveChannels: [
+      { idx: 0, id: 's1:espn', name: 'US: ESPN HD [60FPS]', sourceId: 's1', tvgId: 'espn.us' },
+      { idx: 1, id: 's1:espn2', name: 'ESPN FHD Backup', sourceId: 's1', tvgId: 'espn.us' },
+      { idx: 2, id: 's2:espn', name: 'US | ESPN 4K', sourceId: 's2', tvgId: 'espn.us' },
+      { idx: 3, id: 's1:hbo', name: 'HBO East HD', sourceId: 's1', tvgId: 'hbo.us' },
+    ],
+    liveList: [],
+    liveReminders: null,
+  };
+  const fn = new Function(
+    'S', '$', 'Date', 'localStorage', 'profilePrefKey', 'syncProfilePrefsUp',
+    'liveChannelByIdx', 'liveChannelShortName', 'liveItemForPlayerGuide', 'liveItemPayload',
+    'showLiveNotice', 'fmtT', 'esc', 'toast', 'setInterval', 'clearTimeout', 'setTimeout',
+    `${snippet}\nreturn { normalizeLiveChannelKey, findBackupLiveChannel, toggleLiveReminder, isLiveProgrammeReminded, loadLiveReminders, checkLiveReminders, cleanLiveTitleForVod, loadPlayerAfr, applyPlayerAfr };`
+  );
+  const fakeBanner = { classList: { add() {}, remove() {} }, setAttribute() {}, innerHTML: '' };
+  const api = fn(
+    S,
+    (id) => (id === 'liveReminderBanner' ? fakeBanner : null),
+    { now: () => nowMs },
+    { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) },
+    (k) => `triboon.profile.p1.${k}`,
+    () => { syncCalls++; },
+    (idx) => S.liveChannels.find((c) => c.idx === idx) || null,
+    (c) => c.name || c.title || '',
+    (c) => ({ _channel: c.idx, _chid: c.id, title: c.name, sourceId: c.sourceId, tvgId: c.tvgId }),
+    (c) => ({ _channel: c.idx, _chid: c.id, title: c.name }),
+    (msg) => notices.push(msg),
+    (ms) => `T${ms}`,
+    (s) => String(s || ''),
+    (msg) => notices.push(msg),
+    () => 1,
+    () => {},
+    () => 1,
+  );
+
+  // 1) Duplicate-stream failover normalizes channel names & prefers a DIFFERENT IPTV source first
+  assert.strictEqual(api.normalizeLiveChannelKey('US: ESPN HD [60FPS]'), 'espn');
+  assert.strictEqual(api.normalizeLiveChannelKey('US | ESPN 4K'), 'espn');
+  const backup1 = api.findBackupLiveChannel({ _channel: 0, _chid: 's1:espn', title: 'US: ESPN HD [60FPS]', sourceId: 's1', tvgId: 'espn.us' }, new Set(['i:0', 'c:s1:espn']));
+  assert.ok(backup1 && backup1._channel === 2, 'failover should prefer backup on a different IPTV source (s2) first');
+  const backup2 = api.findBackupLiveChannel({ _channel: 0, _chid: 's1:espn', title: 'US: ESPN HD [60FPS]', sourceId: 's1', tvgId: 'espn.us' }, new Set(['i:0', 'c:s1:espn', 'i:2', 'c:s2:espn']));
+  assert.ok(backup2 && backup2._channel === 1, 'failover should fall back to same-source backup when cross-source already tried');
+  const noBackup = api.findBackupLiveChannel({ _channel: 3, _chid: 's1:hbo', title: 'HBO East HD', sourceId: 's1', tvgId: 'hbo.us' }, new Set(['i:3']));
+  assert.strictEqual(noBackup, null, 'unique channel with no duplicate should return null');
+
+  // 2) Show reminders toggle, sync to profile prefs, and prune/fire within 60s of start
+  const progStart = nowMs + 300_000;
+  assert.strictEqual(api.toggleLiveReminder(S.liveChannels[0], { title: 'NBA Finals', start: progStart, stop: progStart + 3_600_000 }), true);
+  assert.strictEqual(api.isLiveProgrammeReminded(0, progStart), true);
+  assert.ok(syncCalls >= 1, 'reminders should sync to server profile prefs');
+  // Advance clock to 30s before start -> checkLiveReminders fires banner and removes fired reminder
+  nowMs = progStart - 30_000;
+  api.checkLiveReminders();
+  assert.ok(fakeBanner.innerHTML.includes('NBA Finals'), 'reminder banner should display firing programme title');
+  assert.strictEqual(api.loadLiveReminders().length, 0, 'fired reminder should be pruned from pending list');
+
+  // 3) Watch-from-Start EPG title cleanup
+  assert.strictEqual(api.cleanLiveTitleForVod('Dune: Part Two (2024)'), 'Dune: Part Two');
+  assert.strictEqual(api.cleanLiveTitleForVod('The Last of Us — S02E04'), 'The Last of Us');
+
+  // 4) Android AFR pref defaults on and persists cleanly
+  assert.strictEqual(api.loadPlayerAfr(), true);
+  assert.strictEqual(api.applyPlayerAfr(false, { silent: true }), false);
+  assert.strictEqual(api.loadPlayerAfr(), false);
+
+  // 5) Server Xtream Catch-Up routes & archive metadata
+  assert.match(serverSrc, /function xtChannelCatchupUrls\(/);
+  assert.ok(serverSrc.includes("re: /^\\/api\\/iptv\\/catchup\\/(\\d+)$/"), 'catchup mint route must be declared');
+  assert.ok(serverSrc.includes("re: /^\\/api\\/iptv\\/catchup-native\\/(\\d+)$/"), 'catchup-native stream route must be declared');
+  assert.ok(serverSrc.includes("re: /^\\/api\\/iptv\\/catchup-stream\\/(\\d+)$/"), 'catchup-stream remux route must be declared');
+
+  // 6) Cross-platform Wave 2 wiring (Android AFR, Apple TV, Roku, Multiview mousemove wake)
+  assert.match(html, /\$\('multiView'\)\.addEventListener\('mousemove'/);
+  const androidJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(androidJava, /VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS/);
+  assert.match(androidJava, /public void setAutoFrameRate\(boolean enabled\)/);
+  const tvState = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVAppState.swift'), 'utf8');
+  assert.match(tvState, /func tryLiveDuplicateFailover\(for channel: IPTVChannel\) -> Bool/);
+  assert.match(tvState, /func toggleLiveReminder\(channel: IPTVChannel, programme: IPTVProgramme\)/);
+  const rokuMain = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.brs'), 'utf8');
+  assert.match(rokuMain, /function tryRokuLiveDuplicateFailover\(\) as Boolean/);
+  assert.match(rokuMain, /function normalizeLiveChannelKeyRoku\(/);
 });
