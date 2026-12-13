@@ -741,19 +741,19 @@
                     <Group id="playerEpgNowCard" translation="[0, 0]">
                         <Rectangle width="1160" height="92" color="0x1A1D24EB" />
                         <Rectangle width="5" height="52" translation="[18, 20]" color="0xEDEFF3FF" />
-                        <Label id="playerEpgNowWhen" text="" translation="[38, 14]" width="1100" color="0xC4EDEFF3" ellipsizeOnBoundary="true">
+                        <Label id="playerEpgNowWhen" text="" translation="[38, 14]" width="1100" height="28" maxLines="1" color="0xC4EDEFF3" ellipsizeOnBoundary="true">
                             <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
                         </Label>
-                        <Label id="playerEpgNowTitle" text="" translation="[38, 44]" width="1100" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
+                        <Label id="playerEpgNowTitle" text="" translation="[38, 44]" width="1100" height="36" maxLines="1" color="0xEDEFF3FF" ellipsizeOnBoundary="true">
                             <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
                         </Label>
                     </Group>
                     <Group id="playerEpgNextCard" translation="[1176, 0]" visible="false">
                         <Rectangle width="608" height="92" color="0x101217D9" />
-                        <Label id="playerEpgNextWhen" text="Up next" translation="[22, 14]" width="564" color="0x99EDEFF3" ellipsizeOnBoundary="true">
+                        <Label id="playerEpgNextWhen" text="Up next" translation="[22, 14]" width="564" height="28" maxLines="1" color="0x99EDEFF3" ellipsizeOnBoundary="true">
                             <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="18" />
                         </Label>
-                        <Label id="playerEpgNextTitle" text="" translation="[22, 44]" width="564" color="0xD9EDEFF3" ellipsizeOnBoundary="true">
+                        <Label id="playerEpgNextTitle" text="" translation="[22, 44]" width="564" height="36" maxLines="1" color="0xD9EDEFF3" ellipsizeOnBoundary="true">
                             <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="24" />
                         </Label>
                     </Group>

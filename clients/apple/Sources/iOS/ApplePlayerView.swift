@@ -486,6 +486,7 @@ struct ApplePlayerView: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
             .background(Color(red: 14 / 255, green: 16 / 255, blue: 20 / 255).opacity(0.86), in: RoundedRectangle(cornerRadius: 6))
+            .fixedSize(horizontal: true, vertical: false)
 
             ForEach(Array(progs.enumerated()), id: \.offset) { idx, prog in
                 let startText = Self.epgTimeFmt.string(from: Date(timeIntervalSince1970: prog.start / 1000))
@@ -501,26 +502,35 @@ struct ApplePlayerView: View {
                             .font(.system(size: 12, weight: idx == 0 ? .bold : .medium))
                             .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Text(idx == 0 ? "Now · \(startText)" : "Next · \(startText)")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255).opacity(0.72))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
                 .background(
                     (idx == 0 ? Color(red: 26 / 255, green: 29 / 255, blue: 36 / 255).opacity(0.92) : Color(red: 12 / 255, green: 14 / 255, blue: 18 / 255).opacity(0.84)),
                     in: RoundedRectangle(cornerRadius: 6)
                 )
+                .clipped()
             }
 
-            Spacer()
+            if progs.isEmpty {
+                Spacer()
+            }
 
             if !session.liveChannels.isEmpty {
                 actionPill(icon: "list.bullet", title: "Channels", active: false) {
                     hideTask?.cancel()
                     activeSheet = .liveChannels
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
     }

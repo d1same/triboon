@@ -4134,7 +4134,8 @@ public class MainActivity extends Activity {
         // (matches the web overlay). Populated from the programmes the web pushes via setLiveEpg().
         nativeEpgStrip = new LinearLayout(this);
         nativeEpgStrip.setOrientation(LinearLayout.HORIZONTAL);
-        nativeEpgStrip.setClipChildren(false);
+        nativeEpgStrip.setClipChildren(true);
+        nativeEpgStrip.setClipToPadding(true);
         nativeEpgStrip.setVisibility(View.GONE);
         LinearLayout.LayoutParams epgLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -6625,6 +6626,11 @@ public class MainActivity extends Activity {
             nativeUserPausedAtMs = 0L;
             nativeResumeGraceUntilMs = now + inPlaceResumeMs;
             nativeSeekHandler.removeCallbacks(nativeRemuxInPlaceResumeCheck);
+        if (nativeAudioResetRunnable != null) {
+            nativeSeekHandler.removeCallbacks(nativeAudioResetRunnable);
+            nativeAudioResetRunnable = null;
+        }
+        nativeStuckClockAttempts = 0;
             nativePlayer.play();
             nativeSeekHandler.postDelayed(nativeRemuxInPlaceResumeCheck, inPlaceResumeMs);
             return;
@@ -6647,6 +6653,11 @@ public class MainActivity extends Activity {
     private void remountNativeRemuxAtResume() {
         if (nativePlayer == null) return;
         nativeSeekHandler.removeCallbacks(nativeRemuxInPlaceResumeCheck);
+        if (nativeAudioResetRunnable != null) {
+            nativeSeekHandler.removeCallbacks(nativeAudioResetRunnable);
+            nativeAudioResetRunnable = null;
+        }
+        nativeStuckClockAttempts = 0;
         nativeUserPausedAtMs = 0L;
         nativePauseCause = "a reconnect is rebuilding the picture";
         nativePlayer.setPlayWhenReady(false);
@@ -7002,6 +7013,8 @@ public class MainActivity extends Activity {
                     LinearLayout card = new LinearLayout(this);
                     card.setOrientation(LinearLayout.HORIZONTAL);
                     card.setGravity(Gravity.CENTER_VERTICAL);
+                    card.setClipChildren(true);
+                    card.setClipToPadding(true);
                     card.setPadding(dp(12), dp(10), dp(14), dp(10));
                     card.setClickable(true);
                     card.setOnClickListener(v -> selectNativeRecentChannel(cardIndex));
@@ -7028,26 +7041,32 @@ public class MainActivity extends Activity {
 
                     LinearLayout textCol = new LinearLayout(this);
                     textCol.setOrientation(LinearLayout.VERTICAL);
+                    textCol.setClipChildren(true);
+                    textCol.setClipToPadding(true);
                     textCol.setPadding(dp(12), 0, 0, 0);
 
                     TextView title = new TextView(this);
                     title.setTag("title");
                     title.setText(chName);
                     title.setSingleLine(true);
+                    title.setMaxLines(1);
                     title.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     title.setTextSize(14);
                     title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
-                    textCol.addView(title);
+                    textCol.addView(title, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                     TextView sub = new TextView(this);
                     sub.setTag("sub");
                     sub.setText(subText);
                     sub.setSingleLine(true);
+                    sub.setMaxLines(1);
                     sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     sub.setTextSize(12);
                     sub.setTypeface(Typeface.SANS_SERIF, Typeface.NORMAL);
                     sub.setPadding(0, dp(2), 0, 0);
-                    textCol.addView(sub);
+                    textCol.addView(sub, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                     card.addView(textCol, new LinearLayout.LayoutParams(
                             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -7061,6 +7080,7 @@ public class MainActivity extends Activity {
                     showNativePlayerToast("No recent channels yet");
                     return;
                 }
+                hideNativeLiveBannerNow();
                 showNativeChrome(false);
                 nativeRecentBarOpen = true;
                 nativeRecentBar.setVisibility(View.VISIBLE);
@@ -7176,6 +7196,7 @@ public class MainActivity extends Activity {
     }
 
     private void showNativeLiveBannerFromJson(String raw) {
+        if (nativeRecentBarOpen) return;
         if (!nativePlayerOpen() || !"live".equals(nativeMode) || nativeGuideMode || nativeRecentBarOpen
                 || nativePlayerLayer == null || (nativeChrome != null && nativeChrome.getVisibility() == View.VISIBLE)) {
             return;
@@ -7599,6 +7620,8 @@ public class MainActivity extends Activity {
             boolean isNow = start <= now && stop > now;
             LinearLayout cell = new LinearLayout(this);
             cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setClipChildren(true);
+            cell.setClipToPadding(true);
             cell.setPadding(dp(12), dp(8), dp(12), dp(9));
             // Dark smoked charcoal pill so Now / Next guide text stays crisp over bright video frames.
             cell.setBackground(nativePillBg(isNow ? 0xE61A1D24 : 0xD4101217, 0x00000000, dp(6)));
@@ -7606,15 +7629,19 @@ public class MainActivity extends Activity {
             when.setTextColor(isNow ? 0xC4EDEFF3 : 0x99EDEFF3);
             when.setTextSize(10.5f);
             when.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+            when.setSingleLine(true);
+            when.setMaxLines(1);
+            when.setEllipsize(android.text.TextUtils.TruncateAt.END);
             when.setPadding(0, 0, 0, dp(2));
             when.setText(isNow ? "Now" : fmtNativeClock(start));
             cell.addView(when, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             TextView title = new TextView(this);
             title.setTextColor(isNow ? 0xFFEDEFF3 : 0xD9EDEFF3);
             title.setTextSize(13f);
             title.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
             title.setSingleLine(true);
+            title.setMaxLines(1);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             title.setText(p.optString("title", ""));
             cell.addView(title, new LinearLayout.LayoutParams(
@@ -11055,21 +11082,54 @@ public class MainActivity extends Activity {
     private long nativeStuckClockPosMs = -1L;
     private long nativeStuckClockSinceMs = 0L;
     private long nativeStuckClockFixedAtMs = 0L;
+    private int nativeStuckClockAttempts = 0;
+    private Runnable nativeAudioResetRunnable = null;
     // A parser crash stops the loader at once, but ExoPlayer stays silent until the buffer drains and
     // then can sit "playing" 10s before it times out. Knowing why the clock stopped saves that wait.
     private volatile long nativeBadDataToken = -1L;
     private long nativeHandoffAtMs = 0L;
 
+    // Force Media3's MediaCodecAudioRenderer / DefaultAudioSink to release and recreate a wedged
+    // HDMI AudioTrack (Shield E-AC3/Dolby "Spurious audio timestamp (system clock mismatch)" after
+    // pause/play) WITHOUT discarding the in-RAM 4K video buffer or tearing down the HTTP stream.
+    private void resetNativeAudioTrack() {
+        if (nativePlayer == null) return;
+        if (nativeAudioResetRunnable != null) {
+            nativeSeekHandler.removeCallbacks(nativeAudioResetRunnable);
+            nativeAudioResetRunnable = null;
+        }
+        final long token = nativePlaybackToken;
+        try {
+            androidx.media3.common.TrackSelectionParameters cur = nativePlayer.getTrackSelectionParameters();
+            nativePlayer.setTrackSelectionParameters(
+                    cur.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build());
+            nativeAudioResetRunnable = () -> {
+                nativeAudioResetRunnable = null;
+                if (nativePlayer == null || token != nativePlaybackToken) return;
+                try {
+                    androidx.media3.common.TrackSelectionParameters p = nativePlayer.getTrackSelectionParameters();
+                    nativePlayer.setTrackSelectionParameters(
+                            p.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).build());
+                } catch (Exception ignored) {}
+            };
+            nativeSeekHandler.postDelayed(nativeAudioResetRunnable, 60L);
+        } catch (Exception ignored) {}
+    }
+
     private void checkNativeStuckClock() {
         if (nativePlayer == null || !nativeVideoStarted || !nativePlayer.isPlaying()) {
             nativeStuckClockSinceMs = 0L;
+            nativeStuckClockAttempts = 0;
             return;
         }
         long pos = nativePlayer.getCurrentPosition();
         long now = SystemClock.elapsedRealtime();
-        if (pos != nativeStuckClockPosMs) {
+        // Treat sub-100ms clock jitter (e.g. 15ms AudioTrack spurious timestamp drift on Shield) as
+        // still stuck instead of resetting the stuck timer and stalling for 30s.
+        if (nativeStuckClockPosMs < 0L || Math.abs(pos - nativeStuckClockPosMs) >= 100L) {
             nativeStuckClockPosMs = pos;
             nativeStuckClockSinceMs = now;
+            nativeStuckClockAttempts = 0;
             return;
         }
         if (nativeStuckClockSinceMs <= 0L) { nativeStuckClockSinceMs = now; return; }
@@ -11077,18 +11137,35 @@ public class MainActivity extends Activity {
         if (stuckMs >= 2000L && nativeBadDataToken == nativePlaybackToken && !nativePlayer.isLoading()) {
             nativeBadDataToken = -1L;
             nativeStuckClockSinceMs = now;
+            nativeStuckClockAttempts = 0;
             long resumeAt = nativeResumePositionMs();
             reportNativePlaybackIssue("drop", "unreadable data stopped the picture at " + (resumeAt / 1000L) + "s", 0L);
             reportNativeStreamDrop(resumeAt, true, null);
             return;
         }
         long aheadMs = nativePlayer.getBufferedPosition() - pos;
+        // If our first in-place AudioTrack reset did not unstick the clock within 3s, escalate
+        // immediately to a clean remount/reopen instead of waiting 30s for the outer watchdog.
+        if (nativeStuckClockAttempts >= 1 && stuckMs >= 3000L && aheadMs >= 1000L) {
+            nativeStuckClockAttempts = 0;
+            nativeStuckClockFixedAtMs = now;
+            nativeStuckClockSinceMs = now;
+            Log.w(TAG, "Native clock still stuck " + stuckMs + "ms at " + pos
+                    + "ms after audio reset; escalating to fast remount");
+            if (nativeServerSeekMode()) remountNativeRemuxAtResume();
+            else retryNativeDirectInPlace(nativeResumePositionMs());
+            return;
+        }
         if (stuckMs < 2000L || aheadMs < 1000L || now - nativeStuckClockFixedAtMs < 10000L) return;
         nativeStuckClockFixedAtMs = now;
         nativeStuckClockSinceMs = now;
+        nativeStuckClockAttempts++;
         Log.w(TAG, "Native clock stuck " + stuckMs + "ms at " + pos + "ms with " + aheadMs
-                + "ms buffered; flushing the output with a seek in place");
-        nativePlayer.seekTo(pos);
+                + "ms buffered; resetting audio output and flushing in place");
+        resetNativeAudioTrack();
+        if (!nativeServerSeekMode()) {
+            nativePlayer.seekTo(pos);
+        }
     }
 
     private void updateNativeVideoWatchdog() {
@@ -11189,6 +11266,11 @@ public class MainActivity extends Activity {
         nativeSubtitleHandler.removeCallbacksAndMessages(null);
         nativeSeekHandler.removeCallbacks(nativeServerSeekFlush);
         nativeSeekHandler.removeCallbacks(nativeRemuxInPlaceResumeCheck);
+        if (nativeAudioResetRunnable != null) {
+            nativeSeekHandler.removeCallbacks(nativeAudioResetRunnable);
+            nativeAudioResetRunnable = null;
+        }
+        nativeStuckClockAttempts = 0;
         nativePendingServerSeekMs = -1L;
         bumpNativeSubtitleLoadToken();
         nativeSeekAccel.reset(); // a new playback must start at the base seek step

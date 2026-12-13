@@ -632,7 +632,7 @@ function spawnTranscode(streamUrl, { startSeconds = 0, audioTrack = 0, height = 
   const args = [
     '-hide_banner', '-loglevel', 'error',
     ...(isVaapi ? ['-vaapi_device', '/dev/dri/renderD128'] : []),
-    ...(startSeconds > 0 ? ['-ss', String(startSeconds)] : []),  // re-encode → accurate seek is exact for BOTH tracks
+    ...(startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-ss', String(startSeconds)] : []),  // re-encode → accurate seek is exact for BOTH tracks
     '-i', streamUrl,
     '-map', '0:v:0', '-map', `0:a:${audioTrack}?`,
     '-vf', filters.join(','),
@@ -729,7 +729,9 @@ function spawnRemux(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudi
   if (!ff) throw new Error('ffmpeg not available');
   const args = [
     '-hide_banner', '-loglevel', 'error',
-    ...(startSeconds > 0 ? ['-noaccurate_seek', '-ss', String(startSeconds)] : []),
+    // Cap input probing on seeks/remounts so 80GB+ 4K TrueHD/PGS remuxes emit the first fMP4 frame
+    // promptly instead of reading 5s/5MB of multi-track streams over NNTP before starting.
+    ...(startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-noaccurate_seek', '-ss', String(startSeconds)] : []),
     '-i', streamUrl,
     '-map', '0:v:0', '-map', `0:a:${audioTrack}?`,
     '-c:v', 'copy',                     // remux: video NEVER re-encoded here
@@ -798,9 +800,10 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
   // from the start kept until the watch is over (unless TRIBOON_HLS_MAX_SEGMENTS caps /tmp).
   const args = [
     '-hide_banner', '-loglevel', 'error',
-    // Cap input probing for MPEG-TS HLS (Roku/TV) so startup doesn't download 5 MB / 5 s
-    // of media before emitting the first TS segment (still generous for multi-audio MKVs).
+    // Cap input probing for MPEG-TS HLS (Roku/TV) and seek/remount restarts (Apple TV/iOS/Cast/Roku)
+    // so 80GB+ 4K files don't probe 5 MB / 5 s over NNTP before emitting the first HLS segment.
     ...(isTs ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
+    ...(!isTs && startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
     ...vaapiPre,
     ...seekArgs,
     '-i', streamUrl,

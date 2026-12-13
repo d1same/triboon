@@ -1277,8 +1277,9 @@ body.tv #backdrop .layer.show{animation:none}
 .gProg.reminded{border-left:2px solid var(--amber)!important;background:rgba(255,198,92,.14)!important}
 .epgCell.clickable{cursor:pointer}
 .epgCell.reminded{border-color:rgba(255,198,92,.55)!important}
-.epgActChip{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:1px 6px;border-radius:4px;
+.epgActChip{display:inline-flex;align-items:center;gap:4px;margin-left:0;padding:1px 6px;border-radius:4px;flex:0 0 auto;white-space:nowrap;
   font:700 10px "JetBrains Mono",monospace;background:rgba(237,239,243,.14);color:#EDEFF3;vertical-align:middle}
+@media (max-width:900px){.epgCell:not(.now) .epgActChip{display:none}}
 .epgActChip.rem{background:rgba(255,198,92,.22);color:var(--amber)}
 #liveSplitVideo{display:none}
 #liveSplitHud{display:none}
@@ -1372,9 +1373,10 @@ body.nativeGuideMode #player.guideMode #video{display:none}
   border-radius:0;padding:6px 10px;overflow:hidden;position:relative}
 .epgCell.now{flex:2.4 1 0;background:var(--focusSoft);border-color:var(--focus)}
 .epgCell .epgProg{position:absolute;left:0;top:0;bottom:0;background:var(--focusSoft);pointer-events:none}
-.epgCell .epgRel{position:relative}
-.epgCell .epgT{font:500 12.5px "Albert Sans";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.epgCell .epgWhen{font:600 9.5px "JetBrains Mono";letter-spacing:.06em;color:var(--muted);margin-bottom:1px}
+.epgCell .epgRel{position:relative;min-width:0;overflow:hidden}
+.epgCell .epgT{font:500 12.5px/1.25 "Albert Sans";white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.epgCell .epgWhen{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;font:600 9.5px/1.2 "JetBrains Mono";letter-spacing:.06em;color:var(--muted);margin-bottom:2px}
+.epgCell .epgWhenLbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #player.live #liveBar{display:flex;align-items:center;gap:10px;padding:2px clamp(16px,2.4vw,36px) 0;margin-bottom:16px} /* 3.5.1 owner: same gap above the buttons as the movie seek bar */
 #liveBar .liveBehind{font:600 11px "JetBrains Mono";color:var(--muted);min-width:42px}
 #liveBar .liveTrack{position:relative;flex:1;height:6px;background:rgba(var(--fg),.18);border-radius:999px}
@@ -3489,9 +3491,9 @@ body.tv .liveGuideShell #guide,body.tv .liveGuideShell .guideTimeline{height:100
 .gCh{width:210px;flex:none;display:flex;align-items:center;gap:10px;padding:7px 12px;
   background:var(--field);border-right:1px solid var(--line)}
 .gCh img{width:34px;height:34px;object-fit:contain;flex:none}
-.gCh span{font:600 12.5px "Albert Sans";overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.gCh span{min-width:0;font:600 12.5px/1.2 "Albert Sans";overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .gTl{position:relative;flex:1;overflow:hidden;min-width:0}
-.gTick{position:absolute;top:8px;font:500 10.5px "JetBrains Mono";color:var(--muted);transform:translateX(4px)}
+.gTick{position:absolute;top:8px;font:500 10.5px "JetBrains Mono";color:var(--muted);transform:translateX(4px);white-space:nowrap;pointer-events:none}
 .gTick::before{content:"";position:absolute;left:-4px;top:-8px;bottom:-60vh;width:1px;background:rgba(var(--fg),.05)}
 .gNow{position:absolute;top:0;bottom:0;width:1px;background:var(--focus);z-index:1;box-shadow:0 0 4px var(--focusSoft)}
 .gProg{position:absolute;top:0;bottom:0;border-radius:0;background:var(--soft);border:0;
@@ -3558,15 +3560,15 @@ body.tv #pGuide{backdrop-filter:none} /* per-frame blur tanks the Shield GPU */
 @media (max-width:760px){.prGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .prCard{position:relative;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:10px;
   background:rgba(22,25,32,.92);border:1px solid rgba(255,255,255,.12);color:#EDEFF3;text-align:left;cursor:pointer;
-  min-width:0;transition:background .12s ease,border-color .12s ease,transform .12s ease}
+  min-width:0;overflow:hidden;transition:background .12s ease,border-color .12s ease,transform .12s ease}
 .prCard:hover,.prCard.focus,.prCard:focus-visible{background:#EDEFF3;color:#0E1014;border-color:#EDEFF3;outline:none;transform:translateY(-1px)}
 .prLogo{width:40px;height:40px;border-radius:8px;flex:none;background:rgba(255,255,255,.08);display:flex;align-items:center;
   justify-content:center;overflow:hidden;font:700 14px "Sora",sans-serif;color:inherit}
 .prCard.focus .prLogo,.prCard:hover .prLogo{background:rgba(14,16,20,.12)}
 .prLogo img{width:100%;height:100%;object-fit:contain;padding:4px}
-.prMeta{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
-.prName{font:700 14px/1.2 "Albert Sans",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.prEpg{font:500 12px/1.2 "Albert Sans",sans-serif;opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prMeta{min-width:0;flex:1;overflow:hidden;display:flex;flex-direction:column;gap:3px}
+.prName{min-width:0;font:700 14px/1.25 "Albert Sans",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prEpg{min-width:0;font:500 12px/1.25 "Albert Sans",sans-serif;opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .prBadge{position:absolute;top:7px;right:8px;font:700 9.5px "JetBrains Mono",monospace;letter-spacing:.08em;
   padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.12);color:inherit}
 .prCard.focus .prBadge,.prCard:hover .prBadge{background:rgba(14,16,20,.14)}
@@ -23924,10 +23926,11 @@ function togglePlay() {
         requestVideoPlay(v).then(() => {
           if (S.playing !== p || !v.paused) clearTimeout(p._remuxPlayT);
         }).catch(() => remountWebRemuxResume(p));
+        const heavyWebVod = !!(p && ((Number(p.size) || 0) >= 10 * 1024 ** 3 || /2160|4k/i.test(String(p.quality || ''))));
         p._remuxPlayT = setTimeout(() => {
           if (S.playing !== p || !v.paused) return;
           remountWebRemuxResume(p);
-        }, 900);
+        }, heavyWebVod ? 2200 : 900);
         updPP();
         return;
       }
@@ -24118,7 +24121,7 @@ function paintLiveEpgStrip() {
       ? '<span class="epgActChip" title="Search on-demand catalog to watch from 0:00 (W)">↺ From start</span>'
       : (reminded ? '<span class="epgActChip rem">🔔 Reminded</span>' : '<span class="epgActChip">🔔 Remind</span>');
     return `<div class="epgCell${isNow ? ' now' : ''} clickable${reminded ? ' reminded' : ''}" data-epg-i="${idxP}">${isNow ? `<div class="epgProg" style="width:${pct.toFixed(1)}%"></div>` : ''}`
-      + `<div class="epgRel"><div class="epgWhen">${isNow ? 'Now' : esc(fmtT(p.start))}${chip}</div>`
+      + `<div class="epgRel"><div class="epgWhen"><span class="epgWhenLbl">${isNow ? 'Now' : esc(fmtT(p.start))}</span>${chip}</div>`
       + `<div class="epgT">${esc(p.title || '')}</div></div></div>`;
   }).join('');
   strip.onclick = (ev) => {
@@ -24332,6 +24335,7 @@ function showOsd() {
   $('osd').classList.remove('hide');
   $('player').classList.remove('osdHide'); // mirrored for CSS (#upNext raises above the transport)
   if (typeof hideLiveBanner === 'function') hideLiveBanner();
+  if (typeof closeLiveRecentBar === 'function') closeLiveRecentBar();
   updateClocks(); // fresh "Ends at" whenever the OSD appears (covers seeks too)
   if (S.osdTimer) clearTimeout(S.osdTimer);
   S.osdTimer = setTimeout(() => {
@@ -31998,6 +32002,9 @@ function focusLiveRecentCard(idx) {
 }
 function openLiveRecentBar() {
   hideLiveBanner();
+  if ($('osd')) $('osd').classList.add('hide');
+  if ($('player')) $('player').classList.add('osdHide');
+  if (S.osdTimer) { clearTimeout(S.osdTimer); S.osdTimer = null; }
   const el = $('pRecent');
   const grid = $('prGrid');
   if (!el || !grid) return false;

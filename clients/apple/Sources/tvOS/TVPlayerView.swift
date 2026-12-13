@@ -770,19 +770,23 @@ struct TVPlayerView: View {
                                 .font(.system(size: 18, weight: idx == 0 ? .bold : .medium))
                                 .foregroundStyle(TVTheme.text)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Text(idx == 0 ? "Now · \(startStr) – \(stopStr)" : "Up next · \(startStr)")
                                 .font(.system(size: 14, design: .monospaced))
                                 .foregroundStyle(TVTheme.muted)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .background(
                         (idx == 0 ? Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.92) : Color(red: 0.05, green: 0.06, blue: 0.08).opacity(0.84)),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
+                    .clipped()
                 }
             }
         }
@@ -1392,15 +1396,19 @@ struct TVPlayerView: View {
                                         Text(ch.name)
                                             .font(.system(size: 20, weight: .semibold))
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                         Text(epgNow ?? ch.group ?? "Live TV")
                                             .font(.system(size: 15))
                                             .opacity(0.7)
                                             .lineLimit(1)
+                                            .truncationMode(.tail)
                                     }
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 14)
+                                .clipped()
                             }
                             .buttonStyle(TVQuietRowButtonStyle(selected: false))
                         }

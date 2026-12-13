@@ -137,6 +137,25 @@ fails to produce a playable stream. Budgets default to feels-local targets
   - Full CI suite (`npm test` **1,536 / 1,536** + Android lint, JVM unit tests, signed APK/AAB + Windows Server/Client/MSIX + Docker + store packages) verified on tag `v3.6.20`.
   - Version alignment: `package.json`, Android (`versionCode 480`, `versionName 3.6.20`), Apple (`480`, `3.6.20`), Roku (`build_version=20`), Tizen, webOS, and Windows MSIX/Tauri all aligned to `3.6.20`.
 
+2026-12-13, v3.7.19 — Shield 4K Pause-Resume AudioTrack Fix, Server Bounded Seek Probes & IPTV EPG / Recent-4 Overlap Polish (Build 513):
+- What changed:
+  - **Shield TV / Android 4K pause-to-resume stuck HDMI `AudioTrack` fix ([android/app/src/main/java/app/triboon/tv/MainActivity.java](android/app/src/main/java/app/triboon/tv/MainActivity.java)):**
+    - Diagnosed on physical NVIDIA Shield TV (`10.1.20.11`) logcat: on 85 GB 4K remux (`steadyRead=true`), HDMI `AudioTrack` wedged on a stale timestamp (`Spurious audio timestamp (system clock mismatch)`) with 12s already buffered in RAM, while `seekTo(pos)` was a no-op on unseekable fMP4 for 31 seconds.
+    - Added `resetNativeAudioTrack()` (toggles `C.TRACK_TYPE_AUDIO` off/on for 60 ms to force `DefaultAudioSink.reset()` and recreate the `AudioTrack` while preserving all buffered 4K video in RAM), 100 ms stuck-clock jitter tolerance, and 3-second fast escalation if the clock still stays frozen.
+  - **Server & Cross-Platform 80 GB+ Seek/Resume Speedups ([server/transcode.js](server/transcode.js), [web/index.html](web/index.html)):**
+    - Bounded FFmpeg input probing (`-analyzeduration 1000000 -probesize 2000000`) on `startSeconds > 0` across `spawnRemux`, `spawnTranscode`, and `spawnHls` (fMP4 + MPEG-TS) so 80 GB+ 4K multi-track TrueHD/PGS files emit first frames quickly on seek/remount across Web, Android, Apple TV, iOS, Cast, and Roku.
+    - Raised Web 4K remux in-place resume wake grace from `900 ms` to `2200 ms` (matching Android).
+  - **Live TV EPG Strip & Hold-Right Recent 4 Text-Overlap Fixes (All Platforms):**
+    - **Android / Fire TV:** `openNativeRecentChannels()` hides `nativeLiveBanner` and `showNativeLiveBannerFromJson()` guards `nativeRecentBarOpen`; enabled `setClipChildren(true)` + `setClipToPadding(true)` and explicit single-line `MATCH_PARENT` ellipsization on EPG `when` times and Recent 4 cards.
+    - **Web / Tizen / webOS:** Made `.epgCell .epgWhen` a single-line flex row with `.epgWhenLbl` truncation and non-wrapping `.epgActChip`; `openLiveRecentBar()` hides `#osd` and `showOsd()` closes `#pRecent`; added `overflow:hidden` on `.prCard`/`.prMeta` and `white-space:nowrap` on `.gTick`.
+    - **Apple TV & iOS/iPadOS:** Added `.lineLimit(1).truncationMode(.tail)` + equal-width `.frame(minWidth: 0, maxWidth: .infinity).clipped()` on EPG cards & Recent 4 cards, plus `.fixedSize` on iOS `LIVE`/`Channels` pills.
+    - **Roku & Windows:** Locked explicit `height`/`maxLines="1"` on Roku player Now/Next EPG labels; enforced `flex-wrap: nowrap; overflow: hidden` on Windows `.live-epg`.
+  - Bumped all 11 platform version manifests in lockstep to `3.7.19` (build `513`).
+- Automated & Hardware Verification:
+  - Physical Shield TV (`10.1.20.11`) logcat root-cause trace captured & verified.
+  - Full sequential `npm.cmd test` (`TRIBOON_RELEASE_TAG=v3.7.19`): **1,608 / 1,608** verified.
+  - Android Gradle (`lintDebug testDebugUnitTest assembleDebug`): **BUILD SUCCESSFUL** (`0` lint errors).
+
 2026-12-13, v3.7.18 — TMDB Catalog Freshness, Smooth Preloaded Backdrops & Browse Grid Focus Polish (Build 512):
 - What changed:
   - **Server TMDB cache freshness (`server/tmdb.js`):** Moved `/discover/*` from 24-hour `DEFAULT_TTL_MS` to 3-hour `SHORT_TTL_MS` so newly released movies and shows surface within hours instead of waiting a day.

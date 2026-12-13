@@ -14232,3 +14232,49 @@ test('TMDB catalog freshness & cross-platform backdrop polish (cache TTL, sort-a
   assert.match(rokuMain, /if mType = "tv" then minVotes = "3" else minVotes = "5"/);
   assert.match(rokuMain, /sub onBrowseBackdropLoadStatus\(\)/);
 });
+
+test('Live TV EPG strip & Hold-Right Recent 4 channels prevent text overlap across all platforms', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(html, /\.epgCell \.epgWhen\{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;white-space:nowrap;overflow:hidden;/);
+  assert.match(html, /class="epgWhenLbl"/);
+  assert.match(html, /\.prCard\{[\s\S]{0,260}min-width:0;overflow:hidden;/);
+  assert.match(html, /\.prMeta\{min-width:0;flex:1;overflow:hidden;/);
+  assert.match(html, /function openLiveRecentBar\(\) \{[\s\S]{0,180}hideLiveBanner\(\);[\s\S]{0,120}\$\('osd'\)\.classList\.add\('hide'\)/);
+  assert.match(html, /function showOsd\(\) \{[\s\S]{0,320}closeLiveRecentBar\(\)/);
+
+  const androidJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(androidJava, /nativeEpgStrip\.setClipChildren\(true\)/);
+  assert.match(androidJava, /hideNativeLiveBannerNow\(\);\s*showNativeChrome\(false\);\s*nativeRecentBarOpen = true;/);
+  assert.match(androidJava, /private void showNativeLiveBannerFromJson\(String raw\) \{\s*if \(nativeRecentBarOpen\) return;/);
+  assert.match(androidJava, /when\.setSingleLine\(true\);\s*when\.setMaxLines\(1\);\s*when\.setEllipsize\(android\.text\.TextUtils\.TruncateAt\.END\);/);
+
+  const tvPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'tvOS', 'TVPlayerView.swift'), 'utf8');
+  assert.match(tvPlayer, /Text\(ch\.name\)[\s\S]{0,260}\.truncationMode\(\.tail\)/);
+  assert.match(tvPlayer, /Text\(prog\.title\)[\s\S]{0,260}\.truncationMode\(\.tail\)/);
+  const iosPlayer = fs.readFileSync(path.join(__dirname, '..', 'clients', 'apple', 'Sources', 'iOS', 'ApplePlayerView.swift'), 'utf8');
+  assert.match(iosPlayer, /"Now · \\\(startText\)"[\s\S]{0,260}\.lineLimit\(1\)\s*\.truncationMode\(\.tail\)/);
+
+  const rokuXml = fs.readFileSync(path.join(__dirname, '..', 'clients', 'roku', 'components', 'MainScene.xml'), 'utf8');
+  assert.match(rokuXml, /id="playerEpgNowWhen"[^>]+height="28" maxLines="1"/);
+  assert.match(rokuXml, /id="playerEpgNowTitle"[^>]+height="36" maxLines="1"/);
+
+  const winCss = fs.readFileSync(path.join(__dirname, '..', 'clients', 'windows-px8', 'ui', 'player.css'), 'utf8');
+  assert.match(winCss, /\.live-epg \{[^}]*flex-wrap: nowrap; overflow: hidden;/);
+});
+
+test('Shield 4K pause-to-resume stuck AudioTrack clock resets in place & escalates fast, with bounded remux probe', () => {
+  const androidJava = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  assert.match(androidJava, /private void resetNativeAudioTrack\(\)[\s\S]+setTrackTypeDisabled\(C\.TRACK_TYPE_AUDIO, true\)[\s\S]+setTrackTypeDisabled\(C\.TRACK_TYPE_AUDIO, false\)/);
+  assert.match(androidJava, /Math\.abs\(pos - nativeStuckClockPosMs\) >= 100L/);
+  assert.match(androidJava, /if \(nativeStuckClockAttempts >= 1 && stuckMs >= 3000L && aheadMs >= 1000L\)[\s\S]+remountNativeRemuxAtResume\(\)/);
+  assert.match(androidJava, /resetNativeAudioTrack\(\);\s*if \(!nativeServerSeekMode\(\)\) \{\s*nativePlayer\.seekTo\(pos\);/);
+
+  const transcode = fs.readFileSync(path.join(__dirname, '..', 'server', 'transcode.js'), 'utf8');
+  assert.match(transcode, /startSeconds > 0 \? \['-analyzeduration', '1000000', '-probesize', '2000000', '-noaccurate_seek', '-ss', String\(startSeconds\)\]/);
+  assert.match(transcode, /startSeconds > 0 \? \['-analyzeduration', '1000000', '-probesize', '2000000', '-ss', String\(startSeconds\)\]/);
+  assert.match(transcode, /\.\.\.\(!isTs && startSeconds > 0 \? \['-analyzeduration', '1000000', '-probesize', '2000000'\] : \[\]\)/);
+
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(html, /const heavyWebVod = !!\(p && \(\(Number\(p\.size\) \|\| 0\) >= 10 \* 1024 \*\* 3/);
+  assert.match(html, /heavyWebVod \? 2200 : 900\);/);
+});

@@ -91,10 +91,10 @@ body.live .eyebrow { display: flex; }
 .osdClock { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; padding-top: 2px; text-align: right; font: 600 17px/1.15 "Sora", system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #edeff3; text-shadow: none; }
 .osdClock #endsAt { font: 500 13px/1.2 "Albert Sans", system-ui, sans-serif; color: rgba(237,239,243,.68); }
 .osdClock #endsAt:empty { display: none; }
-.live-epg { display: none; gap: 6px; max-width: min(72vw, 900px); margin-top: 9px; }
+.live-epg { display: none; gap: 6px; max-width: min(72vw, 900px); margin-top: 9px; flex-wrap: nowrap; overflow: hidden; }
 body.live .live-epg:not(:empty) { display: flex; }
 /* Dark smoked charcoal pills so Now / Next guide text stays crisp over bright video frames. */
-.live-epg span { min-width: 0; max-width: 280px; overflow: hidden; padding: 8px 12px; border: 0; border-radius: 6px; background: rgba(12,14,18,.84); color: rgba(237,239,243,.84); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.live-epg span { flex: 0 1 auto; min-width: 0; max-width: 280px; overflow: hidden; padding: 8px 12px; border: 0; border-radius: 6px; background: rgba(12,14,18,.84); color: rgba(237,239,243,.84); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .live-epg span.now { background: rgba(26,29,36,.92); color: #edeff3; }
 .live-epg b { margin-right: 8px; color: rgba(237,239,243,.64); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
 .live-badge { display: none; padding: 2px 8px; border-radius: 5px; background: rgba(237,239,243,.14); color: #edeff3; font-size: 10px; font-weight: 700; letter-spacing: .1em; }
