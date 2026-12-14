@@ -134,6 +134,7 @@ function releaseNumbering(tmdbEpisodes, group, season) {
 // "The.Office.US.S04E03.Dunder.Mifflin.Infinity.Part.1.720p" → ['dunder', 'mifflin', 'infinity'].
 // Empty when the name has no title there (a quality tag follows the number).
 const STOP = /^(?:\d{3,4}p|4k|uhd|hdr\d*|dv|dovi|sdr|web|webrip|webdl|dl|hdtv|bluray|bdrip|brrip|blu|ray|dvdrip|dvd|remux|x26[45]|h26[45]|hevc|avc|xvid|aac\d*|ac3|eac3|ddp?\d*|dts|truehd|atmos|flac|mp3|opus|proper|repack|rerip|internal|extended|uncut|unrated|directors|superfan|readnfo|nfo|subbed|dubbed|multi|amzn|nf|dsnp|hulu|hmax|pcok|atvp|itunes|(?:19|20)\d{2}|\d{1,2})$/;
+const STOP_FOR_PART = /^(?:\d{3,4}p|4k|uhd|hdr\d*|dv|dovi|sdr|web|webrip|webdl|dl|hdtv|bluray|bdrip|brrip|blu|ray|dvdrip|dvd|remux|x26[45]|h26[45]|hevc|avc|xvid|aac\d*|ac3|eac3|ddp?\d*|dts|truehd|atmos|flac|mp3|opus|proper|repack|rerip|internal|extended|uncut|unrated|directors|superfan|readnfo|nfo|subbed|dubbed|multi|amzn|nf|dsnp|hulu|hmax|pcok|atvp|itunes|(?:19|20)\d{2})$/;
 function positionalTitle(name) {
   const norm = fold(name).toLowerCase().replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const toks = norm.split(' ');
@@ -151,6 +152,46 @@ function positionalTitle(name) {
     out.push(w);
   }
   return titleWords(out.join(' '));
+}
+
+const PART_NUM_MAP = { '1': 1, '2': 2, '3': 3, i: 1, ii: 2, iii: 3 };
+// Trailing part number from a TMDB episode title or positional release tail:
+// "Lecture Circuit (2)" → 2; "Stress Relief Part 1" → 1; "Part 1 and 2" → 0 (multi-part);
+// "Stress Relief" / "Room 104" → null. Only matches explicit Part/Pt markers or parenthesized (1)/(2)/(3).
+function partNumber(text) {
+  const raw = fold(text).toLowerCase().replace(/['’`]/g, '').trim();
+  if (!raw) return null;
+  // Multi-part / combined label ("Part 1 and 2", "Parts 1 & 2", "(1 & 2)", "Pt 1-2").
+  if (/(?:(?:parts?|pts?)\s*(?:1|i)\s*(?:and|&|-|to)\s*(?:2|3|ii|iii)|\(\s*(?:1|i)\s*(?:and|&|-|to)\s*(?:2|3|ii|iii)\s*\))\s*$/i.test(raw)) {
+    return 0;
+  }
+  const paren = /\(\s*(1|2|3|i|ii|iii)\s*\)\s*$/i.exec(raw);
+  if (paren) return PART_NUM_MAP[paren[1]] || null;
+  const word = /(?:^|[^a-z0-9])(?:part|pt)[ ._-]*(1|2|3|i|ii|iii)\s*$/i.exec(raw);
+  if (word) return PART_NUM_MAP[word[1]] || null;
+  return null;
+}
+
+// Trailing part marker right after the episode token in a release name (before quality/source tags):
+// "Show.S05E13.Stress.Relief.Part.1.1080p.WEB-DL" → 1; "Show.S05E15.Part2.1080p" → 2;
+// "Show.S05E14-E15.Lecture.Circuit.1080p" → null.
+function releasePartNumber(name) {
+  const norm = fold(name).toLowerCase().replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const toks = norm.split(' ');
+  let at = -1;
+  for (let i = 0; i < toks.length; i++) {
+    if (/^s\d{1,2}e\d{1,3}(?:e\d{1,3})*$/.test(toks[i]) || /^\d{1,2}x\d{1,3}$/.test(toks[i])) { at = i; break; }
+  }
+  if (at < 0) return null;
+  let j = at + 1;
+  if (j < toks.length && /^e\d{1,3}$/.test(toks[j])) j++; // S04E03-E04
+  const out = [];
+  for (; j < toks.length; j++) {
+    const w = toks[j];
+    if (STOP_FOR_PART.test(w)) break;
+    out.push(w);
+  }
+  return out.length ? partNumber(out.join(' ')) : null;
 }
 
 // Does a release title (positional words) name this TMDB title? The same words exactly, after articles
@@ -174,7 +215,7 @@ function namedEpisode(name, seasonEpisodes) {
   return Number(hits[0].n);
 }
 
-module.exports = { titleWords, pickAirOrderGroup, releaseNumbering, positionalTitle, titleNames, namedEpisode };
+module.exports = { titleWords, pickAirOrderGroup, releaseNumbering, positionalTitle, titleNames, namedEpisode, partNumber, releasePartNumber };
 
 // One file holds several episodes ("S05E14E15", "S05E14-E15") and the viewer chose a later one:
 // { index, of } of that episode inside the file (index 2 of 2 for E15), or null when it is the first

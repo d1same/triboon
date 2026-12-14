@@ -595,6 +595,10 @@ function episodeTitleConflicts(norm, wanted, rawName) {
   // The words right after SxxEyy are the release's own episode title (brief 127). There even a short
   // one-word title counts: "S06E15.Sabre" is TMDB's "Sabre", not "The Manager and the Salesman".
   if (rawName) {
+    // Explicit single-part mismatch: TMDB wants "Lecture Circuit (2)" (Part 2), release names "Part 1".
+    const wantPart = episodeOrder.partNumber(wanted.episodeTitle);
+    const gotPart = episodeOrder.releasePartNumber(rawName);
+    if (wantPart >= 1 && gotPart >= 1 && wantPart !== gotPart) return true;
     const pos = episodeOrder.positionalTitle(rawName);
     if (pos.length) {
       if (wanted.episodeTitle && episodeOrder.titleNames(pos, wanted.episodeTitle)) return false;
@@ -800,16 +804,22 @@ function tallyNamedEpisodes(list, wanted, params, into) {
   return into;
 }
 // The names say this release number is a different TMDB episode: { named, delta, strong } or null.
-// Null when any name confirms the chosen episode, or nothing is named.
+// Null when the chosen episode is confirmed and not overwhelmingly outnumbered by another episode
+// (e.g. 1 lone TMDB-numbered BluRay rip next to 28 scene/TVDB rips naming the previous episode),
+// or when nothing is named.
 function episodeNumberEvidence(named, tmdbE) {
-  if (!named || named[tmdbE]) return null;
-  const rows = Object.entries(named).map(([n, c]) => ({ n: Number(n), c })).filter((x) => x.n !== tmdbE && x.c > 0);
+  if (!named) return null;
+  const ownCount = Number(named[tmdbE]) || 0;
+  const rows = Object.entries(named)
+    .map(([n, c]) => ({ n: Number(n), c: Number(c) || 0 }))
+    .filter((x) => x.n !== tmdbE && x.c > 0);
   if (!rows.length) return null;
   rows.sort((a, b) => b.c - a.c);
   const top = rows[0];
+  if (ownCount > 0 && top.c < Math.max(4, ownCount * 4)) return null;
   const delta = tmdbE - top.n;
   if (!delta || Math.abs(delta) > 3) return null;
-  return { named: top.n, delta, strong: top.c >= 2 };
+  return { named: top.n, delta, strong: top.c >= 2, ownCount };
 }
 
 function releaseQualifies(result, wanted, params) {
@@ -4183,7 +4193,9 @@ class Pipeline {
         tried.add(next);
         const retry = await this.search({ ...origParams, ep: next, epTo: undefined },
           { ...origPolicy, _episodeEvidenceRetry: true }, { timeoutMs, allowStale, widenSearch });
-        if (retry.confirmed && retry.candidates.length) {
+        const retryOwn = Number(retry.named && retry.named[tmdbE]) || 0;
+        const origOwn = Number(named[tmdbE]) || 0;
+        if (retry.confirmed && retry.candidates.length && retryOwn > origOwn) {
           const releaseEpisode = { s: Number(origParams.season), e: next };
           debug.log('search', `episode numbering: release S${releaseEpisode.s}E${Number(origParams.ep)} names TMDB E${evidence.named}, release E${next} is TMDB E${tmdbE}`);
           return {
@@ -4198,7 +4210,7 @@ class Pipeline {
       // No number confirmed the chosen episode, but the names clearly say this number is another one.
       // Its untitled copies are that same other episode: they stay listed in Sources with the reason,
       // and Play does not start them for this episode (it reports no source instead of a wrong one).
-      if (evidence.strong) candidates = candidates.map((c) => ({ ...c, score: Math.min(c.score, -9000), reasons: [...(c.reasons || []), `episode-number names TMDB E${evidence.named}`] }));
+      if (evidence.strong && !evidence.ownCount) candidates = candidates.map((c) => ({ ...c, score: Math.min(c.score, -9000), reasons: [...(c.reasons || []), `episode-number names TMDB E${evidence.named}`] }));
     }
     // What a second-chance round needs to re-ask a slow indexer the same queries and merge the
     // answer into this very hit (brief 148). In memory only; never sent to a client.

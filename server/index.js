@@ -6221,11 +6221,19 @@ function guardUnreleasedPrepare(ctx, body) {
   send(ctx.res, 200, { ok: true, prepared: false, unreleased: true, releaseDate: body.earliestReleaseDate || '' });
   return true;
 }
+function normalizeCatalogMediaType(mediaType, season, ep) {
+  const m = String(mediaType || '').trim().toLowerCase();
+  if (m === 'tv' || m === 'episode' || m === 'series' || m === 'show') return 'tv';
+  if (m === 'movie' || m === 'film') return 'movie';
+  const s = parseInt(season, 10), e = parseInt(ep, 10);
+  if (Number.isInteger(s) && s >= 0 && Number.isInteger(e) && e > 0) return 'tv';
+  return 'movie';
+}
 async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
   const out = { year: parseCatalogYear(year) ? year : undefined, akaTitles: [], otherYears: [], articleSiblings: [], episodeTitle: '', otherEpisodeTitles: [], runtimeMin: 0, originCountry: '', earliestReleaseDate: '', tmdbStatus: '' };
   const id = parseInt(tmdbId, 10);
   if (!id || !settings.get().tmdbKey) return out;
-  const type = mediaType === 'tv' ? 'tv' : 'movie';
+  const type = normalizeCatalogMediaType(mediaType, season, ep);
   const key = `${type}:${id}`;
   const s = parseInt(season, 10), e = parseInt(ep, 10);
   const wantEpisode = type === 'tv' && Number.isInteger(s) && s >= 0 && Number.isInteger(e) && e > 0;
@@ -6506,6 +6514,7 @@ function playbackPolicyFor(user, { maxResolutionRank, preferResolutionRank, orig
   }
   // The TMDB episode the viewer chose and its season list, so a release that names a different
   // episode is told apart even when TMDB and release numbering differ (brief 127).
+  if (mediaType || (season != null && ep != null)) mediaType = normalizeCatalogMediaType(mediaType, season, ep);
   const tmdbS = parseInt(season, 10), tmdbE = parseInt(ep, 10);
   if (mediaType === 'tv' && Number.isInteger(tmdbS) && tmdbS >= 0 && Number.isInteger(tmdbE) && tmdbE > 0) {
     policy.tmdbEpisode = { s: tmdbS, e: tmdbE };
@@ -6580,7 +6589,7 @@ function visibleSourceDrawerCandidates(candidates) {
   return sourceDrawerCandidates(candidates, { hideCam: !showCamSources() });
 }
 function playEpisodePart(body, playParams, candidate) {
-  if (!body || body.mediaType !== 'tv' || !candidate) return undefined;
+  if (!body || normalizeCatalogMediaType(body.mediaType, body.season, body.ep) !== 'tv' || !candidate) return undefined;
   const e = (candidate.releaseEpisode && candidate.releaseEpisode.e) || Number(playParams && playParams.ep);
   return episodeOrder.episodePartOf(candidate.name, playParams && playParams.season, e) || undefined;
 }

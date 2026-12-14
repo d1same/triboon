@@ -1,4 +1,5 @@
 'use strict';
+const episodeOrder = require('./episode-order');
 // TRaSH-Guides-style release scoring (clean-room, our own weights). A release name is parsed
 // into attributes, then scored by weighted custom formats. Triboon adds signals the arrs lack:
 // streamability (store RAR beats 🐢 compressed beats blocked) and live health verdicts.
@@ -647,14 +648,42 @@ function scoreRelease(candidate, policy = {}) {
   // "Niagara" = release S06E04 + S06E05). A release holding both parts plays the whole episode;
   // a Part 1 file alone stays a fallback.
   const span = policy.wantedEpisode;
+  let coversTwoParter = false;
+  let partOneOfTwoOnly = false;
   if (span && Number.isInteger(+span.eTo) && +span.eTo > +span.e) {
     const n = String(candidate.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
     const s = +span.s, a = +span.e, b = +span.eTo;
     const list = new RegExp(`\\bs0?${s}((?:\\s?e0?\\d{1,3}){2,})\\b`).exec(n);
     const eps = list ? [...list[1].matchAll(/e0?(\d{1,3})/g)].map((m) => +m[1]) : [];
-    const covers = eps.length >= 2 && (eps.includes(a) && eps.includes(b) || (eps.length === 2 && eps[0] <= a && b <= eps[1]));
-    if (covers) add('whole two-part episode', 150);
-    else if (new RegExp(`\\bs0?${s}\\s?e0?${a}\\b`).test(n)) add('part 1 of 2 only', -60);
+    coversTwoParter = eps.length >= 2 && (eps.includes(a) && eps.includes(b) || (eps.length === 2 && eps[0] <= a && b <= eps[1]));
+    if (coversTwoParter) add('whole two-part episode', 150);
+    else if (new RegExp(`\\bs0?${s}\\s?e0?${a}\\b`).test(n)) { partOneOfTwoOnly = true; add('part 1 of 2 only', -60); }
+  }
+  // Episode title confirmation: when a release explicitly carries the wanted episode title right
+  // after SxxEyy, prefer it over untitled releases. Critical on shifted seasons (e.g. The Office
+  // S7 where Peacock/HONE uses 24-ep TMDB numbering while FLUX/playWEB use 26-ep air numbering):
+  // an untitled release at the shifted number is ambiguous (often the next episode!), so a
+  // title-confirmed release gets a stronger +120 boost there (+45 on non-shifted seasons).
+  if (policy.episodeTitle) {
+    const pos = episodeOrder.positionalTitle(candidate.name);
+    const titleMatched = pos.length > 0 && episodeOrder.titleNames(pos, policy.episodeTitle);
+    const wantPart = episodeOrder.partNumber(policy.episodeTitle);
+    const gotPart = episodeOrder.releasePartNumber(candidate.name);
+    const tmdbE = policy.tmdbEpisode && Number(policy.tmdbEpisode.e);
+    const shifted = !!(tmdbE && (
+      (span && Number.isInteger(+span.e) && +span.e !== tmdbE)
+      || (Array.isArray(policy.releaseEpisodes) && policy.releaseEpisodes.length
+        && (policy.releaseEpisodes.length > 1 || Number(policy.releaseEpisodes[0]) !== tmdbE))
+    ));
+    if (titleMatched) {
+      add('episode-title-match', shifted && !partOneOfTwoOnly ? 120 : 45);
+      if (wantPart >= 1 && gotPart === wantPart) add('exact-episode-part', 20);
+      // Merged/hour-long episode in TMDB (no Part 1/2 in TMDB title, >=35m) vs a release explicitly
+      // labeled "Part 1" or "Part 2" only (e.g. S05E13 "Stress Relief" vs Stress.Relief.Part.1).
+      if (wantPart === null && gotPart >= 1 && Number(policy.wantedRuntimeMin) >= 35 && !partOneOfTwoOnly && !coversTwoParter) {
+        add('partial-episode-part', -60);
+      }
+    }
   }
 
   if (candidate.streamClass && candidate.streamClass in STREAM_SCORE) {

@@ -323,3 +323,149 @@ test('subtitles: the episode number of the file that plays (brief 131, The Offic
   assert.match(src, /vf\._subEpisode = session\.subEpisode = subtitleEpisodeFor\(body, candidate, subtitleReleaseName\(vf\)\);[\s\S]{0,200}vf\._caps = parseCaps\(body\.caps\); session\.caps = vf\._caps;/);
   assert.match(src, /const subEp = session\.subEpisode;\s+vf\._subEpisode = subEp \? subtitleEpisodeFor\(/);
 });
+
+test('scoring: on shifted seasons, title-confirmed releases beat untitled year+English releases (The Office S07 HONE bug)', () => {
+  const { rankReleases } = require('../server/scoring');
+  const policy = {
+    maxResolutionRank: 4, mediaType: 'tv', wantedYear: 2005, originalLanguage: 'en', preferredAudioLanguage: 'en',
+    tmdbEpisode: { s: 7, e: 23 }, wantedEpisode: { s: 7, e: 24 }, releaseEpisodes: [24],
+    episodeTitle: 'Dwight K. Schrute, (Acting) Manager', wantedRuntimeMin: 23,
+  };
+  const ranked = rankReleases([
+    { name: 'The Office (2005) S07E24 (1080p PCOK WEB-DL H264 SDR DDP 5.1 English - HONE)', sizeBytes: 3.8e9 },
+    { name: 'The.Office.US.S07E24.Dwight.K.Schrute.Acting.Manager.1080p.AMZN.WEB-DL.DDP5.1.H.264-playWEB', sizeBytes: 1.5e9 },
+    { name: 'The.Office.US.S07E24.Dwight.K.Schrute.Acting.Manager.Extended.Cut.1080p.PCOK.WEB-DL.DDP5.1.H.264-FLUX', sizeBytes: 2.1e9 },
+    { name: 'The.Office.US.S07E24.Dwight.K.Schrute.Acting.Manager.1080p.AMZN.WEB-DL.DDP5.1.H.264-Kitsune', sizeBytes: 1.6e9 },
+  ], policy);
+  assert.match(ranked[0].name, /Dwight\.K\.Schrute\.Acting\.Manager/, `expected title-confirmed #1, got ${ranked[0].name}`);
+  assert.ok(ranked[0].reasons.includes('episode-title-match +120'));
+  assert.equal(ranked[ranked.length - 1].name.includes('HONE'), true, 'untitled HONE drops below all title-confirmed copies');
+});
+
+test('parts: explicit Part 1/2 conflicts are rejected on split episodes and demoted on merged hour-longs', () => {
+  const { rankReleases } = require('../server/scoring');
+  assert.equal(episodeOrder.partNumber('Lecture Circuit (1)'), 1);
+  assert.equal(episodeOrder.partNumber('Lecture Circuit (2)'), 2);
+  assert.equal(episodeOrder.partNumber('Stress Relief'), null);
+  assert.equal(episodeOrder.partNumber('Room 104'), null);
+  assert.equal(episodeOrder.partNumber('Classy Christmas Part 1 and 2'), 0);
+  assert.equal(episodeOrder.releasePartNumber('Show.S05E13.Stress.Relief.Part.1.1080p.WEB-DL-GRP'), 1);
+  assert.equal(episodeOrder.releasePartNumber('Show.S05E15.Lecture.Circuit.Part.2.1080p.WEB-DL-GRP'), 2);
+  assert.equal(episodeOrder.releasePartNumber('Show.S05E14.Part1.1080p.WEB-DL-GRP'), 1);
+  assert.equal(episodeOrder.releasePartNumber('Show.S05E14-E15.Lecture.Circuit.Part.1.and.2.1080p.WEB-DL-GRP'), 0);
+  assert.equal(episodeOrder.releasePartNumber('Show.S05E13.Stress.Relief.1080p.WEB-DL-GRP'), null);
+
+  // Split episode "Lecture Circuit (2)" rejects Part 1 and prefers Part 2 over unnumbered.
+  const wantedPart2 = parseWantedTitle('Paper Street S05E15');
+  wantedPart2.episodeTitle = 'Lecture Circuit (2)';
+  wantedPart2.otherEpisodeTitles = ['Lecture Circuit (1)', 'Blood Drive'];
+  assert.equal(releaseMatches('Paper.Street.S05E15.Lecture.Circuit.Part.1.1080p.WEB-DL-GRP', wantedPart2), false);
+  assert.equal(releaseMatches('Paper.Street.S05E15.Lecture.Circuit.Part.2.1080p.WEB-DL-GRP', wantedPart2), true);
+  assert.equal(releaseMatches('Paper.Street.S05E15.Lecture.Circuit.1080p.WEB-DL-GRP', wantedPart2), true);
+  const splitRanked = rankReleases([
+    { name: 'Paper.Street.S05E15.Lecture.Circuit.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX', sizeBytes: 2e9 },
+    { name: 'Paper.Street.S05E15.Lecture.Circuit.Part.2.1080p.AMZN.WEB-DL.DDP5.1.H.264-playWEB', sizeBytes: 1.7e9 },
+  ], { maxResolutionRank: 4, mediaType: 'tv', episodeTitle: 'Lecture Circuit (2)', wantedRuntimeMin: 22 });
+  assert.match(splitRanked[0].name, /Part\.2/, 'exact Part 2 beats unnumbered copy');
+
+  // Merged hour-long "Stress Relief" (42m) prefers full copy over Part 1 only.
+  const mergedRanked = rankReleases([
+    { name: 'Paper.Street.S05E13.Stress.Relief.Part.1.1080p.AMZN.WEB-DL.DDP5.1.H.264-FLUX', sizeBytes: 2.9e9 },
+    { name: 'Paper.Street.S05E13.Stress.Relief.1080p.AMZN.WEB-DL.DDP5.1.H.264-playWEB', sizeBytes: 3.1e9 },
+  ], { maxResolutionRank: 4, mediaType: 'tv', episodeTitle: 'Stress Relief', wantedRuntimeMin: 42 });
+  assert.equal(mergedRanked[0].name, 'Paper.Street.S05E13.Stress.Relief.1080p.AMZN.WEB-DL.DDP5.1.H.264-playWEB');
+  assert.ok(mergedRanked[1].reasons.includes('partial-episode-part -60'));
+  assert.ok(mergedRanked[1].score > -5000, 'Part 1 stays a playable fallback');
+});
+
+test('search: 1 lone TMDB-numbered release does not block overwhelming title evidence from hopping', async () => {
+  // Simulate release E08 having 6 copies naming TMDB E07 ("Fire Drill") + 1 lone TMDB-ordered rip naming E08 ("Snow Day"),
+  // while release E09 has 3 copies naming TMDB E08 ("Snow Day"). Fallback must still hop to E09.
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    let ep = Number(u.searchParams.get('ep'));
+    const m = /S03E(\d{2})/i.exec(u.searchParams.get('q') || '');
+    if (!ep && m) ep = Number(m[1]);
+    let items = [];
+    if (ep === 8) {
+      items = [
+        { name: 'Paper.Street.S03E08.Fire.Drill.1080p.AMZN.WEB-DL-A', url: 'http://x/8a', size: 1.5e9 },
+        { name: 'Paper.Street.S03E08.Fire.Drill.1080p.PCOK.WEB-DL-B', url: 'http://x/8b', size: 1.6e9 },
+        { name: 'Paper.Street.S03E08.Fire.Drill.720p.WEB-DL-C', url: 'http://x/8c', size: 8e8 },
+        { name: 'Paper.Street.S03E08.Fire.Drill.1080p.BluRay-D', url: 'http://x/8d', size: 2.1e9 },
+        { name: 'Paper.Street.S03E08.Fire.Drill.1080p.WEB-DL-E', url: 'http://x/8e', size: 1.4e9 },
+        { name: 'Paper.Street.S03E08.Fire.Drill.720p.HDTV-F', url: 'http://x/8f', size: 7e8 },
+        { name: 'Paper.Street.S03E08.Snow.Day.1080p.BluRay.x265-lone', url: 'http://x/8g', size: 1.0e9 },
+        { name: 'Paper.Street.S03E08.1080p.AMZN.WEB-DL-PlayWEB', url: 'http://x/8u', size: 1.8e9 },
+      ];
+    } else if (ep === 9) {
+      items = [
+        { name: 'Paper.Street.S03E09.Snow.Day.1080p.AMZN.WEB-DL.DDP5.1.H.264-playWEB', url: 'http://x/9a', size: 1.5e9 },
+        { name: 'Paper.Street.S03E09.Snow.Day.1080p.PCOK.WEB-DL.DDP5.1.H.264-FLUX', url: 'http://x/9b', size: 1.8e9 },
+        { name: 'Paper.Street.S03E09.Snow.Day.720p.WEB-DL-C', url: 'http://x/9c', size: 8e8 },
+      ];
+    }
+    res.writeHead(200, { 'content-type': 'application/rss+xml' });
+    res.end(rssFor(items));
+  });
+  const port = await new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+  const pipeline = new Pipeline({
+    pool: () => null, verdicts: { get: () => null, set: () => {} }, mounts: new Map(),
+    indexers: () => [{ name: 'mock', url: `http://127.0.0.1:${port}`, apikey: 'k' }],
+  });
+  try {
+    const r = await pipeline.search({ q: 'Paper Street', season: 3, ep: 8 }, policyFor(8));
+    assert.match(top(r), /S03E09\.Snow\.Day/, `expected hop to S03E09, got ${top(r)}`);
+    assert.deepEqual(r.episodeNumbering, { from: 8, to: 9, evidence: 7 });
+  } finally {
+    server.close();
+  }
+});
+
+test('server: normalizeCatalogMediaType treats episode/series and season+ep requests as tv', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const s = src.indexOf('function normalizeCatalogMediaType(');
+  assert.ok(s > 0);
+  const fnSrc = src.slice(s, src.indexOf('\n}', s) + 2);
+  const normalizeCatalogMediaType = new Function(`${fnSrc}\nreturn normalizeCatalogMediaType;`)();
+  assert.equal(normalizeCatalogMediaType('tv', 7, 16), 'tv');
+  assert.equal(normalizeCatalogMediaType('episode', 7, 16), 'tv');
+  assert.equal(normalizeCatalogMediaType('series', 7, 16), 'tv');
+  assert.equal(normalizeCatalogMediaType('', 7, 16), 'tv');
+  assert.equal(normalizeCatalogMediaType(undefined, 7, 16), 'tv');
+  assert.equal(normalizeCatalogMediaType('movie', undefined, undefined), 'movie');
+  assert.equal(normalizeCatalogMediaType('', undefined, undefined), 'movie');
+});
+
+test('scoring guard: non-shifted 4K TV and movies are never downgraded by episode-title matching', () => {
+  const { rankReleases, scoreRelease } = require('../server/scoring');
+  // Normal 1:1 show (not shifted): untitled 2160p WEB-DL still beats titled 1080p WEB-DL (+70 res > +45 title).
+  const normalPolicy = {
+    maxResolutionRank: 4, mediaType: 'tv', wantedYear: 2022, originalLanguage: 'en', preferredAudioLanguage: 'en',
+    tmdbEpisode: { s: 2, e: 1 }, wantedEpisode: { s: 2, e: 1 },
+    episodeTitle: 'Hello, Ms. Cobel', wantedRuntimeMin: 50,
+  };
+  const normalRanked = rankReleases([
+    { name: 'Severance.S02E01.Hello.Ms.Cobel.1080p.ATVP.WEB-DL.DDP5.1.H.264-NTb', sizeBytes: 2.2e9 },
+    { name: 'Severance.S02E01.2160p.ATVP.WEB-DL.DDP5.1.HDR.H.265-NTb', sizeBytes: 6.5e9 },
+  ], normalPolicy);
+  assert.match(normalRanked[0].name, /2160p/, 'normal 1:1 show keeps 2160p ahead of titled 1080p');
+
+  // Movies: episode-title logic never triggers at all.
+  const movieScore = scoreRelease(
+    { name: 'Dune.Part.Two.2024.2160p.WEB-DL.DDP5.1.H.265-FLUX', sizeBytes: 15e9 },
+    { maxResolutionRank: 4, mediaType: 'movie', wantedYear: 2024, wantedRuntimeMin: 166 }
+  );
+  assert.ok(!movieScore.reasons.some((r) => /episode-title|episode-part/.test(r)), 'movie scoring untouched');
+
+  // Budget Android TV / non-HEVC browser: H.264 whole two-parter still beats x265 two-parter on low-power devices.
+  const budgetRanked = rankReleases([
+    { name: 'The Office (US) (2005) S06E04-E05 Niagara (1080p BDRip x265 10bit AC3 5.1 - DrainedDay)[TAoE]', sizeBytes: 4e9 },
+    { name: 'The.Office.US.S06E04E05.BluRay.1080p.DD.5.1.x264-BHDStudio', sizeBytes: 3e9 },
+  ], {
+    maxResolutionRank: 4, mediaType: 'tv', wantedYear: 2005, originalLanguage: 'en', preferredAudioLanguage: 'en',
+    tmdbEpisode: { s: 6, e: 4 }, wantedEpisode: { s: 6, e: 4, eTo: 5 }, releaseEpisodes: [4, 5],
+    episodeTitle: 'Niagara', lowPowerDevice: true,
+  });
+  assert.match(budgetRanked[0].name, /x264-BHDStudio/, 'low-power TV box keeps H.264 ahead of x265');
+});

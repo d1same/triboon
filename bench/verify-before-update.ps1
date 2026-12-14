@@ -195,6 +195,11 @@ Invoke-Gate "Local library next episode" {
   Assert-ExitCode "test/local-next-episode.test.js"
 }
 
+Invoke-Gate "Episode order / shifted-season & part matching" {
+  & node --test --test-force-exit test/episode-order.test.js
+  Assert-ExitCode "test/episode-order.test.js"
+}
+
 Invoke-Gate "full Node suite" {
   & npm.cmd test
   Assert-ExitCode "npm.cmd test"
