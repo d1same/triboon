@@ -4325,6 +4325,8 @@ test('Seventh-Audit §10: fast cold audio startup uses 1 FFmpeg spawn on cold AC
     assert.strictEqual(rMkv.status, 200);
     assert.strictEqual(mMkv.vf._ffSpawnCount, 1, `cold AC3 MKV must use 1 FFmpeg spawn (used ${mMkv.vf._ffSpawnCount})`);
     assert.strictEqual(ffmpegSpawns, 1);
+    const mkvSource = await httpRaw(srv.port, `/api/stream/m10mkv?t=${encodeURIComponent(mMkv.token)}`, { method: 'HEAD' });
+    assert.strictEqual(mkvSource.headers['content-type'], 'video/x-matroska', 'genuine MKV keeps its MIME type');
     const pMkv = probeOut(rMkv.body, 'mkv_ac3');
     assert.ok(pMkv.streams.some((s) => s.codec_type === 'audio' && s.codec_name === 'ac3'));
     assert.ok(parseFloat(pMkv.format.duration) >= 1.5);
@@ -4360,6 +4362,12 @@ test('Seventh-Audit §10: fast cold audio startup uses 1 FFmpeg spawn on cold AC
     ffmpegSpawns = 0;
     const rMis = await httpRaw(srv.port, `/api/remux/m10mis?audio=1&t=${encodeURIComponent(mMis.token)}`);
     assert.strictEqual(rMis.status, 200);
+    assert.strictEqual(rMis.headers['content-type'], 'video/mp4');
+    // Query after the cold start so the assertion cannot prime the sniff or FFmpeg.
+    const misSource = await httpRaw(srv.port, `/api/stream/m10mis?t=${encodeURIComponent(mMis.token)}`, { range: 'bytes=0-187' });
+    assert.strictEqual(misSource.status, 206);
+    assert.strictEqual(misSource.headers['content-type'], 'video/mp2t', 'detected TS must override the misleading MKV name on FFmpeg range reads');
+    assert.strictEqual(misSource.body[0], 0x47);
     assert.strictEqual(mMis.vf._ffSpawnCount, 1, `mislabeled cold TS .mkv must use 1 FFmpeg spawn (used ${mMis.vf._ffSpawnCount})`);
     const pMis = probeOut(rMis.body, 'mislabeled');
     assert.ok(pMis.streams.some((s) => s.codec_type === 'audio' && s.codec_name === 'aac'));
@@ -4699,6 +4707,9 @@ function generateDeterministicMediaClips(dir) {
     '-x264-params', 'keyint=125:min-keyint=125:scenecut=0:bframes=2:open-gop=0',
     '-c:a:0', 'ac3', '-b:a:0', '192k', '-ac:a:0', '2',
     '-c:a:1', 'aac', '-b:a:1', '96k', '-ac:a:1', '2',
+    // Start each encoded audio track at zero. FFmpeg 6 counts AAC priming (-21 ms)
+    // as the MKV origin, shifting the copied MP4 GOPs and extracted SRT cues.
+    '-bsf:a', 'setts=pts=PTS-STARTPTS:dts=DTS-STARTDTS',
     '-c:s', 'srt',
     '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English',
     '-metadata:s:s:1', 'language=spa', '-metadata:s:s:1', 'title=Spanish',
@@ -5085,6 +5096,9 @@ test('Eighth-Audit A3: real ArchiveVirtualFile wrapping mislabeled .mkv MPEG-TS 
     const tok1 = srv.auth.streamToken(uid, vf1.id);
     const r1 = await httpRaw(srv.port, `/api/remux/${vf1.id}?t=${encodeURIComponent(tok1)}&audio=1`);
     assert.strictEqual(r1.status, 200);
+    assert.strictEqual(r1.headers['content-type'], 'video/mp4');
+    const innerSource = await httpRaw(srv.port, `/api/stream/${vf1.id}?t=${encodeURIComponent(tok1)}`, { method: 'HEAD' });
+    assert.strictEqual(innerSource.headers['content-type'], 'video/mp2t', 'archive input must describe the detected stream');
     assert.strictEqual(vf1._ffSpawnCount, 1, `cold audio=1 TS archive must finish in 1 FFmpeg spawn, got ${vf1._ffSpawnCount}`);
     const out1 = path.join(dir, 'out-aac.mp4');
     fs.writeFileSync(out1, r1.body);
@@ -5097,6 +5111,7 @@ test('Eighth-Audit A3: real ArchiveVirtualFile wrapping mislabeled .mkv MPEG-TS 
     const tok0 = srv.auth.streamToken(uid, vf0.id);
     const r0 = await httpRaw(srv.port, `/api/remux/${vf0.id}?t=${encodeURIComponent(tok0)}&audio=0`);
     assert.strictEqual(r0.status, 200);
+    assert.strictEqual(r0.headers['content-type'], 'video/mp4');
     assert.strictEqual(vf0._ffSpawnCount, 1, `cold audio=0 TS archive must finish in 1 FFmpeg spawn, got ${vf0._ffSpawnCount}`);
     const out0 = path.join(dir, 'out-ac3.mp4');
     fs.writeFileSync(out0, r0.body);

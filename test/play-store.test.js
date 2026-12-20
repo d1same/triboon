@@ -63,6 +63,68 @@ test('Google Play CI auto-publish: play.yml runs signed AAB + Play upload on v* 
   assert.match(wf, /PLAY_TRACK:\s*\$\{\{\s*inputs\.track \|\| 'alpha'\s*\}\}/);
 });
 
+test('Play promotion requires manual dispatch, the current release tag and matching Gradle code, without a rebuild', () => {
+  const wf = read('.github/workflows/play.yml');
+  assert.match(wf, /play-promote:[\s\S]*?github.event_name == 'workflow_dispatch' && inputs.promote_version_code != ''/);
+  assert.match(wf, /test "\$TRACK" = production && test "\$REBUILD" = false/);
+  assert.match(wf, /git rev-parse origin\/main[\s\S]*?GITHUB_REF\^\{commit\}[\s\S]*?upload-play\.js --promote-alpha/);
+  assert.match(wf, /inputs\.build_signed && inputs\.promote_version_code == ''/);
+  const { verifyPromotionCode } = require('../android/play-store/upload-play');
+  const gradle = 'versionCode = 518\nversionName = "3.8.1"';
+  verifyPromotionCode('518', 'v3.8.1', '3.8.1', gradle);
+  for (const [code, tag, version] of [['517', 'v3.8.1', '3.8.1'], ['518', 'main', '3.8.1'], ['518', 'v3.8.0', '3.8.0']]) {
+    assert.throws(() => verifyPromotionCode(code, tag, version, gradle), /exact tag/);
+  }
+});
+
+function playEdit(targets, failAt) {
+  const calls = [];
+  const source = { name: '3.8.1 (518)', versionCodes: ['518'], status: 'completed', inAppUpdatePriority: 2,
+    releaseNotes: [{ language: 'en-US', text: 'Triboon' }] };
+  const tracks = [{ track: 'alpha', releases: [source] }, ...targets];
+  const request = async (url, opts) => {
+    const endpoint = url.split('/app.triboon.tv/edits')[1];
+    calls.push({ action: opts.method + ' ' + endpoint, body: opts.body && JSON.parse(opts.body) });
+    if (endpoint === failAt) return { ok: false, status: 409 };
+    return { ok: true, json: endpoint === '' ? { id: 'edit' } : { tracks } };
+  };
+  const { promoteAlpha } = require('../android/play-store/upload-play');
+  return { run: (code = '518') => promoteAlpha(code, 'mock', request), calls, source };
+}
+
+test('Play promotion reuses alpha without upload and commits only listed production tracks in one edit', async () => {
+  for (const tv of [false, true]) {
+    const names = tv ? ['production', 'tv:production'] : ['production'];
+    const fixture = playEdit([...names.map((track) => ({ track, releases: [{ status: 'completed', versionCodes: ['517'] }] })),
+      { track: 'tv:alpha' }, { track: 'wear:production' }]);
+    assert.deepStrictEqual(await fixture.run(), names);
+    assert.deepStrictEqual(fixture.calls.map((c) => c.action), ['POST ', 'GET /edit/tracks',
+      ...names.map((name) => 'PUT /edit/tracks/' + encodeURIComponent(name)), 'POST /edit:validate', 'POST /edit:commit']);
+    assert.deepStrictEqual(fixture.calls.slice(2, -2).map((c) => c.body), names.map((track) => ({ track, releases: [fixture.source] })));
+  }
+});
+
+test('Play promotion preserves drafts, staged releases, multi-APK targeting, newer versions and partial failures', async () => {
+  const production = { track: 'production' };
+  for (const release of [
+    ...['draft', 'inProgress', 'halted', 'unknown'].map((status) => ({ status, versionCodes: ['517'] })),
+    { status: 'completed', versionCodes: ['519'] }, { status: 'completed', versionCodes: ['516', '517'] },
+    { status: 'completed', versionCodes: ['517'], countryTargeting: { countries: ['CA'] } },
+  ]) {
+    const fixture = playEdit([production, { track: 'tv:production', releases: [release] }]);
+    await assert.rejects(fixture.run(), /Preserving|downgrade/);
+    assert.deepStrictEqual(fixture.calls.map((c) => c.action), ['POST ', 'GET /edit/tracks', 'DELETE /edit']);
+  }
+  const same = playEdit([{ ...production, releases: [{ status: 'completed', versionCodes: ['518'] }] }]);
+  assert.deepStrictEqual(await same.run(), []);
+  assert.deepStrictEqual(same.calls.map((c) => c.action), ['POST ', 'GET /edit/tracks', 'DELETE /edit']);
+  await assert.rejects(playEdit([production]).run('517'), /completed alpha/);
+  const failure = playEdit([production, { track: 'tv:production' }], '/edit/tracks/tv%3Aproduction');
+  await assert.rejects(failure.run(), /409/);
+  assert.strictEqual(failure.calls.at(-1).action, 'DELETE /edit');
+  assert.ok(!failure.calls.some((c) => c.action.includes(':commit')));
+});
+
 test('Google Play auto-upload helper: parses raw/base64 service account, signs RS256 JWT, and detects draft app fallback', () => {
   const crypto = require('node:crypto');
   const uploader = require('../android/play-store/upload-play.js');

@@ -15510,7 +15510,10 @@ Object.assign(H, {
     const total = vf.size;
     let start = 0, end = total;
     let code = 200;
-    const headers = { 'content-type': videoMime(vf.name), 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
+    // FFmpeg 6 can select the wrong demuxer when a .mkv name masks MPEG-TS.
+    // Reuse the cached input sniff without adding a read to direct playback.
+    const streamMime = vf._containerSniff?.container === 'mpegts' ? 'video/mp2t' : videoMime(vf.name);
+    const headers = { 'content-type': streamMime, 'accept-ranges': 'bytes', 'cache-control': 'no-store' };
     const range = ctx.req.headers.range && /bytes=(\d*)-(\d*)/.exec(ctx.req.headers.range);
     if (range) {
       if (range[1] !== '') {

@@ -76,7 +76,11 @@ Triboon builds a **single universal Android App Bundle (`.aab`)** (`app.triboon.
 ## Building the Signed Play `.aab`
 
 ### Via GitHub Actions (Recommended — Automatic on Every `v*` Release Tag)
-Every `vX.Y.Z` tag push (or manual **Actions → `play store aab` → Run workflow**) builds `dist/triboon-play-vX.Y.Z.aab`, verifies zero `REQUEST_INSTALL_PACKAGES`, and — when `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` is configured in GitHub **Settings → Environments → `release` → Secrets** — uploads the signed `.aab` straight to Google Play Console (`internal` track by default) via `android/play-store/upload-play.js`.
+Every `vX.Y.Z` tag push builds `dist/triboon-play-vX.Y.Z.aab`, verifies that `REQUEST_INSTALL_PACKAGES` is absent and uploads the signed bundle to the `alpha` track. The upload requires `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` in the GitHub `release` environment.
+
+To promote a verified alpha bundle, first confirm the release checks passed and Google Play shows the matching alpha version code as completed. In **Actions → play store aab → Run workflow**, choose its release tag, set **track** to `production` and enter the exact **promote_version_code**. Leave both build and upload unchecked. The tag must still match the tip of `main`.
+
+The promotion reuses that bundle and includes `tv:production` only when Google lists a separate TV production track. A draft, partial rollout or ambiguous release stops the promotion. Check Play Console for pending review or managed publishing after the edit is committed.
 
 One-time setup for hands-free Google Play publishing:
 1. In **Google Cloud Console**, enable **Google Play Android Developer API** (`androidpublisher.googleapis.com`) and create a Service Account (e.g. `github-play-upload@<project>.iam.gserviceaccount.com`) with a JSON key.

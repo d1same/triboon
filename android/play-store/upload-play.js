@@ -203,8 +203,90 @@ async function publishAab(opts) {
   return { editId, versionCode, track: opts.track, status: effectiveStatus };
 }
 
+function verifyPromotionCode(code, tag, version, gradle) {
+  if (!/^[1-9]\d*$/.test(code) || tag !== 'v' + version ||
+      /^\s*versionName\s*=\s*"([^"]+)"/m.exec(gradle)?.[1] !== version ||
+      /^\s*versionCode\s*=\s*(\d+)\s*$/m.exec(gradle)?.[1] !== code) {
+    throw new Error('Play promotion requires the exact tag, Android version and version code.');
+  }
+}
+
+// A single edit covers every configured production target. Never replace a
+// staged rollout, a draft, or a multi-APK configuration with one bundle.
+function promotionPlan(tracks, code) {
+  const releaseFor = (name) => {
+    const matches = tracks.filter((t) => t.track === name);
+    const releases = matches[0]?.releases ?? [];
+    if (matches.length !== 1 || !Array.isArray(releases) || releases.length > 1) {
+      throw new Error('Missing or ambiguous Play track: ' + name);
+    }
+    if (!releases.length) return null;
+    const r = releases[0];
+    if (r?.status !== 'completed' || r.userFraction != null || r.countryTargeting != null ||
+        !Array.isArray(r.versionCodes) || r.versionCodes.length !== 1 || !/^[1-9]\d*$/.test(r.versionCodes[0])) {
+      throw new Error('Preserving existing rollout or release configuration on ' + name);
+    }
+    return r;
+  };
+  const source = releaseFor('alpha');
+  if (String(source?.versionCodes[0]) !== code) throw new Error('Version code is not the completed alpha release.');
+  const targets = ['production'];
+  if (tracks.some((t) => t.track === 'tv:production')) targets.push('tv:production');
+  const plan = [];
+  for (const track of targets) {
+    const current = releaseFor(track);
+    const prior = Number(current?.versionCodes[0] || 0);
+    if (prior > Number(code)) throw new Error('Refusing a downgrade on ' + track);
+    if (prior === Number(code)) continue;
+    // Carry the uploaded release's localized notes and immutable update priority.
+    plan.push({ track, releases: [source] });
+  }
+  return plan;
+}
+
+async function promoteAlpha(code, token, request = fetchJson) {
+  const base = API_BASE + '/app.triboon.tv/edits';
+  async function call(method, suffix, body) {
+    const res = await request(base + suffix, {
+      method,
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error('Play promotion ' + method + ' ' + suffix + ' failed (' + res.status + ')');
+    return res.json;
+  }
+  const edit = await call('POST', '', {});
+  if (!edit?.id) throw new Error('Google Play did not return an edit ID.');
+  const id = '/' + encodeURIComponent(edit.id);
+  let committed = false;
+  try {
+    const { tracks } = await call('GET', id + '/tracks');
+    const plan = promotionPlan(tracks, code);
+    if (!plan.length) return [];
+    for (const target of plan) {
+      await call('PUT', id + '/tracks/' + encodeURIComponent(target.track), target);
+    }
+    await call('POST', id + ':validate');
+    await call('POST', id + ':commit');
+    committed = true;
+    return plan.map((t) => t.track);
+  } finally {
+    if (!committed) await call('DELETE', id).catch(() => {});
+  }
+}
+
+async function promoteTaggedAlpha() {
+  const code = process.env.PROMOTE_VERSION_CODE;
+  const gradle = fs.readFileSync(path.join(__dirname, '../app/build.gradle'), 'utf8');
+  verifyPromotionCode(code, process.env.GITHUB_REF_NAME, require('../../package.json').version, gradle);
+  const token = await getAccessToken(parseServiceAccountJson(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON));
+  const tracks = await promoteAlpha(code, token);
+  console.log(tracks.length ? 'Submitted version ' + code + ' to ' + tracks.join(', ') : 'Version already on all production tracks.');
+}
+
 if (require.main === module) {
-  publishAab(parseArgs(process.argv.slice(2))).catch((err) => {
+  const operation = process.argv[2] === '--promote-alpha' ? promoteTaggedAlpha() : publishAab(parseArgs(process.argv.slice(2)));
+  operation.catch((err) => {
     console.error(err.message || err);
     process.exit(1);
   });
@@ -218,4 +300,6 @@ module.exports = {
   buildTrackReleaseBody,
   parseArgs,
   publishAab,
+  verifyPromotionCode,
+  promoteAlpha,
 };
