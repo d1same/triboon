@@ -560,3 +560,76 @@ test('web: library show cards get a "new episodes" second line', () => {
   // The home page is not touched by this.
   assert.doesNotMatch(ui, /api\/libraries\/recent/);
 });
+
+test('international library: bounded local season and episode markers', () => {
+  for (const [folder, season] of [
+    ['فصل اول', 1], ['فصل دوم', 2], ['فصل ۰۳', 3], ['Σεζόν 2', 2], ['ΚΥΚΛΟΣ 03', 3], ['2ος κύκλος', 2],
+    ['الموسم ٢', 2], ['Temporada 04', 4], ['Season 2 - 1080p', 2], ['Specials', 0],
+  ]) {
+    assert.strictEqual(lm.isLibrarySeasonDir(folder), true, folder);
+    assert.strictEqual(lm.librarySeasonFromDir(folder), season, folder);
+  }
+  for (const folder of ['Open Season (2006)', 'Season of Light', 'Specials Edition', 'سریال', 'سه فصل', 'Season 2020']) {
+    assert.strictEqual(lm.isLibrarySeasonDir(folder), false, folder);
+  }
+  for (const filename of ['Επεισόδιο ۰۳.mkv', 'الحلقة ٣.mp4', 'Episodio 3.mp4', 'Épisode.03.mp4', 'قسمت-۳.mp4']) {
+    assert.deepStrictEqual(lm.libraryEpisodeNumber(filename, { season: 2 }), { s: 2, e: 3, strong: false }, filename);
+    assert.strictEqual(lm.libraryEpisodeNumber(filename, { strongOnly: true }), null);
+  }
+  assert.deepStrictEqual(lm.libraryEpisodeNumber('S02E1000.mp4'), { s: 2, e: 1000, strong: true });
+  assert.strictEqual(lm.libraryEpisodeNumber('عشق ۲.mp4'), null);
+  assert.strictEqual(lm.libraryEpisodeNumber('movie 1920x1080.mp4'), null);
+});
+
+test('international library: scanner, variant streams and filtered pages agree', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-intl-'));
+  put(root, 'Καφενείο/Σεζόν 2/Επεισόδιο 03.mkv', 'G3');
+  put(root, 'Καφενείο/Κύκλος ۳/Επεισόδιο 01.mp4', 'G4');
+  put(root, 'باران/فصل اول/S01E01.mkv', 'V1');
+  put(root, 'باران/فصل اول/S01E01.mp4', 'V2');
+  put(root, 'باران/فصل اول/S02E01.mp4', 'P1');
+  put(root, 'باران/فصل دوم/قسمت ۰۲.mp4', 'P2');
+  put(root, 'One Show/S03E01.mp4', 'M1');
+  put(root, 'One Show/E002.mp4', 'M2');
+  put(root, 'One Show/EP003.mp4', 'M3');
+  put(root, 'One Show/Trailer.mp4', 'skip');
+  const { port, shutdown } = await bootServer({ TMDB_BASE: null });
+  try {
+    const admin = await setupAdmin(port);
+    const lib = (await httpJson(port, 'POST', '/api/libraries', { name: 'Intl', kind: 'tv', path: root }, admin)).json;
+    await runScan(port, lib.id, admin);
+    const top = await itemsOf(port, lib.id, admin);
+    const episodes = (title) => {
+      const show = top.find((row) => row.kind === 'show' && row.title === title);
+      assert.ok(show, title);
+      return itemsOf(port, lib.id, admin, '?limit=50&showIdx=' + show.idx);
+    };
+    const numbers = (rows) => rows.map((row) => [row.s, row.e]);
+    assert.deepStrictEqual(numbers(await episodes('Καφενείο')), [[2, 3], [3, 1]]);
+    assert.deepStrictEqual(numbers(await episodes('One Show')), [[3, 1], [3, 2], [3, 3]]);
+    const variants = await episodes('باران');
+    assert.deepStrictEqual(numbers(variants), [[1, 1], [1, 1], [2, 1], [2, 2]]);
+    assert.deepStrictEqual(variants.slice(0, 2).map((v) => v.fileExt).sort(), ['mkv', 'mp4']);
+    assert.strictEqual(new Set(variants.map((v) => v.watchKey)).size, 4);
+    const streams = await Promise.all(variants.map(async (ep) => {
+      const r = await require('./helpers').httpRaw(port, ep.streamUrl, { token: admin });
+      assert.strictEqual(r.status, 200);
+      return r.body.toString();
+    }));
+    assert.deepStrictEqual(streams.sort(), ['P1', 'P2', 'V1', 'V2']);
+    const get = async (url, q) => (await httpJson(port, 'GET', url + '?q=' + encodeURIComponent(q), null, admin)).json;
+    const url = '/api/libraries/' + lib.id + '/items';
+    for (const [q, title] of [['ΚΑΦΕΝΕΙΟ', 'Καφενείο'], ['بَاران', 'باران']]) {
+      const page = await get(url, q);
+      assert.strictEqual(page.query, q);
+      assert.deepStrictEqual(page.items.map((v) => v.title), [title]);
+      const results = await get('/api/libraries/search', q);
+      assert.deepStrictEqual(results.items.map((v) => [v.title, v.libraryTitleHit]), [[title, true]]);
+    }
+    assert.deepStrictEqual((await get(url, 'Other')).items, []);
+    assert.deepStrictEqual((await get('/api/libraries/search', 'Show Καφενείο')).items, []);
+  } finally {
+    await shutdown();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+  }
+});

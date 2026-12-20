@@ -3591,6 +3591,64 @@ test('Live TV startup warm is delayed so app login and first playback stay respo
     'Unraid/Docker restart must sweep leftover /tmp ffmpeg folders without wiping /data caches');
 });
 
+test('VOD pause resume: audio, quality and remux seeks preserve a paused frame, stale keyframes cannot restart playback', async () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const grab = name => {
+    const start = ui.indexOf('function ' + name + '(');
+    assert.ok(start >= 0, name);
+    return ui.slice(start, ui.indexOf('\n}', start) + 2);
+  };
+  const p = { item: { type: 'movie' }, started: true, audioTrack: 0, startOffset: 32,
+    usingRemux: true, remuxUrl: '/remux', transcodeUrl: '/transcode', _pausedAt: 123 };
+  const S = { playing: p };
+  let plays = 0, swaps = 0, resolve, landed;
+  const v = { paused: true, currentTime: 5, readyState: 4,
+    set src(url) { swaps++; this.currentTime = this.readyState = 0; this.paused = true; },
+    addEventListener(type, fn) { if (type === 'loadedmetadata') landed = fn; } };
+  const noop = () => {};
+  const deps = { S, $: id => id === 'video' ? v : { classList: { remove: noop } },
+    cancelPauseWarmAhead: noop, clearWebRebufferRecovery: noop, markPlaybackSourceSwap: noop,
+    showSeekHoldFrame: noop, hideSeekHoldFrame: noop, appMs: () => 1000,
+    updatePlayerMeta: noop, armSubtitleSeekLanding: noop, resetSubtitleClock: noop, cleanupLiveMse: noop,
+    iosWebkitVideo: () => false, macSafariVideo: () => false, remuxPlaybackUrl: () => '/remux',
+    applySubtitleTrack: noop, applyVolume: noop, syncExternalPlayerButton: noop,
+    updateAirPlayButton: noop, syncTvConnectButtons: noop, updPP: noop,
+    requestVideoPlay: async () => { plays++; v.paused = false; },
+    remuxKeyframeStart: () => new Promise(done => { resolve = done; }) };
+  const fns = ['setAudio', 'setQuality', 'startSource', 'startSourceMedia', 'withRemuxStart', 'currentTime'];
+  const api = new Function(...Object.keys(deps), fns.map(grab).join('\n') + '\nreturn {' + fns.join(',') + '};')(...Object.values(deps));
+  api.setAudio(1);
+  resolve(32);
+  await Promise.resolve();
+  assert.equal(swaps, 1);
+  assert.equal(plays, 0, 'a paused audio change must not call play()');
+  assert.equal(p._webResuming, false);
+  assert.equal(p._pausedAt, 123);
+  landed();
+  assert.equal(api.currentTime(), 37, 'compensate for the preceding keyframe');
+  api.setQuality('orig');
+  assert.equal(api.currentTime(), 37, 'do not double count the previous media clock while probing');
+  const old = resolve;
+  api.setQuality(720);
+  assert.equal(swaps, 2);
+  assert.equal(api.currentTime(), 37);
+  old(32);
+  await Promise.resolve();
+  assert.equal(swaps, 2);
+  assert.equal(plays, 0);
+  api.startSource('remux', 57, { quietSeek: true, preservePause: true });
+  resolve(56);
+  await Promise.resolve();
+  const stale = landed;
+  assert.equal(plays, 0, 'paused seek');
+  api.startSource('transcode', 60, { quietSeek: true });
+  stale();
+  assert.equal(api.currentTime(), 60, 'late metadata cannot seek a replacement stream');
+  assert.equal(plays, 1, 'explicit resume still plays');
+  api.setAudio(0);
+  assert.equal(plays, 2, 'a playing audio change keeps playing');
+});
+
 test('VOD pause resume: paused players warm ahead without stealing startup or seek priority', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
@@ -3638,9 +3696,9 @@ test('VOD pause resume: paused players warm ahead without stealing startup or se
     'a restart must not be written as the viewer pressing play');
   assert.match(ui, /function remuxResumeLooksLive\(v\) \{[\s\S]+ranges\.end\(i\) > t \+ 0\.4[\s\S]+function togglePlay\(\) \{[\s\S]+p\.usingRemux \|\| p\.usingTranscode[\s\S]+if \(p\._webResuming\) \{ updPP\(\); return; \}[\s\S]+if \(remuxResumeLooksLive\(v\)\) \{[\s\S]+requestVideoPlay\(v\)[\s\S]+remountWebRemuxResume\(p\)/,
     'web remux Play after pause uses leftover when live and remounts only a dead pipe; a second Play while remounting does not spawn another ffmpeg');
-  assert.match(ui, /function setQuality\(q\) \{[\s\S]+startSource\(p\.remuxUrl \? 'remux' : 'direct', at, \{ quietSeek: true \}\)[\s\S]+startSource\('transcode', at, \{ quietSeek: true \}\)/,
+  assert.match(ui, /function setQuality\(q\) \{[\s\S]+?startSource\(p\.remuxUrl \? 'remux' : 'direct', at, \{ quietSeek: true, preservePause: true \}\)[\s\S]+?startSource\('transcode', at, \{ quietSeek: true, preservePause: true \}\)/,
     'web quality Original/1080/720 remounts quietly instead of stacking a Preparing rebuild');
-  assert.match(ui, /function setAudio\(rel\) \{[\s\S]+startSource\(p\.usingTranscode \? 'transcode' : 'remux', currentTime\(\), \{ quietSeek: true \}\)/,
+  assert.match(ui, /function setAudio\(rel\) \{[\s\S]+?startSource\(p\.usingTranscode \? 'transcode' : 'remux', currentTime\(\), \{ quietSeek: true, preservePause: true \}\)/,
     'web audio switch remounts quietly so a double-tap cannot spawn two remux pipes');
   assert.match(android, /updateNativeVideoWatchdog\(\) \{[\s\S]+!nativePlayer\.getPlayWhenReady\(\)[\s\S]+nativeVideoUnhealthySinceMs = 0L;[\s\S]+return;/,
     'the stall watchdog must ignore a user pause');
@@ -3675,7 +3733,7 @@ test('VOD remount playbook: pause, seek, stall, and dead source stay on distinct
     'web marks a quiet remount as resuming so recoverSamePlaybackSource does not stack');
   assert.match(ui, /window\.__tvNativeVideoSeek = async \(pos, dur, resume, token, percentResume\) => \{[\s\S]+p\._nativeResuming = true;/,
     'the keyframe fetch must pin _nativeResuming before recoverSamePlaybackSource can stack');
-  assert.match(ui, /if \(opts\.quietSeek && p\) \{\s+p\._webResuming = true;/,
+  assert.match(ui, /if \(opts\.quietSeek && p\) \{\s+if \(keepPaused\) \{\s+clearTimeout\(p\._remuxPlayT\);\s+p\._webResuming = false;\s+p\._resumingSince = 0;\s+\} else \{\s+p\._webResuming = true;/,
     'web remux pause/resume marks _webResuming so the stall watchdog cannot spawn a second ffmpeg');
   assert.match(ui, /if \(p\._webResuming && !sourceDead && !decoderFailure && !contentError\) return false;/,
     'web recovery must not stack on top of a remux remount already in flight, unless that remount hit unreadable bytes');
@@ -6897,7 +6955,7 @@ test('Android native player: direct source and native chrome stay out of the web
     'native remux/transcode playback should display and save absolute movie time while seeking inside the restarted segment');
   assert.match(android, /private long nativeLastAutoResumeSeekMs;[\s\S]+nativeLastAutoResumeSeekMs = 0L;[\s\S]+private void rememberNativeVideoPosition\(\) \{[\s\S]+nativeServerSeekMode\(\)[\s\S]+nativeLastVideoDisplayMs - pos[\s\S]+backwardsBy > 5000L[\s\S]+requestNativeVideoSeek\(nativeLastVideoDisplayMs\)/,
     'native remux/transcode playback should recover same-source segment restarts at the last absolute movie time');
-  assert.match(ui, /function seekTo\(seconds\) \{[\s\S]+else if \(p\.usingNative && canUseNativeVideoPlayer\(\)\) \{[\s\S]+p\.suppressSeekLoaderUntil = appMs\(\) \+ 4500;[\s\S]+clearTimeout\(S\._waitT\);[\s\S]+\$\('playerLoader'\)\.classList\.remove\('show'\);[\s\S]+tryNativeVideoPlayer\(kind, seconds, \{ quietSeek: true \}\)[\s\S]+window\.TriboonTV\.seekTo\(String\(seconds\)\)[\s\S]+startSource\('transcode', seconds, \{ quietSeek: true \}\)[\s\S]+startSource\('remux', seconds, \{ quietSeek: true \}\)[\s\S]+maybeShowUpNext\(seconds, totalDuration\(\)/,
+  assert.match(ui, /function seekTo\(seconds\) \{[\s\S]+else if \(p\.usingNative && canUseNativeVideoPlayer\(\)\) \{[\s\S]+p\.suppressSeekLoaderUntil = appMs\(\) \+ 4500;[\s\S]+clearTimeout\(S\._waitT\);[\s\S]+\$\('playerLoader'\)\.classList\.remove\('show'\);[\s\S]+tryNativeVideoPlayer\(kind, seconds, \{ quietSeek: true \}\)[\s\S]+window\.TriboonTV\.seekTo\(String\(seconds\)\)[\s\S]+startSource\('transcode', seconds, \{ quietSeek: true, preservePause: true \}\)[\s\S]+startSource\('remux', seconds, \{ quietSeek: true, preservePause: true \}\)[\s\S]+maybeShowUpNext\(seconds, totalDuration\(\)/,
     'web seeking must move the native player when usingNative, keep skips quiet, and paint Up Next from the seek target');
   assert.match(ui, /<canvas id="seekHold" aria-hidden="true"><\/canvas>[\s\S]+function showSeekHoldFrame\(\) \{[\s\S]+drawImage\(v, 0, 0, c\.width, c\.height\);[\s\S]+c\.classList\.add\('show'\);/,
     'web movie/episode seeking should hold the last rendered frame over remux/transcode source swaps');
@@ -13284,7 +13342,7 @@ test('Settings & Admin icons are unique, Apps separates Jellyfin/Trakt from Libr
   // 3. Collapsible advanced folds in Performance & Scoring + TV D-pad <summary> support.
   assert.match(ui, /<details class="advFold" id="perfAdvFold">[\s\S]+<summary class="advFoldHead focusable">[\s\S]+id="perfPipeline"/);
   assert.match(ui, /<details class="advFold" id="scoringAdvFold">[\s\S]+<summary class="advFoldHead focusable">[\s\S]+id="scSave"/);
-  assert.match(ui, /function formCtls\(scope\) \{[\s\S]+querySelectorAll\('button, input, select, a, summary'\)/);
+  assert.match(ui, /function formCtls\(scope\) \{[\s\S]+querySelectorAll\('button, input, select, a, summary, textarea'\)/);
   assert.match(ui, /function formActivate\(el\) \{[\s\S]+BUTTON\|A\|SUMMARY/);
 
   // 4. Mobile Settings drill-down, 2-step Back, landscape 2-column split, and IPTV category filter.
@@ -13934,6 +13992,82 @@ test('Settings D-pad form navigation lands on full-width .catRow checkboxes (Ski
   // Up again reaches Sign out cleanly
   assert.strictEqual(dpadForm({}, 'ArrowUp'), true);
   assert.strictEqual(focused.id, 'prefSignOut');
+});
+
+test('Profile gate scrolls on small screens and moves vertically between real wrapped rows', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /#gateProfiles\{[^}]*overflow-y:auto/);
+  assert.match(ui, /applyFocus\(cards\[profileGridTarget\(cards, i, k\)\]\)/);
+  const fn = ui.slice(ui.indexOf('function profileGridTarget('), ui.indexOf('function dpadPinGate('));
+  const next = new Function(fn + '\nreturn profileGridTarget;')();
+  const row = (n, top, left = 0) => Array.from({ length: n }, (_, i) =>
+    ({ offsetLeft: left + i * 160, offsetWidth: 120, offsetTop: top }));
+  const cards = [...row(3, 10), ...row(3, 198), ...row(2, 386, 80)];
+  assert.strictEqual(next(cards, 2, 'ArrowDown'), 5);
+  assert.strictEqual(next(cards, 5, 'ArrowDown'), 7);
+  assert.strictEqual(next(cards, 6, 'ArrowDown'), 6);
+  assert.strictEqual(next(cards, 6, 'ArrowRight'), 7);
+  assert.strictEqual(next(cards, 3, 'ArrowUp'), 0);
+  assert.strictEqual(next(cards, 0, 'ArrowLeft'), 0);
+  assert.strictEqual(next(cards.slice(0, 3), 0, 'ArrowDown'), 1);
+  assert.strictEqual(next([], 0, 'ArrowDown'), 0);
+});
+
+test('TV settings bypass hidden fold controls while keeping the summary and visible textareas reachable', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const fn = ui.slice(ui.indexOf('function formCtls('), ui.indexOf('function dpadFormRect('));
+  const controls = new Function(fn + '\nreturn formCtls;')();
+  const fold = { children: [] };
+  const ctl = (tagName, closed = false) => ({
+    tagName, offsetParent: {}, closest: selector => closed && selector.startsWith('details') ? fold : null,
+  });
+  const summary = ctl('SUMMARY', true), inner = ctl('INPUT', true);
+  summary.contains = el => el === summary;
+  fold.children.push(summary, inner);
+  const next = ctl('BUTTON'), text = ctl('TEXTAREA');
+  const els = [summary, inner, next, text, { ...next, disabled: true }, { ...next, offsetParent: null }];
+  const scope = { querySelectorAll: selector => els.filter(e => selector.includes(e.tagName.toLowerCase())) };
+  assert.deepStrictEqual(controls(scope), [summary, next, text], 'fallback for older TV engines');
+  inner.checkVisibility = () => false;
+  summary.checkVisibility = () => true;
+  assert.deepStrictEqual(controls(scope), [summary, next, text], 'a hidden input can still report offsetParent');
+  inner.checkVisibility = () => true;
+  assert.deepStrictEqual(controls(scope), [summary, inner, next, text]);
+});
+
+test('desktop Settings page owns long panels and TV keeps its own scroll container', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const fn = ui.slice(ui.indexOf('function sectionScrollTarget('), ui.indexOf('function dpadForm(scope, k)'));
+  const { target, scroll } = new Function(fn + '\nreturn { target: sectionScrollTarget, scroll: scrollFormRemainder };')();
+  const root = { scrollTop: 1017, clientHeight: 720, scrollHeight: 1831 };
+  const grid = { scrollTop: 0, clientHeight: 1699, scrollHeight: 1699 };
+  assert.equal(scroll(target(grid, root, false), 'ArrowDown'), true);
+  assert.equal(root.scrollTop, 1111);
+  assert.match(ui, /body:not\(\.tv\) #prefTabs\{max-height:calc\(100vh - 96px\);overflow-y:auto/);
+  assert.equal(grid.scrollTop, 0);
+  assert.equal(target(grid, root, true), grid);
+  grid.clientHeight = 670;
+  assert.equal(target(grid, root, false), grid);
+  assert.match(ui, /body:not\(\.tv\) #prefs\{scroll-padding-block:28px/);
+  assert.match(ui, /if \(!moved && scrollFormRemainder\(viewport, k\)\) return true/);
+});
+
+test('TV settings can page through static footers and read-only text without moving the sidebar', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const fn = ui.slice(ui.indexOf('function scrollFormRemainder('), ui.indexOf('function dpadForm(scope, k)'));
+  const scroll = new Function(fn + '\nreturn scrollFormRemainder;')();
+  const grid = { scrollHeight: 1649, clientHeight: 762, scrollTop: 851.5 };
+  assert.strictEqual(scroll(grid, 'ArrowDown'), true);
+  assert.strictEqual(grid.scrollTop, 887);
+  assert.strictEqual(scroll(grid, 'ArrowDown'), false);
+  assert.strictEqual(scroll(grid, 'ArrowLeft'), false);
+  assert.strictEqual(scroll(grid, 'ArrowUp'), true);
+  assert.ok(grid.scrollTop > 0 && grid.scrollTop < 887);
+  assert.strictEqual(scroll(grid, 'ArrowUp'), true);
+  assert.strictEqual(grid.scrollTop, 0);
+  assert.strictEqual(scroll(grid, 'ArrowUp'), false);
+  assert.strictEqual(scroll({ scrollHeight: 300, clientHeight: 800, scrollTop: 0 }, 'ArrowDown'), false);
+  assert.match(ui, /body\.tv #prefs>\.setGrid\{[^}]*scroll-padding-bottom:76px/);
 });
 
 test('Live TV TiviMate controls: 3s anti-surf dwell, previous channel A/B flip-flop, last 4 bar, and Left=Guide across all platforms', () => {
@@ -15111,4 +15245,231 @@ test('Movies grid: a phone touch does not scroll programmatically but a keyboard
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   assert.match(ui, /#browse\{--pageTop:calc\(72px \+ var\(--safeT\)\)\}/,
     'the iPad grid must clear the same safe area as the pinned filter bar');
+});
+
+
+// Execute the actual browser helpers, with only the network and DOM replaced.
+function localLibraryUiHarness(names, deps = {}) {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const functions = names.map((name) => {
+    const hit = new RegExp('^(?:async )?function ' + name + '\\([^\\n]*\\{[\\s\\S]*?\\n\\}', 'm').exec(ui);
+    assert.ok(hit, 'missing web helper ' + name);
+    return hit[0];
+  });
+  return new Function(...Object.keys(deps), functions.join('\n') + '\nreturn {' + names.join(',') + '};')(...Object.values(deps));
+}
+
+test('local web: native titles keep their letters, accented spelling, aliases and release years', () => {
+  const h = localLibraryUiHarness(['searchWords', 'searchTitleAndYear', 'searchContentWords', 'searchWordEq',
+    'searchLibraryTitleMatch', 'libraryHitShown', 'mapLocal'], { searchWholeTitleClose: () => false,
+    localLibraryCover: () => ({ poster: 'p', backdrop: 'b' }), rememberLibrarySource() {} });
+  assert.deepEqual(h.searchWords('ΣΕΙΡΆ Σειρά κόσμος'), ['σειρα', 'σειρα', 'κοσμοσ']);
+  assert.deepEqual(h.searchWords('دربارهٔ الي ۲۰۲۴'), ['درباره', 'الی', '2024']);
+  assert.deepEqual(h.searchWords('Σπίτι 7 / خانه ۷'), ['σπιτι', '7', 'خانه', '7']);
+  assert.deepEqual(h.searchWords('दिल से'), ['दिल', 'से']);
+  assert.deepEqual(h.searchWords('Μια йога'), ['μια', 'йога']);
+  assert.deepEqual(h.searchTitleAndYear('کتاب (۲۰۲۳)'), { title: 'کتاب', year: '2023' });
+  const local = h.mapLocal({ id: 'local' }, { idx: 3, kind: 'movie', title: 'French film',
+    originalTitle: 'Amélie', libraryTitleHit: true });
+  assert.equal(h.libraryHitShown('Amelie', local), true);
+  assert.equal(h.libraryHitShown('Σειρά', local), true, 'a verified original-language server match survives mapping');
+  assert.equal(h.libraryHitShown('sever', { title: 'Hussains Everlasting', _libraryTitleHit: true }), false);
+  assert.equal(h.libraryHitShown('κόσμος', { title: 'ΚΟΣΜΟΣ' }), true);
+  assert.equal(h.libraryHitShown('ξένο 2024', { title: 'Other 2024' }), false);
+});
+
+test('local web: mixed library corrections query TV for actual shows and movies for films', async () => {
+  const calls = [], S = { matchItem: { _kind: 'show', _lib: { kind: 'movie' } } };
+  const { runMatchSearch } = localLibraryUiHarness(['runMatchSearch'], { S,
+    $: () => ({ value: 'Μια σειρά', classList: { contains: () => true } }),
+    api: async path => { calls.push(path); return { results: [] }; } });
+  await runMatchSearch();
+  S.matchItem._kind = 'movie';
+  await runMatchSearch();
+  assert.match(calls[0], /^\/api\/tmdb\/search\/tv\?/);
+  assert.match(calls[1], /^\/api\/tmdb\/search\/movie\?/);
+});
+
+test('local web: partially visible and empty filtered pages advance the raw cursor exactly once', async () => {
+  const seen = [], S = { profile: { id: 'child' } };
+  const deps = { S, $: () => ({ value: '' }), LOCAL_PAGE_CACHE_MS: 5000, perfMark() {},
+    api: async path => {
+      const offset = Number(new URL(path, 'http://fixture').searchParams.get('offset'));
+      seen.push(offset);
+      return { offset, limit: 500, hasMore: offset < 1000, items: offset === 500 ? [] : [{ idx: offset + 9 }] };
+    } };
+  const names = ['localPageCacheKey', 'peekLocalLibraryPageCache', 'localLibraryPage', 'loadAllLocalShowEpisodes'];
+  const h = localLibraryUiHarness(names, deps);
+  const r = await h.loadAllLocalShowEpisodes({ id: 'tv' }, 2);
+  assert.deepEqual(seen, [0, 500, 1000]);
+  assert.deepEqual(r.items.map(x => x.idx), [9, 1009]);
+  seen.length = 0;
+  deps.api = async path => {
+    seen.push(Number(new URL(path, 'http://fixture').searchParams.get('offset')));
+    return { limit: 15, hasMore: true, items: [] };
+  };
+  const page = await localLibraryUiHarness(names, deps).localLibraryPage({ id: 'empty' }, { offset: 15, limit: 15 });
+  assert.deepEqual(seen, [15, 30, 45, 60]);
+  assert.equal(page.nextOffset, 75);
+  assert.equal(page.hasMore, true);
+});
+
+test('local web: an older sorted page cannot append into a newly opened grid in the same library', async () => {
+  const lib = { id: 'A', path: true }, old = { lib, sort: 'added.desc' }, next = { lib, sort: 'title.asc' };
+  const S = { view: 'library', currentLib: lib, localPageState: old, localPageHasMore: true,
+    gridItems: [{ idx: 0 }], gridRoot: { querySelectorAll: () => [] } };
+  const h = localLibraryUiHarness(['loadMoreLocalLibraryPage'], { S, localLibraryPage: async () => {
+    S.localPageState = next;
+    return { offset: 15, limit: 15, items: [{ idx: 2 }] };
+  }, mergeLocalItems() {}, mapLocalPageItems: (l, r) => r.items, renderLocalGridFooter() {}, perfMark() {},
+    appendGrid: rows => S.gridItems.push(...rows), toast() {}, maybeFillBrowseWindow() {} });
+  assert.equal(await h.loadMoreLocalLibraryPage(), false);
+  assert.deepEqual(S.gridItems, [{ idx: 0 }]);
+  assert.equal(S.localPageLoading, true, 'old finally must leave the newer load alone');
+});
+
+test('local web: refill after a partial page waits until the page is available', async () => {
+  const lib = { id: 'l' }, refills = [];
+  const S = { view: 'library', currentLib: lib, localPageState: { lib }, localPageHasMore: true,
+    gridItems: [], gridRoot: { querySelectorAll: () => [] } };
+  const h = localLibraryUiHarness(['loadMoreLocalLibraryPage'], { S, localLibraryPage: async () =>
+    ({ items: [{ idx: 5 }], nextOffset: 15, hasMore: true, total: 2 }),
+    mergeLocalItems() {}, mapLocalPageItems: (l, r) => r.items, renderLocalGridFooter() {}, perfMark() {},
+    appendGrid: rows => S.gridItems.push(...rows), toast() {}, maybeFillBrowseWindow: () => refills.push(S.localPageLoading) });
+  assert.equal(await h.loadMoreLocalLibraryPage(), true);
+  assert.equal(S.localPageOffset, 15);
+  assert.deepEqual(refills, [false]);
+});
+
+test('local web: failed sharing lookup cannot turn a restricted library into an unrestricted library', async () => {
+  const fields = {}, S = { view: 'prefs' };
+  const h = localLibraryUiHarness(['openLibModal'], { S,
+    $: id => fields[id] ||= { classList: { add() {} } },
+    captureOverlayReturn() {}, updateLibEditActions() {}, async fillLibGenres() {}, setTimeout() {},
+    api: async () => { throw new Error('users unavailable'); } });
+  await h.openLibModal({ id: 'l', name: 'Local', users: ['one'] });
+  assert.equal(fields.libCreate.disabled, true);
+  assert.match(fields.libUsers.textContent, /sharing/i);
+});
+
+function duplicateLocalEpisodeUi(shared = false) {
+  const lib = { id: 'L', path: true }, show = { title: 'خانه', _lib: lib, _showOpen: 0, _localShow: true };
+  const episodes = [1, 1, 2].map((e, idx) => ({
+    kind: 'episode', showIdx: 0, idx, s: 1, e, key: 'local:L:' + idx,
+    watchKey: shared ? 'tmdb:tv:42:s1e' + e : 'local:L:' + idx, tmdbId: shared ? 42 : null,
+    streamUrl: '/video/' + idx, fileExt: idx === 1 ? 'mkv' : 'mp4',
+  }));
+  const S = { detailItem: show, localDetailEpisodes: episodes, watchMap: {} };
+  const cards = episodes.map(ep => ({
+    dataset: { season: '1', episode: String(ep.e), epKey: ep.watchKey, localKey: ep.key },
+    classList: { contains: name => name === 'epCard' }, isConnected: true,
+  }));
+  cards.forEach((card, i) => { card.nextElementSibling = cards[i + 1] || null; });
+  const grid = { style: {}, querySelectorAll: () => cards, querySelector: () => cards[0] };
+  const noop = () => {};
+  const ui = localLibraryUiHarness(['mapLocal', 'localEpisodeItemOf', 'localEpisodeDisplayName',
+    'localShowTitleFromEpisode', 'localShowItemForEpisode', 'watchRowForLocalEpisodeItem', 'episodeKeyParts',
+    'cacheLocalShowEpisodes', 'localShowEpisodeList', 'prepLocalLibraryNextEpisode', 'prepLocalPlayerSeasonEpisodes',
+    'nativeEpisodeChoices', 'nativeEpisodeFocusIndex', 'activatePlayerEpisode', 'playerReturnCard',
+    'retargetDetailFromEpisodeCard', 'pickLocalShowPlayTarget', 'watchLooksFinished', 'episodeMarkFocusPlan', 'markFocusGone'], {
+    S, $: () => grid, document: { querySelector: () => null }, pad2: n => String(n).padStart(2, '0'),
+    localLibraryCover: () => ({ poster: 'p', backdrop: 'b' }), rememberLibrarySource: noop,
+    lruPut: (obj, key, val) => { obj[key] = val; }, playingFromLibraryFolder: () => true,
+    preferredQualityRankForItem: () => 2, updateNextEpisodeButton: noop, renderPlayerEpisodes: noop,
+    updateNativeEpisodeChoices: noop, closePlayerEpisodes: noop, enrichLibraryEpisodeContext: x => x,
+    isWatched: () => false, absoluteArtworkUrl: () => '', playerAboutHasPeople: () => false,
+    focusCtl: noop, play: item => { S.selected = item; }, detailEpisodeFocusWarm: false,
+    detailPlayTarget: { key: episodes[0].watchKey, _idx: 0, _localKey: episodes[0].key }, syncDetailSourcesTitle: noop,
+    updateDetailPlayLabel: ({ target }) => { S.target = target; },
+  });
+  ui.cacheLocalShowEpisodes(lib, 0, show, episodes);
+  return { ui, S, show, episodes, cards, items: episodes.map(ep => ui.localEpisodeItemOf(show, ep)) };
+}
+
+test('local web: auto-next skips other versions of the same episode with distinct or shared watch keys', async () => {
+  for (const shared of [false, true]) {
+    const { ui, S, items, episodes } = duplicateLocalEpisodeUi(shared);
+    for (const item of items) {
+      S.nextEp = null;
+      await ui.prepLocalLibraryNextEpisode(item, 1, () => true);
+      if (item.episode === 1) assert.equal(S.nextEp?.item._idx, 2);
+      else assert.equal(S.nextEp, null);
+    }
+    episodes.splice(2);
+    await ui.prepLocalLibraryNextEpisode(items[0], 2, () => true);
+    assert.equal(S.nextEp, null, 'no needless repeat at end of show');
+    episodes.push({ ...episodes[0], idx: 4, s: 2, key: 'local:L:4', watchKey: 'local:L:4' });
+    await ui.prepLocalLibraryNextEpisode(items[1], 3, () => true);
+    assert.equal(S.nextEp?.item.season, 2, 'season rollover keeps E01');
+  }
+});
+
+test('local web: episode strip keeps both versions selectable, highlights only the file playing and honors native focus', async () => {
+  const { ui, S, items } = duplicateLocalEpisodeUi(true);
+  S.playing = { item: items[1] };
+  await ui.prepLocalPlayerSeasonEpisodes(items[1]);
+  const choices = ui.nativeEpisodeChoices();
+  assert.deepEqual(choices.map(c => c.current), [false, true, false]);
+  assert.equal(ui.nativeEpisodeFocusIndex(), 1);
+  assert.match(choices[0].name, /Version 1 · MP4/);
+  assert.match(choices[1].name, /Version 2 · MKV/);
+  assert.equal(choices[2].name, 'Episode 2');
+  S.playerSeasonStrip.idx = 0;
+  ui.activatePlayerEpisode();
+  assert.equal(S.selected?._local?.streamUrl, '/video/0');
+  assert.equal(S.selected?.key, items[1].key, 'shared server progress key is preserved');
+});
+
+test('local web: focusing or returning to an alternate version targets that file, finishing goes to E02', () => {
+  for (const shared of [false, true]) {
+    const { ui, S, cards, items } = duplicateLocalEpisodeUi(shared);
+    ui.retargetDetailFromEpisodeCard(cards[1]);
+    assert.equal(S.target?._idx, 1);
+    const rec = { season: 1, episode: 1, key: items[1].key, localKey: items[1]._localKey };
+    assert.equal(ui.playerReturnCard(rec), cards[1]);
+    assert.equal(ui.playerReturnCard({ ...rec, finished: true }), cards[2]);
+    assert.equal(ui.episodeMarkFocusPlan(cards[0], cards[0], true).episode, 2);
+  }
+});
+
+test('local web: Continue advances by episode but a partial alternate keeps its own resume position', () => {
+  const { ui, S, show, episodes, items } = duplicateLocalEpisodeUi();
+  S.watchMap[items[0].key] = { watched: true };
+  ui.pickLocalShowPlayTarget(show, episodes);
+  assert.equal(S.target?._idx, 2);
+  S.watchMap[items[1].key] = { position: 95, duration: 500 };
+  ui.pickLocalShowPlayTarget(show, episodes);
+  assert.equal(S.target?._idx, 1);
+  assert.equal(S.target?.resume, 95);
+  assert.deepEqual(S.watchMap[items[0].key], { watched: true });
+  const shared = duplicateLocalEpisodeUi(true);
+  const alternate = shared.items[1];
+  shared.S.watchMap[alternate.key] = { position: 42, duration: 300, meta: { localKey: alternate._localKey } };
+  shared.ui.pickLocalShowPlayTarget(shared.show, shared.episodes);
+  assert.equal(shared.S.target?._idx, 1, 'the recorded file wins a shared-watch-key tie');
+});
+
+test('local web: season counts and watched status group versions but keep specials separate', () => {
+  const S = { detailItem: { _lib: { id: 'L' } }, watchMap: {} };
+  const h = localLibraryUiHarness(['localSeasonSummaries', 'isLocalSeasonWatched', 'localEpisodeGroupWatched'],
+    { S, localEpisodeItemOf: (show, ep) => ({ key: ep.watchKey || 'local:L:' + ep.idx }) });
+  const episodes = [
+    { s: 1, e: 1, idx: 10, watchKey: 'mp4' }, { s: 1, e: 1, idx: 11, watchKey: 'mkv' },
+    { s: 1, e: 2, idx: 12 }, { s: 0, e: 1, idx: 13 }, { s: '0', e: 1, idx: 14 },
+  ];
+  const seasons = h.localSeasonSummaries(episodes);
+  assert.deepEqual(seasons.map(s => [s.season_number, s.name, s.episode_count]),
+    [[0, 'Specials', 1], [1, 'Season 1', 2]]);
+  const [specials, regular] = seasons;
+  S.watchMap.mkv = { watched: true };
+  assert.equal(h.isLocalSeasonWatched(regular), false);
+  S.watchMap['local:L:12'] = { watched: true };
+  assert.equal(h.isLocalSeasonWatched(regular), true);
+  assert.equal(h.isLocalSeasonWatched(specials), false);
+  assert.equal(h.localEpisodeGroupWatched(episodes), false);
+  S.watchMap['local:L:13'] = { watched: true };
+  assert.equal(h.isLocalSeasonWatched(specials), true);
+  assert.equal(h.localEpisodeGroupWatched(episodes), true);
+  assert.equal(S.watchMap.mp4, undefined, 'completion does not write progress to another version');
+  assert.equal(episodes.length, 5);
 });

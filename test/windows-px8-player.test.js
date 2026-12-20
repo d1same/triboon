@@ -976,3 +976,132 @@ test('Windows client (NEW-4A): handleKey executes live key events (z, Space, Arr
   assert.deepStrictEqual(seeks, [30], 'ArrowRight must seek +30s');
   assert.strictEqual(backs, 1, 'Escape must invoke handleBack');
 });
+
+// Run the actual player handlers with a small DOM and deterministic timer queue.
+// Skip only the WebView2 bootstrap, painting and native IPC.
+function windowsPlayerHarness() {
+  const source = read('clients/windows-px8/ui/player.js');
+  const boot = source.indexOf('  bindControls();');
+  assert.ok(boot > 0);
+  const elements = new Map(), timers = new Map(), calls = [];
+  const document = { getElementById: el };
+  function el(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      elements.set(id, {
+        id, offsetParent: {}, tagName: 'BUTTON',
+        classList: { add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c), toggle() {} },
+        setAttribute() {}, closest() { return null; },
+        focus() { document.activeElement = this; },
+      });
+    }
+    return elements.get(id);
+  }
+  document.body = document.activeElement = el('body');
+  const player = vm.runInNewContext(source.slice(0, boot) + `
+    invoke = (cmd, args) => calls.push(args);
+    render = renderStats = showControls = setPlayback = () => {};
+    return { state, openMenu, openStats, handleKey, moveFocus, seekRelative, applyEvent, copySession };
+  })();`, {
+    document, window: {}, calls, requestAnimationFrame: fn => fn(),
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  function key(key) {
+    let handled = false;
+    player.handleKey({ key, preventDefault() { handled = true; } });
+    return handled;
+  }
+  function flushSeek() {
+    for (const [fn, ms] of timers) {
+      assert.strictEqual(ms, 80);
+      timers.delete(fn);
+      fn();
+    }
+  }
+  return { player, el, document, key, calls, flushSeek };
+}
+
+test('Windows player: selected and D-pad focused rows stay visible in long menus', () => {
+  const { player, el, document, key } = windowsPlayerHarness();
+  const list = el('menuList');
+  const rows = Array.from({ length: 30 }, (_, i) => {
+    const row = el('episode-' + i);
+    row.closest = selector => selector === '#menuList' ? list : null;
+    row.scrollIntoView = options => {
+      assert.strictEqual(options.block, 'nearest');
+      list.first = Math.max(i - 3, Math.min(list.first, i));
+    };
+    return row;
+  });
+  list.first = 0;
+  list.replaceChildren = () => {};
+  list.querySelector = selector => selector.includes('.selected') ? rows[21] : rows[0];
+  el('menu').querySelectorAll = () => [el('menuClose'), ...rows];
+  player.openMenu('Episodes', '', rows);
+  function visible(i) {
+    assert.strictEqual(document.activeElement, rows[i]);
+    assert.ok(i >= list.first && i < list.first + 4, 'row ' + i + ' outside four visible rows');
+  }
+  visible(21);
+  for (let i = 22; i < 30; i++) { key('ArrowDown'); visible(i); }
+  key('ArrowDown');
+  assert.strictEqual(document.activeElement, el('menuClose'));
+  player.moveFocus(1); // gamepad
+  visible(0);
+  player.moveFocus(-1);
+  key('ArrowUp');
+  visible(29);
+});
+
+test('Windows player: vertical arrows leave sliders and horizontal arrows keep native range behavior', () => {
+  const { el, key, document, calls } = windowsPlayerHarness();
+  for (const name of ['timeline', 'volume']) {
+    const range = Object.assign(el(name), { tagName: 'INPUT', type: 'range' });
+    el('controls').querySelectorAll = () => [el('mute'), range, el('fullscreen')];
+    range.focus();
+    assert.strictEqual(key('ArrowLeft'), false);
+    assert.strictEqual(key('ArrowRight'), false);
+    assert.ok(key('ArrowDown'));
+    assert.strictEqual(document.activeElement, el('fullscreen'));
+    range.focus();
+    assert.ok(key('ArrowUp'));
+    assert.strictEqual(document.activeElement, el('mute'));
+  }
+  assert.deepStrictEqual(calls, []);
+});
+
+test('Windows player: Technical details pages to both ends without moving focus off Close', () => {
+  const { el, key, player, document } = windowsPlayerHarness();
+  const list = Object.assign(el('statsList'), { scrollTop: 0, clientHeight: 140, scrollHeight: 600 });
+  el('stats').querySelectorAll = () => [el('statsClose')];
+  player.openStats();
+  key('ArrowDown');
+  assert.ok(list.scrollTop > 0 && list.scrollTop < list.clientHeight);
+  for (let i = 0; i < 10; i++) player.moveFocus(1);
+  assert.strictEqual(list.scrollTop, 460);
+  for (let i = 0; i < 10; i++) key('ArrowUp');
+  assert.strictEqual(list.scrollTop, 0);
+  assert.strictEqual(document.activeElement, el('statsClose'));
+});
+
+test('Windows player: queued seek cannot cross into a replacement episode or survive Close', () => {
+  const { player, calls, flushSeek } = windowsPlayerHarness();
+  player.copySession({ token: 5 });
+  player.seekRelative(30);
+  player.copySession({ token: 6, position: 127 });
+  flushSeek();
+  assert.strictEqual(calls.length, 0, 'old skip must not seek the new episode');
+  assert.strictEqual(player.state.position, 127);
+  player.seekRelative(30);
+  player.copySession({ token: 6, position: 128 });
+  player.seekRelative(-10);
+  flushSeek();
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].payload.playbackToken, 6);
+  assert.strictEqual(calls[0].payload.seconds, 20);
+  player.seekRelative(30);
+  player.applyEvent({ type: 'closed' });
+  flushSeek();
+  assert.strictEqual(calls.length, 1);
+});

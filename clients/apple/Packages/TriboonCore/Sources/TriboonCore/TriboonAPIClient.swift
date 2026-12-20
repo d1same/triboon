@@ -586,18 +586,42 @@ public final class TriboonAPIClient: Sendable {
         return res.libraries
     }
 
-    public func fetchLibraryItems(libId: String, offset: Int = 0, limit: Int = 60, showIdx: Int? = nil) async throws -> LocalLibraryItemsResponse {
+    public func fetchLibraryItems(libId: String, offset: Int = 0, limit: Int = 60, showIdx: Int? = nil, query: String = "") async throws -> LocalLibraryItemsResponse {
         let safeLib = try validatedSegment(libId)
         var items = [
             URLQueryItem(name: "offset", value: String(offset)),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
         if let showIdx { items.append(URLQueryItem(name: "showIdx", value: String(showIdx))) }
+        if !query.isEmpty { items.append(URLQueryItem(name: "q", value: query)) }
         if let profileId, !profileId.isEmpty {
             items.append(URLQueryItem(name: "_pf", value: profileId))
         }
         let path = pathWithQuery("/api/libraries/\(safeLib)/items", items: items)
         return try await request("GET", path)
+    }
+
+    /// Fetch a bounded number of pages even when a child profile hides every title.
+    /// A "Load more" control can continue from the returned raw cursor.
+    public func fetchLibraryBatch(libId: String, query: String, offset: Int, limit: Int = 60) async throws -> LocalLibraryBatch {
+        guard offset >= 0, (1...500).contains(limit) else { throw URLError(.badURL) }
+        var cursor = offset
+        for attempt in 1...4 {
+            try Task.checkCancellation()
+            let page = try await fetchLibraryItems(libId: libId, offset: cursor, limit: limit, query: query)
+            try Task.checkCancellation()
+            let stride = page.limit ?? limit
+            guard (page.offset ?? 0) == cursor, (1...limit).contains(stride), cursor <= Int.max - stride,
+                  page.query == nil || page.query == query else { throw URLError(.cannotParseResponse) }
+            cursor += stride
+            let more = page.hasMore ?? (cursor < (page.total ?? 0))
+            let legacy = !query.isEmpty && page.query == nil
+            let visible = legacy ? page.items.filter { $0.matchesLegacyFilter(query) } : page.items
+            if !visible.isEmpty || !more || attempt == 4 {
+                return LocalLibraryBatch(items: visible, nextOffset: more ? cursor : nil, total: legacy ? nil : page.total)
+            }
+        }
+        throw URLError(.cannotParseResponse)
     }
 
     /// A full season list may span multiple library pages. Profiles can filter out

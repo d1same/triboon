@@ -80,7 +80,9 @@ Every `vX.Y.Z` tag push builds `dist/triboon-play-vX.Y.Z.aab`, verifies that `RE
 
 To promote a verified alpha bundle, first confirm the release checks passed and Google Play shows the matching alpha version code as completed. In **Actions → play store aab → Run workflow**, choose its release tag, set **track** to `production` and enter the exact **promote_version_code**. Leave both build and upload unchecked. The tag must still match the tip of `main`.
 
-The promotion reuses that bundle and includes `tv:production` only when Google lists a separate TV production track. A draft, partial rollout or ambiguous release stops the promotion. Check Play Console for pending review or managed publishing after the edit is committed.
+To update existing phone and TV test tracks, run a separate promotion from the same tag and version code with **track** set to `alpha` and **promote_testers_only** checked. Leave build and upload unchecked. Only older, completed, single-version internal, open and closed test releases qualify. This leaves empty tracks, staged or targeted releases, tester lists and other form factors untouched. Check the reported outcomes before the production run. Uncheck **promote_testers_only** for production.
+
+The production promotion reuses that bundle and includes `tv:production` only when Google lists a separate TV production track. A draft, partial rollout or ambiguous release stops the promotion. Check Play Console for pending review or managed publishing after the edit is committed.
 
 One-time setup for hands-free Google Play publishing:
 1. In **Google Cloud Console**, enable **Google Play Android Developer API** (`androidpublisher.googleapis.com`) and create a Service Account (e.g. `github-play-upload@<project>.iam.gserviceaccount.com`) with a JSON key.

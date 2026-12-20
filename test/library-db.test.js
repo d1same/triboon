@@ -329,3 +329,67 @@ test('library db recovers from transient SQLite disk I/O error by reopening the 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('international library: search and page use real titles and aliases, never ancestors', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-library-intl-'));
+  const db = new LibraryDb(dir);
+  try {
+    if (!db.available) return t.skip('no SQLite');
+    const titles = [
+      { title: 'Ο Κόσμος μας', genres: [18] },
+      { title: 'World', originalTitle: 'ΚΟΣΜΟΣ', genres: [18] },
+      { title: 'Koodak', matchTitle: 'کودک ۲' },
+      { title: 'World Κήπος', genres: [12] },
+      { title: 'L’été' },
+      { title: 'بازار', originalTitle: 'World Market' },
+      { title: 'Local', originalTitle: 'Αρχείο', matchOverride: 'none' },
+    ].map((row, idx) => ({ ...row, kind: 'movie', idx, addedAt: idx, file: '/κόσμος/کودک ۲/' + idx + '.mp4' }));
+    db.replaceLibrary('intl', 1, titles);
+    db.replaceLibrary('other', 1, titles);
+    const hits = (q) => db.search(q, ['intl']).map((v) => v.item.idx).sort();
+    assert.deepStrictEqual(hits('Αρχείο'), []);
+    assert.deepStrictEqual(hits('ΚΟΣΜΟΣ'), [0, 1]);
+    assert.deepStrictEqual(hits('κόσμος'), [0, 1]);
+    assert.deepStrictEqual(hits('كودك ٢'), [2]);
+    assert.deepStrictEqual(hits('World ΚΗΠΟΣ'), [3]);
+    assert.deepStrictEqual(hits('World κόσμος'), []);
+    assert.deepStrictEqual(hits('World'), [1, 3, 5]);
+    assert.deepStrictEqual(hits('ete'), [4]);
+    const page = db.page('intl', { q: 'κοσμος', genre: 18, limit: 1, offset: 1 });
+    assert.strictEqual(page.total, 2);
+    assert.deepStrictEqual(page.items.map((v) => v.idx), [0]);
+    assert.strictEqual(db.page('intl', { q: '%_' }).total, 0);
+    assert.strictEqual(db.page('intl', { q: 'كودك۲' }).total, 1);
+    db.replaceLibrary('intl', 2, titles.slice(2));
+    assert.deepStrictEqual(hits('κοσμος'), []);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  }
+});
+
+test('library badges count unique episodes without discarding alternate files', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-lib-badges-'));
+  const db = new LibraryDb(dir);
+  try {
+    if (!db.available) return t.skip('no SQLite');
+    const now = Date.now();
+    const show = { idx: 0, kind: 'show', title: 'Local', addedAt: now };
+    const copies = [[1, 1], [1, 1], [1, 2], [2, 1], [2, 1]].map(([s, e], idx) => ({
+      idx: idx + 1, showIdx: 0, kind: 'episode', s, e, addedAt: now - 5000 + idx * 1000, file: '/tv/' + idx + '.mp4',
+    }));
+    const items = [show, ...copies];
+    db.replaceLibrary('tv', 1, items);
+    const expected = { newEpisodes: 3, latestEpisode: { s: 2, e: 1 } };
+    const single = db.newEpisodeInfo('tv', show);
+    const batch = db.newEpisodeInfoBatch('tv', [show]).get(0);
+    const source = fs.readFileSync(path.join(__dirname, '../server/index.js'), 'utf8');
+    const fn = source.match(/function jsonNewEpisodeInfo\([\s\S]*?\n\}/)[0];
+    const legacy = new Function('return ' + fn)()({ items }, show);
+    assert.deepStrictEqual([single, batch, legacy], [expected, expected, expected]);
+    assert.strictEqual(db.page('tv', { showIdx: 0 }).items.length, 5);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+  }
+});

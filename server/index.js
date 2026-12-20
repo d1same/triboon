@@ -16,11 +16,11 @@ const { configureMountMap } = require('./mount-map');
 const { Store, VerdictCache, scrubOrphanTempDirs } = require('./store');
 const selfUpdate = require('./self-update');
 const watchStats = require('./watch-stats');
-const { LibraryDb } = require('./library-db');
+const { LibraryDb, libraryTitleFilter } = require('./library-db');
 const { resolveLibraryPath, existingMediaPath } = require('./library-path');
 const { assignStableKeys, watchKeyFor, parseLocalKey, itemRelPath } = require('./library-keys');
 const { planMoves, applyLibraryMoves, parkVanished, restoreReturned, parkLibraryRows, rowConfirms } = require('./watch-keys');
-const { pickLibraryTmdbHit, libraryNfoPrefersLocal, libraryAutoTmdbMatch, libraryScanUsesLocalMetaOnly, libraryItemMatchesTmdb, unboundLibraryItem, findLibraryArt, libraryNameParts, libraryTmdbQueries, isLibrarySeasonDir, librarySeasonFromDir, libraryEpisodeNumber, solarToGregorian, foldPersian, cleanNfoTitle } = require('./library-match');
+const { pickLibraryTmdbHit, libraryNfoPrefersLocal, libraryAutoTmdbMatch, libraryScanUsesLocalMetaOnly, libraryItemMatchesTmdb, unboundLibraryItem, findLibraryArt, libraryNameParts, libraryTmdbQueries, isLibrarySeasonDir, librarySeasonFromDir, libraryEpisodeNumber, solarToGregorian, foldPersian, foldLibraryText, cleanNfoTitle } = require('./library-match');
 const { Auth, SecureSettings, RateLimiter, SIGN_IN_NAME_MAX } = require('./auth');
 const {
   JELLYFIN_ROUTES, JELLYFIN_MAX_RANK, bindJellyfin, jellyfinEnabled, isJellyfinPath, normalizeJellyfinPath, jellyfinToken, jellyfinCors, clientAddress,
@@ -2507,6 +2507,7 @@ function sendIptvNativeError(res, status, reason) {
 // Native viewers get the TS bytes on the HTTP response. Browser remux viewers subscribe in
 // `pipe` mode: the same TS is teed into each viewer's stdin-fed ffmpeg, which remuxes to fMP4.
 const IPTV_SHARE_RING_MAX_BYTES = 3 * 1024 * 1024; // ~1-3s of a typical live TS: instant joins
+const IPTV_SHARE_SUB_MAX_BYTES = 8 * 1024 * 1024; // per output socket or browser remux input
 const IPTV_SHARE_LINGER_MS = 12000;                // same-channel reconnect grace before the upstream closes
 const iptvSharedHubs = new Map(); // shareKey -> hub
 const iptvViewerLingerHubs = new Map(); // slotKey -> hub (killed on a different-channel open)
@@ -2693,10 +2694,13 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
         sub.onDrain = () => {
           sub.lastBytesWritten = (ctx.res.socket && Number(ctx.res.socket.bytesWritten)) || sub.lastBytesWritten;
           this._armStall(sub);
+          if (this.finite && this.subs.size === 1 && this.upstream?.isPaused()) this.upstream.resume();
         };
         ctx.res.on('drain', sub.onDrain);
       }
-      if (this.state === 'live') {
+      // Headers alone don't start the binary pump. A viewer arriving before the first
+      // byte belongs to its startup batch, or startBinary would send headers twice.
+      if (this.state === 'live' && this.ring.length) {
         try {
           if (sub.mode === 'pipe') {
             if (sub.onLive) sub.onLive();
@@ -2800,10 +2804,12 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
         const pushChunk = (chunk) => {
           if (this.closed) return;
           this._armUpstreamStall();
-          this.ring.push(chunk);
-          this.ringBytes += chunk.length;
-          while (this.ringBytes > IPTV_SHARE_RING_MAX_BYTES && this.ring.length > 1) {
-            this.ringBytes -= this.ring.shift().length;
+          if (!this.finite) {
+            this.ring.push(chunk);
+            this.ringBytes += chunk.length;
+            while (this.ringBytes > IPTV_SHARE_RING_MAX_BYTES && this.ring.length > 1) {
+              this.ringBytes -= this.ring.shift().length;
+            }
           }
           for (const sub of [...this.subs]) {
             if (sub.mode === 'pipe') {
@@ -2814,7 +2820,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
               continue;
             }
             if (sub.res.destroyed) { this.unsubscribe(sub, 'client closed'); continue; }
-            if ((sub.res.writableLength || 0) > 8 * 1024 * 1024) {
+            if ((sub.res.writableLength || 0) > IPTV_SHARE_SUB_MAX_BYTES) {
               this.unsubscribe(sub, 'subscriber buffer overflow');
               try { sub.res.destroy(); } catch {}
               continue;
@@ -2825,6 +2831,9 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
               // Re-arm on successful write OR whenever socket bytesWritten advanced so an actively
               // draining HD/Wi-Fi viewer hovering above Node's 16 KB highWaterMark isn't falsely dropped.
               if (sub.res.write(chunk)) this._armStall(sub);
+              // A single finite download (catch-up, ranged TS) must deliver every byte.
+              // Let drain resume it instead of hitting the live viewer's overflow cap.
+              else if (this.finite && this.subs.size === 1) upstreamRes.pause();
               else if (sub.res.socket && Number(sub.res.socket.bytesWritten) > (sub.lastBytesWritten || 0)) this._armStall(sub);
               if (sub.res.socket && Number(sub.res.socket.bytesWritten) > (sub.lastBytesWritten || 0)) {
                 sub.lastBytesWritten = Number(sub.res.socket.bytesWritten);
@@ -2847,6 +2856,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       // Headers landed but no bytes ever arrive → tear everyone down; the players re-request
       // (this replaces the solo path's post-headers first-byte timeout).
       const firstByte = setTimeout(() => this.close('no first byte'), IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS);
+      this.upstreamStallTimer = firstByte;
       if (firstByte.unref) firstByte.unref();
       const onPreEnd = () => {
         clearTimeout(firstByte);
@@ -2869,7 +2879,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
         const headText = firstChunk.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
         if (playlistBase && headText.startsWith('#EXTM3U')) {
           this.finite = true;
-          iptvSharedHubs.delete(this.shareKey);
+          if (iptvSharedHubs.get(this.shareKey) === this) iptvSharedHubs.delete(this.shareKey);
           this._untrack();
           this._serveHlsPlaylist(upstreamRes, status, playlistBase, opts && opts.mediaUri, [firstChunk]);
           return;
@@ -2884,11 +2894,12 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
     _serveHlsPlaylist(upstreamRes, status, playlistBase, mediaUri, initialChunks = []) {
       const chunks = Array.isArray(initialChunks) ? [...initialChunks] : [];
       let len = chunks.reduce((a, b) => a + b.length, 0);
-      const firstByte = setTimeout(() => this.close('no first byte'), IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS);
-      if (firstByte.unref) firstByte.unref();
+      // Nothing can reach the player until the playlist is complete. A partial
+      // response must not keep the slot and provider connection open indefinitely.
+      this.upstreamStallTimer = setTimeout(() => this.close('playlist stalled'), IPTV_NATIVE_FIRST_BYTE_TIMEOUT_MS);
+      this.upstreamStallTimer.unref?.();
       upstreamRes.on('data', (chunk) => {
         if (this.closed) return;
-        if (!len) clearTimeout(firstByte);
         const room = (512 * 1024) - len;
         if (room > 0) chunks.push(chunk.length > room ? chunk.subarray(0, room) : chunk);
         len += chunk.length;
@@ -8260,6 +8271,7 @@ function localItemPayload(ctx, libId, item) {
   // falls back to its position until the boot pass or the next scan keys it.
   const { file, artFile, dir, relPath: _relPath, fileSize: _fileSize, ...rest } = safe;
   if (safe.key) rest.watchKey = watchKeyFor(safe);
+  if (file && safe.kind === 'episode') rest.fileExt = path.extname(file).slice(1).toLowerCase();
   // The direct file address has no age check, so a restricted viewer gets it without its token and
   // plays through playUrl, which has one.
   if (ctx.directFileLevel === undefined) {
@@ -11712,6 +11724,8 @@ const H = {
         if (useStdinTranscode) trackVideoTranscodeProcess(ff);
         ff.on('error', (e) => giveUp(`ffmpeg error (${e.message})`));
         ff.stdin.on('error', () => {}); // EPIPE when ffmpeg is killed mid-write — expected, swallow
+        // A full write can return false every time even when FFmpeg drains every chunk.
+        ff.stdin.on('drain', () => { if (pipeSub && hub.subs.has(pipeSub)) hub._armStall(pipeSub); });
         ff.stderr.on('data', (d) => { errBuf = keepFfmpegStderr(errBuf, d); });
         ff.stdout.on('data', (chunk) => {
           if (settled && !wrote) return;
@@ -11757,6 +11771,12 @@ const H = {
       const feed = (chunk) => {
         if (!ff && !startFfmpeg()) return false;
         if (!ff || !ff.stdin.writable) return false;
+        // A slow browser pauses FFmpeg stdout. Stdin keeps accepting queued writes
+        // even after write() returned false, so bound it just like a native viewer.
+        if (pipeSub && ff.stdin.writableLength + chunk.length > IPTV_SHARE_SUB_MAX_BYTES) {
+          hub.unsubscribe(pipeSub, 'subscriber buffer overflow');
+          return false;
+        }
         return ff.stdin.write(chunk);
       };
       const bindHub = (targetHub) => {
@@ -12248,14 +12268,58 @@ async function performScan(lib, state, mode = 'scan') {
     // NFO reads use it instead of listing the folder again, and an NFO is opened only when the
     // listing has it. On a user share every listing and every failed open is a slow round trip
     // (result 89: 3 listings per film folder, and 3 of 4 file opens were for NFOs that do not exist).
-    const listed = new Map(); // dir -> Dirent[] of this pass
-    const lsDir = (dir) => {
-      let ents;
-      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { ents = []; }
-      listed.set(dir, ents);
-      return ents;
+    // Runaway guards include shows and their episodes. Stop before saving a
+    // partial catalog. SQLite reads up to 100k rows, and legacy positions have
+    // five digits. Leave room above a typical 20-25k row TV collection.
+    const MAX_ITEMS = 50000, MAX_TOP = 10000, MAX_DIR = 5000, MAX_EPS = 2000;
+    const scanLimit = (limit, what) => {
+      const message = `scan stopped — limit of ${limit} ${what} exceeded. Existing items were kept. Split the folder into smaller collections.`;
+      throw Object.assign(new Error(message), { safeMessage: message });
+    };
+    // Retain complete listings for art/NFOs. Only files and directories we
+    // actually visit count toward the walk limit, regardless of listing order.
+    const scanEntries = (entries, dirs, limit = MAX_DIR) => {
+      const walk = [];
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          if (!dirs || (dirs === 'seasons' && !isLibrarySeasonDir(entry.name))) continue;
+        } else if (!entry.isFile() || !MEDIA.test(entry.name)) continue;
+        if (walk.length >= limit) scanLimit(limit, limit === MAX_TOP ? 'top-level entries' : 'entries per folder');
+        walk.push(entry);
+      }
+      return walk;
     };
     const foldName = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
+    // A failed NAS read must not look like a deletion. Ignore a private folder
+    // only if it never contained an indexed title. Build this set on demand.
+    let priorDirs;
+    const checkWalkError = (error, dir) => {
+      const code = error && error.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return;
+      if (code === 'EACCES' || code === 'EPERM') {
+        if (!priorDirs) {
+          priorDirs = new Set();
+          for (const item of prevItems) {
+            let folder = item.dir || (item.file && path.dirname(item.file));
+            while (folder && !priorDirs.has(foldName(folder))) {
+              priorDirs.add(foldName(folder));
+              folder = path.dirname(folder);
+            }
+          }
+        }
+        if (!priorDirs.has(foldName(dir))) return;
+      }
+      const safeMessage = 'scan stopped — library storage is unreadable. Existing items were kept. Check the connection and permissions.';
+      throw Object.assign(new Error(safeMessage, { cause: error }), { safeMessage });
+    };
+    const listed = new Map(); // dir -> Dirent[] of this pass
+    const lsDir = (dir, dirs = null) => {
+      let ents;
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); }
+      catch (error) { checkWalkError(error, dir); ents = []; }
+      listed.set(dir, ents);
+      return scanEntries(ents, dirs);
+    };
     const listedFiles = new Map(); // dir -> Map(folded name -> name as listed), built on demand
     // undefined: the folder was not listed this pass (read blind, as before); null: not there;
     // a string: the name as listed (the file to open).
@@ -12362,8 +12426,9 @@ async function performScan(lib, state, mode = 'scan') {
         // title "Blade Runner" + year 2049 → zero results. Fold the year back into the query
         // before giving up — misses only, so the common case costs nothing extra.
         if (!hit && name.year) {
+          const withYear = name.title.endsWith(' ' + name.year) ? name.title : `${name.title} ${name.year}`;
           hit = pickLibraryTmdbHit(
-            (await tmdb.get(`/search/${kind}?query=${encodeURIComponent(`${name.title} ${name.year}`)}`)).results || [],
+            (await tmdb.get(`/search/${kind}?query=${encodeURIComponent(withYear)}`)).results || [],
             name.label, name.year, kind, opts);
         }
         return hit ? { hit, source: 'auto' } : null;
@@ -12373,15 +12438,16 @@ async function performScan(lib, state, mode = 'scan') {
     // A manual pick (Fix match) is applied in a "Folder & NFO only" library too (owner answer 5):
     // the mode only skips the automatic search.
     const manualTmdb = (ov) => typeof ov === 'number' && !wantAudio && lib.kind !== 'other' && lib.kind !== 'sports';
-    const pushItem = (base) => { base.idx = items.length; items.push(base); return base; };
+    const pushItem = (base) => {
+      if (items.length >= MAX_ITEMS) scanLimit(MAX_ITEMS, 'items per library');
+      base.idx = items.length;
+      items.push(base);
+      return base;
+    };
     // TMDB lookups are queued and run in PARALLEL BATCHES after the walk — a 2000-title
     // library scans in seconds of disk walk + lookups at 6-wide instead of one-at-a-time.
     const lookupJobs = [];
 
-    // Bounds are RUNAWAY GUARDS, not product limits: episodes count toward the item total,
-    // so the old 1000-item ceiling silently dropped every show after the first ~60 — the
-    // owner's "not all my TV shows appear". Sized for real archives with headroom.
-    const MAX_ITEMS = 25000, MAX_TOP = 5000, MAX_DIR = 2000, MAX_EPS = 1000;
     // Episodes of one show folder: S01E02 / 1x02 files in the folder; inside a season folder
     // ("Season 01", "فصل ۱") also E001 / EP001 / قسمت ۱ / bare "10.mp4"; and a folder holding
     // several such numbered files with no S01E02 at all is a show too (season 1), instead of one
@@ -12389,13 +12455,16 @@ async function performScan(lib, state, mode = 'scan') {
     const showEpisodesIn = async (dir, entries) => {
       const eps = [];
       const weak = [];
+      const flatSeasons = new Set();
       let videos = 0;
       for (const f of entries.slice(0, MAX_DIR)) {
         if (f.isFile() && MEDIA.test(f.name)) {
           videos++;
           const n = libraryEpisodeNumber(f.name);
-          if (n && n.strong) eps.push({ file: path.join(dir, f.name), s: n.s, e: n.e });
-          else if (n) weak.push({ file: path.join(dir, f.name), s: n.s, e: n.e });
+          if (n && n.strong) {
+            flatSeasons.add(n.s);
+            eps.push({ file: path.join(dir, f.name), s: n.s, e: n.e });
+          } else if (n) weak.push({ file: path.join(dir, f.name), s: n.s, e: n.e });
         } else if (f.isDirectory() && isLibrarySeasonDir(f.name)) {
           await breathe(); // one turn per season folder read (sync fs, slow on a user share)
           const season = librarySeasonFromDir(f.name);
@@ -12405,9 +12474,21 @@ async function performScan(lib, state, mode = 'scan') {
             if (n) eps.push({ file: path.join(dir, f.name, g.name), s: n.s, e: n.e });
           }
         }
+        if (eps.length > MAX_EPS) scanLimit(MAX_EPS, 'episodes per show');
       }
       const distinct = new Set(weak.map((w) => w.e)).size;
       if (!eps.length && weak.length >= 2 && distinct >= 2 && weak.length * 5 >= videos * 4) eps.push(...weak);
+      // A flat folder may switch from S03E01 to E002. Use only explicitly
+      // marked siblings and a single unambiguous season in that same folder.
+      if (flatSeasons.size === 1 && weak.length) {
+        const [season] = flatSeasons;
+        for (const w of weak) {
+          if (/\p{L}/u.test(path.parse(w.file).name)) {
+            eps.push({ ...w, s: season });
+          }
+        }
+      }
+      if (eps.length > MAX_EPS) scanLimit(MAX_EPS, 'episodes per show');
       return eps;
     };
     const scanMovieDir = async (dir, label, entries = null) => {
@@ -12418,7 +12499,7 @@ async function performScan(lib, state, mode = 'scan') {
           await maybeBreathe();
           const st = fs.statSync(path.join(dir, f.name));
           if (!best || st.size > best.size) best = { file: path.join(dir, f.name), size: st.size };
-        } catch { continue; }
+        } catch (error) { checkWalkError(error, dir); }
       }
       if (!best) return;
       adoptMoved(best.file, 'movie', best.file);
@@ -12491,7 +12572,7 @@ async function performScan(lib, state, mode = 'scan') {
         }
       });
       epFiles.sort((a, b) => a.s - b.s || a.e - b.e);
-      for (const ep of epFiles.slice(0, MAX_EPS)) {
+      for (const ep of epFiles) {
         await maybeBreathe();
         const epNfo = nfoBeside(ep.file);
         eps.push(pushItem({
@@ -12521,9 +12602,12 @@ async function performScan(lib, state, mode = 'scan') {
       } catch {
         throw new Error(`library path not readable: ${lib.path}`);
       }
+      top = scanEntries(top, 'all', MAX_TOP);
+      let visited = 0;
       for (const e of top.slice(0, MAX_TOP)) {
         if (items.length >= MAX_ITEMS) break;
         await breathe();
+        visited++;
         await pauseAutoScanIfPlaying();
         const full = path.join(scanRoot, e.name);
         if (e.isFile() && MEDIA.test(e.name)) {
@@ -12548,13 +12632,13 @@ async function performScan(lib, state, mode = 'scan') {
         }
         if (!e.isDirectory()) continue;
         // Collect episode files (season subdirs or numbered files in the folder itself).
-        const sub = lsDir(full);
+        const sub = lsDir(full, 'all');
         const epFiles = await showEpisodesIn(full, sub);
         for (const f of sub.slice(0, MAX_DIR)) {
           if (f.isDirectory()) await breathe();
           if (!f.isDirectory() || isLibrarySeasonDir(f.name)) continue; // season folders: collected above
           // Media folders nest one more level (Movies/<title>/file.mkv under a kind root).
-          const inner = lsDir(path.join(full, f.name));
+          const inner = lsDir(path.join(full, f.name), 'seasons');
           const eps2 = await showEpisodesIn(path.join(full, f.name), inner);
           if (eps2.length) await scanShowDir(path.join(full, f.name), f.name, eps2);
           else if (inner.some((g) => g.isFile() && MEDIA.test(g.name))) {
@@ -12564,6 +12648,7 @@ async function performScan(lib, state, mode = 'scan') {
         if (epFiles.length) await scanShowDir(full, e.name, epFiles);
         else if (sub.some((f) => f.isFile() && MEDIA.test(f.name))) await scanMovieDir(full, e.name, sub);
       }
+      if (visited < top.length) scanLimit(MAX_ITEMS, 'items per library');
     } catch (e) {
       throw e; // surfaces as the generic scan-failed state (path details stay in the log)
     }
@@ -13224,28 +13309,12 @@ function searchLibraryTitleMatch(query, title) {
 }
 function searchLibraryItemMatch(query, item) {
   if (!item) return false;
-  if (searchLibraryTitleMatch(query, item.title) || searchLibraryTitleMatch(query, item.originalTitle)) return true;
-  // A local item shows its folder name; the matched catalog title still finds it ("Capital").
-  if (searchLibraryTitleMatch(query, item.matchTitle)) return true;
-  // Persian text: compare spelling-folded letters (Arabic/Persian Yeh and Kaf, ZWNJ, spaces), so
-  // "درباره الی" finds a folder spelled "درباره الي" and a 2-letter word like "سگ" or "فصل" works.
-  if (/[؀-ۿ]/.test(String(query || ''))) {
-    const squash = (s) => foldPersian(s).replace(/[^\p{L}\p{N}]+/gu, '');
-    const q = squash(query);
-    if (q.length >= 2) {
-      if (Array.isArray(item._persianSquashed)) {
-        if (item._persianSquashed.some((s) => s.includes(q))) return true;
-      } else {
-        const names = [item.title, item.originalTitle, item.matchTitle,
-          item.dir ? path.basename(item.dir) : '', item.file ? path.basename(path.dirname(item.file)) : ''];
-        if (names.some((t) => t && squash(t).includes(q))) return true;
-      }
-    }
-  }
-  const raw = String(query || '').trim().toLowerCase();
-  if (raw.length < 4) return false;
-  const blob = `${item.file || ''} ${item.dir || ''}`.toLowerCase();
-  return blob.includes(raw);
+  // Do not drop one script from a mixed-language query or accept a category
+  // or library root as evidence of a hit. The web UI trusts libraryTitleHit.
+  if (/[^\x00-\x7f]/.test(query)) return libraryTitleFilter(query)(item);
+  const safe = item._searchNames ? item : unboundLibraryItem(item);
+  const names = safe._searchNames || [safe.title, safe.originalTitle, safe.matchTitle].filter(Boolean).map(foldLibraryText);
+  return names.some((title) => searchLibraryTitleMatch(query, title));
 }
 function searchLibraryRecords(query, allowedLibIds = [], limit = 24) {
   const raw = String(query || '').trim().toLowerCase();
@@ -13277,7 +13346,9 @@ function jsonNewEpisodeInfo(rec, show, { batchMs = 3 * 24 * 60 * 60 * 1000, rece
   const eps = ((rec && rec.items) || [])
     .filter((e) => e && e.kind === 'episode' && e.showIdx === show.idx && (Number(e.addedAt) || 0) >= newest - batchMs)
     .sort((x, y) => (y.addedAt - x.addedAt) || ((+y.s || 0) - (+x.s || 0)) || ((+y.e || 0) - (+x.e || 0)));
-  return eps.length ? { newEpisodes: eps.length, latestEpisode: { s: eps[0].s, e: eps[0].e } } : null;
+  if (!eps.length) return null;
+  const newEpisodes = new Set(eps.map((ep) => ep.s + ':' + ep.e)).size;
+  return { newEpisodes, latestEpisode: { s: eps[0].s, e: eps[0].e } };
 }
 
 Object.assign(H, {
@@ -13299,9 +13370,9 @@ Object.assign(H, {
       }
       if (sqlLibs.length) {
         found = libraryDb.search(q, sqlLibs, 24);
-        // Missed fast SQL (e.g. matchTitle, originalTitle, or close Latin typo): walk the cached
-        // non-episode index — NEVER readLibrary(100000) with episodes on the event loop.
-        if (!found.length) {
+        // A close Latin typo can miss the strict match. Walk only the cached
+        // non-episode names, without loading a whole library of episodes.
+        if (!found.length && !/[^\x00-\x7f]/.test(q)) {
           found = libraryDb.searchByMatcher(sqlLibs, (entry) => searchLibraryItemMatch(q, entry), 24);
         }
       }
@@ -13320,6 +13391,7 @@ Object.assign(H, {
     send(ctx.res, 200, {
       items: found.map((row) => ({
         ...localItemPayload(ctx, row.libId, row.item),
+        ...(/[^\x00-\x7f]/.test(q) ? { libraryTitleHit: true } : {}),
         libraryId: row.libId,
         libraryName: (libs.get(String(row.libId)) || {}).name || '',
       })),
@@ -13390,24 +13462,29 @@ Object.assign(H, {
     const matLevel = profileLevelFor(ctx.user, pf !== null ? pf : null, ctx);
     ctx.directFileLevel = matLevel;
     const limitRaw = ctx.url.searchParams.get('limit');
-    if (limitRaw !== null) {
+    const q = String(ctx.url.searchParams.get('q') || '').trim();
+    if (limitRaw !== null || q) {
       const limit = Math.max(1, Math.min(500, parseInt(limitRaw, 10) || 15));
       const offset = Math.max(0, parseInt(ctx.url.searchParams.get('offset') || '0', 10) || 0);
       const sort = ctx.url.searchParams.get('sort') || 'added.desc';
       const genre = parseInt(ctx.url.searchParams.get('genre') || '0', 10) || 0;
       const showIdxRaw = ctx.url.searchParams.get('showIdx');
       const showIdx = showIdxRaw === null ? null : parseInt(showIdxRaw, 10);
+      // Only filter title pages. Echo support so clients can detect old servers.
+      const query = Number.isFinite(showIdx) ? '' : q;
+      const echo = query ? { query } : {};
       if (libraryDb.available) {
         // Paged path: query straight from SQLite (indexed). Do NOT full-load + JSON.parse every
         // item first — on a 20K-item library that was ~150ms of wasted work on EVERY page request.
-        const pageRec = libraryDb.page(libId, { offset, limit, sort, genre, showIdx });
-        if (!pageRec) return send(ctx.res, 200, { items: [] }); // library never scanned
+        const pageRec = libraryDb.page(libId, { offset, limit, sort, genre, showIdx, q: query });
+        if (!pageRec) return send(ctx.res, 200, { ...echo, items: [] }); // library never scanned
         const showTmdbByIdx = (pageRec.show && pageRec.show.tmdbId) ? new Map([[pageRec.show.idx, pageRec.show.tmdbId]]) : null;
         const filteredItems = matLevel < 4 ? await maturityFilterLocalItems(matLevel, pageRec.items, { showTmdbByIdx }) : pageRec.items;
         const showAllowed = (!pageRec.show || matLevel >= 4)
           ? pageRec.show
           : ((await maturityFilterLocalItems(matLevel, [pageRec.show])).length ? pageRec.show : null);
         return send(ctx.res, 200, {
+          ...echo,
           scannedAt: pageRec.scannedAt,
           offset: pageRec.offset,
           limit: pageRec.limit,
@@ -13420,7 +13497,7 @@ Object.assign(H, {
       }
       // No SQLite (JSON fallback only): load the stored record and page in JS.
       const rec = libraryRecord(libId);
-      if (!rec) return send(ctx.res, 200, { items: [] });
+      if (!rec) return send(ctx.res, 200, { ...echo, items: [] });
       const top = (rec.items || []).filter((x) => x.kind !== 'episode');
       const genres = [...new Set(top.flatMap((x) => x.genres || []))].sort((a, b) => a - b);
       let items;
@@ -13431,7 +13508,7 @@ Object.assign(H, {
           .filter((x) => x.kind === 'episode' && x.showIdx === showIdx)
           .sort((a, b) => ((+a.s || 0) - (+b.s || 0)) || ((+a.e || 0) - (+b.e || 0)) || String(a.title || '').localeCompare(String(b.title || '')));
       } else {
-        items = top;
+        items = query ? top.filter(libraryTitleFilter(query)) : top;
         if (genre) items = items.filter((x) => (x.genres || []).includes(genre));
         items = items.slice().sort(localItemSorter(sort));
       }
@@ -13452,6 +13529,7 @@ Object.assign(H, {
         return localItemPayload(ctx, libId, info ? { ...item, ...info } : item);
       });
       return send(ctx.res, 200, {
+        ...echo,
         scannedAt: rec.scannedAt,
         offset,
         limit,

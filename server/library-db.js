@@ -2,11 +2,28 @@
 
 const fs = require('fs');
 const path = require('path');
-const { foldPersian } = require('./library-match');
+const { foldLibraryText, unboundLibraryItem } = require('./library-match');
 
-const ARABIC_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
-function squashPersian(s) {
-  return foldPersian(s).replace(/[^\p{L}\p{N}]+/gu, '');
+// Compare against one title at a time. A language, actor or category in a
+// parent folder is not evidence that a title matches a search.
+function librarySearchText(value) {
+  return foldLibraryText(value).replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+}
+
+function librarySearchNames(item) {
+  const safe = item.matchOverride === 'none' || item.matchSource === 'auto' ? unboundLibraryItem(item) : item;
+  return [safe.title, safe.originalTitle, safe.matchTitle].filter(Boolean).map(librarySearchText).filter(Boolean);
+}
+
+function libraryTitleFilter(query) {
+  const key = librarySearchText(query);
+  if (!key) return () => false;
+  // Spaces and half-spaces in Persian compound words vary between sources.
+  if (/\p{Script=Arabic}/u.test(key)) {
+    const joined = key.replace(/ /g, '');
+    return (item) => (item._joinedNames ?? librarySearchNames(item).join('\0').replace(/ /g, '')).includes(joined);
+  }
+  return (item) => (item._searchNames || librarySearchNames(item)).some((name) => name.includes(key));
 }
 
 // The stored item: the relative path is recomputed when needed (library-keys.js), so it does not
@@ -557,9 +574,12 @@ class LibraryDb {
       }
       const query = String(q || '').trim().toLowerCase();
       if (query) {
-        where += ' AND (title_key LIKE ? OR lower(title) LIKE ?)';
-        const like = `%${query.replace(/[%_]/g, '')}%`;
-        args.push(like, like);
+        // Fold once per scan. Filtering before LIMIT keeps paging and facet
+        // counts correct even on SQLite builds without Unicode lower().
+        const matches = libraryTitleFilter(query);
+        const indices = (this._searchIndexFor(libId) || []).filter(matches).map((row) => row.idx);
+        where += ' AND idx IN (SELECT value FROM json_each(?))';
+        args.push(JSON.stringify(indices));
       }
       const letter = String(starts || '').trim().toLowerCase().replace(/[%_]/g, '');
       if (letter) {
@@ -671,7 +691,7 @@ class LibraryDb {
     const cached = this._searchCache.get(id);
     if (cached && cached.scannedAt === meta.scannedAt) return cached.rows;
     const sqlRows = this.db.prepare(`
-      SELECT idx, title, dir, file, payload FROM library_items
+      SELECT idx, title, payload FROM library_items
       WHERE lib_id = ? AND kind != 'episode'
       ORDER BY added_at DESC, idx ASC
     `).all(id);
@@ -682,23 +702,13 @@ class LibraryDb {
       const title = String(item.title || r.title || '');
       const originalTitle = String(item.originalTitle || '');
       const matchTitle = String(item.matchTitle || '');
-      const dir = item.dir || r.dir || '';
-      const file = item.file || r.file || '';
-      const dirBase = dir ? path.basename(dir) : '';
-      const fileDirBase = file ? path.basename(path.dirname(file)) : '';
-      const combined = `${title} ${originalTitle} ${matchTitle} ${dirBase} ${fileDirBase}`;
-      const persianSquashed = ARABIC_SCRIPT_RE.test(combined)
-        ? [title, originalTitle, matchTitle, dirBase, fileDirBase].filter(Boolean).map(squashPersian).filter(Boolean)
-        : null;
-      rows.push({
-        idx: r.idx,
-        title,
-        originalTitle,
-        matchTitle,
-        dir,
-        file,
-        _persianSquashed: persianSquashed,
-      });
+      const entry = { idx: r.idx, title, originalTitle, matchTitle };
+      entry._searchNames = librarySearchNames(item);
+      // A NUL separates aliases so the compact match cannot cross a name
+      // boundary. Build it once, not on each keystroke for every row.
+      const names = entry._searchNames.join('\0');
+      entry._joinedNames = /\p{Script=Arabic}/u.test(names) ? names.replace(/ /g, '') : '';
+      rows.push(entry);
     }
     this._searchCache.set(id, { scannedAt: meta.scannedAt, rows });
     return rows;
@@ -756,38 +766,18 @@ class LibraryDb {
       const raw = String(query || '').trim();
       if (raw.length < 2) return [];
       const cap = Math.max(1, Math.min(40, parseInt(limit, 10) || 24));
-      if (ARABIC_SCRIPT_RE.test(raw)) {
-        const q = squashPersian(raw);
-        if (q.length < 2) return [];
-        return this.searchByMatcher(allowedLibIds, (entry) => (
-          Array.isArray(entry._persianSquashed) && entry._persianSquashed.some((s) => s.includes(q))
-        ), cap);
+      if (/[^\x00-\x7f]/.test(raw)) {
+        return this.searchByMatcher(allowedLibIds, libraryTitleFilter(raw), cap);
       }
       const needles = this._contentWords(raw)
         .map((w) => w.replace(/[%_]/g, ''))
         .filter((w) => w.length >= 2)
         .slice(0, 6);
       if (!needles.length) return [];
-      const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
-      const placeholders = libs.map(() => '?').join(',');
-      const clause = needles.map(() => '(title_key LIKE ? OR lower(title) LIKE ?)').join(' AND ');
-      const likeArgs = [];
-      for (const w of needles) {
-        const like = `%${w}%`;
-        likeArgs.push(like, like);
-      }
-      const rows = this.db.prepare(`
-        SELECT lib_id, payload FROM library_items
-        WHERE lib_id IN (${placeholders})
-          AND kind != 'episode'
-          AND (${clause})
-        ORDER BY added_at DESC
-        LIMIT ?
-      `).all(...libs, ...likeArgs, cap);
-      return rows.map((row) => {
-        const item = this._parsePayload(row);
-        return item && this._titleMatches(raw, item.title) ? { libId: row.lib_id, item } : null;
-      }).filter(Boolean);
+      // Include aliases even when another row matched its display name.
+      // Pre-filter cheaply, then apply the existing strict word matching.
+      return this.searchByMatcher(allowedLibIds, (entry) => entry._searchNames.some((name) =>
+        needles.every((word) => name.includes(word)) && this._titleMatches(raw, name)), cap);
     });
   }
 
@@ -804,7 +794,8 @@ class LibraryDb {
         this._newEpisodesStmt = this.db.prepare(`
           SELECT season, episode FROM library_items
           WHERE lib_id = ? AND kind = 'episode' AND show_idx = ? AND added_at >= ?
-          ORDER BY added_at DESC, season DESC, episode DESC
+          GROUP BY season, episode
+          ORDER BY MAX(added_at) DESC, season DESC, episode DESC
         `);
       }
       const eps = this._newEpisodesStmt.all(libId, parseInt(show.idx, 10), newest - batchMs);
@@ -831,8 +822,9 @@ class LibraryDb {
     const cutoffByIdx = new Map(eligible.map((e) => [e.idx, e.cutoff]));
     const marks = eligible.map(() => '?').join(',');
     const rows = this.db.prepare(`
-      SELECT show_idx, season, episode, added_at FROM library_items
+      SELECT show_idx, season, episode, MAX(added_at) AS added_at FROM library_items
       WHERE lib_id = ? AND kind = 'episode' AND show_idx IN (${marks}) AND added_at >= ?
+      GROUP BY show_idx, season, episode
       ORDER BY show_idx ASC, added_at DESC, season DESC, episode DESC
     `).all(String(libId), ...eligible.map((e) => e.idx), minCutoff);
     for (const row of rows) {
@@ -886,4 +878,4 @@ class LibraryDb {
   }
 }
 
-module.exports = { LibraryDb };
+module.exports = { LibraryDb, libraryTitleFilter };

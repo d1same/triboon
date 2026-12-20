@@ -89,7 +89,8 @@ function playEdit(targets, failAt) {
     return { ok: true, json: endpoint === '' ? { id: 'edit' } : { tracks } };
   };
   const { promoteAlpha } = require('../android/play-store/upload-play');
-  return { run: (code = '518') => promoteAlpha(code, 'mock', request), calls, source };
+  return { run: (code = '518') => promoteAlpha(code, 'mock', request),
+    testers: (code = '518') => promoteAlpha(code, 'mock', request, { testersOnly: true }), calls, source };
 }
 
 test('Play promotion reuses alpha without upload and commits only listed production tracks in one edit', async () => {
@@ -174,4 +175,38 @@ test('Google Play auto-upload helper: parses raw/base64 service account, signs R
       releaseNotes: [{ language: 'en-US', text: 'Triboon v3.6.1' }],
     }],
   });
+});
+
+test('Play test promotion is explicit, reuses the signed alpha bundle and never edits production or tester lists', async () => {
+  const wf = read('.github/workflows/play.yml');
+  assert.match(wf, /promote_testers_only:\s*\n\s+description:[^\n]+\n\s+type: boolean\s+default: false/);
+  assert.match(wf, /test "\$TRACK" = alpha && test "\$REBUILD" = false/);
+  assert.match(wf, /PROMOTE_TESTERS_ONLY: \$\{\{ inputs\.promote_testers_only \}\}/);
+  const names = ['qa', 'beta', 'Group A', 'tv:qa', 'tv:beta', 'tv:alpha', 'tv:Screeners'];
+  const completed = { status: 'completed', versionCodes: ['517'] };
+  const fixture = playEdit([...names, 'production', 'tv:production', 'wear:beta', 'automotive:qa', 'pc:qa']
+    .map((track) => ({ track, releases: [completed] })));
+  assert.deepStrictEqual(await fixture.testers(), names);
+  assert.deepStrictEqual(fixture.calls.map((c) => c.action), ['POST ', 'GET /edit/tracks',
+    ...names.map((name) => 'PUT /edit/tracks/' + encodeURIComponent(name)), 'POST /edit:validate', 'POST /edit:commit']);
+  assert.deepStrictEqual(fixture.calls.slice(2, -2).map((c) => c.body), names.map((track) => ({ track, releases: [fixture.source] })));
+});
+
+test('Play test promotion skips unused, ambiguous, targeted, pending and newer tracks and rolls back failed edits', async () => {
+  const completed = { status: 'completed', versionCodes: ['517'] };
+  const fixture = playEdit([
+    { track: 'qa', releases: [] }, { track: 'beta' }, { track: 'tv:qa', releases: [{ ...completed, status: 'draft' }] },
+    { track: 'tv:beta', releases: [{ ...completed, status: 'inProgress', userFraction: 0.3 }] },
+    { track: 'tablet', releases: [{ ...completed, countryTargeting: { countries: ['US'] } }] },
+    { track: 'group', releases: [completed, completed] }, { track: 'group2', releases: [{ ...completed, versionCodes: ['518'] }] },
+    { track: 'group3', releases: [{ ...completed, versionCodes: ['519'] }] }, { track: 'tv:production', releases: [completed] },
+    { track: 'group4', releases: [{ ...completed, versionCodes: ['516','517'] }] }
+  ]);
+  assert.deepStrictEqual(await fixture.testers(), []);
+  assert.deepStrictEqual(fixture.calls.map((c) => c.action), ['POST ', 'GET /edit/tracks', 'DELETE /edit']);
+  await assert.rejects(playEdit([]).testers('517'), /completed alpha/);
+  const failed = playEdit([{ track: 'qa', releases: [completed] }], '/edit/tracks/qa');
+  await assert.rejects(failed.testers(), /409/);
+  assert.equal(failed.calls.at(-1).action, 'DELETE /edit');
+  assert.ok(!failed.calls.some((c) => c.action.includes(':commit')));
 });

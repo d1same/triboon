@@ -104,6 +104,51 @@ test('watch keys: a matched show\'s episode saved under a position moves to the 
   assert.strictEqual(r2.stats.merged, 1);
 });
 
+test('watch keys: a stricter matcher retires an auto match only for progress stamped for this copy', () => {
+  const { unboundLibraryItem } = require('../server/library-match');
+  const watchKeyOf = (it) => watchKeyFor(unboundLibraryItem(it));
+  const prevItems = pass([film('Gate 2 (2019) دروازه', 'video.mp4', {
+    title: 'Gate 2 دروازه', year: '2019', matchSource: 'auto', tmdbId: 875, matchTitle: 'Gate', originalTitle: 'دروازه',
+  })]);
+  const items = pass([film('Gate 2 (2019) دروازه', 'video.mp4', { year: '2019' })]);
+  const local = items[0].key;
+  const old = watchKeyFor(prevItems[0]);
+  assert.strictEqual(old, 'tmdb:movie:875');
+  assert.strictEqual(watchKeyOf(prevItems[0]), local, 'the stricter matcher already rejects the stored record');
+  assert.strictEqual(watchKeyOf(items[0]), local);
+  const stamped = () => row('Gate 2', { meta: { localKey: local, tmdbId: 875, source: { name: 'video.mp4' } } });
+  const apply = (watch, watchlist, claimedElsewhere) => {
+    const moves = planMoves({ prevItems, items, watchKeyOf, claimedElsewhere });
+    return applyLibraryMoves({ libId: LIB, watch, watchlist, orphans: {}, prevItems, items, moves, watchKeyOf, userSees: (uid) => uid === 'u' });
+  };
+  const untouched = {
+    ['u:nostamp:' + old]: row('Gate 2'),
+    ['u:other:' + old]: row('Gate 2', { meta: { localKey: 'another-copy' } }),
+    ['u:path:' + old]: row('Gate 2', { meta: { localKey: local, relPath: 'other/movie.mp4' } }),
+    ['u:stream:' + old]: row('Gate', { meta: { localKey: local, source: { name: 'release.mkv' } } }),
+    ['u:import:' + old]: { ...stamped(), fromTrakt: true },
+    ['u:existing:' + old]: stamped(),
+    ['u:existing:' + local]: row('Gate 2', { position: 120, updatedAt: 1 }),
+    ['hidden:p:' + old]: stamped(),
+  };
+  const watch = structuredClone(untouched);
+  let checks = 0;
+  const claimed = (k) => { checks++; assert.strictEqual(k, old); return false; };
+  assert.strictEqual(apply(watch, {}, claimed).moved, 0);
+  assert.strictEqual(checks, 0, 'no cross-library lookups without eligible rows');
+  assert.deepStrictEqual(watch, untouched);
+  watch['u:p:' + old] = stamped();
+  const watchlist = { ['u:' + old]: stamped() };
+  assert.strictEqual(apply(watch, watchlist, () => true).moved, 0, 'another item still owns the ID');
+  assert.strictEqual(apply(watch, watchlist, claimed).moved, 2);
+  assert.strictEqual(watch['u:p:' + local].position, 600);
+  assert.strictEqual(watch['u:p:' + local].meta.tmdbId, undefined);
+  assert.ok(watchlist['u:' + local]);
+  assert.ok(!watchlist['u:' + old]);
+  delete watch['u:p:' + local];
+  assert.deepStrictEqual(watch, untouched);
+});
+
 test('watch keys: a gained, lost or changed match moves the rows; a still-claimed or Trakt row stays', () => {
   const before = pass([film('Romeo', 'r.mkv')]);
   const after = pass([film('Romeo', 'r.mkv', { tmdbId: 680, matchOverride: 680, matchTitle: 'Pulp Fiction' })]);

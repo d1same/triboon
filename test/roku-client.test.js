@@ -1037,3 +1037,88 @@ test('Roku Issue #90: inline live Search with native MiniKeyboard, ranked sugges
   assert.match(brs, /m\.activeTab = "search" and m\.searchKeyboard <> invalid and \(\(m\.searchSuggestList[\s\S]{0,260}m\.searchKeyboard\.setFocus\(true\)/);
   assert.match(brs, /m\.searchKeyboard\.text = ""[\s\S]{0,160}m\.searchKeyboard\.setFocus\(true\)/);
 });
+
+test('Roku profile picker can focus every server profile using five reusable cards and absolute PIN selection', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const view = read('clients/roku/components/MainScene.xml');
+  const open = scene.slice(scene.indexOf('sub openProfilePicker('), scene.indexOf('sub handleProfilePinVerify('));
+  const render = scene.slice(scene.indexOf('sub renderProfileWindow('), scene.indexOf('function iconUriForLibrary('));
+  assert.equal((view.match(/<Group id="profCard\d+"/g) || []).length, 5);
+  assert.match(view, /<Label id="profileHint"/);
+  assert.match(open, /m\.profileCount = profiles\.Count\(\)/);
+  assert.match(open, /for i = 0 to m\.profileCount - 1[\s\S]+m\.profileFocusIdx = i/);
+  assert.match(render, /m\.profilesListData\[first \+ i\]/);
+  assert.match(render, /m\.profileFocusIdx >= first \+ 5 then first = m\.profileFocusIdx - 4/);
+  assert.match(render, /m\.profileFocusIdx < first then first = m\.profileFocusIdx/);
+  assert.match(render, /foc = \(first \+ i = m\.profileFocusIdx\)/);
+  assert.match(render, /m\.profileHint\.text = .+m\.profileCount\.ToStr\(\)/);
+  assert.match(scene, /m\.profileFocusIdx < m\.profileCount - 1[\s\S]{0,180}onProfileSelectedIdx\(m\.profileFocusIdx\)/);
+  assert.match(open, /p = m\.profilesListData\[idx\][\s\S]*m\.pendingPinProfile = p/);
+});
+
+test('Roku profile switches drop hidden channels, search surfaces and outstanding requests before loading the next profile', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const clear = scene.slice(scene.indexOf('sub clearUserSessionCaches(')).split('end sub')[0];
+  const guide = scene.slice(scene.indexOf('sub clearLiveGuide(')).split('end sub')[0];
+  assert.match(clear, /clearLiveGuide\(\)/);
+  assert.match(clear, /m\.searchResultsGrid\.content = invalid/);
+  assert.match(clear, /m\.searchSuggestList\.content = invalid/);
+  assert.match(clear, /m\.librariesMeta = \[\]/);
+  for (const key of ['liveGroups', 'liveAllChannels', 'liveChannels']) assert.ok(guide.includes('m.' + key + ' = []'));
+  for (const list of ['liveCatList', 'liveGuideList']) assert.ok(guide.includes('m.' + list + '.content = invalid'));
+  assert.match(scene, /if prevView = "profiles" and name <> "profiles"\s+cancelApiTask\("profile_pin_verify"\)\s+m\.pendingPinProfile = invalid/);
+  const response = scene.slice(scene.indexOf('sub onApiResponse('), scene.indexOf('if res.status = 401'));
+  assert.match(response, /isCancellableTabTaskTag\(tag\).*tag = "profile_pin_verify".*tag = "profile_prefs"[\s\S]*isSameNode\(srcNode\)/);
+});
+
+test('Roku live guide pages at both edges, fetches EPG around the selected row and restores the tuned channel on Back', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const page = scene.slice(scene.indexOf('sub renderLiveGuidePage('), scene.indexOf('sub selectLiveGuideCategory('));
+  assert.doesNotMatch(page, /limit > 150/);
+  assert.match(page, /pageSize = 120[\s\S]+Int\(target \/ pageSize\) \* pageSize/);
+  assert.match(page, /ch = chanList\[m\.liveGuidePageStart \+ i\]/);
+  assert.match(page, /localIdx = target - m\.liveGuidePageStart[\s\S]+m\.liveGuideList\.jumpToItem = localIdx/);
+  assert.match(scene, /key = "up" then return moveLiveGuidePage\(-1\)/);
+  assert.match(scene, /key = "down" then return moveLiveGuidePage\(1\)/);
+  assert.match(page, /target = m\.liveGuidePageStart \+ idx \+ delta/);
+  assert.match(page, /target < 0 or target >= m\.liveChannels\.Count\(\) then return false/);
+  assert.match(scene, /fetchLiveGuideBatch\(startOffset - 40\)/);
+  assert.match(scene, /fetchLiveGuideBatch\(startOffset \+ 40\)/);
+  assert.match(scene, /if m\.activeTab = "livetv" and m\.liveChannelPos >= 0[\s\S]{0,120}localIdx = m\.liveChannelPos - m\.liveGuidePageStart[\s\S]{0,180}m\.liveGuideList\.jumpToItem = localIdx\s+else\s+renderLiveGuidePage\(m\.liveChannelPos, false\)/);
+});
+
+test('Roku first and last favorite keep a filtered page and channel stable, independent of provider group names', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const update = scene.slice(scene.indexOf('sub refreshLiveFavorites(')).split('end sub')[0];
+  assert.match(update, /m\.liveGroups\[1\]\.isFavorites = true/);
+  assert.match(update, /if m\.liveSelectedCatIdx > 0 then m\.liveSelectedCatIdx = m\.liveSelectedCatIdx \+ 1/);
+  assert.match(update, /if m\.liveSelectedCatIdx > 0 then m\.liveSelectedCatIdx = m\.liveSelectedCatIdx - 1/);
+  assert.match(update, /if not editingFavorites then return[\s\S]+renderLiveGuidePage/);
+  assert.match(update, /findLiveChannelPos\(m\.liveAllChannels, chId, -1\)/);
+  assert.match(scene, /sub onLiveCatFocused\(\)\s+if m\.liveGuideRendering then return/);
+  assert.match(scene, /if selectIdx >= 0 then m\.liveCatList\.jumpToItem = selectIdx/);
+});
+
+test('Roku late Home, Watchlist, catalog, library and guide loads leave the open menu editor in control', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  assert.match(scene, /function canFocusBrowseAfterLoad\(\) as Boolean\s+return m\.activeView = "browse" and not m\.menuEditorOpen and not m\.navBar\.isInFocusChain\(\)/);
+  for (const name of ['setBrowseContent', 'renderWatchlistGrid', 'handleDiscoverCatalogRow', 'renderLibraryViewRows', 'renderLiveGuidePage']) {
+    const body = scene.slice(scene.indexOf('sub ' + name + '(')).split('end sub')[0];
+    assert.match(body, /if (?:focusGuide and )?canFocusBrowseAfterLoad\(\)[\s\S]{0,165}(?:setFocus\(true\)|focusActiveBrowseContent\(\))/, name);
+  }
+});
+
+test('Roku local library paging follows the server cursor across hidden pages and ignores late replies', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const handler = scene.slice(scene.indexOf('sub handleLibraryViewPage('), scene.indexOf('sub renderLibraryViewRows('));
+  assert.match(handler, /if tag <> expectedPrefix \+ m\.libViewNextOffset\.ToStr\(\) or not m\.libViewLoading then return/);
+  assert.match(handler, /pageStart <> m\.libViewNextOffset/);
+  assert.match(handler, /pageWidth <= 0 or pageWidth > 120/);
+  assert.match(handler, /m\.libViewNextOffset = pageStart \+ pageWidth/);
+  assert.match(handler, /m\.libViewRenderedCount = previousCount/);
+  assert.match(handler, /if m\.libViewEmptyPages < 4/);
+  assert.match(scene, /if key = "down" and Left\(m\.activeTab, 4\) = "lib:" and m\.libViewHasMore and not m\.browseHasRows/);
+  assert.match(scene, /m\.browseGrid\.itemFocused >= m\.libViewRenderedCount - 7/);
+  assert.match(handler, /loadLibraryTabRows\(m\.activeTab, m\.libViewNextOffset\)/);
+  assert.doesNotMatch(scene, /loadLibraryTabRows\(m\.activeTab, m\.libViewItems\.Count\(\)\)/);
+});

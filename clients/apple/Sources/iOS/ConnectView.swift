@@ -40,6 +40,7 @@ struct ConnectView: View {
                             text: $serverInput,
                             prompt: Text(verbatim: "http://192.168.1.20:7777").foregroundColor(text.opacity(0.35))
                         )
+                            .accessibilityLabel("Server address")
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)

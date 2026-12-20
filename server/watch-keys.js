@@ -17,7 +17,7 @@
 // deleted after 30 days. Undo is a move back.
 
 const { cleanNfoTitle, libraryNameParts } = require('./library-match');
-const { parseLocalKey } = require('./library-keys');
+const { parseLocalKey, watchKeyFor } = require('./library-keys');
 
 const ORPHAN_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 // Stored paths can be Windows paths read on Linux (a library moved from a Windows server to Docker):
@@ -197,17 +197,26 @@ function planMoves({ prevItems, items, watchKeyOf, claimedElsewhere = () => fals
     if (/^tmdb:/i.test(from) && claimedElsewhere(from)) return;
     moves.push({ from, to, reason, item });
   };
+  const where = (it) => (it.kind === 'show' ? it.dir : it.file) || '';
   for (const [key, it] of next.byKey) {
     const before = prev.byKey.get(key);
     if (!before) continue;
-    add(watchKeyOf(before), watchKeyOf(it), 'match', it);
+    const from = watchKeyOf(before), to = watchKeyOf(it);
+    add(from, to, 'match', it);
+    // A stricter matcher can reject the stored auto match on BOTH sides of the scan.
+    // Only the old raw record still knows the catalog key. Defer the cross-library
+    // lookup until we see a row stamped for exactly this local copy.
+    if (from === key && to === key && before.matchSource === 'auto' && before.tmdbId && !it.tmdbId
+        && before.kind === it.kind && where(it) && where(before) === where(it)) {
+      const old = watchKeyFor(before);
+      if (/^tmdb:/.test(old)) moves.push({ from: old, to, reason: 'retired-match', item: it, claimedElsewhere });
+    }
   }
   // The same file under another key: a doubled episode (or a loose film beside one of another
   // extension) keyed by its path takes over the S/E key when the copy that held it is removed. Only
   // that way round: a key that still exists keeps its rows.
   // The file is matched by its path on disk: the previous pass usually comes from the library
   // database, which does not store relPath.
-  const where = (it) => (it.kind === 'show' ? it.dir : it.file) || '';
   const nextByPath = new Map();
   for (const it of items) if (it && it.key && where(it)) nextByPath.set(`${it.kind}\0${where(it)}`, it);
   for (const old of prevItems) {
@@ -290,7 +299,12 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
   // One catalog key can leave several copies at once (a 1080p and a 2160p folder of one film, both
   // switched to "Folder & NFO only"): each row goes with the copy its stamp or file name names.
   const moveMap = new Map();
-  for (const m of moves) { if (!moveMap.has(m.from)) moveMap.set(m.from, []); moveMap.get(m.from).push(m); }
+  const retired = new Map();
+  for (const m of moves) {
+    if (m.reason === 'retired-match') { retired.set(m.to, m); continue; }
+    if (!moveMap.has(m.from)) moveMap.set(m.from, []);
+    moveMap.get(m.from).push(m);
+  }
   const moveFor = (list, row) => {
     if (list.length === 1) return list[0];
     const meta = (row && row.meta) || {};
@@ -348,12 +362,25 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
   const walk = (table, doc, split) => {
     const stagedMoves = [];
     const stagedParks = [];
+    const recoveries = [];
     for (const fullKey of Object.keys(doc || {})) {
       const row = doc[fullKey];
       if (!row) continue;
       const parts = split(fullKey);
       if (!parts) continue;
       const { prefix, key } = parts;
+      const recovery = row.meta && retired.get(row.meta.localKey);
+      if (recovery && recovery.from === key) {
+        const src = row.meta.source && row.meta.source.name;
+        if (doc[prefix + recovery.to] || row.fromTrakt || !userSees(prefix.split(':')[0])
+            || (src && src !== baseName(recovery.item.file))
+            || (row.meta.relPath && recovery.item.relPath && row.meta.relPath !== recovery.item.relPath)
+            || recovery.claimedElsewhere(key)) continue;
+        const meta = { ...row.meta };
+        delete meta.tmdbId;
+        recoveries.push({ fromFull: fullKey, toFull: prefix + recovery.to, row: { ...row, meta }, stamp: stampFor(recovery.item, libId) });
+        continue;
+      }
       const mvs = moveMap.get(key);
       const mv = mvs ? moveFor(mvs, row) : null;
       if (mv) {
@@ -384,6 +411,10 @@ function applyLibraryMoves({ libId, watch, watchlist, orphans, prevItems, items,
     }
     for (const m of stagedMoves) {
       put(doc, m.fromFull, m.toFull, m.row, m.stamp, true);
+    }
+    // A confirmed legacy row from this same scan also takes precedence.
+    for (const m of recoveries) {
+      if (!doc[m.toFull] && doc[m.fromFull]) put(doc, m.fromFull, m.toFull, m.row, m.stamp);
     }
     for (const pk of stagedParks) {
       park(table, doc, pk.fullKey, pk.row, 'unconfirmed');

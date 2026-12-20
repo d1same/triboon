@@ -521,6 +521,67 @@ $page = Invoke-CdpJson @"
 $report.sections['pageChurn'] = $page
 foreach ($f in @($page.failures)) { Add-Failure "Page churn: $f" }
 
+# Real WebView layout check. Node's geometry fixtures cannot expose hidden
+# controls with a non-null offsetParent in some Android WebView versions.
+$prefsWalk = Invoke-CdpJson @'
+(async () => {
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const failures = [], panels = [];
+  if (!document.body.classList.contains('tv')) return { skipped: 'not a TV layout', failures, panels };
+  try {
+    // Only move focus. Never press OK on form controls or save account changes.
+    document.getElementById('railUser').click();
+    await wait(550);
+    const cfg = sectionFormConfig();
+    if (!cfg) throw Error('Settings did not open');
+    for (const name of ['profiles', 'playback', 'performance', 'catalog']) {
+      const tab = sectionTabButtons(cfg).find(t => (t.dataset.srv || t.dataset.tab) === name);
+      if (!tab) {
+        if (name === 'profiles') failures.push('Profiles tab missing');
+        continue; // Server tabs are only present on an admin profile.
+      }
+      S.settingsZone = 'tabs';
+      focusSectionControl(tab);
+      dpadSectionForm('ArrowRight');
+      await wait(300);
+      const panel = activeSectionPanel(cfg);
+      if (!panel || (panel.dataset.stab || panel.dataset.ptab) !== name) throw Error(name + ' did not open');
+      const maxSteps = formCtls(panel).length + 10;
+      const tabTop = cfg.tabs.scrollTop;
+      let moves = 0;
+      for (; moves < maxSteps; moves++) {
+        const before = panel.querySelector('.focus');
+        const y = panel.scrollTop;
+        dpadSectionForm('ArrowDown');
+        const item = panel.querySelector('.focus');
+        if (!item || (item.checkVisibility && !item.checkVisibility())) {
+          failures.push(name + ' lost focus on Down');
+          break;
+        }
+        if (item === before && Math.abs(y - panel.scrollTop) < 1) break;
+      }
+      const remaining = panel.scrollHeight - panel.clientHeight - panel.scrollTop;
+      if (moves === maxSteps || remaining > 2) failures.push(name + ' Down stopped ' + Math.round(remaining) + ' px before the bottom');
+      if (Math.abs(cfg.tabs.scrollTop - tabTop) > 1) failures.push(name + ' scrolled the sidebar with the panel');
+      if (name === 'profiles') {
+        const status = document.getElementById('apkUpdateStatus');
+        if (status && status.offsetParent !== null && status.getBoundingClientRect().bottom > panel.getBoundingClientRect().bottom + 1) {
+          failures.push('Profiles clipped app update status');
+        }
+      }
+      window.__tvBack();
+      await wait(90);
+      if (S.settingsZone !== 'tabs' || !tab.classList.contains('focus')) failures.push(name + ' Back missed its tab');
+      panels.push({ name, moves, remaining: Math.round(remaining) });
+    }
+  } catch (e) { failures.push(String(e.message || e)); }
+  finally { switchView('home', false); }
+  return { ok: failures.length === 0, failures, panels };
+})()
+'@ -AwaitPromise
+$report.sections['settingsNavigation'] = $prefsWalk
+foreach ($f in @($prefsWalk.failures)) { Add-Failure "Settings navigation: $f" }
+
 $liveStart = Invoke-CdpJson @"
 (async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));

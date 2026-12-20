@@ -117,7 +117,7 @@
             <Label text="Who's watching?" translation="[0, 206]" width="1920" horizAlign="center" color="0xF3EFF7FF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="52" />
             </Label>
-            <Label text="Choose your profile to continue" translation="[0, 280]" width="1920" horizAlign="center" color="0x9B8FADFF">
+            <Label id="profileHint" text="Choose your profile to continue" translation="[0, 280]" width="1920" horizAlign="center" color="0x9B8FADFF">
                 <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="24" />
             </Label>
 

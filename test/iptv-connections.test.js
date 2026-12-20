@@ -6,7 +6,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const http = require('http');
 const { httpJson, bootServer, setupAdmin } = require('./helpers');
@@ -16,7 +15,7 @@ const TV_UA = 'TriboonTV-test';
 
 // A provider with N TS channels (ts bytes every 25 ms) and one garbage channel (index `garbage`).
 // With `hls`, one more channel (index N) is an HLS playlist that a TV app polls.
-function startProvider({ channels = 3, garbage = -1, hls = false } = {}) {
+function startProvider({ channels = 3, garbage = -1, hls = false, serve = null } = {}) {
   const state = { active: 0, peak: 0, total: 0, opens: {}, hlsPolls: 0, delayMs: {}, delayOnce: {}, timers: new Set() };
   const playlist = ['#EXTM3U'];
   for (let i = 0; i < channels; i++) {
@@ -46,6 +45,7 @@ function startProvider({ channels = 3, garbage = -1, hls = false } = {}) {
     res.on('close', () => { if (!closed) { closed = true; state.active--; } });
     const go = () => {
       if (res.destroyed) return;
+      if (serve) return serve(res);
       res.writeHead(200, { 'content-type': 'video/mp2t' });
       const chunk = () => (ch === garbage ? Buffer.from('this is not a transport stream '.repeat(2100)) : Buffer.alloc(188 * 4, 0x47));
       res.write(chunk());
@@ -98,8 +98,7 @@ const openPending = (port, p, ua = TV_UA) => {
 const drop = (c) => { try { if (c.res) c.res.destroy(); } catch {} try { if (c.req) c.req.destroy(); } catch {} };
 
 async function bootWithSource(provider, extraSource = {}) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-iptv-conn-'));
-  const srv = await bootServer({ TRIBOON_DATA: dataDir, NNTP_HOST: null, TMDB_BASE: null });
+  const srv = await bootServer({ NNTP_HOST: null, TMDB_BASE: null });
   const admin = await setupAdmin(srv.port);
   const created = await httpJson(srv.port, 'POST', '/api/iptv/sources',
     { name: 'Conn test', iptvMode: 'm3u', iptvUrl: `${provider.base}/list.m3u`, ...extraSource }, admin);
@@ -111,7 +110,7 @@ async function bootWithSource(provider, extraSource = {}) {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(ch && ch.json.channels && ch.json.channels.length, 'the channels load');
-  return { srv, admin, dataDir, channels: ch.json.channels, sourceId: created.json.source.id };
+  return { srv, admin, channels: ch.json.channels, sourceId: created.json.source.id };
 }
 
 test('live: a browser viewer that zaps away before the provider answers does not leave the channel dead (P1-3)', async () => {
@@ -373,6 +372,187 @@ test('live: a stopped screen that keeps retrying stays stopped; the other screen
     assert.ok(statuses.length >= 8 && statuses.every((s) => s === 429), `every retry was refused (${statuses.join(',')})`);
     assert.ok(!b.ended, 'TV B was never taken back');
     assert.strictEqual(provider.state.opens[1], 1, 'TV B\'s channel opened once');
+  } finally {
+    clients.forEach(drop);
+    if (rig) await rig.srv.shutdown();
+    provider.close();
+  }
+});
+
+test('live: a native viewer joining after headers but before the first TS byte receives the same channel', async () => {
+  let sendBody;
+  const provider = await startProvider({ serve(res) {
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    res.flushHeaders();
+    sendBody = () => res.write(Buffer.alloc(188, 0x47));
+  } });
+  let rig;
+  const clients = [];
+  try {
+    rig = await bootWithSource(provider);
+    const path = rig.channels[0].nativeUrl;
+    clients.push(openPending(rig.srv.port, withSurface(path, 'tv1')));
+    assert.ok(await waitFor(() => sendBody));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    clients.push(openPending(rig.srv.port, withSurface(path, 'tv2')));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    sendBody();
+    assert.ok(await waitFor(() => clients.every((v) => v.bytes >= 188) || clients.some((v) => v.ended)));
+    assert.strictEqual(provider.state.total, 1);
+    for (const viewer of clients) {
+      assert.strictEqual(viewer.status, 200);
+      assert.ok(viewer.bytes >= 188);
+      assert.ok(!viewer.ended);
+    }
+  } finally {
+    clients.forEach(drop);
+    if (rig) await rig.srv.shutdown();
+    provider.close();
+  }
+});
+
+// Both remux tests fill the high-water mark on every write. One FFmpeg keeps
+// draining and emitting frames. The other stops behind a full browser socket.
+function mockRemux(t, blocked) {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough, Writable } = require('node:stream');
+  const transcode = require('../server/transcode');
+  const state = {};
+  t.mock.method(transcode, 'detectFfmpeg', () => ({ path: 'ffmpeg' }));
+  t.mock.method(transcode, 'spawnLiveRemuxStdin', () => {
+    const ff = state.ff = new EventEmitter();
+    ff.stdout = new PassThrough();
+    ff.stderr = new PassThrough();
+    ff.stdin = new Writable({
+      highWaterMark: 1,
+      write(chunk, enc, done) {
+        ff.stdout.write('fmp4');
+        if (!blocked) setImmediate(done);
+      },
+    });
+    ff.kill = () => {
+      if (ff.killed) return;
+      ff.killed = true;
+      state.queuedAtStop = ff.stdin.writableLength;
+      ff.stdin.destroy();
+      ff.stdout.end();
+      ff.emit('close', 1);
+    };
+    return ff;
+  });
+  return state;
+}
+
+test('live: a remux writing full chunks still renews its watchdog on drain', async (t) => {
+  mockRemux(t, false);
+  const provider = await startProvider();
+  const clients = [];
+  let rig;
+  try {
+    rig = await bootWithSource(provider);
+    const schedule = global.setTimeout;
+    t.mock.method(global, 'setTimeout', (cb, ms, ...args) => schedule(cb, ms === 45000 ? 500 : ms, ...args));
+    const browser = openPending(rig.srv.port, rig.channels[0].streamUrl, CHROME_UA);
+    clients.push(browser);
+    assert.ok(await waitFor(() => browser.bytes > 0));
+    await new Promise((r) => setTimeout(r, 725));
+    assert.strictEqual(browser.ended, false, 'drain is progress even after a write returned false');
+    const before = browser.bytes;
+    assert.ok(await waitFor(() => browser.bytes > before));
+  } finally {
+    clients.forEach(drop);
+    if (rig) await rig.srv.shutdown();
+    provider.close();
+  }
+});
+
+test('live: blocked browser remux input is bounded while another television continues on one upstream', async (t) => {
+  const state = mockRemux(t, true);
+  const provider = await startProvider({ serve(res) {
+    res.writeHead(200, { 'content-type': 'video/mp2t' });
+    const packet = Buffer.alloc(188 * 348, 0x47);
+    const timer = setInterval(() => {
+      if (!res.destroyed && !res.writableNeedDrain) res.write(packet);
+    }, 5);
+    res.on('close', () => clearInterval(timer));
+  } });
+  let rig;
+  const clients = [];
+  try {
+    rig = await bootWithSource(provider);
+    const ch = rig.channels[0];
+    const tv = openPending(rig.srv.port, withSurface(ch.nativeUrl, 'tv'));
+    clients.push(tv);
+    assert.ok(await waitFor(() => tv.bytes > 0));
+    const browser = openPending(rig.srv.port, withSurface(ch.streamUrl, 'web'), CHROME_UA);
+    clients.push(browser);
+    assert.ok(await waitFor(() => browser.bytes > 0));
+    const ff = state.ff;
+    assert.ok(await waitFor(() => ff.killed || ff.stdin.writableLength > 10 * 1024 * 1024, 7000));
+    assert.ok(ff.killed, 'FFmpeg must be reclaimed, queued=' + ff.stdin.writableLength);
+    assert.ok(state.queuedAtStop <= 8 * 1024 * 1024, 'queued input ' + state.queuedAtStop);
+    assert.ok(await waitFor(() => browser.ended));
+    const before = tv.bytes;
+    assert.ok(await waitFor(() => tv.bytes > before));
+    assert.strictEqual(provider.state.total, 1);
+    assert.strictEqual(provider.state.active, 1);
+  } finally {
+    clients.forEach(drop);
+    if (rig) await rig.srv.shutdown();
+    provider.close();
+  }
+});
+
+test('live: finite provider downloads can pause mid-response without dropping at the live overflow cap', async () => {
+  const size = 32 * 1024 * 1024;
+  const provider = await startProvider({ serve(res) {
+    const packet = Buffer.alloc(65536, 0x47);
+    let left = size;
+    res.writeHead(200, { 'content-type': 'video/mp2t', 'content-length': size });
+    const push = () => {
+      while (left > 0) {
+        left -= packet.length;
+        if (!res.write(packet)) return void res.once('drain', push);
+      }
+      res.end();
+    };
+    push();
+  } });
+  let rig;
+  const clients = [];
+  try {
+    rig = await bootWithSource(provider);
+    const viewer = await open(rig.srv.port, rig.channels[0].nativeUrl);
+    clients.push(viewer);
+    viewer.res.pause();
+    await new Promise((r) => setTimeout(r, 1500));
+    viewer.res.resume();
+    assert.ok(await waitFor(() => viewer.ended));
+    assert.strictEqual(viewer.bytes, size);
+    assert.strictEqual(provider.state.total, 1);
+  } finally {
+    clients.forEach(drop);
+    if (rig) await rig.srv.shutdown();
+    provider.close();
+  }
+});
+
+test('live: a truncated HLS provider response cannot hold the stream open indefinitely', async (t) => {
+  const provider = await startProvider({ serve(res) {
+    res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl' });
+    res.write('#EXTM3U\n');
+  } });
+  let rig;
+  const clients = [];
+  try {
+    rig = await bootWithSource(provider);
+    // Keep the real I/O. Shorten only the native first-byte deadline for this test.
+    const schedule = global.setTimeout;
+    t.mock.method(global, 'setTimeout', (cb, ms, ...args) => schedule(cb, ms === 10000 ? 500 : ms, ...args));
+    const viewer = openPending(rig.srv.port, rig.channels[0].nativeUrl);
+    clients.push(viewer);
+    assert.ok(await waitFor(() => provider.state.total > 0));
+    assert.ok(await waitFor(() => viewer.ended && provider.state.active === 0, 2500));
   } finally {
     clients.forEach(drop);
     if (rig) await rig.srv.shutdown();

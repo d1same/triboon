@@ -682,6 +682,25 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
   );
 });
 
+test('Apple profile focus and PIN dismissal: reach the footer in both directions and ignore stale verification', () => {
+  const home = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const profile = home.slice(home.indexOf('private var profilePane:'), home.indexOf('private func profileLevelLabel'));
+  const picker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const verify = state.slice(state.indexOf('func submitProfilePin('), state.indexOf('private func rebuildKidsHomeItems'));
+  assert.match(profile, /setSkipProfilePicker\(true\)[\s\S]*?\.focusSection\(\)[\s\S]*?Button\("Open Profile Picker"/);
+  assert.match(profile, /Button\("Sign Out"[\s\S]*?\.frame\(maxWidth: \.infinity, alignment: \.leading\)\s*\.focusSection\(\)/);
+  assert.match(profile, /\.accessibilityLabel\("Avatar \/ PIN for /);
+  assert.match(profile, /managingProfile = profile[\s\S]*?\.focusSection\(\)[\s\S]*?setSkipProfilePicker\(false\)/);
+  for (const view of [home, picker]) assert.match(view, /TVProfilePinSheet\(appState: appState, locked: locked\)/);
+  assert.doesNotMatch(home, /var pinInput/);
+  assert.match(picker, /struct TVProfilePinSheet[\s\S]*?@State private var pinInput = ""[\s\S]*?\.onExitCommand \{ appState\.cancelProfilePin\(\) \}/);
+  assert.match(state, /pinPromptProfile: TriboonProfile\? \{\s*didSet \{ pinPromptRevision &\+= 1 \}/);
+  assert.match(verify, /await api\.verifyProfilePin[\s\S]*?pinPromptRevision == revision[\s\S]*?finishSelectProfile/);
+  assert.match(verify, /catch \{\s*guard !Task\.isCancelled, pinPromptRevision == revision/);
+  assert.match(read('clients/apple/Sources/iOS/ConnectView.swift'), /\.accessibilityLabel\("Server address"\)\s*\.keyboardType\(\.URL\)/);
+});
+
 test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge cases, and workflow wiring', async () => {
   const crypto = require('node:crypto');
   const asc = require('../clients/apple/scripts/submit-app-store.js');
@@ -976,4 +995,26 @@ test('Apple App Store auto-submission (NEW-19): preserves existing whatsNew, han
     () => asc.waitForValidBuild(c3, { appId: 'a1', version: '3.7.23', build: '517', label: 'iOS', pollIntervalMs: 1, pollTimeoutMs: 500, sleepImpl: async () => {} }),
     /export compliance/i
   );
+});
+
+test('tvOS library filters stay scoped to the active profile and library, page by cursor and keep stable resume keys', () => {
+  const home = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const grid = home.slice(home.indexOf('private struct TVSingleLibraryTab:'), home.indexOf('private func localArtURL(', home.indexOf('private struct TVSingleLibraryTab:')));
+  const detail = read('clients/apple/Sources/tvOS/TVDetailView.swift');
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const api = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+  assert.match(grid, /LibraryRequest\(libId: library\.id, profileId: appState\.activeProfileId/);
+  assert.match(grid, /\.task\(id: request\)/);
+  assert.match(grid, /origin: appState\.serverOrigin, userId: appState\.user\?\.id/);
+  assert.match(grid, /let shownItems = loadedRequest == request \? items : \[\]/);
+  assert.match(grid, /guard loadedRequest != request \|\| items\.isEmpty else \{ return \}/);
+  assert.match(grid, /loadMoreTask\?\.cancel\(\)/);
+  assert.match(grid, /!Task\.isCancelled, request == current, generation == revision/);
+  assert.match(grid, /api\.fetchLibraryBatch\(libId: current\.libId, query: current\.query, offset: offset/);
+  assert.doesNotMatch(grid, /nextOffset = items\.count|items\.filter \{ \$0\.title/);
+  assert.match(api, /URLQueryItem\(name: "q", value: query\)/);
+  assert.match(api, /page\.offset \?\? 0\) == cursor/);
+  assert.match(api, /cursor \+= stride/);
+  assert.match(detail, /watchRow\(forKey: localItem\.resumeKey\(libId: libId\)\)/);
+  assert.match(state, /watchKey: item\.resumeKey\(libId: libId\)/);
 });

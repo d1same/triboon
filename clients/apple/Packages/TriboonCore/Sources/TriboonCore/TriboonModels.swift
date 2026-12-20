@@ -828,6 +828,9 @@ public struct LocalLibraryListResponse: Codable, Sendable {
 }
 
 public struct LocalItem: Codable, Identifiable, Hashable, Sendable {
+    public let watchKey: String?
+    public let originalTitle: String?
+    public let matchTitle: String?
     public let idx: Int
     public let showIdx: Int?
     public let kind: String?
@@ -865,8 +868,12 @@ public struct LocalItem: Codable, Identifiable, Hashable, Sendable {
         tmdbId: Int? = nil,
         episodeCount: Int? = nil,
         libraryId: String? = nil,
-        libraryName: String? = nil
+        libraryName: String? = nil,
+        watchKey: String? = nil
     ) {
+        self.watchKey = watchKey
+        self.originalTitle = nil
+        self.matchTitle = nil
         self.idx = idx
         self.showIdx = showIdx
         self.kind = kind
@@ -907,6 +914,28 @@ public struct LocalItem: Codable, Identifiable, Hashable, Sendable {
         episodeCount = c.decodeFlexibleIntIfPresent(forKey: .episodeCount)
         libraryId = try c.decodeIfPresent(String.self, forKey: .libraryId)
         libraryName = try c.decodeIfPresent(String.self, forKey: .libraryName)
+        watchKey = try c.decodeIfPresent(String.self, forKey: .watchKey)
+        originalTitle = try c.decodeIfPresent(String.self, forKey: .originalTitle)
+        matchTitle = try c.decodeIfPresent(String.self, forKey: .matchTitle)
+    }
+
+    /// A rescan can reassign the numeric index. Prefer the key minted by this server.
+    public func resumeKey(libId: String) -> String {
+        if let watchKey, watchKey.hasPrefix("local:\(libId):") || watchKey.hasPrefix("tmdb:") { return watchKey }
+        return "local:\(libId):\(idx)"
+    }
+
+    // Servers that predate scoped library search ignore q and return no query echo.
+    func matchesLegacyFilter(_ query: String) -> Bool {
+        func fold(_ s: String) -> String {
+            s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "und"))
+                .replacingOccurrences(of: "ي", with: "ی")
+                .replacingOccurrences(of: "ك", with: "ک")
+                .replacingOccurrences(of: "\u{200C}", with: " ")
+                .replacingOccurrences(of: "ς", with: "σ")
+        }
+        let needle = fold(query)
+        return [title, originalTitle, matchTitle].compactMap { $0 }.contains { fold($0).contains(needle) }
     }
 
     public var id: String { "\(libraryId ?? ""):\(idx)-\(title)" }
@@ -915,7 +944,14 @@ public struct LocalItem: Codable, Identifiable, Hashable, Sendable {
     public var isEpisode: Bool { kind == "episode" }
 }
 
+public struct LocalLibraryBatch: Sendable {
+    public let items: [LocalItem]
+    public let nextOffset: Int?
+    public let total: Int?
+}
+
 public struct LocalLibraryItemsResponse: Codable, Sendable {
+    public let query: String?
     public let items: [LocalItem]
     public let total: Int?
     public let hasMore: Bool?

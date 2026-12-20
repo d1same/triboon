@@ -95,7 +95,9 @@ sub init()
     m.recentPickerItems = []
     m.liveSelectedCatIdx = 0
     m.liveGuideBatchCache = {}
-    m.liveGuideLoadedOffset = -1
+    m.liveGuideLoadedBatches = {}
+    m.liveGuidePageStart = 0
+    m.liveGuideRendering = false
     m.liveGuideBatchSeq = 0
     m.lastSearchQuery = ""
     m.actionMenuMode = ""
@@ -122,12 +124,7 @@ sub init()
     m.discoverSeenIds = {}
     m.pendingBackdropUrl = ""
     m.libViewReqSeq = 0
-    m.libViewItems = []
-    m.libViewRenderedCount = 0
-    m.libViewTotal = 0
-    m.libViewHasMore = false
-    m.libViewLoading = false
-    m.libViewGenres = []
+    resetLibraryPages()
     m.watchedMap = {}
     m.watchedShowIds = {}
     m.watchedItems = []
@@ -173,6 +170,7 @@ sub bindNodes()
 
     m.profileView = m.top.findNode("profileView")
     m.profileCards = m.top.findNode("profileCards")
+    m.profileHint = m.top.findNode("profileHint")
     m.profCards = []
     m.profGlows = []
     m.profInits = []
@@ -629,10 +627,36 @@ sub updateDetailButtonsVisuals(barHasFocus as Boolean)
     end for
 end sub
 
-sub updateProfileVisuals()
+' Reuse the five card nodes. The saved profile, PIN prompt and OK action
+' always use the full profile list, even when the row has scrolled.
+sub renderProfileWindow(first as Integer)
+    m.profileOffset = first
     for i = 0 to 4
-        if i >= m.profileCount then continue for
-        foc = (i = m.profileFocusIdx)
+        m.profCards[i].visible = (first + i < m.profileCount)
+        if first + i < m.profileCount
+            p = m.profilesListData[first + i]
+            pName = "Profile"
+            if p.name <> invalid and p.name.ToStr().Trim() <> "" then pName = p.name.ToStr().Trim()
+            m.profNames[i].text = TriboonFormatText(pName)
+            m.profInits[i].text = UCase(Left(pName, 1))
+        end if
+    end for
+end sub
+
+sub updateProfileVisuals()
+    first = m.profileOffset
+    if first < 0 then first = 0
+    if m.profileFocusIdx < first then first = m.profileFocusIdx
+    if m.profileFocusIdx >= first + 5 then first = m.profileFocusIdx - 4
+    if m.profileOffset <> first then renderProfileWindow(first)
+    if m.profileCount > 5
+        m.profileHint.text = "Use LEFT and RIGHT to choose a profile   •   " + (m.profileFocusIdx + 1).ToStr() + " of " + m.profileCount.ToStr()
+    else
+        m.profileHint.text = "Choose your profile to continue"
+    end if
+    for i = 0 to 4
+        if first + i >= m.profileCount then exit for
+        foc = (first + i = m.profileFocusIdx)
         if m.profGlows[i] <> invalid
             if foc then m.profGlows[i].opacity = 1.0 else m.profGlows[i].opacity = 0.0
         end if
@@ -1292,6 +1316,10 @@ end sub
 sub showView(name as String)
     prevView = m.activeView
     m.activeView = name
+    if prevView = "profiles" and name <> "profiles"
+        cancelApiTask("profile_pin_verify")
+        m.pendingPinProfile = invalid
+    end if
     if name <> "detail" and name <> "player" then clearPerson()
     ' Release paged episode data and stop in-flight lookups on Back. The
     ' player still needs this detail for Next, watch state and its return.
@@ -1439,7 +1467,7 @@ function isCancellableTabTaskTag(tag as String) as Boolean
     if Left(tag, 5) = "home_" then return true
     if Left(tag, 9) = "discover_" or Left(tag, 9) = "disc_tab_" then return true
     if Left(tag, 8) = "cal_tab_" or Left(tag, 7) = "cal_tv_" then return true
-    if Left(tag, 9) = "lib_view_" or Left(tag, 8) = "lib_row_" then return true
+    if tag = "libraries_list" or Left(tag, 9) = "lib_view_" or Left(tag, 8) = "lib_row_" then return true
     if Left(tag, 11) = "iptv_guide_" or tag = "iptv_epg" or Left(tag, 9) = "iptv_epg_" or tag = "iptv_channels" then return true
     if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "search_trending" or tag = "iptv_channels_search" or tag = "watch_local_lookup" then return true
     if Left(tag, 7) = "movies_" or Left(tag, 3) = "tv_" then return true
@@ -1467,7 +1495,14 @@ sub clearUserSessionCaches()
     m.watchedShowIds = {}
     m.watchedItems = []
     m.watchlistMap = {}
-    m.liveFavIds = {}
+    cancelApiTask("profile_prefs")
+    cancelApiTask("iptv_fav")
+    clearLiveGuide()
+    m.librariesMeta = []
+    m.homeLibsMeta = []
+    resetLibraryPages()
+    if m.searchResultsGrid <> invalid then m.searchResultsGrid.content = invalid
+    if m.searchSuggestList <> invalid then m.searchSuggestList.content = invalid
     m.localArtByKey = {}
     m.liveGuideBatchCache = {}
     m.liveEpgCache = {}
@@ -1509,7 +1544,8 @@ sub onApiResponse(event as Object)
     if srcNode <> invalid then srcNode.unobserveField("response")
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
+    profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav"
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
     end if
@@ -1824,41 +1860,32 @@ end sub
 
 sub openProfilePicker(profiles as Object)
     m.profilesListData = profiles
-    shown = profiles.Count()
-    if shown > 5 then shown = 5
-    m.profileCount = shown
-    savedIdx = 0
+    m.profileCount = profiles.Count()
+    m.profileFocusIdx = 0
+    m.profileOffset = -1
+    for i = 0 to m.profileCount - 1
+        p = profiles[i]
+        if p.id <> invalid and p.id.ToStr() = m.profileId then m.profileFocusIdx = i
+    end for
 
+    shown = m.profileCount
+    if shown > 5 then shown = 5
     cardW = 216
     gap = 56
     totalW = shown * cardW + (shown - 1) * gap
     startX = Int((1920 - totalW) / 2)
     m.profileCards.translation = [startX, 384]
-
-    for i = 0 to 4
-        if i < shown
-            p = profiles[i]
-            pName = "Profile"
-            if p.name <> invalid and p.name.ToStr().Trim() <> "" then pName = p.name.ToStr().Trim()
-            m.profCards[i].translation = [i * (cardW + gap), 0]
-            m.profCards[i].visible = true
-            m.profNames[i].text = TriboonFormatText(pName)
-            m.profInits[i].text = UCase(Left(pName, 1))
-            if p.id <> invalid and p.id.ToStr() = m.profileId then savedIdx = i
-        else
-            m.profCards[i].visible = false
-        end if
+    for i = 0 to shown - 1
+        m.profCards[i].translation = [i * (cardW + gap), 0]
     end for
-
-    m.profileFocusIdx = savedIdx
     showView("profiles")
 end sub
 
 sub onProfileSelectedIdx(idx as Integer)
-    p = invalid
-    if m.profilesListData <> invalid and idx >= 0 and idx < m.profilesListData.Count()
-        p = m.profilesListData[idx]
-    end if
+    if m.profilesListData = invalid or idx < 0 or idx >= m.profilesListData.Count() then return
+    cancelApiTask("profile_pin_verify")
+    m.pendingPinProfile = invalid
+    p = m.profilesListData[idx]
     if p <> invalid and (p.pinSet = true or p.hasPin = true or p.locked = true)
         m.pendingPinProfile = p
         pName = "Profile"
@@ -1964,7 +1991,7 @@ sub loadTab(tabKey as String)
     m.discoverDone = true
     m.discoverInflight = 0
     m.discoverSeenIds = {}
-    m.libViewRenderedCount = 0
+    resetLibraryPages()
     m.browseRows.content = CreateObject("roSGNode", "ContentNode")
     if m.browseGrid <> invalid then m.browseGrid.content = CreateObject("roSGNode", "ContentNode")
 
@@ -1983,6 +2010,7 @@ sub loadTab(tabKey as String)
         m.browseBackdrop.uri = ""
     end if
     isLiveTab = (tabKey = "livetv")
+    if isLiveTab then clearLiveGuide()
     isSearchTab = (tabKey = "search")
     isGridTab = isGridTabKey(tabKey)
     if m.liveGuideView <> invalid
@@ -2088,6 +2116,12 @@ sub loadTab(tabKey as String)
     end if
 end sub
 
+' API replies can land while the left menu editor is open. Update content
+' underneath it, but leave the D-pad routed to the visible overlay.
+function canFocusBrowseAfterLoad() as Boolean
+    return m.activeView = "browse" and not m.menuEditorOpen and not m.navBar.isInFocusChain()
+end function
+
 sub setBrowseContent(root as Object)
     prevRow = 0
     prevCol = 0
@@ -2110,7 +2144,7 @@ sub setBrowseContent(root as Object)
         end if
     end if
     syncBrowseHeroToFocused()
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain()) then m.browseRows.setFocus(true)
+    if canFocusBrowseAfterLoad() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain()) then m.browseRows.setFocus(true)
 end sub
 
 sub renderAccountTab()
@@ -2536,7 +2570,7 @@ sub renderWatchlistGrid()
         end if
         m.filterBtnIdx = 0
     end if
-    if m.activeView = "browse" and not m.navBar.isInFocusChain()
+    if canFocusBrowseAfterLoad()
         updateBrowseFilterBarVisuals(false)
         focusActiveBrowseContent()
     end if
@@ -3048,6 +3082,18 @@ sub updateBrowseFilterBarVisuals(barHasFocus as Boolean)
     end for
 end sub
 
+sub resetLibraryPages()
+    m.libViewReqSeq = m.libViewReqSeq + 1
+    m.libViewItems = []
+    m.libViewRenderedCount = 0
+    m.libViewTotal = 0
+    m.libViewNextOffset = 0
+    m.libViewEmptyPages = 0
+    m.libViewHasMore = false
+    m.libViewLoading = false
+    m.libViewGenres = []
+end sub
+
 sub loadLibraryTabRows(tabKey as String, appendOffset = 0 as Integer)
     lib = getLibraryMetaByTab(tabKey)
     if lib = invalid
@@ -3059,12 +3105,7 @@ sub loadLibraryTabRows(tabKey as String, appendOffset = 0 as Integer)
 
     if isLocalLibraryMeta(lib)
         if appendOffset <= 0
-            m.libViewReqSeq = m.libViewReqSeq + 1
-            m.libViewItems = []
-            m.libViewTotal = 0
-            m.libViewHasMore = false
-            m.libViewGenres = []
-            m.libViewRenderedCount = 0
+            resetLibraryPages()
             m.browseHasRows = false
             if m.browseGrid <> invalid then m.browseGrid.content = CreateObject("roSGNode", "ContentNode")
             m.browseStatus.text = "Loading " + TriboonFormatText(lib.name.ToStr()) + "..."
@@ -3115,15 +3156,25 @@ end sub
 sub handleLibraryViewPage(tag as String, res as Object)
     if Left(m.activeTab, 4) <> "lib:" then return
     expectedPrefix = "lib_view_" + m.libViewReqSeq.ToStr() + "_"
-    if Left(tag, Len(expectedPrefix)) <> expectedPrefix then return
+    if tag <> expectedPrefix + m.libViewNextOffset.ToStr() or not m.libViewLoading then return
     m.libViewLoading = false
-    if not res.ok or res.data = invalid or res.data.items = invalid
-        if m.libViewItems.Count() = 0
-            m.browseStatus.text = "Could not load library items."
-        end if
+    if not res.ok or res.data = invalid or type(res.data.items) <> "roArray"
+        m.browseStatus.text = "Could not load library items. Press DOWN to retry."
+        m.libViewHasMore = true
         return
     end if
 
+    ' Profiles can hide most or all items in a raw page. Count() is not the next offset.
+    pageStart = m.libViewNextOffset
+    pageWidth = 120
+    if res.data.offset <> invalid then pageStart = Int(Val(res.data.offset.ToStr()))
+    if res.data.limit <> invalid then pageWidth = Int(Val(res.data.limit.ToStr()))
+    if pageStart <> m.libViewNextOffset or pageWidth <= 0 or pageWidth > 120
+        m.browseStatus.text = "Could not load library items. Press DOWN to retry."
+        m.libViewHasMore = true
+        return
+    end if
+    m.libViewNextOffset = pageStart + pageWidth
     if res.data.genres <> invalid and type(res.data.genres) = "roArray"
         m.libViewGenres = res.data.genres
     end if
@@ -3134,7 +3185,19 @@ sub handleLibraryViewPage(tag as String, res as Object)
     for each it in res.data.items
         if it <> invalid then m.libViewItems.Push(it)
     end for
+    previousCount = m.libViewRenderedCount
     renderLibraryViewRows(wasAppend)
+    if m.libViewHasMore and m.libViewRenderedCount = previousCount
+        m.libViewEmptyPages = m.libViewEmptyPages + 1
+        if m.libViewEmptyPages < 4
+            m.browseStatus.text = "Loading more titles..."
+            if not m.libViewLoading then loadLibraryTabRows(m.activeTab, m.libViewNextOffset)
+        else
+            m.browseStatus.text = "Press DOWN to check more titles."
+        end if
+    else
+        m.libViewEmptyPages = 0
+    end if
 end sub
 
 sub renderLibraryViewRows(appendOnly = false as Boolean)
@@ -3200,7 +3263,7 @@ sub renderLibraryViewRows(appendOnly = false as Boolean)
     m.browseGrid.jumpToItem = 0
     m.browseStatus.text = totalDisp.ToStr() + " titles   •   UP for Genre / Sort / Status   •   * Mark Watched"
     syncBrowseHeroToFocused()
-    if m.activeView = "browse" and not m.navBar.isInFocusChain() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain())
+    if canFocusBrowseAfterLoad() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain())
         focusActiveBrowseContent()
     end if
 end sub
@@ -3411,7 +3474,7 @@ sub handleDiscoverCatalogRow(tag as String, res as Object)
             m.browseHasRows = true
             m.browseGrid.jumpToItem = 0
             syncBrowseHeroToFocused()
-            if m.activeView = "browse" and not m.navBar.isInFocusChain() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain())
+            if canFocusBrowseAfterLoad() and (m.browseFilterBar = invalid or not m.browseFilterBar.isInFocusChain())
                 focusActiveBrowseContent()
             end if
         end if
@@ -3836,6 +3899,21 @@ function formatLiveGuideClock() as String
     return hr.ToStr() + ":" + mnStr + " " + ampm
 end function
 
+' Never let a failed refresh or profile change leave a previous guide selectable.
+sub clearLiveGuide()
+    m.liveGroups = []
+    m.liveAllChannels = []
+    m.liveChannels = []
+    m.liveChannelPos = -1
+    m.liveSelectedCatIdx = -1
+    m.liveSearchQuery = ""
+    m.liveFavIds = {}
+    m.liveGuidePageStart = 0
+    m.liveGuideLoadedBatches = {}
+    if m.liveCatList <> invalid then m.liveCatList.content = invalid
+    if m.liveGuideList <> invalid then m.liveGuideList.content = invalid
+end sub
+
 sub handleIptvChannels(res as Object)
     if m.activeTab <> "livetv" then return
     if not res.ok or res.data = invalid or res.data.channels = invalid or res.data.channels.Count() = 0
@@ -3879,13 +3957,19 @@ sub rebuildLiveGuideGroups(selectIdx as Integer, focusGuide as Boolean)
     m.liveGroups = []
     m.liveGroups.Push({ name: "All Channels", channels: m.liveAllChannels })
     if favList.Count() > 0
-        m.liveGroups.Push({ name: "Favorites", channels: favList })
+        m.liveGroups.Push({ name: "Favorites", channels: favList, isFavorites: true })
     end if
     for each gName in groupOrder
         m.liveGroups.Push({ name: gName, channels: groupsMap[gName] })
     end for
 
     if selectIdx < 0 or selectIdx >= m.liveGroups.Count() then selectIdx = 0
+    renderLiveCategories(selectIdx)
+    m.liveSelectedCatIdx = -1
+    selectLiveGuideCategory(selectIdx, focusGuide)
+end sub
+
+sub renderLiveCategories(selectIdx as Integer)
     catRoot = CreateObject("roSGNode", "ContentNode")
     for i = 0 to m.liveGroups.Count() - 1
         g = m.liveGroups[i]
@@ -3898,12 +3982,11 @@ sub rebuildLiveGuideGroups(selectIdx as Integer, focusGuide as Boolean)
         })
     end for
     if m.liveCatList <> invalid
+        m.liveGuideRendering = true
         m.liveCatList.content = catRoot
-        m.liveCatList.jumpToItem = selectIdx
+        if selectIdx >= 0 then m.liveCatList.jumpToItem = selectIdx
+        m.liveGuideRendering = false
     end if
-
-    m.liveSelectedCatIdx = -1
-    selectLiveGuideCategory(selectIdx, focusGuide)
 end sub
 
 function isLiveGuideCacheFresh(rec as Dynamic) as Boolean
@@ -3925,18 +4008,35 @@ end sub
 
 sub populateLiveGuideRows(headerLabel as String, chanList as Object, focusGuide as Boolean)
     m.liveChannels = chanList
+    m.liveGuideGroupTitle = headerLabel
+    renderLiveGuidePage(0, focusGuide)
+end sub
+
+' Keep at most three 40-channel guide batches in SceneGraph. Only the
+' visible page uses row nodes. Channel surfing uses the full category.
+sub renderLiveGuidePage(target as Integer, focusGuide as Boolean)
+    chanList = m.liveChannels
+    pageSize = 120
+    if target < 0 or target >= chanList.Count() then target = 0
+    m.liveGuidePageStart = Int(target / pageSize) * pageSize
+    localIdx = target - m.liveGuidePageStart
+    limit = chanList.Count() - m.liveGuidePageStart
+    if limit > pageSize then limit = pageSize
+    headerLabel = m.liveGuideGroupTitle
     if m.liveGuideHeader <> invalid
-        m.liveGuideHeader.text = "LIVE TV GUIDE   •   " + TriboonFormatText(headerLabel) + " (" + chanList.Count().ToStr() + ")"
+        countText = chanList.Count().ToStr()
+        if chanList.Count() > pageSize
+            countText = (m.liveGuidePageStart + 1).ToStr() + "-" + (m.liveGuidePageStart + limit).ToStr() + " of " + countText
+        end if
+        m.liveGuideHeader.text = "LIVE TV GUIDE   •   " + TriboonFormatText(headerLabel) + " (" + countText + ")"
     end if
     if m.liveGuideClock <> invalid
         m.liveGuideClock.text = formatLiveGuideClock() + "   •   * Fav / Search   •   OK Watch"
     end if
 
     guideRoot = CreateObject("roSGNode", "ContentNode")
-    limit = chanList.Count()
-    if limit > 150 then limit = 150
     for i = 0 to limit - 1
-        ch = chanList[i]
+        ch = chanList[m.liveGuidePageStart + i]
         node = guideRoot.createChild("ContentNode")
         rawName = "Channel"
         if ch.name <> invalid and ch.name.ToStr() <> "" then rawName = ch.name.ToStr()
@@ -3987,23 +4087,39 @@ sub populateLiveGuideRows(headerLabel as String, chanList as Object, focusGuide 
         })
     end for
 
+    m.liveGuideLoadedBatches = {}
     if m.liveGuideList <> invalid
+        m.liveGuideRendering = true
         m.liveGuideList.content = guideRoot
-        m.liveGuideList.jumpToItem = 0
-        if focusGuide and m.activeView = "browse" and not m.navBar.isInFocusChain()
+        if limit > 0 then m.liveGuideList.jumpToItem = localIdx
+        if focusGuide and canFocusBrowseAfterLoad()
             m.liveGuideList.setFocus(true)
         end if
+        m.liveGuideRendering = false
     end if
 
-    m.liveGuideLoadedOffset = -1
     if limit > 0
-        syncLiveGuideFocusHeader(0)
-        fetchLiveGuideBatch(0)
+        syncLiveGuideFocusHeader(localIdx)
+        prefetchLiveGuideRows(localIdx)
     else
         if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "No matching channels"
         if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = "Press * (Options) to clear the channel search or pick another category."
     end if
 end sub
+
+' A floating-focus MarkupList handles ordinary arrows. At either boundary
+' the key bubbles to the scene, which swaps one page and focuses its edge.
+function moveLiveGuidePage(delta as Integer) as Boolean
+    if m.liveGuideList.content = invalid then return false
+    idx = m.liveGuideList.itemFocused
+    if idx < 0 then return false
+    if delta < 0 and idx <> 0 then return false
+    if delta > 0 and idx <> m.liveGuideList.content.getChildCount() - 1 then return false
+    target = m.liveGuidePageStart + idx + delta
+    if target < 0 or target >= m.liveChannels.Count() then return false
+    renderLiveGuidePage(target, true)
+    return true
+end function
 
 sub selectLiveGuideCategory(catIdx as Integer, focusGuide as Boolean)
     if m.liveGroups = invalid or catIdx < 0 or catIdx >= m.liveGroups.Count() then return
@@ -4094,22 +4210,47 @@ sub toggleLiveChannelFav(chId as String, chName as String)
         if ch.id <> invalid then cid = ch.id.ToStr()
         if cid <> "" and m.liveFavIds.DoesExist(cid) then favList.Push(ch)
     end for
-    hasFavGroup = (m.liveGroups.Count() > 1 and m.liveGroups[1].name = "Favorites")
+    refreshLiveFavorites(favList, chId)
+    apiRequest("iptv_fav", "POST", "/api/iptv/fav", { id: chId, on: nowFav }, true, 12)
+end sub
+
+sub refreshLiveFavorites(favList as Object, chId as String)
+    if m.liveGroups.Count() = 0 then return
+    hasFavGroup = (m.liveGroups.Count() > 1 and m.liveGroups[1].isFavorites = true)
+    editingFavorites = (hasFavGroup and m.liveSelectedCatIdx = 1)
     if hasFavGroup and favList.Count() > 0
         m.liveGroups[1].channels = favList
-        if m.liveCatList <> invalid and m.liveCatList.content <> invalid and m.liveCatList.content.getChildCount() > 1
+        if m.liveCatList <> invalid and m.liveCatList.content <> invalid
             fNode = m.liveCatList.content.getChild(1)
             if fNode <> invalid then fNode.chCount = favList.Count()
         end if
-    else if (not hasFavGroup and favList.Count() > 0) or (hasFavGroup and favList.Count() = 0)
-        curIdx = m.liveSelectedCatIdx
-        if curIdx < 0 then curIdx = 0
-        if m.activeView = "browse" and m.activeTab = "livetv" and m.liveSearchQuery = ""
-            rebuildLiveGuideGroups(curIdx, true)
-        end if
+    else if hasFavGroup
+        m.liveGroups.Delete(1)
+        if m.liveSelectedCatIdx > 0 then m.liveSelectedCatIdx = m.liveSelectedCatIdx - 1
+        renderLiveCategories(m.liveSelectedCatIdx)
+    else if favList.Count() > 0
+        allGroup = m.liveGroups.Shift()
+        m.liveGroups.Unshift({ name: "Favorites", channels: favList, isFavorites: true })
+        m.liveGroups.Unshift(allGroup)
+        if m.liveSelectedCatIdx > 0 then m.liveSelectedCatIdx = m.liveSelectedCatIdx + 1
+        renderLiveCategories(m.liveSelectedCatIdx)
     end if
 
-    apiRequest("iptv_fav", "POST", "/api/iptv/fav", { id: chId, on: nowFav }, true, 12)
+    ' Other groups and channel search already have the right row and focus.
+    ' Removing a favorite inside Favorites selects its successor, or the
+    ' same channel in All Channels when the final favorite disappears.
+    if not editingFavorites then return
+    target = findLiveChannelPos(m.liveChannels, chId, -1)
+    if favList.Count() = 0
+        target = findLiveChannelPos(m.liveAllChannels, chId, -1)
+    else if target >= favList.Count()
+        target = favList.Count() - 1
+    end if
+    grp = m.liveGroups[m.liveSelectedCatIdx]
+    m.liveChannels = grp.channels
+    m.liveGuideGroupTitle = grp.name
+    if m.activeView = "player" then m.liveChannelPos = findLiveChannelPos(m.liveChannels, chId, -1)
+    renderLiveGuidePage(target, true)
 end sub
 
 sub handleIptvFav(res as Object)
@@ -4124,12 +4265,19 @@ sub handleIptvFav(res as Object)
     end if
 end sub
 
+sub prefetchLiveGuideRows(idx as Integer)
+    startOffset = Int(idx / 40) * 40
+    fetchLiveGuideBatch(startOffset)
+    if idx - startOffset >= 28 then fetchLiveGuideBatch(startOffset + 40)
+    if idx - startOffset < 12 and startOffset > 0 then fetchLiveGuideBatch(startOffset - 40)
+end sub
+
 sub fetchLiveGuideBatch(startOffset as Integer)
     if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
     total = m.liveGuideList.content.getChildCount()
     if startOffset >= total then return
-    if startOffset <= m.liveGuideLoadedOffset then return
-    m.liveGuideLoadedOffset = startOffset
+    if m.liveGuideLoadedBatches.DoesExist(startOffset.ToStr()) then return
+    m.liveGuideLoadedBatches[startOffset.ToStr()] = true
 
     endIdx = startOffset + 39
     if endIdx >= total then endIdx = total - 1
@@ -4243,7 +4391,8 @@ sub syncLiveGuideFocusHeader(rowIdx as Integer)
 end sub
 
 sub onLiveCatFocused()
-    if m.liveCatList = invalid then return
+    if m.liveGuideRendering then return
+    if m.liveCatList = invalid or not m.liveCatList.isInFocusChain() then return
     idx = m.liveCatList.itemFocused
     if idx >= 0 and idx < m.liveGroups.Count() and idx <> m.liveSelectedCatIdx
         selectLiveGuideCategory(idx, false)
@@ -4259,6 +4408,7 @@ sub onLiveCatSelected()
 end sub
 
 sub onLiveGuideRowFocused()
+    if m.liveGuideRendering then return
     if m.liveGuideList = invalid or m.liveGuideList.content = invalid then return
     idx = m.liveGuideList.itemFocused
     if idx < 0 or idx >= m.liveGuideList.content.getChildCount() then return
@@ -4266,9 +4416,7 @@ sub onLiveGuideRowFocused()
     if m.liveGuideClock <> invalid
         m.liveGuideClock.text = formatLiveGuideClock() + "   •   * Fav / Search   •   OK Watch"
     end if
-    if idx >= m.liveGuideLoadedOffset + 28
-        fetchLiveGuideBatch(m.liveGuideLoadedOffset + 40)
-    end if
+    prefetchLiveGuideRows(idx)
 end sub
 
 sub onLiveGuideRowSelected()
@@ -4759,7 +4907,8 @@ sub onBrowseGridItemFocused()
         end if
     else if Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
         if idx >= totalItems - 21
-            loadLibraryTabRows(m.activeTab, m.libViewItems.Count())
+            m.libViewEmptyPages = 0
+            loadLibraryTabRows(m.activeTab, m.libViewNextOffset)
         end if
     else if isCatalogTabKey(m.activeTab) and m.discoverBaseQuery <> "" and not m.discoverDone and m.discoverInflight = 0
         if idx >= totalItems - 21
@@ -8379,6 +8528,14 @@ sub stopPlayerAndReturn()
     m.videoPlayer.control = "stop"
     m.videoPlayer.content = invalid
     if wasLive
+        if m.activeTab = "livetv" and m.liveChannelPos >= 0 and m.liveGuideList <> invalid
+            localIdx = m.liveChannelPos - m.liveGuidePageStart
+            if localIdx >= 0 and m.liveGuideList.content <> invalid and localIdx < m.liveGuideList.content.getChildCount()
+                m.liveGuideList.jumpToItem = localIdx
+            else
+                renderLiveGuidePage(m.liveChannelPos, false)
+            end if
+        end if
         showView("browse")
     else if m.detailContext <> invalid
         showView("detail")
@@ -9240,6 +9397,8 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 return true
             end if
         else if m.activeTab = "livetv" and m.liveGuideList <> invalid and m.liveGuideList.isInFocusChain()
+            if key = "up" then return moveLiveGuidePage(-1)
+            if key = "down" then return moveLiveGuidePage(1)
             if key = "left"
                 if m.liveCatList <> invalid
                     m.liveCatList.setFocus(true)
@@ -9327,6 +9486,14 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 return true
             else if key = "down" or key = "back"
                 updateBrowseFilterBarVisuals(false)
+                if key = "down" and Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.browseHasRows
+                    if not m.libViewLoading
+                        m.libViewEmptyPages = 0
+                        loadLibraryTabRows(m.activeTab, m.libViewNextOffset)
+                    end if
+                    updateBrowseFilterBarVisuals(true)
+                    return true
+                end if
                 if key = "back" and m.activeTab = "watchlist" and not m.browseHasRows
                     m.navBar.setFocus(true)
                     updateNavBarVisuals(true)
@@ -9337,6 +9504,13 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 return true
             end if
         else if m.browseGrid <> invalid and m.browseGrid.isInFocusChain()
+            if key = "down" and Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
+                if not m.browseHasRows or m.browseGrid.itemFocused >= m.libViewRenderedCount - 7
+                    m.libViewEmptyPages = 0
+                    loadLibraryTabRows(m.activeTab, m.libViewNextOffset)
+                    return true
+                end if
+            end if
             if key = "up" and m.browseFilterBar <> invalid and m.browseFilterBar.visible
                 syncBrowseHeroToFocused()
                 m.browseFilterBar.setFocus(true)

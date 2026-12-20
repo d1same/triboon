@@ -52,13 +52,54 @@ function hasArabicScript(s) {
   return ARABIC_SCRIPT.test(String(s || ''));
 }
 
-// Release/quality and country tags that are not part of a title: [1080p], [4K], (IR), (TR).
-const NAME_TAG = /\[\s*(?:\d{3,4}[pi]|4k|uhd|fhd|hd|sd)\s*\]|\((?:[A-Z]{2})\)/g;
+// Keep the source spelling for display and TMDB requests. Comparison and local
+// search fold tonos/accents and both Greek sigmas. Do not strip arbitrary marks
+// from other scripts: Hindi vowels and the breve in Russian й are meaningful.
+function foldLibraryText(s) {
+  const raw = String(s || '');
+  if (!/[^\x00-\x7f]/.test(raw)) return raw.toLowerCase();
+  return foldPersian(raw)
+    .replace(/[\p{Script=Latin}\p{Script=Greek}][\p{Script=Latin}\p{Script=Greek}\u0300-\u036f]*/gu, foldDiacritics)
+    .replace(/ς/g, 'σ');
+}
+
+function hasNonLatinLetters(s) {
+  return /\p{L}/u.test(s.replace(/\p{Script=Latin}/gu, ''));
+}
+
+// Split bilingual aliases only at a real change of script. Keep all numerals,
+// accents and punctuation with their words, e.g. "City 2 شهر ۲". Multiple
+// script changes are ambiguous and can only match as a complete title.
+function bilingualAliases(text) {
+  const letters = text.matchAll(/\p{L}/gu);
+  let firstLatin, split;
+  for (const m of letters) {
+    const latin = /\p{Script=Latin}/u.test(m[0]);
+    if (firstLatin === undefined) firstLatin = latin;
+    else if (firstLatin !== latin) split ??= m.index;
+    else if (split !== undefined) return null;
+  }
+  if (split === undefined) return null;
+  const left = text.slice(0, split).replace(/[\s\-–—|,:/([{]+$/u, '');
+  const right = text.slice(split).replace(/[\s)\]}]+$/u, '');
+  // A Roman sequel number belongs to the title, never to a second script alias.
+  if (/^[ivx]{1,5}$/i.test(firstLatin ? left : right)) return null;
+  return firstLatin ? { latin: left, native: right } : { latin: right, native: left };
+}
+
+function titleKey(text) {
+  const words = foldLibraryText(text).match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) || [];
+  // Persian words are frequently joined by ZWNJ or spaces interchangeably.
+  return words.join(' ').replace(/(?<=\p{Script=Arabic}) (?=\p{Script=Arabic})/gu, '');
+}
+
+// Country codes stay case-sensitive. Quality labels occur in both cases.
+const NAME_TAG = /\[\s*(?:\d{3,4}[pPiI]|4[kK]|[uUfF]?[hH][dD]|[sS][dD])\s*\]|\((?!(?:II|IV|VI|IX|XI|XV|XX)\))[A-Z]{2}\)/g;
 // A provider's country prefix at the very start of a name: "IR - Show", "|IR| Show".
-const NFO_PREFIX = /^\s*(?:\|\s*IR\s*\||IR\s*[-–—]\s)\s*/;
+const NFO_PREFIX = /^\s*(?:\|\s*(?:IR|GR)\s*\||(?:IR|GR)\s*[-–—]\s)\s*/;
 // A hand-written NFO <title> is shown as written (owner rule 2026-11-14), but a downloader writes
 // the provider's raw name there ("IR - Show شو [1080p]"). Clean it like a folder name: drop the
-// release and country tags and a leading IR prefix, keep every word. The year is left in place for
+// release and country tags and an IR or GR prefix, keep every word. The year is left in place for
 // the caller. An empty result means the NFO gave no title.
 function cleanNfoTitle(title) {
   const raw = String(title || '');
@@ -73,8 +114,8 @@ function cleanNfoTitle(title) {
   return out.replace(NFO_PREFIX, '').replace(/\(\s*\)|\[\s*\]/g, ' ').replace(/\s+/g, ' ')
     .replace(/^[\s\-–—|,;:]+|[\s\-–—|,;:]+$/g, '').trim();
 }
-// A year token: Gregorian 19xx/20xx or a Solar Hijri 13xx/14xx (Iranian calendar), bare or in ().
-const YEAR_TOKEN = /(^|[\s._(\[-])\(?((?:19|20)\d{2}|1[34]\d{2})\)?(?=$|[\s._)\]-])/g;
+// A year token: Gregorian 19xx/20xx or Solar Hijri 13xx/14xx, bare or in () or [].
+const YEAR_TOKEN = /[(\[]\s*((?:19|20)\d{2}|1[34]\d{2})\s*[)\]]|(?:^|[\s._-])((?:19|20)\d{2}|1[34]\d{2})(?=$|[\s._-])/g;
 
 function solarToGregorian(y) {
   const n = parseInt(y, 10);
@@ -83,19 +124,29 @@ function solarToGregorian(y) {
 }
 
 // Shown title + comparable words for a folder or file name.
-//   display: the folder name without its year and release tags ("Do Sag (2025) دو سگ" -> "Do Sag دو سگ").
-//            A scene-style tail after the year with no Persian letters is dropped
+//   display: the folder name without its bracketed year and release tags ("Do Sag (2025) دو سگ" -> "Do Sag دو سگ").
+//            A scene-style tail after the year with no original-script alias is dropped
 //            ("Wonder.Woman.1984.2020.1080p" -> "Wonder Woman 1984").
 //   year:    Gregorian year as a string (a Solar Hijri 1382 becomes 2003), or null.
 //   latin / persian: comparable words of each script (Persian ones folded).
 function libraryNameParts(label, opts = {}) {
   let raw = String(label || '');
-  if (opts.file) raw = raw.replace(VIDEO_EXT, '');
-  const digits = asciiDigits(raw); // same length as raw
-  const keep = [...raw];
-  const blank = (from, to) => { for (let i = from; i < to; i++) keep[i] = ' '; };
-  for (const m of digits.matchAll(NAME_TAG)) blank(m.index, m.index + m[0].length);
-  const scrubbed = keep.join('');
+  let sceneTail = false;
+  if (opts.file) {
+    raw = raw.replace(VIDEO_EXT, '');
+    // A loose scene file may have resolution and codec tags but no year.
+    const tag = /[._ -]+(?:480|576|720|1080|2160|4320)[pi](?:[._ -].*)?$/i.exec(raw);
+    if (tag && !hasNonLatinLetters(tag[0])) {
+      sceneTail = true;
+      raw = raw.slice(0, tag.index);
+    }
+  }
+  // RegExp indexes are UTF-16 offsets. Use the same units when blanking tags
+  // even if the title contains supplementary characters (e.g. emoji).
+  const digits = asciiDigits(raw);
+  const keep = raw.split('');
+  for (const m of digits.matchAll(NAME_TAG)) keep.fill(' ', m.index, m.index + m[0].length);
+  const scrubbed = keep.join('').replace(NFO_PREFIX, '');
   const scrubbedDigits = asciiDigits(scrubbed);
   let last = null;
   for (const m of scrubbedDigits.matchAll(YEAR_TOKEN)) last = m;
@@ -103,42 +154,30 @@ function libraryNameParts(label, opts = {}) {
   let matchText = scrubbed;
   let year = null;
   if (last) {
-    const start = last.index + last[1].length;
-    const end = last.index + last[0].length;
-    const before = scrubbed.slice(0, start);
-    const after = scrubbed.slice(end);
-    // A name that is only a number (1917, 2012) keeps the number as its title. A number title with
-    // its year after it ("1917 (2019)", "300 (2006)") is a title plus a year, as in 3.4.13.
-    if (/[\p{L}]/u.test(before + after) || /\d/.test(before)) {
-      year = String(solarToGregorian(last[2]));
-      const persianTail = hasArabicScript(after);
-      // Words for matching never include the release year (same cut as parseLibraryName).
-      matchText = persianTail ? `${before} ${after}` : before;
-      // The shown name drops "(2025)" and a scene tail after the year, but a bare number with
-      // nothing after it may be part of the title ("Blade Runner 2049"), and a bare year in front
-      // of the Persian half tells parts apart ("Gol 1390 گل"): those stay.
-      const bare = !scrubbed.slice(start, end).includes('(');
-      const yearText = scrubbed.slice(start, end);
-      if (bare && !after.trim()) display = `${before} ${yearText}`;
-      else if (bare && persianTail) display = `${before} ${yearText} ${after}`;
-      else display = matchText;
+    const before = scrubbed.slice(0, last.index);
+    const after = scrubbed.slice(last.index + last[0].length);
+    const bare = !!last[2];
+    // A bare leading number (1917, 2001 A Space Odyssey) belongs to the title.
+    if (/[\p{L}\p{N}]/u.test(before) || (!bare && /\p{L}/u.test(after))) {
+      year = String(solarToGregorian(last[1] || last[2]));
+      const aliasAfterYear = hasNonLatinLetters(after) || (!before.trim() && !bare)
+        || (hasNonLatinLetters(before) && /^\s*\p{L}/u.test(after) && !/^\s*(?:WEB[ .-]?(?:DL|Rip)|Blu[ .-]?Ray|HDTV|HDR)\b/i.test(after));
+      // A release year between aliases is metadata, not part of either title.
+      matchText = aliasAfterYear ? before + ' ' + after : before;
+      if (!(bare && ((!after.trim() && !sceneTail) || aliasAfterYear))) display = matchText;
     }
   }
   const tidy = (s) => s.replace(/[._]+/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ')
     .replace(/\s+/g, ' ').replace(/^[\s\-,;|:]+|[\s\-,;|:]+$/g, '').trim();
   display = tidy(display) || raw.replace(/[._]+/g, ' ').trim();
   const text = tidy(matchText) || display;
-  // Latin words fold accents the way the Usenet matcher does (Şeref -> seref, Amélie -> amelie).
-  const words = foldDiacritics(foldPersian(text)).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const words = foldLibraryText(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const latin = words.filter((w) => /^[a-z0-9]+$/.test(w));
   const persian = words.filter((w) => hasArabicScript(w));
-  // The Latin half as written (apostrophes, '&'), for the existing Latin title rules.
-  const latinText = text.replace(/[؀-ۿݐ-ݿ‌]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return { display, year, latin, persian, latinText };
-}
-
-function persianKey(words) {
-  return (words || []).join('');
+  const native = hasNonLatinLetters(text);
+  const aliases = native && /\p{Script=Latin}/u.test(text) ? bilingualAliases(text) : null;
+  const latinText = native ? aliases?.latin || '' : text;
+  return { display, year, latin, persian, latinText, text, native, aliases };
 }
 
 function yearsAgree(a, b) {
@@ -147,32 +186,55 @@ function yearsAgree(a, b) {
   return Math.abs(x - y) <= 1;
 }
 
-// Does a local folder/file name AGREE with one TMDB candidate? A weak match is worse than none:
-//   - Persian words in the name: a candidate with a Persian title must have the SAME Persian words
-//     (spelling-folded, spaces and ZWNJ ignored); Kaval is not Kavalda, a lone year is never enough.
-//   - A name with Persian AND Latin words may bind a non-Persian candidate (dubbed foreign films)
-//     only when the Latin words agree AND both sides carry a year within one year.
-//   - Latin-only names keep the existing Latin rules (articles, catalog halves, Crystal != Crystal Skull).
-//   - Movies need the years within one year when both sides have one; TV shows do not (a folder year
-//     is often the latest season).
+// A native-script title is stronger evidence than a Latin alias and a year.
+// Catalog titles already exclude release metadata. Parsing them as filenames
+// would strip real title numbers and bind unrelated sequels or remakes.
+function matchStrength(f, year, list, hitYear, kind) {
+  if (!list.length) return 0;
+  if (!isTvKind(kind) && !yearsAgree(year, hitYear)) {
+    // An unbracketed number can be a title word, e.g. "Glass Runner 2049".
+    return f.display !== f.text && list.some(t => titleKey(t) === titleKey(f.display)) ? 2 : 0;
+  }
+  if (!f.native) {
+    const latinTitles = list.filter(t => !hasNonLatinLetters(t));
+    return f.latin.length && libraryTitleMatchesAny(f.latinText, year, latinTitles, hitYear || year, kind) ? 2 : 0;
+  }
+  const nativeTitles = list.filter(hasNonLatinLetters);
+  const full = titleKey(f.text);
+  if (nativeTitles.some(t => titleKey(t) === full)) return 2;
+  if (!f.aliases) return 0;
+  const { latin, native } = f.aliases;
+  const numbers = s => (foldLibraryText(s).match(/\p{N}+/gu) || []).join(' ');
+  const latinNums = numbers(latin), nativeNums = numbers(native);
+  // Neither half can silently discard a sequel number from the other half.
+  if (nativeTitles.length) {
+    if (latinNums && latinNums !== nativeNums) {
+      // A bilingual release may put a second copy of the sequel number
+      // before RTL text ("Gate 2 (2011) ۲ دروازه"). Require *both* catalog
+      // names, including every digit. Never accept just the unnumbered alias.
+      const latinKeys = list.filter(t => !hasNonLatinLetters(t)).map(titleKey);
+      for (const t of nativeTitles) {
+        const key = titleKey(t);
+        const reversed = hasArabicScript(t) && /^(.*) (\d+)$/.exec(key);
+        for (const l of latinKeys) {
+          if (l && (full === l + ' ' + key || full === key + ' ' + l
+              || (reversed && full === l + ' ' + reversed[2] + ' ' + reversed[1]))) return 2;
+        }
+      }
+      return 0;
+    }
+    return nativeTitles.some(t => titleKey(t) === titleKey(native)) ? 2 : 0;
+  }
+  if (!year || !hitYear || !yearsAgree(year, hitYear)) return 0;
+  if (nativeNums && nativeNums !== latinNums) return 0;
+  return libraryTitleMatchesAny(latin, year, list, hitYear, kind) ? 1 : 0;
+}
+
 function libraryNameAgrees(label, labelYear, titles, hitYear, kind, opts = {}) {
   const f = libraryNameParts(label, opts);
   const year = f.year || (labelYear ? String(solarToGregorian(asciiDigits(labelYear))) : null);
   const list = (titles || []).map((t) => String(t || '').trim()).filter(Boolean);
-  if (!list.length) return false;
-  const tv = isTvKind(kind);
-  const yearOk = tv || yearsAgree(year, hitYear);
-  const candPersian = list.filter(hasArabicScript).map((t) => persianKey(libraryNameParts(t).persian)).filter(Boolean);
-  if (f.persian.length) {
-    const latinWords = f.latin.filter((w) => /[a-z]/.test(w));
-    if (candPersian.length) return yearOk && candPersian.includes(persianKey(f.persian));
-    if (!latinWords.length) return false;
-    if (!year || !hitYear || !yearsAgree(year, hitYear)) return false;
-    return libraryTitleMatchesAny(f.latinText || f.latin.join(' '), year, list, hitYear, kind);
-  }
-  // Latin-only and digits-only names (1917, 2012) keep the old rules, which anchor on the words.
-  if (f.latin.length) return libraryTitleMatchesAny(f.latinText || f.latin.join(' '), year, list, hitYear || year, kind);
-  return false;
+  return matchStrength(f, year, list, hitYear, kind) > 0;
 }
 
 function coreWords(words) {
@@ -204,9 +266,14 @@ function uniqueHalfEqualsFile(tmdbTitle, fileWanted, kind) {
 }
 
 function libraryTitleMatches(fileTitle, fileYear, tmdbTitle, tmdbYear, kind) {
-  const fileWanted = parseWantedTitle([fileTitle, fileYear].filter(Boolean).join(' '));
+  if (!isTvKind(kind) && !yearsAgree(fileYear, tmdbYear)) return false;
+  if (hasNonLatinLetters(String(fileTitle || '')) || hasNonLatinLetters(String(tmdbTitle || ''))) {
+    const key = titleKey(fileTitle);
+    return !!key && key === titleKey(tmdbTitle);
+  }
+  const fileWanted = parseWantedTitle([asciiDigits(fileTitle), fileYear].filter(Boolean).join(' '));
   if (!fileWanted.words.length) return false;
-  const tmdbStr = String(tmdbTitle || '');
+  const tmdbStr = asciiDigits(tmdbTitle);
   if (releaseMatches(tmdbStr, fileWanted)) return true;
   const tmdbWanted = parseWantedTitle([tmdbTitle, tmdbYear].filter(Boolean).join(' '));
   const fileCore = coreWords(fileWanted.words);
@@ -227,22 +294,28 @@ function libraryTitleMatchesAny(fileTitle, fileYear, titles, tmdbYear, kind) {
 // half of "Do Sag (2025) دو سگ" is what proves a Persian candidate.
 function pickLibraryTmdbHit(results, label, year, kind, opts = {}) {
   const list = Array.isArray(results) ? results : [];
+  const f = libraryNameParts(label, opts);
+  const expected = f.year || (year ? String(solarToGregorian(asciiDigits(year))) : null);
+  let best = null, bestScore = 0;
   for (const hit of list) {
     if (!hit || typeof hit !== 'object') continue;
     const hitYear = String(hit.release_date || hit.first_air_date || '').slice(0, 4) || null;
-    if (libraryNameAgrees(label, year, tmdbHitTitles(hit), hitYear, kind, opts)) return hit;
+    const strength = matchStrength(f, expected, tmdbHitTitles(hit), hitYear, kind);
+    if (!strength) continue;
+    // Prefer the exact year among equally good titles. Keep result order on a tie.
+    const score = 2 * strength + (expected && expected === hitYear ? 1 : 0);
+    if (score > bestScore) { best = hit; bestScore = score; }
+    if (strength === 2 && (!expected || expected === hitYear)) break;
   }
-  return null;
+  return best;
 }
 
-// TMDB search texts for a name, best first: the whole cleaned name, then its Persian half, then its
-// Latin half ("Golbarg گلبرگ" -> "Golbarg گلبرگ", "گلبرگ", "Golbarg"). Tags like [1080p] never reach TMDB.
+// Search the complete display title and at most two original-spelling aliases.
 function libraryTmdbQueries(label, opts = {}) {
   const p = libraryNameParts(label, opts);
   const out = [p.display];
-  const fa = (p.display.match(/[؀-ۿ‌][؀-ۿ‌\s]*/g) || []).join(' ').replace(/\s+/g, ' ').trim();
-  const la = p.display.replace(/[؀-ۿ‌]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (fa && /[\p{L}]/u.test(la)) { out.push(fa); out.push(la); }
+  if (p.aliases) out.push(p.aliases.native, p.aliases.latin);
+  else if (p.year && p.text !== p.display) out.push(p.text);
   return [...new Set(out.filter(Boolean))].slice(0, 3);
 }
 
@@ -258,6 +331,9 @@ function libraryFileLabel(item) {
   const dirBase = dir ? path.basename(dir) : '';
   if (!fileBase) return dirBase;
   if (!dirBase) return fileBase;
+  // New scan rows display the folder name even when the media file is
+  // generically named video.mp4. Check the actual path before trusting it.
+  if (item.kind === 'movie' && item.titleSource === 'folder' && libraryNameParts(dirBase).display === item.title) return dirBase;
   const fileParsed = parseLibraryName(fileBase);
   const dirParsed = parseLibraryName(dirBase);
   if (dirParsed.title && fileParsed.title) {
@@ -297,39 +373,44 @@ function libraryScanUsesLocalMetaOnly(lib, matchOverride, nfoLocal) {
 }
 
 // A season sub-folder: "Season 01", "Specials", "فصل ۱", "S02".
-function isLibrarySeasonDir(name) {
-  const n = foldPersian(name).trim();
-  return /season|specials/i.test(n) || /^(?:فصل|سری)\s*\d{1,3}\b/.test(n) || /^s\d{1,2}$/i.test(n);
-}
-
+// Match complete season markers. "Open Season (2006)" and "Specials Edition"
+// are titles; a prefix like "Show - Season 02" is common on real shares.
+const FA_SEASON_NAMES = ['اول', 'دوم', 'سوم', 'چهارم', 'پنجم', 'ششم', 'هفتم', 'هشتم', 'نهم', 'دهم'];
 function librarySeasonFromDir(name) {
-  const n = foldPersian(name);
-  if (/specials/i.test(n)) return 0;
-  const m = /(?:season|فصل|سری|^s)\s*0*(\d{1,3})/i.exec(n);
-  return m ? +m[1] : null;
+  const n = foldLibraryText(name).replace(/[._-]+/g, ' ').trim();
+  if (n === 'specials') return 0;
+  if (n === 'season') return 1;
+  const m = /^s(\d{1,3})$/.exec(n)
+    || /(?:^|\s)(?:season|فصل|سری|الموسم|σεζον|κυκλοσ|saison|temporada|staffel|sezon|сезон)\s*(\d{1,3})(?![\p{N}\p{L}])/u.exec(n)
+    || /^(\d{1,3})(?:οσ)?\s*κυκλοσ$/.exec(n);
+  if (m) return +m[1];
+  const ord = /(?:^|\s)(?:فصل|سری)\s+(\S+)$/.exec(n);
+  const ix = ord ? FA_SEASON_NAMES.indexOf(ord[1]) : -1;
+  return ix < 0 ? null : ix + 1;
 }
 
-// Episode number from a video file name.
-//   strong: S01E02 / 1x02 (always an episode)
-//   weak:   E001, EP001, Episode 1, قسمت ۱, or a bare number ("10.mp4") - only trusted inside a
-//           season folder or when a folder holds several such files.
+function isLibrarySeasonDir(name) {
+  return librarySeasonFromDir(name) !== null;
+}
+
+// Explicit season/episode pairs override the folder. A lone episode marker
+// needs context (season directory or other episodes). Never read the final
+// letter of a Persian title like "عشق ۲" as the abbreviation ق.
 function libraryEpisodeNumber(fileName, opts = {}) {
-  const base = foldPersian(String(fileName || '').replace(VIDEO_EXT, ''));
-  let m = /s(\d{1,2})[ ._-]?e(\d{1,3})/i.exec(base);
+  const base = foldLibraryText(String(fileName || '').replace(VIDEO_EXT, ''));
+  let m = /s(\d{1,3})[ ._-]?e(\d{1,4})(?!\d)/.exec(base)
+    || /(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?!\d)/.exec(base);
   if (m) return { s: +m[1], e: +m[2], strong: true };
-  m = /(?:^|[^a-z0-9])(\d{1,2})x(\d{1,3})(?![0-9])/i.exec(base);
-  if (m && !/\d{3,4}x\d{3,4}/.test(base.slice(Math.max(0, m.index - 2), m.index + m[0].length + 2))) {
-    return { s: +m[1], e: +m[2], strong: true };
+  const season = Number.isInteger(opts.season) ? opts.season : 1;
+  m = /(?:^|[^\p{L}\p{N}])(?:episode|ep|e|قسمت|ق|الحلقه|επεισοδιο|episodio|folge|bolum|серия)[ ._-]*(\d{1,4})(?!\d)/u.exec(base);
+  if (m && +m[1] > 0) {
+    const explicit = m.index ? librarySeasonFromDir(base.slice(0, m.index)) : null;
+    if (explicit !== null) return { s: explicit, e: +m[1], strong: true };
+    return opts.strongOnly ? null : { s: season, e: +m[1], strong: false };
   }
   if (opts.strongOnly) return null;
-  const s = Number.isInteger(opts.season) ? opts.season : 1;
-  m = /(?:^|[^a-z])(?:episode|ep|e)[ ._-]?(\d{1,4})(?![0-9])/i.exec(base);
-  if (m && +m[1] > 0) return { s, e: +m[1], strong: false };
-  m = /(?:قسمت|ق)\s*(\d{1,4})(?![0-9])/.exec(base);
-  if (m && +m[1] > 0) return { s, e: +m[1], strong: false };
   m = /^\s*(\d{1,4})\s*(?:\(\d+\))?\s*$/.exec(base);
-  if (m && +m[1] > 0) return { s, e: +m[1], strong: false };
-  return null;
+  return m && +m[1] > 0 ? { s: season, e: +m[1], strong: false } : null;
 }
 
 // The show folder name of an episode (skips a season folder).
@@ -524,6 +605,7 @@ function findLibraryArt(dir, { videoBase = '', wide = false, entries = null, rea
 module.exports = {
   cleanNfoTitle,
   foldPersian,
+  foldLibraryText,
   libraryNameParts,
   libraryNameAgrees,
   libraryTmdbQueries,

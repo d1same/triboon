@@ -104,7 +104,7 @@ struct TVDetailView: View {
 
     private func localWatchRow(for localItem: LocalItem) -> WatchRow? {
         guard let libId = localSource?.libId else { return nil }
-        return appState.watchRow(forKey: "local:\(libId):\(localItem.idx)")
+        return appState.watchRow(forKey: localItem.resumeKey(libId: libId))
     }
 
     private var movieResumeRow: WatchRow? {

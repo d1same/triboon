@@ -781,7 +781,8 @@ private struct TVHomeShelfTab: View {
                 artUrl: nil,
                 thumbUrl: nil,
                 tmdbId: meta.tmdbId,
-                episodeCount: nil
+                episodeCount: nil,
+                watchKey: row.key
             )
             await appState.playLocalItem(libId: libId, item: item, resumeAt: row.position, startFraction: row.resumeFraction)
             return
@@ -1596,7 +1597,9 @@ private struct TVSingleLibraryTab: View {
     @State private var filterText = ""
     @State private var isLoading = true
     @State private var isLoadingMore = false
-    @State private var hasMore = true
+    @State private var nextOffset: Int?
+    @State private var revision = 0
+    @State private var loadFailed = false
     @State private var loadMoreTask: Task<Void, Never>?
     @State private var lastFocusedItemId: String?
     @Namespace private var libFocusScope
@@ -1604,14 +1607,24 @@ private struct TVSingleLibraryTab: View {
     private let pageSize = 60
     private let maxLoadedItems = 1200
 
-    private var filteredItems: [LocalItem] {
-        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return items }
-        return items.filter { $0.title.localizedCaseInsensitiveContains(q) }
+    @State private var loadedRequest: LibraryRequest?
+
+    private struct LibraryRequest: Equatable {
+        let libId: String
+        let profileId: String
+        let origin: String?
+        let userId: String?
+        let query: String
+    }
+
+    private var request: LibraryRequest {
+        LibraryRequest(libId: library.id, profileId: appState.activeProfileId,
+                       origin: appState.serverOrigin, userId: appState.user?.id,
+                       query: filterText.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     var body: some View {
-        let shownItems = filteredItems
+        let shownItems = loadedRequest == request ? items : []
         VStack(alignment: .leading, spacing: 22) {
             HStack(spacing: 20) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1648,10 +1661,13 @@ private struct TVSingleLibraryTab: View {
                 .padding(.top, 80)
                 Spacer()
             } else if shownItems.isEmpty {
-                Text("No items in \(library.name).")
+                Text(loadFailed ? "Could not load \(library.name)." :
+                    (nextOffset != nil ? "No matches on these pages." :
+                        (request.query.isEmpty ? "No items in \(library.name)." : "No matching titles.")))
                     .font(.callout)
                     .foregroundStyle(TVTheme.muted)
                     .padding(.top, 40)
+                moreButton
                 Spacer()
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -1676,8 +1692,7 @@ private struct TVSingleLibraryTab: View {
                             .buttonStyle(TVQuietCardButtonStyle())
                             .prefersDefaultFocus(lastFocusedItemId == item.id, in: libFocusScope)
                             .onAppear {
-                                if filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                   index >= shownItems.count - 8 {
+                                if shownItems.count > 8 && index >= shownItems.count - 8 {
                                     loadMoreItems()
                                 }
                             }
@@ -1686,14 +1701,7 @@ private struct TVSingleLibraryTab: View {
                     .padding(.vertical, 12)
                     .padding(.bottom, 30)
 
-                    if isLoadingMore {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                        .padding(.bottom, 50)
-                    }
+                    moreButton
                 }
                 .focusScope(libFocusScope)
             }
@@ -1703,49 +1711,78 @@ private struct TVSingleLibraryTab: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(TVTheme.ink.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: library.id) {
+        .task(id: request) {
+            // Returning from a title should keep its poster and page in the grid.
+            guard loadedRequest != request || items.isEmpty else { return }
+            revision += 1
+            loadedRequest = nil
+            let current = request, generation = revision
             loadMoreTask?.cancel()
             loadMoreTask = nil
             items = []
             totalCount = nil
-            hasMore = true
+            nextOffset = nil
             isLoading = true
-            defer { isLoading = false }
-            guard let api = appState.api else { return }
-            if let resp = try? await api.fetchLibraryItems(libId: library.id, offset: 0, limit: pageSize), !Task.isCancelled {
-                items = resp.items
-                totalCount = resp.total
-                let tot = resp.total ?? Int.max
-                hasMore = !resp.items.isEmpty && resp.items.count >= pageSize && items.count < tot && items.count < maxLoadedItems
+            isLoadingMore = false
+            loadFailed = false
+            lastFocusedItemId = nil
+            if !current.query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
             }
+            await loadBatch(current, offset: 0, generation: generation)
         }
         .onDisappear {
+            revision += 1
             loadMoreTask?.cancel()
             loadMoreTask = nil
+            isLoadingMore = false
+        }
+    }
+
+    @ViewBuilder private var moreButton: some View {
+        if isLoadingMore {
+            ProgressView().padding(.bottom, 50)
+        } else if nextOffset != nil && items.count < maxLoadedItems {
+            Button(loadFailed ? "Retry" : "Load more") { loadMoreItems() }
+                .padding(.bottom, 50)
         }
     }
 
     private func loadMoreItems() {
-        guard !isLoading, !isLoadingMore, hasMore, items.count < maxLoadedItems, let api = appState.api else { return }
+        guard !isLoading, !isLoadingMore, let offset = nextOffset, items.count < maxLoadedItems,
+              (loadedRequest == request || (loadFailed && offset == 0)) else { return }
         isLoadingMore = true
-        let nextOffset = items.count
-        let libId = library.id
+        let current = request, generation = revision
         loadMoreTask = Task { @MainActor in
-            defer { isLoadingMore = false }
-            if let resp = try? await api.fetchLibraryItems(libId: libId, offset: nextOffset, limit: pageSize), !Task.isCancelled {
-                let existingIds = Set(items.map(\.id))
-                let fresh = resp.items.filter { !existingIds.contains($0.id) }
-                let remaining = max(0, maxLoadedItems - items.count)
-                if remaining > 0 {
-                    items.append(contentsOf: fresh.prefix(remaining))
-                }
-                if let t = resp.total { totalCount = t }
-                let tot = totalCount ?? Int.max
-                hasMore = !resp.items.isEmpty && resp.items.count >= pageSize && items.count < tot && items.count < maxLoadedItems
-            } else {
-                hasMore = false
-            }
+            await loadBatch(current, offset: offset, generation: generation)
         }
+    }
+
+    @MainActor private func loadBatch(_ current: LibraryRequest, offset: Int, generation: Int) async {
+        guard let api = appState.api else {
+            isLoading = false
+            isLoadingMore = false
+            nextOffset = offset
+            loadFailed = true
+            return
+        }
+        do {
+            let batch = try await api.fetchLibraryBatch(libId: current.libId, query: current.query, offset: offset, limit: pageSize)
+            guard !Task.isCancelled, request == current, generation == revision else { return }
+            var seen = Set(items.map(\.id))
+            let fresh = batch.items.filter { seen.insert($0.id).inserted }
+            items.append(contentsOf: fresh.prefix(max(0, maxLoadedItems - items.count)))
+            loadedRequest = current
+            totalCount = batch.total
+            nextOffset = batch.nextOffset
+            loadFailed = false
+        } catch {
+            guard !Task.isCancelled, request == current, generation == revision else { return }
+            nextOffset = offset
+            loadFailed = true
+        }
+        isLoading = false
+        isLoadingMore = false
     }
 
     private func localArtURL(_ item: LocalItem) -> URL? {
@@ -2632,7 +2669,6 @@ private struct TVSettingsTab: View {
     @State private var section: TVSettingsSection = .profile
     @State private var showAddProfileSheet = false
     @State private var managingProfile: TriboonProfile?
-    @State private var pinInput: String = ""
     @State private var latestInvite: TriboonInvite?
     @State private var inviteMaxRank = 4
     @State private var userPendingRemoval: TriboonUser?
@@ -2713,35 +2749,8 @@ private struct TVSettingsTab: View {
             TVProfileManageSheet(appState: appState, profile: prof)
         }
         .sheet(item: $appState.pinPromptProfile) { locked in
-            VStack(spacing: 28) {
-                Text("Enter PIN for \(locked.name)")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                SecureField("PIN", text: $pinInput)
-                    .frame(width: 340)
-                if let err = appState.pinError, !err.isEmpty {
-                    Text(err)
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                }
-                HStack(spacing: 24) {
-                    Button("Unlock") {
-                        let code = pinInput
-                        Task {
-                            let ok = await appState.submitProfilePin(code)
-                            if ok { pinInput = "" }
-                        }
-                    }
-                    .buttonStyle(TVQuietActionButtonStyle(prominent: true))
-                    Button("Cancel") {
-                        pinInput = ""
-                        appState.cancelProfilePin()
-                    }
-                    .buttonStyle(TVQuietActionButtonStyle())
-                }
-            }
-            .padding(48)
-            .background(TVTheme.background)
+            TVProfilePinSheet(appState: appState, locked: locked)
+                .id(locked.id)
         }
         .onChange(of: appState.activeProfileId) { _, _ in
             latestInvite = nil
@@ -3066,12 +3075,14 @@ private struct TVSettingsTab: View {
                                         managingProfile = profile
                                     }
                                     .buttonStyle(TVQuietActionButtonStyle())
+                                    .accessibilityLabel("Avatar / PIN for \(profile.name)")
                                 }
                             }
                             .padding(.horizontal, 18)
                             .padding(.vertical, 12)
                             .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+                            .focusSection()
                         }
                     }
 
@@ -3101,6 +3112,7 @@ private struct TVSettingsTab: View {
                         .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
                         .padding(.top, 4)
+                        .focusSection()
                     }
                 }
             }
@@ -3123,6 +3135,9 @@ private struct TVSettingsTab: View {
                 }
                 .buttonStyle(TVQuietActionButtonStyle(destructive: true))
             }
+            // Bridge the horizontal gap to the right-aligned skip-picker controls above.
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
         }
     }
 

@@ -346,8 +346,10 @@
       state.skipSegments = [];
       state.skipUsed = {};
     }
+    const nextMode = sessionMode(session, state.mode);
+    if (state.token !== nextToken || state.mode !== nextMode) clearPendingSeek();
     state.token = nextToken;
-    state.mode = sessionMode(session, state.mode);
+    state.mode = nextMode;
     if (session.kind) state.kind = text(session.kind, 24);
     else if (state.mode === 'live') state.kind = 'direct';
     state.title = text(session.title || state.title, 300);
@@ -537,6 +539,7 @@
         announce('Playback stopped');
         break;
       case 'closed':
+        clearPendingSeek();
         sawFirstFrame = false;
         loadingStarted = false;
         loadingHot = false;
@@ -779,7 +782,7 @@
     requestAnimationFrame(() => {
       const selected = list.querySelector('.selected:not([disabled])');
       const first = list.querySelector('button:not([disabled])');
-      (selected || first || $('menuClose')).focus({ preventScroll: true });
+      if ($('menu').classList.contains('open')) focusPlayerControl(selected || first || $('menuClose'));
     });
   }
 
@@ -1008,6 +1011,7 @@
   function openStats() {
     closePanels();
     renderStats();
+    $('statsList').scrollTop = 0;
     $('stats').classList.add('open');
     $('stats').setAttribute('aria-hidden', 'false');
     showControls(false);
@@ -1015,6 +1019,14 @@
   }
 
   function togglePlayback() { send('toggle'); }
+  // A queued seek would otherwise dispatch with the replacement episode's token.
+  function clearPendingSeek() {
+    clearTimeout(pendingSeekTimer);
+    pendingSeekTimer = null;
+    pendingSeekDelta = 0;
+    timelinePreview = null;
+  }
+
   function seekRelative(seconds) {
     if (state.mode === 'live') return;
     pendingSeekDelta += finite(seconds);
@@ -1169,13 +1181,26 @@
       .filter((el) => el.offsetParent !== null);
   }
 
+  function focusPlayerControl(control) {
+    control.focus({ preventScroll: true });
+    if (control.closest('#menuList')) control.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   function moveFocus(direction) {
-    const root = $('menu').classList.contains('open') ? $('menu') : ($('stats').classList.contains('open') ? $('stats') : $('controls'));
+    // Technical details has only one button. Scroll the data while Close keeps focus.
+    if ($('stats').classList.contains('open')) {
+      const list = $('statsList');
+      const end = Math.max(0, list.scrollHeight - list.clientHeight);
+      const step = Math.ceil(list.clientHeight * 0.75);
+      list.scrollTop = Math.max(0, Math.min(end, list.scrollTop + direction * step));
+      return;
+    }
+    const root = $('menu').classList.contains('open') ? $('menu') : $('controls');
     const focusables = visibleFocusables(root);
     if (!focusables.length) return;
     let index = focusables.indexOf(document.activeElement);
     if (index < 0) index = direction > 0 ? -1 : 0;
-    focusables[(index + direction + focusables.length) % focusables.length].focus({ preventScroll: true });
+    focusPlayerControl(focusables[(index + direction + focusables.length) % focusables.length]);
   }
 
   function handleBack(exitFullscreenFirst = false) {
@@ -1266,7 +1291,8 @@
       else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') { event.preventDefault(); moveFocus(-1); }
       return;
     }
-    if (rangeFocused) return;
+    // Keep native Left/Right adjustments but let the D-pad leave seek and volume.
+    if (rangeFocused && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
     const activeControl = document.activeElement && document.activeElement.closest
       ? document.activeElement.closest('#controls') : null;
     if (!controlsWereHidden && activeControl && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {

@@ -56,6 +56,30 @@ private final class CatalogFixture: URLProtocol {
                 }
                 if url.path == "/api/play" { XCTAssertEqual(body["pickKey"] as? String, "release-12") }
                 json = ["prepared": true, "id": "episode-12"]
+            case "/api/libraries/greek/items", "/api/libraries/legacy/items", "/api/libraries/hidden/items", "/api/libraries/stale/items":
+                XCTAssertEqual(param("_pf"), "tv")
+                let offset = try XCTUnwrap(param("offset").flatMap(Int.init))
+                let limit = try XCTUnwrap(param("limit").flatMap(Int.init))
+                let q = try XCTUnwrap(param("q"))
+                XCTAssertEqual(limit, 60)
+                switch url.path {
+                case "/api/libraries/greek/items":
+                    XCTAssertEqual(q, "Αθήνα & Αθήνα")
+                    XCTAssertEqual(offset, 60)
+                    json = ["offset": 60, "limit": limit, "query": q, "total": 62, "hasMore": true,
+                            "items": [["idx": 81, "title": "Athens", "watchKey": "local:greek:aabbccddeeff"]]]
+                case "/api/libraries/legacy/items":
+                    XCTAssertEqual(q, "کیان")
+                    XCTAssertTrue([0, 60, 120].contains(offset))
+                    let rows: [[String: Any]] = offset == 60 ? [] :
+                        (offset == 0 ? [["idx": 3, "title": "Other"]] :
+                            [["idx": 9, "title": "Kian", "originalTitle": "كيان"]])
+                    json = ["offset": offset, "limit": limit, "items": rows, "hasMore": offset < 120]
+                case "/api/libraries/hidden/items":
+                    json = ["offset": offset, "limit": limit, "items": [], "hasMore": true]
+                default:
+                    json = ["offset": offset, "limit": limit, "query": "earlier", "items": [], "hasMore": false]
+                }
             case "/api/libraries/long/items":
                 XCTAssertEqual(param("showIdx"), "77")
                 let offset = try XCTUnwrap(param("offset").flatMap(Int.init))
@@ -99,6 +123,30 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(local.count, 301)
         XCTAssertEqual(local.last?.idx, 1300)
         XCTAssertEqual(local.last?.s, 13)
+    }
+
+    func testScopedLocalSearchPaginatesHiddenRowsAndKeepsServerResumeKeys() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CatalogFixture.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let api = TriboonAPIClient(baseOrigin: "https://tv.example.com", profileId: "tv", session: session)
+        let match = try await api.fetchLibraryBatch(libId: "greek", query: "Αθήνα & Αθήνα", offset: 60)
+        XCTAssertEqual(match.items.map(\.idx), [81])
+        XCTAssertEqual(match.nextOffset, 120)
+        XCTAssertEqual(match.items.first?.resumeKey(libId: "greek"), "local:greek:aabbccddeeff")
+        XCTAssertEqual(match.items.first?.resumeKey(libId: "elsewhere"), "local:elsewhere:81")
+        let legacy = try await api.fetchLibraryBatch(libId: "legacy", query: "کیان", offset: 0)
+        XCTAssertEqual(legacy.items.map(\.idx), [9])
+        XCTAssertNil(legacy.nextOffset)
+        XCTAssertEqual(legacy.items.first?.resumeKey(libId: "legacy"), "local:legacy:9")
+        XCTAssertTrue(LocalItem(idx: 1, title: "Αθήνα").matchesLegacyFilter("ΑΘΗΝΑ"))
+        let hidden = try await api.fetchLibraryBatch(libId: "hidden", query: "word", offset: 0)
+        XCTAssertEqual(hidden.nextOffset, 240)
+        do {
+            _ = try await api.fetchLibraryBatch(libId: "stale", query: "new", offset: 0)
+            XCTFail("stale query was accepted")
+        } catch let error as URLError { XCTAssertEqual(error.code, .cannotParseResponse) }
     }
 
     func testLateSourcesAndUnreleasedStatusStayWithTheirEpisode() throws {

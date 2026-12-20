@@ -7,6 +7,9 @@ const os = require('os');
 const path = require('path');
 const {
   parseLibraryName,
+  foldLibraryText,
+  libraryNameParts,
+  libraryTmdbQueries,
   libraryTitleMatches,
   pickLibraryTmdbHit,
   libraryNfoPrefersLocal,
@@ -147,4 +150,88 @@ test('the cover named in movie.nfo wins over a second picture in the folder', ()
   fs.writeFileSync(path.join(dir, 'movie.nfo'), '<movie><thumb>../secret.jpg</thumb></movie>');
   assert.strictEqual(findLibraryArt(dir, { videoBase: 'Movie' }), null, 'an NFO cannot point outside the folder');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('library: Greek and other original titles match whole folded names, never a shared number or year', () => {
+  const hit = { id: 1, title: 'A Small World', original_title: 'Μικρός Κόσμος', release_date: '2024-01-01' };
+  const near = { ...hit, id: 2, original_title: 'Μικρός Κόσμος Αύριο' };
+  const remake = { ...hit, id: 3, release_date: '1990-02-03' };
+  for (const label of ['ΜΙΚΡΟΣ ΚΟΣΜΟΣ (2024)', 'Μικροσ Κοσμοσ [2024]', 'Μικρός Κόσμος (2024)'.normalize('NFD')]) {
+    assert.strictEqual(pickLibraryTmdbHit([near, remake, hit], label, null, 'movie'), hit, label);
+  }
+  assert.strictEqual(pickLibraryTmdbHit([near], 'Μικρός Κόσμος', null, 'movie'), null);
+  for (const title of ['Весна', 'アオイ花', '夏日', '가을', 'सवेरा']) {
+    const match = { id: 4, name: title, first_air_date: '2014-01-02' };
+    assert.strictEqual(pickLibraryTmdbHit([{ id: 5, name: title + ' 2' }, match], title, null, 'tv'), match);
+  }
+  assert.notStrictEqual(foldLibraryText('काला'), foldLibraryText('कला'), 'vowels that distinguish words survive');
+  assert.notStrictEqual(foldLibraryText('май'), foldLibraryText('маи'), 'Russian short i survives');
+});
+
+test('library: Persian and Greek sequel numbers anchor both ways, including digit variants', () => {
+  for (const [title, digit] of [['خانه آبی', '۲'], ['Πόλη', '2'], ['星球', '２']]) {
+    const first = { id: 1, title, release_date: '2024-01-01' };
+    const second = { ...first, id: 2, title: title + ' 2' };
+    assert.strictEqual(pickLibraryTmdbHit([first, second], title + ' ' + digit + ' (2024)', null, 'movie'), second);
+    assert.strictEqual(pickLibraryTmdbHit([second, first], title + ' (2024)', null, 'movie'), first);
+    assert.strictEqual(pickLibraryTmdbHit([second], '2 (2024)', null, 'movie'), null);
+  }
+  for (const n of ['II', '(II)', 'III']) {
+    assert.strictEqual(pickLibraryTmdbHit([{ title: 'Πόλη', release_date: '2024' }], 'Πόλη ' + n + ' (2024)', null, 'movie'), null);
+  }
+  assert.strictEqual(pickLibraryTmdbHit([{ title: 'خانه 2', release_date: '2023-04-01' }], 'خانه ۳ (۱۴۰۲)', null, 'movie'), null);
+  assert.strictEqual(pickLibraryTmdbHit([{ title: 'خانه ۱۳۹۰', release_date: '2011-01-01' }], 'خانه (۲۰۱۱)', null, 'movie'), null);
+});
+
+test('library: bilingual folders keep Greek and Persian after years, search both aliases, and reject conflicting originals', () => {
+  const label = 'Argos (2024) Άργος [1080P]';
+  const right = { id: 1, title: 'Argos', original_title: 'Άργος', release_date: '2024-03-01' };
+  const conflict = { ...right, id: 2, original_title: 'Αρχαίο Άργος' };
+  const latin = { ...right, id: 3, original_title: 'Argos' };
+  assert.deepStrictEqual(libraryTmdbQueries(label), ['Argos Άργος', 'Άργος', 'Argos']);
+  assert.deepStrictEqual(libraryTmdbQueries('Άργος [2024] Argos'), ['Άργος Argos', 'Άργος', 'Argos']);
+  assert.deepStrictEqual(libraryTmdbQueries('Sima (۱۳۸۲) سیما [۱۰۸۰p]'), ['Sima سیما', 'سیما', 'Sima']);
+  assert.deepStrictEqual(libraryTmdbQueries('خانه ۲ (۱۴۰۲)'), ['خانه ۲']);
+  assert.strictEqual(pickLibraryTmdbHit([conflict], label, null, 'movie'), null);
+  assert.strictEqual(pickLibraryTmdbHit([latin, conflict, right], label, null, 'movie'), right);
+  assert.strictEqual(pickLibraryTmdbHit([latin], 'Argos Άργος', null, 'movie'), null);
+  assert.strictEqual(pickLibraryTmdbHit([latin], label, null, 'movie'), latin);
+  assert.strictEqual(pickLibraryTmdbHit([latin], 'Argos (2024) Άργος 2', null, 'movie'), null);
+});
+
+test('library: strict movie years reject remakes but a numeric title is still a title', () => {
+  const original = { id: 1, title: 'New Dawn', release_date: '1954-01-01' };
+  const sameYear = { ...original, id: 2, release_date: '2024-02-02' };
+  assert.strictEqual(pickLibraryTmdbHit([original], 'New Dawn (2024)', null, 'movie'), null);
+  assert.strictEqual(pickLibraryTmdbHit([{ ...original, release_date: '2023' }, sameYear], 'New Dawn (2024)', null, 'movie'), sameYear);
+  assert.ok(pickLibraryTmdbHit([{ title: 'Glass Runner 2049', release_date: '2017' }], 'Glass Runner 2049', null, 'movie'));
+  assert.strictEqual(libraryNameParts('۱۹۱۷ (۲۰۱۹)').year, '2019');
+  assert.ok(pickLibraryTmdbHit([{ title: '1917', release_date: '2019' }], '۱۹۱۷ (۲۰۱۹)', null, 'movie'));
+  assert.strictEqual(libraryNameParts('|GR| Μικρή πόλη [UHD]').display, 'Μικρή πόλη');
+  assert.strictEqual(libraryNameParts('IR - شهر کوچک [HD]').display, 'شهر کوچک');
+  assert.strictEqual(libraryTitleMatches('ΜΙΚΡΟΣ ΚΟΣΜΟΣ', 2024, 'Μικρός Κόσμος', 2024, 'movie'), true);
+  assert.strictEqual(libraryNameParts('Μικρός Κόσμος [2024]').display, 'Μικρός Κόσμος');
+  assert.strictEqual(libraryNameParts('Άργος(2024)').display, 'Άργος');
+  assert.strictEqual(libraryNameParts('🎬 Άργος [HD] [2024]').display, '🎬 Άργος');
+  assert.strictEqual(libraryNameParts('Μικρός.Κόσμος.1080p.WEB-DL.mkv', { file: true }).display, 'Μικρός Κόσμος');
+});
+
+test('library: stored auto matches for generic files are checked against actual multilingual folder labels', () => {
+  for (const [folder, title] of [['Παράδεισος', 'Παράδεισος'], ['کفش آبی (۱۴۰۳)', 'کفش آبی']]) {
+    const row = { kind: 'movie', titleSource: 'folder', matchSource: 'auto', tmdbId: 7, year: '2024',
+      title, originalTitle: title, file: path.join('Movies', folder, 'video.mp4') };
+    assert.strictEqual(libraryItemMatchesTmdb(row), true);
+    assert.strictEqual(libraryItemMatchesTmdb({ ...row, originalTitle: 'Different' }), false);
+    assert.strictEqual(libraryItemMatchesTmdb({ ...row, file: path.join('Movies', 'Other', 'video.mp4') }), false);
+  }
+});
+
+test('library: both bilingual names must account for numbers even when RTL places the sequel first', () => {
+  const hit = { title: 'Gate 2', original_title: 'دروازه ۲', release_date: '2011' };
+  assert.strictEqual(pickLibraryTmdbHit([hit], 'Gate 2 (2011) ۲ دروازه', null, 'movie'), hit);
+  assert.strictEqual(pickLibraryTmdbHit([hit], 'Gate 2 (2011) ۳ دروازه', null, 'movie'), null);
+  assert.strictEqual(pickLibraryTmdbHit([hit], 'Wrong 2 (2011) ۲ دروازه', null, 'movie'), null);
+  const both = { title: 'Line 1160', original_title: 'خط ۶۰', release_date: '2020' };
+  assert.strictEqual(pickLibraryTmdbHit([both], 'Line 1160 (2020) خط ۶۰', null, 'movie'), both);
+  assert.strictEqual(pickLibraryTmdbHit([both], 'Line 1160 (2020) خط', null, 'movie'), null);
 });

@@ -378,3 +378,104 @@ test('local-library Continue Watching and Next-Up preserve folder show context f
     fs.rmSync(lib, { recursive: true, force: true });
   }
 });
+
+test('scan guards keep the catalog intact and never count sidecars or unvisited folders as media', async () => {
+  // Supply synthetic listings so CI does not have to create 50,000 files. The real
+  // scan, SQLite save, status handler and paged reads still run end-to-end.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-scanguards-'));
+  const srv = await bootServer({ TMDB_BASE: null });
+  const list = fs.readdirSync, stat = fs.statSync, asyncStat = fs.promises.stat;
+  const entry = (name, dir = false) => ({ name, isDirectory: () => dir, isFile: () => !dir });
+  const files = (n, ext) => Array.from({ length: n }, (_, i) => entry('File' + i + ext));
+  const episodes = (n) => Array.from({ length: n }, (_, i) =>
+    entry('S' + (1 + Math.floor(i / 100)) + 'E' + (1 + i % 100) + '.mp4'));
+  const fakeFile = (p) => String(p).startsWith(root + path.sep) && String(p).endsWith('.mp4');
+  const info = { size: 100, mtimeMs: 12345678 };
+  const tree = new Map();
+  try {
+    const admin = await setupAdmin(srv.port);
+    const created = await httpJson(srv.port, 'POST', '/api/libraries',
+      { name: 'Bounds', kind: 'tv', path: root, tmdbMatch: 'local' }, admin);
+    assert.strictEqual(created.status, 200, created.raw);
+    const id = created.json.id;
+    const fault = (code) => Object.assign(new Error('fake disk failure under ' + root), { code });
+    fs.readdirSync = (p, ...args) => {
+      const result = tree.get(p);
+      if (result instanceof Error) throw result;
+      return result || list(p, ...args);
+    };
+    fs.statSync = (p, ...args) => fakeFile(p) ? info : stat(p, ...args);
+    fs.promises.stat = async (p, ...args) => fakeFile(p) ? info : asyncStat(p, ...args);
+    const show = path.join(root, 'Long Series');
+    const season = path.join(show, 'Season 1');
+    tree.set(root, [...files(10001, '.srt'), entry('Long Series', true), entry('Private', true)]);
+    tree.set(path.join(root, 'Private'), fault('EACCES')); // unrelated folder
+    tree.set(show, [...files(5001, '.jpg'), entry('Season 1', true)]);
+    // Folders inside a season aren't visited by the scanner.
+    tree.set(season, [...Array.from({ length: 5001 }, (_, i) => entry('Extra' + i, true)), ...episodes(2000)]);
+    const first = await scanAndWait(srv.port, id, admin);
+    assert.strictEqual(first.count, 2001, JSON.stringify(first));
+    const lastPage = async () => (await httpJson(srv.port, 'GET',
+      '/api/libraries/' + id + '/items?showIdx=0&offset=1999&limit=1', null, admin)).json;
+    const saved = await lastPage();
+    assert.strictEqual(saved.total, 2000);
+    assert.strictEqual(saved.items[0].e, 100);
+
+    const expectGuard = async (limit) => {
+      const result = await scanAndWait(srv.port, id, admin);
+      assert.match(String(result.error), new RegExp(limit + '.*kept'), JSON.stringify(result));
+      assert.ok(!result.error.includes(root), 'no private path in status');
+      const after = await lastPage();
+      assert.strictEqual(after.scannedAt, saved.scannedAt);
+      assert.strictEqual(after.items[0].key, saved.items[0].key);
+    };
+    // A readable sibling prevents the empty-library guard from masking a partial walk.
+    tree.set(root, [entry('Long Series', true), entry('Later.mp4')]);
+    for (const code of ['EIO', 'ESTALE', 'ENETUNREACH', 'EACCES', 'EPERM']) {
+      tree.set(season, fault(code));
+      await expectGuard('unreadable');
+    }
+    tree.set(root, [entry('Other', true), entry('Later.mp4')]);
+    tree.set(path.join(root, 'Other'), fault('EIO'));
+    await expectGuard('unreadable');
+    tree.set(path.join(root, 'Other'), [entry('Broken.mp4')]);
+    const mockStat = fs.statSync;
+    fs.statSync = (p, ...args) => {
+      if (p === path.join(root, 'Other', 'Broken.mp4')) throw fault('EIO');
+      return mockStat(p, ...args);
+    };
+    await expectGuard('unreadable');
+    fs.statSync = mockStat;
+    tree.set(root, [entry('Long Series', true)]);
+    tree.set(season, episodes(2001));
+    await expectGuard(2000);
+    tree.set(season, files(5001, '.mp4'));
+    await expectGuard(5000);
+    tree.set(root, files(10001, '.mp4'));
+    await expectGuard(10000);
+
+    // One top-level folder can overshoot the total before the next root check.
+    tree.set(root, [entry('Collection', true)]);
+    const group = path.join(root, 'Collection');
+    const shows = Array.from({ length: 25 }, (_, i) => entry('Title' + i, true));
+    tree.set(group, shows);
+    const series = episodes(2000);
+    for (const dir of shows) tree.set(path.join(group, dir.name), series);
+    await expectGuard(50000);
+    // Exactly 50,000 at a root boundary must not silently drop the next title.
+    tree.set(path.join(group, shows.at(-1).name), series.slice(25));
+    tree.set(root, [entry('Collection', true), entry('Later.mp4')]);
+    await expectGuard(50000);
+    // A folder removed between listing and opening can disappear normally.
+    tree.set(root, [entry('Long Series', true), entry('Later.mp4')]);
+    tree.set(show, fault('ENOENT'));
+    const removed = await scanAndWait(srv.port, id, admin);
+    assert.strictEqual(removed.count, 1, JSON.stringify(removed));
+  } finally {
+    fs.readdirSync = list;
+    fs.statSync = stat;
+    fs.promises.stat = asyncStat;
+    await srv.shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

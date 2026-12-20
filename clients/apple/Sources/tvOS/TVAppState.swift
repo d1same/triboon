@@ -59,7 +59,11 @@ final class TVAppState: ObservableObject {
     @Published var user: TriboonUser?
     @Published var activeProfileId: String = "default" { didSet { invalidateAPICache() } }
     @Published var profileProof: String? { didSet { invalidateAPICache() } }
-    @Published var pinPromptProfile: TriboonProfile?
+    // Reopening the same profile after Back starts a different PIN challenge.
+    private var pinPromptRevision = 0
+    @Published var pinPromptProfile: TriboonProfile? {
+        didSet { pinPromptRevision &+= 1 }
+    }
     @Published var pinError: String?
     @Published var skipProfilePicker: Bool = false
     @Published var coverSize: String = "M"
@@ -674,9 +678,11 @@ final class TVAppState: ObservableObject {
 
     func submitProfilePin(_ pin: String) async -> Bool {
         guard let api, let locked = pinPromptProfile else { return false }
+        let revision = pinPromptRevision
         pinError = nil
         do {
             let res = try await api.verifyProfilePin(profileId: locked.id, pin: pin)
+            guard !Task.isCancelled, pinPromptRevision == revision else { return false }
             if res.ok {
                 finishSelectProfile(locked.id, newProof: res.proof)
                 return true
@@ -684,6 +690,7 @@ final class TVAppState: ObservableObject {
             pinError = "Incorrect PIN. Try again."
             return false
         } catch {
+            guard !Task.isCancelled, pinPromptRevision == revision else { return false }
             pinError = TriboonServerURL.redactURLs(in: error.localizedDescription)
             return false
         }
@@ -1948,7 +1955,7 @@ final class TVAppState: ObservableObject {
                     startOffset: isHLS ? resolvedResume : 0,
                     expectedDuration: estDur,
                     isLive: false,
-                    watchKey: "local:\(libId):\(item.idx)",
+                    watchKey: item.resumeKey(libId: libId),
                     watchMeta: meta,
                     backdropURL: bgURL,
                     sessionId: resp.sessionId

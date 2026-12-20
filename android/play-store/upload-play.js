@@ -213,7 +213,7 @@ function verifyPromotionCode(code, tag, version, gradle) {
 
 // A single edit covers every configured production target. Never replace a
 // staged rollout, a draft, or a multi-APK configuration with one bundle.
-function promotionPlan(tracks, code) {
+function promotionPlan(tracks, code, { testersOnly = false, report = () => {} } = {}) {
   const releaseFor = (name) => {
     const matches = tracks.filter((t) => t.track === name);
     const releases = matches[0]?.releases ?? [];
@@ -230,8 +230,32 @@ function promotionPlan(tracks, code) {
   };
   const source = releaseFor('alpha');
   if (String(source?.versionCodes[0]) !== code) throw new Error('Version code is not the completed alpha release.');
-  const targets = ['production'];
-  if (tracks.some((t) => t.track === 'tv:production')) targets.push('tv:production');
+  const targets = [];
+  if (testersOnly) {
+    // Default phone and TV tracks include qa (internal), beta (open) and
+    // custom closed tests. Never create a test, change enrollment, or touch
+    // another form factor. Only existing completed single releases qualify.
+    for (const { track } of tracks) {
+      if (typeof track !== 'string' || track === 'alpha' || !/^(?:tv:)?[^:/\\\x00-\x1f]+$/.test(track)) continue;
+      const name = track.replace(/^tv:/, '');
+      if (/^production$/i.test(name.trim()) || !name.trim() || /^\.{1,2}$/.test(name)) continue;
+      const label = (track.startsWith('tv:') ? 'TV ' : 'Phone ') +
+        (['alpha', 'beta', 'qa', 'internal'].includes(name) ? name : 'custom test');
+      let current;
+      try { current = releaseFor(track); } catch {
+        report(label + ' preserved (draft, rollout, targeting or multiple releases)');
+        continue;
+      }
+      if (!current) { report(label + ' unused'); continue; }
+      const prior = Number(current.versionCodes[0]);
+      if (prior >= Number(code)) { report(label + ' already at ' + prior); continue; }
+      report(label + ' eligible from ' + prior);
+      targets.push(track);
+    }
+  } else {
+    targets.push('production');
+    if (tracks.some((t) => t.track === 'tv:production')) targets.push('tv:production');
+  }
   const plan = [];
   for (const track of targets) {
     const current = releaseFor(track);
@@ -244,7 +268,7 @@ function promotionPlan(tracks, code) {
   return plan;
 }
 
-async function promoteAlpha(code, token, request = fetchJson) {
+async function promoteAlpha(code, token, request = fetchJson, options = {}) {
   const base = API_BASE + '/app.triboon.tv/edits';
   async function call(method, suffix, body) {
     const res = await request(base + suffix, {
@@ -261,7 +285,7 @@ async function promoteAlpha(code, token, request = fetchJson) {
   let committed = false;
   try {
     const { tracks } = await call('GET', id + '/tracks');
-    const plan = promotionPlan(tracks, code);
+    const plan = promotionPlan(tracks, code, options);
     if (!plan.length) return [];
     for (const target of plan) {
       await call('PUT', id + '/tracks/' + encodeURIComponent(target.track), target);
@@ -280,7 +304,12 @@ async function promoteTaggedAlpha() {
   const gradle = fs.readFileSync(path.join(__dirname, '../app/build.gradle'), 'utf8');
   verifyPromotionCode(code, process.env.GITHUB_REF_NAME, require('../../package.json').version, gradle);
   const token = await getAccessToken(parseServiceAccountJson(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON));
-  const tracks = await promoteAlpha(code, token);
+  const testersOnly = process.env.PROMOTE_TESTERS_ONLY === 'true';
+  const tracks = await promoteAlpha(code, token, fetchJson, { testersOnly, report: console.log });
+  if (testersOnly) {
+    console.log('Submitted version ' + code + ' to ' + tracks.length + ' additional active test tracks.');
+    return;
+  }
   console.log(tracks.length ? 'Submitted version ' + code + ' to ' + tracks.join(', ') : 'Version already on all production tracks.');
 }
 

@@ -12,10 +12,14 @@ on:
         type: boolean
         default: false
       promote_version_code:
-        description: 'Promote an existing alpha version code to production. Select its release tag and production, leave both build and upload off.'
+        description: 'Promote an existing alpha version code from its tag. Use production for public releases, or alpha with testers only. Leave build and upload off.'
         type: string
         required: false
         default: ''
+      promote_testers_only:
+        description: 'With a promotion code and alpha selected, update only active phone and TV test tracks'
+        type: boolean
+        default: false
       track:
         description: 'Google Play release track'
         type: choice
@@ -42,19 +46,24 @@ concurrency:
 
 jobs:
   play-promote:
-    name: Promote existing alpha bundle to production
+    name: Promote existing alpha bundle
     if: github.event_name == 'workflow_dispatch' && inputs.promote_version_code != ''
     runs-on: ubuntu-24.04
     environment: release
     concurrency: play-store-publish
     steps:
-      - name: Require a release tag and an unambiguous production request
+      - name: Require a release tag and an explicit promotion destination
         env:
+          TESTERS_ONLY: ${{ inputs.promote_testers_only }}
           TRACK: ${{ inputs.track }}
           REBUILD: ${{ inputs.build_signed || inputs.publish_to_play }}
         run: |
           test "$GITHUB_REPOSITORY" = "d1same/triboon"
-          test "$TRACK" = production && test "$REBUILD" = false || exit 1
+          if [ "$TESTERS_ONLY" = true ]; then
+            test "$TRACK" = alpha && test "$REBUILD" = false || exit 1
+          else
+            test "$TRACK" = production && test "$REBUILD" = false || exit 1
+          fi
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,6 +81,7 @@ jobs:
       - name: Promote the verified alpha version without another upload
         env:
           PROMOTE_VERSION_CODE: ${{ inputs.promote_version_code }}
+          PROMOTE_TESTERS_ONLY: ${{ inputs.promote_testers_only }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: node android/play-store/upload-play.js --promote-alpha
 

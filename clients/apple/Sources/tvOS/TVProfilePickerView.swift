@@ -4,7 +4,6 @@ import TriboonCore
 struct TVProfilePickerView: View {
     @ObservedObject var appState: TVAppState
     @FocusState private var focusedProfileId: String?
-    @State private var pinInput: String = ""
 
     var body: some View {
         let profiles = appState.user?.profiles ?? []
@@ -96,35 +95,8 @@ struct TVProfilePickerView: View {
             }
         }
         .sheet(item: $appState.pinPromptProfile) { locked in
-            VStack(spacing: 28) {
-                Text("Enter PIN for \(locked.name)")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                SecureField("PIN", text: $pinInput)
-                    .frame(width: 340)
-                if let err = appState.pinError, !err.isEmpty {
-                    Text(err)
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                }
-                HStack(spacing: 24) {
-                    Button("Unlock") {
-                        let code = pinInput
-                        Task {
-                            let ok = await appState.submitProfilePin(code)
-                            if ok { pinInput = "" }
-                        }
-                    }
-                    .buttonStyle(TVQuietActionButtonStyle(prominent: true))
-                    Button("Cancel") {
-                        pinInput = ""
-                        appState.cancelProfilePin()
-                    }
-                    .buttonStyle(TVQuietActionButtonStyle())
-                }
-            }
-            .padding(48)
-            .background(TVTheme.background)
+            TVProfilePinSheet(appState: appState, locked: locked)
+                .id(locked.id)
         }
         .onAppear {
             if profiles.contains(where: { $0.id == appState.activeProfileId }) {
@@ -133,6 +105,47 @@ struct TVProfilePickerView: View {
                 focusedProfileId = profiles.first?.id
             }
         }
+    }
+}
+
+// Keep entered digits local to a single presentation, including dismissal by Menu.
+struct TVProfilePinSheet: View {
+    @ObservedObject var appState: TVAppState
+    let locked: TriboonProfile
+    @State private var pinInput = ""
+    @State private var isSubmitting = false
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Text("Enter PIN for \(locked.name)")
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+            SecureField("PIN", text: $pinInput)
+                .frame(width: 340)
+            if let err = appState.pinError, !err.isEmpty {
+                Text(err)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
+            HStack(spacing: 24) {
+                Button("Unlock") {
+                    let code = pinInput
+                    isSubmitting = true
+                    Task {
+                        defer { isSubmitting = false }
+                        guard appState.pinPromptProfile?.id == locked.id else { return }
+                        _ = await appState.submitProfilePin(code)
+                    }
+                }
+                .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+                .disabled(isSubmitting)
+                Button("Cancel") { appState.cancelProfilePin() }
+                    .buttonStyle(TVQuietActionButtonStyle())
+            }
+        }
+        .padding(48)
+        .background(TVTheme.background)
+        .onExitCommand { appState.cancelProfilePin() }
     }
 }
 
