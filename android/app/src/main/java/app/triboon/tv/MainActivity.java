@@ -353,6 +353,7 @@ public class MainActivity extends Activity {
     private volatile String nativeMode = "";          // "live" or "video"
     private volatile String nativeKind = "direct";
     private String nativeQualityLabel = "1080p";
+    private int nativeTranscodeHeight;
     private String nativeUrl = "";
     private String nativeMime = "";
     private String nativeHostHeader = "";
@@ -5681,6 +5682,18 @@ public class MainActivity extends Activity {
             nativeKind = j.optString("kind", "direct");
             loadingKind = nativeKind;
             nativeQualityLabel = qualityLabel.isEmpty() ? (isLiveMode ? "LIVE" : "1080p") : qualityLabel;
+            nativeTranscodeHeight = 0;
+            if ("transcode".equals(nativeKind)) {
+                nativeTranscodeHeight = j.optInt("transcodeHeight", 0);
+                if (nativeTranscodeHeight <= 0) {
+                    // Older servers specify the selected height only in the stream URL.
+                    String height = Uri.parse(url).getQueryParameter("height");
+                    if (height != null) {
+                        try { nativeTranscodeHeight = Integer.parseInt(height); }
+                        catch (NumberFormatException ignored) { }
+                    }
+                }
+            }
             loadingQuality = nativeQualityLabel;
             nativeUrl = url;
             nativeHostHeader = primaryUrl.hostHeader;
@@ -10698,9 +10711,9 @@ public class MainActivity extends Activity {
         };
         boolean[] selected = new boolean[]{
                 !"transcode".equals(nativeKind),
-                "transcode".equals(nativeKind) && label.contains("1080"),
-                "transcode".equals(nativeKind) && label.contains("720"),
-                "transcode".equals(nativeKind) && label.contains("480")
+                nativeTranscodeHeight == 1080,
+                nativeTranscodeHeight == 720,
+                nativeTranscodeHeight == 480
         };
         showNativeChoiceSheet("Quality", labels, selected, this::chooseNativeQuality);
     }
@@ -11041,6 +11054,11 @@ public class MainActivity extends Activity {
         return estimate > 0 ? estimate : 0L;
     }
 
+    private String nativePlaybackQualityLabel() {
+        if (nativeTranscodeHeight > 0) return nativeTranscodeHeight == 2160 ? "4K" : nativeTranscodeHeight + "p";
+        return nativeQualityLabel == null || nativeQualityLabel.isEmpty() ? "Auto" : nativeQualityLabel;
+    }
+
     private String nativeStatsJson() {
         try {
             Format video = nativeSelectedFormat(C.TRACK_TYPE_VIDEO);
@@ -11049,7 +11067,7 @@ public class MainActivity extends Activity {
             j.put("player", "ExoPlayer");
             j.put("mode", nativeMode == null ? "" : nativeMode);
             j.put("kind", nativeKind == null ? "" : nativeKind);
-            j.put("quality", nativeQualityLabel == null ? "" : nativeQualityLabel);
+            j.put("quality", nativePlaybackQualityLabel());
             j.put("title", nativePlaybackTitle == null ? "" : nativePlaybackTitle);
             j.put("size", nativePlaybackSizeBytes);
             j.put("video", nativeVideoStatsLabel(video));
@@ -11068,7 +11086,7 @@ public class MainActivity extends Activity {
         rows.add("Player: ExoPlayer");
         rows.add("Mode: " + mode);
         rows.add("Path: " + (nativeKind == null || nativeKind.isEmpty() ? "direct" : nativeKind));
-        rows.add("Quality: " + (nativeQualityLabel == null || nativeQualityLabel.isEmpty() ? "Auto" : nativeQualityLabel));
+        rows.add("Quality: " + nativePlaybackQualityLabel());
         rows.add("Size: " + (nativePlaybackSizeBytes > 0 ? nativeFileSizeLabel(nativePlaybackSizeBytes) : "Unknown"));
         String video = nativeVideoStatsLabel(nativeSelectedFormat(C.TRACK_TYPE_VIDEO));
         String audio = nativeAudioStatsLabel(nativeSelectedFormat(C.TRACK_TYPE_AUDIO));
@@ -11119,7 +11137,7 @@ public class MainActivity extends Activity {
                 : Character.toUpperCase(kind.charAt(0)) + kind.substring(1));
         if ("live".equals(nativeMode)) tags.add("Live TV");
         else if (nativePlaybackDelivery != null && !nativePlaybackDelivery.isEmpty()) tags.add(nativePlaybackDelivery);
-        tags.add(nativeQualityLabel == null || nativeQualityLabel.isEmpty() ? "Auto" : nativeQualityLabel);
+        tags.add(nativePlaybackQualityLabel());
         Format vf = nativeSelectedFormat(C.TRACK_TYPE_VIDEO);
         String vcodec = vf == null ? "" : nativeCodecName(vf.sampleMimeType, vf.codecs);
         if (!vcodec.isEmpty()) tags.add(vcodec);
@@ -11568,6 +11586,7 @@ public class MainActivity extends Activity {
         nativeMode = "";
         nativeKind = "direct";
         nativeQualityLabel = "1080p";
+        nativeTranscodeHeight = 0;
         nativeUrl = "";
         nativeHostHeader = "";
         nativeMime = "";

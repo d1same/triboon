@@ -8,6 +8,119 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
+test('Roku serializes exact API keys for stop, selected source, episode metadata, caps and progress', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  assert.match(scene, /task\.bodyJson = TriboonApiJson\(body\)/);
+  const encode = utils.split('function TriboonApiJson(')[1].split('end function')[0];
+  for (const key of ['sessionId', 'tmdbId', 'mediaType', 'profileId', 'pickKey', 'maxResolutionRank', 'preferResolutionRank', 'writerId', 'episodeTitle', 'maxHeight']) {
+    assert.ok(encode.includes('"' + key + '"'), 'missing case-preserving key ' + key);
+  }
+  const fields = utils.split('function TriboonApiFields(')[1].split('end function')[0];
+  assert.match(fields, /entries\.Push\(TriboonApiFields\(item, names\)\)/);
+  assert.match(fields, /fieldName = names\[LCase\(k\)\][\s\S]+fields\[fieldName\] = TriboonApiFields\(value\[k\], names\)/);
+});
+
+
+test('Roku adds late embedded subtitles to the picker without rewriting active video content', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const response = scene.split('sub handlePlayTracks(')[1].split('end sub')[0];
+  assert.doesNotMatch(response, /m\.videoPlayer\.content\.\w+\s*=|m\.videoPlayer\.content\s*=[^=]/i);
+  assert.match(response, /m\.playContext\.subTracks = rebasedSubs/);
+  const start = scene.split('sub startNativeVideo(')[1].split('end sub')[0];
+  assert.match(start, /content\.SubtitleTracks = rebasedSubs\s+m\.playContext\.boundSubCount = rebasedSubs\.Count\(\)[\s\S]*m\.videoPlayer\.content = content/);
+  const pick = scene.split('sub onPlayerTrackSelected(')[1].split('end sub')[0];
+  assert.match(pick, /selectedSubBase = trItem\.TrackBaseUrl[\s\S]+trackIndex >= m\.playContext\.boundSubCount\s+restartVodAt\(m\.vodCandidateIdx, vodResumePosition\(\)\)\s+return/);
+  assert.match(pick, /m\.videoPlayer\.subtitleTrack = picked/);
+});
+
+test('Roku Persian captions use the bundled font on the title clock and release on track change and exit', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  const renderer = read('clients/roku/components/RokuTextCaptions.brs');
+  const task = read('clients/roku/components/TriboonCaptionTask.brs');
+  assert.match(xml, /id="rtlCaptionText"[\s\S]*?numLines="3"[\s\S]*?Vazirmatn-Regular\.ttf/);
+  assert.match(scene, /supplied\.DoesExist\(lbl\) then continue for/);
+  assert.match(scene, /if m\.hudTrackMode = "cc"\s+clearRtlCaptions\(\)[\s\S]*?needsRtlCaptions\(trItem\)\s+startRtlCaptions\(trItem\)\s+return/);
+  assert.match(scene, /sub releasePlaySession\(\)\s+clearRtlCaptions\(\)/);
+  assert.match(renderer, /lang = "fas"[\s\S]*?lang = "ara"/);
+  assert.match(renderer, /task\.url = track\.TrackBaseUrl/);
+  assert.match(renderer, /state\.seq <> m\.activePlaySeq[\s\S]*?state\.task\.isSameNode\(event\.getRoSGNode\(\)\)/);
+  assert.match(renderer, /clock = m\.videoPlayer\.position\s+if m\.playContext\.hlsClockZeroBased = true then clock = clock \+ m\.playContext\.hlsOffsetSec/);
+  assert.match(renderer, /TriboonFormatParagraph\(state\.cues\[hi\]\.t, 52, 3\)/);
+  assert.match(renderer, /suppressCaptions = false/);
+  assert.match(renderer, /suppressCaptions = true/);
+  assert.match(task, /if captionUrlAllowed\(origin, sourceUrl\) and not m\.top\.cancelled/);
+  assert.match(task, /Len\(raw\) > 1048576/);
+  assert.match(task, /cues\.Count\(\) >= 5000/);
+  assert.match(task, /xfer\.AsyncCancel\(\)/);
+});
+
+test('Roku star changes caption mode without losing language and bounds replay captions to the last replay', () => {
+  assert.match(read('clients/roku/source/TriboonUtils.brs'), /Language: "fas", Description: "Persian \(Online\)"/);
+  const scene = read('clients/roku/components/MainScene.brs');
+  const renderer = read('clients/roku/components/RokuTextCaptions.brs');
+  const key = scene.slice(scene.indexOf('isLiveNow =', scene.indexOf('function onKeyEvent(')));
+  assert.match(key, /if key = "options"\s+openPlayerTrackPicker\("caption_mode"\)\s+return true/);
+  assert.match(key, /if not isLiveNow and \(key = "replay" or key = "instantreplay"\)\s+armRtlReplay\(\)/);
+  assert.match(scene, /ids = \["On", "Off", "Instant replay"\]\s+if CreateObject\("roDeviceInfo"\)\.GetModelType\(\) = "TV"\s+btns\.Push\("On mute"\)\s+ids\.Push\("When mute"\)/);
+  const mode = scene.split('if m.hudTrackMode = "caption_mode"')[1].split('if m.hudTrackMode = "cc"')[0];
+  assert.match(mode, /m\.videoPlayer\.globalCaptionMode = picked[\s\S]*?updateRtlCaption\(\)[\s\S]*?return/);
+  assert.doesNotMatch(mode, /clearRtlCaptions|selectedSubBase|restartVodAt/);
+  assert.match(renderer, /m\.rtlTrack\.replayUntil = m\.videoPlayer\.position/);
+  assert.match(renderer, /if mode <> "Instant replay"[\s\S]*?return mode = "On"/);
+  assert.match(renderer, /if position < state\.replayUntil\s+state\.awaitingRewind = false\s+return true/);
+  assert.match(renderer, /state\.awaitingRewind <> true[^\n]+then state\.replayUntil = invalid/);
+  assert.match(renderer, /if not rtlCaptionsVisible\(state, m\.videoPlayer\.position\)/);
+});
+
+test('Roku keeps numbers in reading order and wide episode artwork ahead of portrait fallback', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const scene = read('clients/roku/components/MainScene.brs');
+  const season = scene.split('sub handleTmdbSeason(')[1].split('end sub')[0];
+  assert.match(utils, /TriboonDigit\(shaped\[sIdx - 1\]\) and TriboonDigit\(shaped\[sIdx \+ 1\]\)\s+kind = "L"/);
+  assert.match(season, /fbPoster = m\.detailContext\.backdropUrl[\s\S]*?else if m\.detailContext\.posterPath/);
+  assert.match(season, /n\.HDPosterUrl = TriboonTmdbImage\(ep\.still_path, "w500"\)[\s\S]*?else if fbPoster <> ""/);
+  const local = scene.split('function localEpisodeStillFor(')[1].split('end function')[0];
+  assert.match(local, /ep\.thumbUrl[\s\S]*?ep\.backdrop[\s\S]*?return wideFallback[\s\S]*?ep\.poster/);
+});
+
+test('Roku searches a large live lineup in bounded batches and cancels on retune, recovery or Back', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const begin = scene.split('function tryRokuLiveDuplicateFailover(')[1].split('end function')[0];
+  assert.doesNotMatch(begin, /for each candCh in pool/);
+  assert.match(begin, /m\.liveFailoverHops >= 2 then return false/);
+  assert.match(begin, /m\.liveBackupScan = \{pool: pool, pos: 0, key: curKey, seq: m\.activePlaySeq\}/);
+  const tick = scene.split('sub onLiveBackupTick(')[1].split('end sub')[0];
+  assert.match(tick, /scan\.seq <> m\.activePlaySeq[\s\S]*?cancelLiveBackup\(\)/);
+  assert.match(tick, /limit = scan\.pos \+ 384[\s\S]*?scan\.pos < limit[\s\S]*?elapsed\.TotalMilliseconds\(\) >= 5 then return/);
+  assert.match(tick, /normalizeLiveChannelKeyRoku\(candName\) = scan\.key\s+cancelLiveBackup\(\)[\s\S]*?tuneLiveChannel/);
+  assert.match(scene, /if m\.liveKeyPatterns = invalid[\s\S]*?CreateObject\("roRegex"/);
+  for (const name of ['showPlaybackLoadingScreen', 'reloadOrSwitchLiveStream', 'stopPlayerAndReturn']) {
+    assert.match(scene.split('sub ' + name + '(')[1].split('end sub')[0], /cancelLiveBackup\(\)/);
+  }
+  assert.match(scene, /else if st = "playing"\s+cancelLiveBackup\(\)/);
+});
+
+test('Roku detects playback stuck at the first frame, coalesces terminal events and retires the failing decoder', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const block = name => scene.split('sub ' + name + '(')[1].split('end sub')[0];
+  const progress = block('onVodProgressTick');
+  assert.match(progress, /st = "paused" or st = "buffering"[\s\S]+return/);
+  assert.match(progress, /st = "playing" and Abs\(mediaPos - m\.vodLastPosition\) >= 0\.25/);
+  assert.match(progress, /retryVod\("buffer", "no video progress /);
+  const retry = block('retryVod');
+  assert.match(retry, /if m\.videoSwitching[\s\S]+return\s+m\.videoSwitching = true/);
+  assert.match(retry, /nextIdx = m\.vodCandidateIdx \+ 1[\s\S]+m\.vodRetryTimer\.control = "start"[\s\S]+releasePlaySession\(\)/);
+  assert.match(block('onVodRetry'), /retry\.seq <> m\.activePlaySeq then return\s+restartVodAt/);
+  assert.match(block('onVideoStateChanged'), /isSameNode\(event\.getRoSGNode\(\)\)[\s\S]+retryVod\("end"[\s\S]+retryVod\("source"/);
+  assert.match(block('startNativeVideo'), /oldPlayer\.unobserveField\("state"\)[\s\S]+replaceChild\(fresh, 0\)/);
+  for (const name of ['stopPlayerAndReturn', 'showPlaybackLoadingScreen']) {
+    assert.match(block(name), /cancelVodRecovery\(\)[\s\S]+releasePlaySession\(\)/);
+  }
+});
+
+
 test('Roku shared episode files use a nearby chapter only, never a guessed midpoint or an override of resume', () => {
   const { episodePartOf } = require('../server/episode-order');
   const file = 'The.Office.S05E14E15.1080p.mkv';
@@ -206,6 +319,15 @@ test('Roku local search can distinguish remakes and reach the final file beyond 
     await srv.shutdown();
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('Roku HLS controls use the full runtime after subtitle or audio switches and hide unknown totals', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+  const hud = brs.slice(brs.indexOf('sub updatePlayerHudProgress('), brs.indexOf('sub onHudTick('));
+  assert.match(hud, /effPos = rawPos \+ offsetSec/);
+  assert.match(hud, /if m\.playContext\.serverHlsVod = true[\s\S]*?effDur = 0[\s\S]*?then effDur = m\.playContext\.durationSec\s+else if offsetSec > 0 and effDur > 0[\s\S]*?effDur = effDur \+ offsetSec/);
+  assert.match(hud, /if effDur > 0\s+m\.playerTimeTotal\.text = formatClockSec\(effDur\)\s+else\s+m\.playerTimeTotal\.text = "--:--"/);
+  assert.match(hud, /if effDur > effPos \+ 5[\s\S]*?m\.playerEndsAt\.text = ""[\s\S]*?if effDur > 1[\s\S]*?pct = effPos \/ effDur/);
 });
 
 test('Roku fresh EVENT HLS does not use the growing window as the title runtime on Back or timer', () => {
@@ -1121,4 +1243,66 @@ test('Roku local library paging follows the server cursor across hidden pages an
   assert.match(scene, /m\.browseGrid\.itemFocused >= m\.libViewRenderedCount - 7/);
   assert.match(handler, /loadLibraryTabRows\(m\.activeTab, m\.libViewNextOffset\)/);
   assert.doesNotMatch(scene, /loadLibraryTabRows\(m\.activeTab, m\.libViewItems\.Count\(\)\)/);
+});
+
+test('Roku MPEG-TS HLS transcodes fit widescreen movies inside the requested AVC frame', async (t) => {
+  const { execFileSync } = require('node:child_process');
+  const { once } = require('node:events');
+  const { detectFfmpeg, detectFfprobe, spawnHls, warmEncoder } = require('../server/transcode');
+  const ffmpeg = detectFfmpeg();
+  const ffprobe = detectFfprobe();
+  if (!ffmpeg || !ffprobe || !await warmEncoder()) return t.skip('requires FFmpeg, FFprobe and an H.264 encoder');
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'triboon-roku-scale-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const opts = { timeout: 20000, windowsHide: true, encoding: 'utf8' };
+  const canToneMap = /\bzscale\b/.test(execFileSync(ffmpeg.path, ['-hide_banner', '-filters'], opts));
+  const wide = path.join(dir, 'wide.mkv');
+  const small = path.join(dir, 'small.mkv');
+  for (const [file, size] of [[wide, '3840x1608'], [small, '640x360']]) {
+    const hdr = file === wide && canToneMap
+      ? ',format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=limited' : '';
+    execFileSync(ffmpeg.path, ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=' + size + ':r=24:d=0.2' + hdr,
+      '-c:v', 'ffv1', file], opts);
+  }
+  for (const [input, height, widthOut, heightOut] of [
+    [wide, 1080, 1920, 804], [wide, 720, 1280, 536], [wide, 480, 854, 358], [small, 1080, 640, 360],
+  ]) {
+    const outDir = fs.mkdtempSync(path.join(dir, 'out-'));
+    const hdr = input === wide && canToneMap;
+    const ff = spawnHls(input, {
+      outDir, height, hdr, segmentType: 'mpegts', holdSegments: true, transcodeVideo: true, safeStereo: true,
+    });
+    let stderr = '';
+    ff.stderr.on('data', chunk => { stderr += chunk; });
+    const [code] = await once(ff, 'close');
+    assert.strictEqual(code, 0, stderr);
+    const { streams: [video] } = JSON.parse(execFileSync(ffprobe.path, [
+      '-v', 'error', '-f', 'mpegts', '-select_streams', 'v:0', '-show_streams', '-of', 'json', path.join(outDir, 'seg00000.ts'),
+    ], opts));
+    assert.deepStrictEqual([video.width, video.height], [widthOut, heightOut]);
+    assert.strictEqual(video.codec_name, 'h264');
+    assert.strictEqual(video.pix_fmt, 'yuv420p');
+    if (hdr) assert.strictEqual(video.color_transfer, 'bt709');
+  }
+});
+
+test('Roku HD uses distinct 1080p and 720p TS encodes when a copy cannot play', () => {
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const caps = utils.split('function TriboonRokuCaps()')[1].split('end function')[0];
+  const incompatible = utils.split('function TriboonVodNeedsVideoEncode(')[1].split('end function')[0];
+  const choices = utils.split('function TriboonOrderedVodStreams(')[1].split('end function')[0];
+  assert.match(caps, /canHevc = false[\s\S]+CanDecodeVideo\(\{ Codec: "hevc" \}\)[\s\S]+hi\.result = true then canHevc = true/);
+  assert.match(incompatible, /not caps\.hevc and attrs\.codec = "hevc"/);
+  assert.match(incompatible, /not caps\.uhd and attrs\.resolutionRank = 4/);
+  // Exercise the same release-token patterns for local files without catalog attributes.
+  const [hevc, uhd] = [...incompatible.matchAll(/CreateObject\("roRegex", "([^"]+)", "i"\)/g)]
+    .map(([, pattern]) => new RegExp(pattern, 'i'));
+  for (const token of ['HEVC', 'H.265', 'h265', 'x265']) assert.ok(hevc.test('Movie.' + token + '.mkv'));
+  for (const token of ['2160p', '4K', 'UHD']) assert.ok(uhd.test('Movie.' + token + '.mkv'));
+  assert.ok(!hevc.test('Movie.1080p.H264.mkv') && !uhd.test('Movie.1080p.H264.mkv'));
+  assert.match(choices, /if allowHlsTs and playRes\.hlsUrl[^\n]+playRes\.transcodeUrl <> ""\s+needsEncode = TriboonVodNeedsVideoEncode\(playRes, caps\)/);
+  assert.match(choices, /if directMp4 and playMethod = "direct" and not needsEncode/);
+  assert.match(choices, /if not needsEncode\s+TriboonAppendLiveCandidate[^\n]+vod=1&noPad=1&audioSafe=1&fmt=ts[^\n]+\s+end if\s+TriboonAppendLiveCandidate[^\n]+transcode=1&height=1080/);
+  assert.match(choices, /if not caps\.uhd or needsEncode\s+TriboonAppendLiveCandidate[^\n]+vod=1&noPad=1&transcode=1&height=720&audioSafe=1&fmt=ts" \+ psQ \+ startQ, "hls"\)\s+end if\s+if not needsEncode\s+TriboonAppendLiveCandidate[^\n]+sep \+ "audioSafe=1&fmt=ts"/);
+  assert.match(utils, /"height=720"\) > 0 then return "hls-tc-ts-720"/);
 });

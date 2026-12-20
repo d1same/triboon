@@ -9,6 +9,8 @@
     title: 'Triboon',
     episodeLabel: '',
     source: '',
+    sourceQuality: '',
+    transcodeHeight: 0,
     qualityLabel: '',
     backdropUrl: '',
     playback: 'loading',
@@ -355,7 +357,9 @@
     state.title = text(session.title || state.title, 300);
     state.episodeLabel = text(session.episodeLabel ?? session.episode ?? state.episodeLabel, 180);
     state.source = text(session.source ?? state.source, 260);
-    state.qualityLabel = text(session.qualityLabel ?? state.qualityLabel, 80);
+    state.sourceQuality = text(session.qualityLabel ?? state.sourceQuality, 80);
+    state.transcodeHeight = state.kind === 'transcode' ? finite(session.transcodeHeight, state.transcodeHeight) : 0;
+    state.qualityLabel = state.transcodeHeight ? `${state.transcodeHeight}p` : state.sourceQuality;
     state.backdropUrl = session.backdropUrl ?? session.backdrop ?? state.backdropUrl;
     state.duration = Math.max(0, finite(session.duration, state.duration));
     state.position = Math.max(0, finite(session.position ?? session.pos ?? session.start, state.position));
@@ -483,7 +487,7 @@
     if (type === 'update') applyUpdate(text(event.kind || data.updateKind, 80), decode(event.value || event.payload || event.data) || {});
     else if (['subtitle_choices', 'active_subtitle', 'duration', 'episode_choices', 'title_info', 'audio_tracks', 'other_versions', 'up_next', 'skip_segments', 'live_favorite', 'live_epg'].includes(type)) applyUpdate(type, data);
 
-    if (['loading', 'session', 'state_snapshot', 'ready', 'playing', 'paused', 'buffering', 'progress', 'stats'].includes(type)) copySession(data);
+    if (['loading', 'session', 'source_replacing', 'state_snapshot', 'ready', 'playing', 'paused', 'buffering', 'progress', 'stats'].includes(type)) copySession(data);
     if (Number.isFinite(Number(data.position ?? data.pos ?? data.timePos))) state.position = Math.max(0, finite(data.position ?? data.pos ?? data.timePos));
     if (Number.isFinite(Number(data.duration))) state.duration = Math.max(0, finite(data.duration));
     if (Number.isFinite(Number(data.volume))) state.volume = Math.max(0, Math.min(100, finite(data.volume)));
@@ -838,14 +842,13 @@
 
   function openQualityMenu() {
     const values = [
-      { value: 'orig', label: 'Original quality', sub: 'Direct play when possible' },
-      { value: 2160, label: '4K', sub: 'Up to 2160p' },
+      { value: 'orig', label: 'Original quality', sub: state.sourceQuality || 'Direct play when possible' },
       { value: 1080, label: '1080p', sub: 'Full HD' },
       { value: 720, label: '720p', sub: 'Lower bandwidth' },
       { value: 480, label: '480p', sub: 'Data saver' },
     ];
     const items = values.map((item) => menuItem(item.label, {
-      selected: state.qualityLabel && item.label.toLowerCase() === state.qualityLabel.toLowerCase(),
+      selected: item.value === (state.transcodeHeight || 'orig'),
       sub: item.sub,
     }, () => { closePanels(); send('quality', { quality: item.value }); }));
     openMenu('Video quality', 'PLAYBACK', items);

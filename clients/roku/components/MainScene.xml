@@ -707,6 +707,13 @@
         <!-- =============================================================== -->
         <Group id="playerView" focusable="true" visible="false">
             <Video id="videoPlayer" width="1920" height="1080" enableUI="false" />
+            <Group id="rtlCaption" visible="false" translation="[240, 902]">
+                <Rectangle id="rtlCaptionPlate" color="0x000000BF" width="1440" height="70" />
+                <Label id="rtlCaptionText" translation="[16, 0]" width="1408" height="70"
+                       color="0xFFFFFFFF" horizAlign="center" vertAlign="center" wrap="true" numLines="3">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="42" />
+                </Label>
+            </Group>
 
             <!-- Cinematic Playback Loading Overlay (rotating Triboon ring + dimmed backdrop) -->
             <Group id="playerLoading" visible="false">
@@ -882,11 +889,15 @@
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
         <Timer id="hudTickTimer" repeat="true" duration="1.0" />
         <Timer id="bufWatchdogTimer" repeat="false" duration="20.0" />
+        <Timer id="vodProgressTimer" repeat="true" duration="4.0" />
+        <Timer id="vodRetryTimer" repeat="false" duration="0.2" />
+        <Timer id="liveBackupTimer" repeat="true" duration="0.016" />
         <Timer id="heroBackdropTimer" repeat="false" duration="0.14" />
         <Timer id="searchDebounceTimer" repeat="false" duration="0.32" />
         <ChannelStore id="channelStore" />
     </children>
 
     <script type="text/brightscript" uri="pkg:/source/TriboonUtils.brs" />
+    <script type="text/brightscript" uri="pkg:/components/RokuTextCaptions.brs" />
     <script type="text/brightscript" uri="pkg:/components/MainScene.brs" />
 </component>

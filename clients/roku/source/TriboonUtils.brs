@@ -76,6 +76,10 @@ function TriboonIsArabicDiacritic(cp as Integer) as Boolean
     return (cp >= &h064B and cp <= &h065F) or cp = &h0670
 end function
 
+function TriboonDigit(cp as Integer) as Boolean
+    return (cp >= 48 and cp <= 57) or (cp >= &h0660 and cp <= &h0669) or (cp >= &h06F0 and cp <= &h06F9)
+end function
+
 function TriboonShapeArabicLine(lineStr as String) as String
     n = Len(lineStr)
     if n = 0 then return ""
@@ -174,13 +178,18 @@ function TriboonShapeArabicLine(lineStr as String) as String
     rtlCount = 0
     ltrCount = 0
     firstStrong = ""
-    for each sc in shaped
+    for sIdx = 0 to shaped.Count() - 1
+        sc = shaped[sIdx]
         kind = "N"
-        if (sc >= &h0600 and sc <= &h065F) or (sc >= &h066A and sc <= &h06EF) or (sc >= &h06FA and sc <= &h06FF) or (sc >= &hFB50 and sc <= &hFEFF)
+        ' Keep decimals, prices and timestamps together when reversing RTL runs.
+        separator = sc = 46 or sc = 44 or sc = 58 or sc = &h066B or sc = &h066C
+        if separator and sIdx > 0 and sIdx + 1 < shaped.Count() and TriboonDigit(shaped[sIdx - 1]) and TriboonDigit(shaped[sIdx + 1])
+            kind = "L"
+        else if (sc >= &h0600 and sc <= &h065F) or (sc >= &h066A and sc <= &h06EF) or (sc >= &h06FA and sc <= &h06FF) or (sc >= &hFB50 and sc <= &hFEFF)
             kind = "R"
             rtlCount = rtlCount + 1
             if firstStrong = "" then firstStrong = "R"
-        else if (sc >= 48 and sc <= 57) or (sc >= 65 and sc <= 90) or (sc >= 97 and sc <= 122) or (sc >= &h0660 and sc <= &h0669) or (sc >= &h06F0 and sc <= &h06F9)
+        else if TriboonDigit(sc) or (sc >= 65 and sc <= 90) or (sc >= 97 and sc <= 122)
             kind = "L"
             ltrCount = ltrCount + 1
             if firstStrong = "" then firstStrong = "L"
@@ -490,10 +499,10 @@ function TriboonRokuCaps() as Object
     ' Report ac3/eac3/dts false so Triboon always remuxes Dolby/DTS tracks to Roku-universal stereo AAC
     ' instead of sending silent AC-3/E-AC-3 direct MP4s to stereo TVs without an AVR/soundbar.
     di = CreateObject("roDeviceInfo")
-    canHevc = true
+    canHevc = false
     if di <> invalid
         hi = di.CanDecodeVideo({ Codec: "hevc" })
-        if hi <> invalid and hi.result <> invalid then canHevc = (hi.result = true)
+        if hi <> invalid and hi.result = true then canHevc = true
     end if
     is4k = TriboonDeviceSupports4k()
     maxH = 1080
@@ -590,7 +599,8 @@ function TriboonBuildSubtitleTracks(baseOrigin as String, playRes as Object, met
     faUrl = TriboonResolveUrl(baseOrigin, "/api/ossubs/" + mountId + "?t=" + tokEnc + "&lang=fa&format=srt" + extraQ)
     esUrl = TriboonResolveUrl(baseOrigin, "/api/ossubs/" + mountId + "?t=" + tokEnc + "&lang=es&format=srt" + extraQ)
     tracks.Push({ Language: "eng", Description: "English (Online)", TrackName: enUrl })
-    tracks.Push({ Language: "fas", Description: "Persian / فارسی (Online)", TrackName: faUrl })
+    ' StandardMessageDialog uses a fixed system font without Persian glyphs.
+    tracks.Push({ Language: "fas", Description: "Persian (Online)", TrackName: faUrl })
     tracks.Push({ Language: "spa", Description: "Spanish (Online)", TrackName: esUrl })
     return tracks
 end function
@@ -628,6 +638,52 @@ function TriboonUrlEncode(value as String) as String
     return value.EncodeUriComponent()
 end function
 
+' BrightScript normalizes unquoted identifiers and dot assignments to
+' lowercase. Keep the HTTP contract case-sensitive without changing the
+' profile, metadata or player objects used by the rest of the channel.
+function TriboonApiJson(body as Object) as String
+    names = {}
+    for each fieldName in ["sessionId", "tmdbId", "mediaType", "profileId", "pickKey", "maxResolutionRank", "preferResolutionRank", "maxHeight", "writerId", "deviceName", "episodeTitle", "libId", "showIdx", "episodeIdx", "liveRecent"]
+        names[LCase(fieldName)] = fieldName
+    end for
+    return FormatJson(TriboonApiFields(body, names))
+end function
+
+function TriboonApiFields(value as Dynamic, names as Object) as Dynamic
+    if type(value) = "roArray"
+        entries = []
+        for each item in value
+            entries.Push(TriboonApiFields(item, names))
+        end for
+        return entries
+    end if
+    if type(value) <> "roAssociativeArray" then return value
+    fields = {}
+    for each k in value
+        fieldName = names[LCase(k)]
+        if fieldName = invalid then fieldName = k
+        fields[fieldName] = TriboonApiFields(value[k], names)
+    end for
+    return fields
+end function
+
+function TriboonVodNeedsVideoEncode(playRes as Object, caps as Object) as Boolean
+    ' Catalog plays include release attributes. Local files only have the mounted name.
+    names = ""
+    if playRes.name <> invalid then names = playRes.name.ToStr()
+    if type(playRes.candidate) = "roAssociativeArray"
+        if playRes.candidate.name <> invalid then names = names + " " + playRes.candidate.name.ToStr()
+        attrs = playRes.candidate.attributes
+        if type(attrs) = "roAssociativeArray"
+            if not caps.hevc and attrs.codec = "hevc" then return true
+            if not caps.uhd and attrs.resolutionRank = 4 then return true
+        end if
+    end if
+    if not caps.hevc and CreateObject("roRegex", "\b(hevc|[xh]\.?265)\b", "i").IsMatch(names) then return true
+    if not caps.uhd and CreateObject("roRegex", "\b(2160p|4k|uhd)\b", "i").IsMatch(names) then return true
+    return false
+end function
+
 function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, startSec as Integer, allowHlsTs = true as Boolean) as Object
     list = []
     if playRes = invalid then return list
@@ -644,9 +700,13 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         end if
     end if
 
-    ' 1. Direct MP4 ONLY when container is MP4/M4V/MOV and server confirmed method="direct"
-    '    (guarantees AAC/MP3 audio instead of silent AC-3/E-AC-3 on stereo Roku TVs; supports playStart resume).
-    if directMp4 and playMethod = "direct" and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
+    caps = TriboonRokuCaps()
+    needsEncode = false
+    if allowHlsTs and playRes.hlsUrl <> invalid and playRes.hlsUrl <> "" and playRes.transcodeUrl <> invalid and playRes.transcodeUrl <> ""
+        needsEncode = TriboonVodNeedsVideoEncode(playRes, caps)
+    end if
+    ' 1. The server's direct MP4 decision checks audio but can still include unsupported video.
+    if directMp4 and playMethod = "direct" and not needsEncode and playRes.streamUrl <> invalid and playRes.streamUrl <> ""
         TriboonAppendLiveCandidate(list, baseOrigin, playRes.streamUrl, "mp4")
     end if
 
@@ -664,9 +724,19 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         end if
         startQ = ""
         if startSec > 1 then startQ = "&start=" + startSec.ToStr()
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        ' An unsupported HEVC copy would auto-promote to the same 1080p session.
+        ' Request it explicitly so resume skips the copy-only keyframe lookup.
+        if not needsEncode
+            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        end if
         TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        ' Older TS servers scaled by height alone, so a wide 1080p encode could exceed 1920 pixels.
+        if not caps.uhd or needsEncode
+            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&transcode=1&height=720&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        end if
+        if not needsEncode
+            TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        end if
     end if
 
     ' 3. When connected to an older server (< v3.6.11, no fmt=ts MPEG-TS HLS), prefer direct streamUrl
@@ -751,6 +821,7 @@ function TriboonVodCandidateLabel(rawUrl as Dynamic, streamFormat as String) as 
     u = ""
     if rawUrl <> invalid then u = LCase(rawUrl.ToStr())
     if Instr(1, u, "/api/hls/") > 0
+        if Instr(1, u, "transcode=1") > 0 and Instr(1, u, "height=720") > 0 then return "hls-tc-ts-720"
         if Instr(1, u, "transcode=1") > 0 then return "hls-tc-ts"
         if Instr(1, u, "vod=1") > 0 and Instr(1, u, "fmt=ts") > 0 then return "hls-vod-ts"
         if Instr(1, u, "fmt=ts") > 0 then return "hls-roll-ts"

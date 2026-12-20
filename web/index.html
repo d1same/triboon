@@ -4328,6 +4328,23 @@ body.mobileShell #musicNow.queueHidden:not(.lyricsOpen) .mnMain{width:100%;max-w
 body.mobileShell #musicNow.queueHidden:not(.lyricsOpen) .mnCover{width:min(300px,72vw)}
 body.mobileShell #musicNow:not(.queueHidden) .mnCover,body.mobileShell #musicNow.lyricsOpen .mnCover{width:min(168px,42vw)}
 
+/* Clip the enlarged backdrop so focus cannot pan the entire overlay. Only the
+   content scrolls, leaving Back and the queue or lyrics independently reachable. */
+@media (max-width:900px), (max-height:560px){
+  body:not(.tv) #musicNow{overflow:clip}
+  body:not(.tv) #musicNow .mnMain{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+    justify-content:safe center;align-items:safe center;scroll-padding-block:64px 12px}
+  body:not(.tv) #musicNow :is(.mnQueue,.mnLyrics){flex:0 0 36vh}
+}
+@media (min-width:540px) and (max-height:560px) and (orientation:landscape){
+  body:not(.tv) #musicNow .mnMain{flex-direction:row;gap:16px;padding:12px max(16px,var(--safeR)) 12px calc(76px + var(--safeL));scroll-padding-block:12px}
+  body:not(.tv) #musicNow.queueHidden:not(.lyricsOpen) .mnMain{padding-bottom:max(12px,var(--safeB))}
+  body:not(.tv) #musicNow.open .mnMain .mnCover{width:min(25vw,50vh)}
+  body:not(.tv) #musicNow .mnInfo{flex:0 1 420px}
+  body:not(.tv) #musicNow :is(.mnArtist,.mnProg){margin-bottom:10px}
+  body:not(.tv) #musicNow .mnExtra{width:100%;margin-top:10px}
+}
+
 @media (max-width:900px){.musicTiles{grid-template-columns:repeat(auto-fill,minmax(calc(var(--poster) * 0.76),1fr))}.musicRail{grid-auto-columns:calc(var(--poster) * 0.76)}.mSearchSongs{grid-template-columns:1fr}.mArtistName{font-size:28px}.mArtistArt{width:82px;height:82px}}
 @media (max-width:600px){#music{left:0!important}#audiobooks,#abDetail{left:0!important}.mbProg .mbT{display:none}.musicTiles{grid-template-columns:1fr}}
 
@@ -19800,6 +19817,7 @@ function currentPlayerKind(p) {
 function playerQualityLabel(p) {
   if (!p || !p.item) return '';
   if (p.item.type === 'live') return 'LIVE';
+  if (p.usingTranscode) return resolutionLabel(`${p.quality || 1080}p`);
   return nativeQualityLabel(p, currentPlayerKind(p));
 }
 function updatePlayerMeta() {
@@ -21335,12 +21353,13 @@ function tryNativeVideoPlayer(kind, atSeconds, opts = {}) {
 function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
   const baseUrl = kind === 'remux' ? p.remuxUrl : (kind === 'transcode' ? p.transcodeUrl : p.streamUrl);
   const serverSeek = kind === 'remux' || kind === 'transcode';
+  const transcodeHeight = kind === 'transcode' ? Number(p.quality) || 1080 : 0;
   const appleAvPlayer = !!(window.TriboonTV && window.TriboonTV.__triboonAppleBridge === true && nativePlayerTelemetryId() === 'avplayer');
   const appleVodHls = appleAvPlayer && kind === 'remux' && !!p.hlsUrl;
   let nativeUrl = baseUrl;
   if (kind === 'transcode') {
-    nativeUrl = `${p.transcodeUrl}&start=${seekStart}&audio=${p.audioTrack || 0}&height=${p.quality || 1080}`;
-    if (appleAvPlayer && p.hlsUrl) nativeUrl = hlsTranscodePlaybackUrl(p, seekStart, p.quality || 1080);
+    nativeUrl = `${p.transcodeUrl}&start=${seekStart}&audio=${p.audioTrack || 0}&height=${transcodeHeight}`;
+    if (appleAvPlayer && p.hlsUrl) nativeUrl = hlsTranscodePlaybackUrl(p, seekStart, transcodeHeight);
   } else if (kind === 'remux') {
     nativeUrl = remuxPlaybackUrl(p, seekStart, { native: true }); // native ExoPlayer → 5.1, not the stereo audioSafe path
     if (appleAvPlayer && p.hlsUrl) nativeUrl = appleHlsVodUrl(p, seekStart);
@@ -21371,7 +21390,9 @@ function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
     startOffset: seekStart,
     kind,
     mime: nativeMimeForKind(p, kind),
+    // Native clients size buffers from the source label. The quality picker needs the requested height separately.
     qualityLabel: nativeQualityLabel(p, kind),
+    transcodeHeight,
     size: p.size || 0,
     duration: Math.max(0, p.duration || p.nativeDuration || 0),
     // Trakt imports carry percentage only. Android resolves this once duration is known; direct

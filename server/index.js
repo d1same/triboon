@@ -9755,7 +9755,9 @@ const H = {
       debug.log('play', `stop session=${id} missing=true client=${playbackClientKind(body.client) || '-'}`);
       return send(ctx.res, 200, { ok: true, evicted: false });
     }
-    const mountId = session.vf && session.vf.id;
+    // Pipeline._commitMount stores the ID. The mount itself can outlive this
+    // playback when another screen shares it or Back keeps it prepared.
+    const mountId = session.currentMountId || session.vf?.id;
     if (mountId) jellyfinStopPlayback(ctx, mountId, { playSessionId: id });
     const result = releasePlaySession(session, ctx.user.id, { keepPrepared: !!body.keepPrepared });
     story.note(ctx.user.id, id, `stop evicted=${!!result.evicted} keepPrepared=${!!body.keepPrepared}`);
@@ -16460,7 +16462,10 @@ Object.assign(H, {
       }
       const sess = findHlsSession();
       if (!sess) return send(ctx.res, 404, { error: 'no active HLS session' });
-      if (touchHlsConsumer(sess)) sess.lastAccess = Date.now();
+      // A delayed segment can otherwise reposition the surviving reader's
+      // encoder even though the stopped playback no longer owns this window.
+      if (!touchHlsConsumer(sess)) return send(ctx.res, 404, { error: 'playback session stopped' });
+      sess.lastAccess = Date.now();
       let full = path.join(sess.dir, fileReq);
       if ((fileReq === 'pad.m4s' || fileReq === 'padinit.mp4') && !fs.existsSync(full)) {
         full = path.join(require('os').tmpdir(), 'triboon-hls-pad', fileReq);
@@ -20449,10 +20454,11 @@ attachJellyfinSocket(server);
 const MOUNT_IDLE_MS = 45 * 60000;   // idle = no stream/remux/tracks/subtitle touch
 const HLS_IDLE_MS = 3 * 60000;      // kill abandoned HLS encoders whose client stopped pulling segments
 const MOUNT_CAP = 16;
-function sweep(now = Date.now()) {
+function sweepIdleHls(now, runningTsOnly = false) {
   for (const vf of mounts.values()) {
     if (!vf || !vf._hls || !vf._hls.size) continue;
-    for (const [k, sess] of [...vf._hls.entries()]) {
+    for (const [k, sess] of vf._hls) {
+      if (runningTsOnly && (!sess?.tsSegments || !sess.ff || sess.ff.exitCode != null || sess.ff.signalCode != null)) continue;
       if (sess && now - (sess.lastAccess || sess.createdAt || 0) > HLS_IDLE_MS) {
         closeHlsSession(sess);
         vf._hls.delete(k);
@@ -20463,6 +20469,9 @@ function sweep(now = Date.now()) {
       }
     }
   }
+}
+function sweep(now = Date.now()) {
+  sweepIdleHls(now);
   const evicted = [];
   const protectedIds = sessionProtectedMountIds(now);
   const idle = [...mounts.values()].filter((vf) =>
@@ -20518,6 +20527,13 @@ function sweep(now = Date.now()) {
 // A throw inside setInterval is an uncaughtException — it would take down every live stream.
 const sweepTimer = setInterval(() => { try { sweep(); } catch (e) { console.error('[sweep]', e.message); } }, 5 * 60000);
 sweepTimer.unref();
+// Roku may quit without sending Stop. A running TS writer can otherwise
+// produce nearly eight minutes of output before the next mount sweep.
+// Leave completed windows on the normal schedule for replay and seeks.
+const hlsSweepTimer = setInterval(() => {
+  try { sweepIdleHls(Date.now(), true); } catch (e) { console.error('[hls sweep]', e.message); }
+}, 15000);
+hlsSweepTimer.unref();
 
 if (require.main === module) {
   // The log pipe is not sacred. When stdout/stderr disappear (service wrapper rotates or drops the
@@ -20614,6 +20630,7 @@ if (require.main === module) {
 
 async function shutdown() {
   clearInterval(sweepTimer);
+  clearInterval(hlsSweepTimer);
   try { clearInterval(loopHealthTimer); } catch {}
   try { liveLogoHttpAgent.destroy(); } catch {}
   try { liveLogoHttpsAgent.destroy(); } catch {}

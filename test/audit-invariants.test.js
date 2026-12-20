@@ -23,12 +23,55 @@ const { Pipeline, AUTO_BASE_CONNS, mountIdentity } = require('../server/pipeline
 const { NntpPool } = require('../server/nntp');
 const { SharedCacheBudget, NzbFileStream, VirtualFile } = require('../server/vfs');
 const { ArchiveVirtualFile } = require('../server/archive');
-const { spawnRemux, detectFfmpeg, detectFfprobe } = require('../server/transcode');
+const { spawnRemux, spawnLiveHls, supportsFfmpegHttpOption, detectFfmpeg, detectFfprobe } = require('../server/transcode');
 const backupMod = require('../server/backup');
 const yenc = require('../server/yenc');
 const { byteCheckVerdict } = require('../server/byte-check');
 const { pickDebridFile, checkDebridCachedDetailed } = require('../server/debrid');
 const { spawnSync, execFileSync } = require('node:child_process');
+
+test('Live HLS accepts the shared loopback TS feed with the installed FFmpeg HTTP options', async (t) => {
+  const ff = detectFfmpeg();
+  if (!ff) return t.skip('FFmpeg unavailable');
+  const ts = spawnSync(ff.path, [
+    '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=25:duration=6',
+    '-f', 'lavfi', '-i', 'sine=sample_rate=48000:duration=6', '-c:v', 'libx264',
+    '-preset', 'ultrafast', '-g', '25', '-c:a', 'aac', '-f', 'mpegts', 'pipe:1',
+  ], { timeout: 15000, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
+  assert.equal(ts.status, 0, ts.stderr?.toString());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-live-test-'));
+  const route = '/api/iptv/native/0?cid=test&proxy=1&surface=test&t=fixture';
+  let requests = 0;
+  const feed = http.createServer((req, res) => {
+    if (req.url !== route) return res.writeHead(404).end();
+    requests++;
+    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': ts.stdout.length });
+    res.end(ts.stdout);
+  });
+  await new Promise(resolve => feed.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = 'http://127.0.0.1:' + feed.address().port + route;
+    assert.throws(() => spawnLiveHls(url.replace('127.0.0.1', 'example.invalid'), { outDir: dir }), /local IPTV proxy/);
+    assert.throws(() => spawnLiveHls(url.replace('proxy=1', 'proxy=0'), { outDir: dir }), /local IPTV proxy/);
+    const child = spawnLiveHls(url, { outDir: dir });
+    let stderr = '';
+    child.stderr.on('data', b => { stderr = (stderr + b).slice(-500); });
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+    const code = await new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    }).finally(() => clearTimeout(timer));
+    assert.equal(code, 0, stderr);
+    assert.ok(requests > 0);
+    assert.equal(child.spawnargs.includes('-max_redirects'), supportsFfmpegHttpOption('max_redirects'));
+    assert.match(fs.readFileSync(path.join(dir, 'index.m3u8'), 'utf8'), /seg00000\.ts/);
+    assert.equal(fs.readFileSync(path.join(dir, 'seg00000.ts'))[0], 0x47);
+  } finally {
+    feed.closeAllConnections();
+    await new Promise(resolve => feed.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
+  }
+});
 
 const ROOT = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -6787,6 +6830,75 @@ test('Round-11: losing a playlist request after launch preserves actual readers 
       }
     }
   } finally { await srv.shutdown(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Roku HLS Stop detaches only the stopped playback on shared and retained mounts', async (t) => {
+  if (!detectFfmpeg() || !detectFfprobe()) return t.skip('ffmpeg/ffprobe unavailable');
+  const dir = makeMediaFixtureDir('tb-roku-stop-');
+  const srv = await bootServer({ TRIBOON_DATA: path.join(dir, 'data') });
+  try {
+    const token = await setupAdmin(srv.port);
+    const uid = srv.store.read('users').list[0].id;
+    const vf = registerLocalMount(srv, generateDeterministicMediaClips(dir).mkv);
+    const playlist = '/api/hls/' + vf.id + '?t=' + encodeURIComponent(srv.auth.streamToken(uid, vf.id))
+      + '&vod=1&noPad=1&audioSafe=1&fmt=ts&ps=';
+    const play = async id => {
+      // Match the play session recorded by Pipeline._commitMount.
+      srv.pipeline.sessions.set(id, { id, uid, currentMountId: vf.id, createdAt: Date.now() });
+      const list = await httpRaw(srv.port, playlist + id);
+      assert.equal(list.status, 200);
+      const first = new URL(list.body.toString().split(/\r?\n/).find(line => line.includes('seg00000.ts')));
+      return first.pathname + first.search;
+    };
+    const stop = async (sessionId, keepPrepared) => {
+      const result = await httpJson(srv.port, 'POST', '/api/play/stop', { sessionId, keepPrepared, client: 'roku' }, token);
+      assert.equal(result.status, 200);
+      assert.equal(result.json.evicted, false);
+    };
+    const a = await play('screenA'), b = await play('screenB');
+    assert.equal(vf._hls.size, 1);
+    const shared = vf._hls.values().next().value;
+    await stop('screenA', false);
+    assert.deepEqual([...shared.consumers.keys()], ['ps:screenB']);
+    assert.equal((await httpRaw(srv.port, playlist + 'screenA')).status, 404);
+    assert.equal((await httpRaw(srv.port, a)).status, 404, 'a late segment cannot seek the surviving reader');
+    assert.equal((await httpRaw(srv.port, b)).status, 200);
+    await stop('screenB', true);
+    assert.equal(vf._hls.size, 0, 'keeping the warm mount must release the last HLS window');
+    assert.ok(shared.closed);
+    assert.equal(srv.mounts.get(vf.id), vf);
+    assert.equal((await httpRaw(srv.port, playlist + 'screenB')).status, 404);
+    assert.equal((await httpRaw(srv.port, await play('replay'))).status, 200);
+    await stop('replay', true);
+  } finally {
+    await srv.shutdown();
+    // Windows may still be releasing FFmpeg's handle on the test movie.
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  }
+});
+
+test('Roku HLS retires idle encoders within the pause grace plus one short sweep', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  const srv = await bootServer();
+  try {
+    const idleMs = 3 * 60000;
+    const makeWindow = age => ({
+      tsSegments: true, lastAccess: Date.now() - age, closed: false,
+      ff: { kill() { this.killed = true; } },
+      releaseSlot() { this.released = true; },
+    });
+    const idle = makeWindow(idleMs - 1000), paused = makeWindow(idleMs - 60000), refreshed = makeWindow(0);
+    const completed = makeWindow(idleMs), fmp4 = makeWindow(idleMs);
+    completed.ff.exitCode = 0;
+    fmp4.tsSegments = false;
+    const vf = { id: 'idle-ts', _hls: new Map(Object.entries({ idle, paused, refreshed, completed, fmp4 })) };
+    srv.mounts.set(vf.id, vf);
+    t.mock.timers.tick(30000);
+    assert.ok(idle.ff.killed && idle.released && idle.closed);
+    assert.deepEqual([...vf._hls.keys()], ['paused', 'refreshed', 'completed', 'fmp4']);
+    assert.ok(!paused.closed && !refreshed.closed);
+    assert.equal(srv.mounts.get(vf.id), vf);
+  } finally { await srv.shutdown(); }
 });
 
 test('Round-10 §2: shared HLS caller disconnect excludes departed consumer; superseded remux/transcode settles promptly and isolates distinct ps= screens', async (t) => {

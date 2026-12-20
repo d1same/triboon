@@ -559,6 +559,48 @@ test('native start with an online subtitle already picked asks for the audio syn
   assert.deepStrictEqual(run('').synced, [], 'no subtitle, no sync');
 });
 
+test('Android quality keeps the original source label separate from the selected transcode height', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const labels = ui.slice(ui.indexOf('function resolutionLabel('), ui.indexOf('function bestSubtitleVariant('));
+  const player = ui.slice(ui.indexOf('function currentPlayerKind('), ui.indexOf('function updatePlayerMeta('));
+  const handoff = ui.slice(ui.indexOf('function nativeVideoHandoff('), ui.indexOf('function nativeSubtitleOnPlayer('));
+  const payloads = [];
+  const bridge = { TriboonTV: { playVideo: raw => payloads.push(JSON.parse(raw)) } };
+  const api = new Function('window', 'location', `
+    const S = {}, noop = () => {}, empty = () => [], blank = () => '';
+    const nativeSubtitlePayload = () => ({}), nativeSubtitleOnPlayer = noop, updatePlayerMeta = noop;
+    const episodePlayerMeta = () => ({}), nativeOverlaySource = blank, absoluteArtworkUrl = blank;
+    const nativeMimeForKind = blank, nativeAudioChoices = empty, nativeAudioTrackRows = empty;
+    const nativeAudioDescriptionRels = empty, prefAudioLang = blank, audioLangKey = blank;
+    const nativeSubtitleChoices = empty, nativeEpisodeChoices = empty, applySubSize = blank;
+    const nativeFileSubtitlesFlag = noop, remuxPlaybackUrl = p => p.remuxUrl;
+    ${labels}
+    ${player}
+    ${handoff}
+    return { nativeVideoHandoff, playerQualityLabel };
+  `)(bridge, { origin: 'https://triboon.test' });
+  const p = {
+    item: { type: 'episode' }, sourceAttributes: { resolution: '1080p' },
+    streamUrl: '/api/stream/one', remuxUrl: '/api/remux/one?t=test', transcodeUrl: '/api/transcode/one?t=test',
+  };
+  for (const [kind, quality, expected] of [['direct', 720, 0], ['transcode', 720, 720],
+    ['transcode', 480, 480], ['transcode', undefined, 1080], ['remux', 480, 0], ['direct', 480, 0]]) {
+    p.quality = quality;
+    assert.strictEqual(api.nativeVideoHandoff(p, kind, 18, 18, {}, { quietSeek: true }), true);
+    const payload = payloads.at(-1);
+    assert.strictEqual(payload.qualityLabel, '1080p', 'the original resolution stays available to native clients');
+    assert.strictEqual(payload.transcodeHeight, expected, kind + ' should send only the active optimization');
+    assert.strictEqual(Number(new URL(payload.url).searchParams.get('height')), expected);
+    assert.strictEqual(api.playerQualityLabel(p), expected ? expected + 'p' : '1080p');
+  }
+  assert.match(android, /optInt\("transcodeHeight", 0\)/);
+  assert.match(android, /getQueryParameter\("height"\)/, 'older servers carry the requested height in the stream URL');
+  const menu = android.slice(android.indexOf('private void showNativeQualityMenu('), android.indexOf('private void chooseNativeQuality('));
+  assert.match(menu, /nativeQualityLabel/);
+  for (const height of [1080, 720, 480]) assert.ok(menu.includes('nativeTranscodeHeight == ' + height));
+});
+
 test('Trakt percent-only native resume reaches direct and server-seek Android paths once', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const android = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
@@ -8057,6 +8099,21 @@ test('Artwork regression: season and episode surfaces keep layered deterministic
     'episode playback items should prefer the HD show backdrop over a low-res episode still and carry the parent poster for native loading fallback');
   assert.doesNotMatch([seasonGrid, tmdbEpisodes, localEpisodes, playerEpisodes].join('\n'), /background-image\s*:\s*url\(['"]?\$\{/,
     'episode and season templates must not regress to raw URL interpolation');
+});
+
+test('Music Now keeps Back fixed and controls scrollable in a short browser window', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const compact = ui.slice(ui.indexOf('@media (max-width:900px), (max-height:560px){', ui.indexOf('#musicNow{')),
+    ui.indexOf('@media (max-width:900px){.musicTiles'));
+  assert.match(compact, /body:not\(\.tv\) #musicNow\{overflow:clip\}/,
+    'the enlarged backdrop cannot scroll the player sideways when focus moves');
+  assert.match(compact, /#musicNow \.mnMain\{[^}]*min-height:0[^}]*overflow-y:auto[^}]*justify-content:safe center/,
+    'the cover and controls can scroll when a tall stack would hide playback');
+  assert.match(compact, /#musicNow :is\(\.mnQueue,\.mnLyrics\)\{flex:0 0 [^}]+vh/,
+    'opening the queue or lyrics leaves a separate visible scroll area');
+  assert.match(compact, /@media [^{]*orientation:landscape[^{]*\{\s*body:not\(\.tv\) #musicNow \.mnMain\{flex-direction:row/,
+    'on landscape phones the cover sits beside the transport controls');
+  assert.doesNotMatch(compact, /\.mnCollapse\s*\{/, 'Back remains outside the scrolling control panel');
 });
 
 test('Artwork regression: Music and Audiobook covers use shared sanitized fallbacks', () => {

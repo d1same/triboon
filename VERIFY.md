@@ -128,16 +128,16 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Snapshot on 2026-12-20** · [v3.8.2](https://github.com/d1same/triboon/releases/tag/v3.8.2) · Android and Apple build **519** · [commit 444ca91](https://github.com/d1same/triboon/commit/444ca913ec7e75b28f42cbc06a7ad31be6c98d1e)
+**Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
 Start with `git status --short --branch`, `git log -1 --oneline` and
-`git diff --stat v3.8.1..v3.8.2`. Check subsequent changes separately. Read
+`git diff --stat v3.8.2..v3.8.3`. Check subsequent changes separately. Read
 [the architecture](docs-architecture.md), [player contracts](docs-player-regression-map.md)
 and the [dated evidence](#latest-evidence) before changing playback.
 Check the running server's `/api/server` independently. A release does not tell
 you which build is installed on a particular server or TV.
 
-### Release follow-up
+### Previous release follow-up (3.8.2)
 
 Recheck current store state before acting. A green job can mean an earlier review
 was preserved. Keep published tags immutable. Check for a newer release before
@@ -169,6 +169,21 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-20, v3.8.3 build 520 release candidate
+- Windows `npm.cmd run verify:full` exited 0 with the final 608-file source snapshot. `npm.cmd test` passed **1,845/1,845, 0 failed, 0 skipped**. P9 96/96, P11 83/83, P14 257/257, audit invariants 81/81, Roku 44/44, release contract 11/11, local next episode 1/1 and episode order 24/24. Android lint, JVM 83/83 and debug build passed. The Android TV emulator completed 20 channel changes, 2 PiP loops and 10 VOD seeks on isolated media with no warnings or failures. Both VOD titles, subtitles, IPTV retune and overlapping Play passed. This entry was added after comparing the tested files.
+- On the physical Roku HD stick, tested the Star menu and confirmed Persian captions appeared during Instant Replay, cleared after playback caught up, and returned to Off. Replaced the duplicate Persian-script label that produced missing glyphs in the system dialog. Signed the final package with the existing channel identity and rechecked the picker, resume and exit. On-mute still needs a Roku TV.
+- Two resumes of the same provider movie produced native Roku error -3 around 13 minutes on the first HLS candidate. Automatic fallback continued near the watch point and advanced another 169 s in the repeat run. Both FFmpeg processes exited on Back. The cause of the interruption remains open. Check segment timestamps and decoder logs on the same source before changing the copy path.
+- Before submission the Roku listing was PUBLISHING for January 5, 2027, LG was in QA Processing and Samsung listed 3.6.1 as Submitted. Preserve active store reviews. The Samsung Studio package used the prior signing identity and passed independent XML signature and resource validation. Recheck each portal and the release workflows for later results.
+
+2026-12-20, local post-3.8.2 playback review on the replacement Roku HD stick
+- Windows `npm.cmd run verify:full` exited 0. The isolated local copy matched the checkout on all 608 inputs before and after verification. `npm.cmd test` passed **1,844/1,844, 0 failed, 0 skipped**. P9 96/96, P11 83/83, P14 257/257, Roku 43/43, audit invariants 81/81, local next episode 1/1, episode order 24/24. Android lint, JVM 83/83 and debug build passed. The Android TV emulator completed 20 channel changes, 2 PiP loops and 10 VOD seeks with zero failures or warnings. The full run used loopback fixtures, including concurrent plays and captions. Physical Roku checks below used the development server.
+- Updated the Windows development service from 3.8.1 with rollback copies. All seven installed files matched this checkout. The 100-entry Roku developer ZIP matched a fresh build, with no fault injection. Original 3.8.2 ZIP and signed package checksums were unchanged. No store release.
+- **Roku 3840R, real server.** Reproduced a decoder close at 0.033 s while SceneGraph reported playing. The trigger was a late subtitle-list write to active video content. Verified the same movie, a TV episode, embedded and online English, visible Persian after seeking, Off, pause, resume and Back. The fault-injection build recovered a stuck first frame after about 16 s and respected a 17.5 s pause. Returned to clean code after diagnostics. A 3840 × 1608 HDR source now fits 1920 × 804 on the HD device. The prior 2580 × 1080 output exceeded its width limit.
+- **Roku navigation and startup.** Checked grid and backdrop movement, wide episode fallback art, individual local stills, Search, Discover, Calendar, Watchlist type/sort menus and all five Account cards. Loaded a Persian library of 2,539 movies and 907 series and sampled 720p and 1080p playback. Ten consecutive starts and exits on the same local 720p movie reached the first positive device clock in 1.78–2.54 s (median 2.05 s). App memory moved from 58.0 to 58.9 MiB after 15 s idle, highest post-exit sample 59.7 MiB. No residual FFmpeg process. This measures repeat playback, and cannot rule out slow leaks or establish cold network startup.
+- **Live TV.** Reproduced the unsupported FFmpeg HTTP option with the installed 8.0.1 binary. The proxy regression passed on 8.0.1 and 8.1.1. A forced no-match search over 29,384 channels completed in about 15 s without a SceneGraph timeout and Back canceled it. The clean Roku app advanced on two provider channels with a retune between them. Isolated Windows runs showed all 22 expected channel IDs, including 21 rapid retunes across HLS, TS and a forced 404 followed by fMP4 fallback. Old TS connections closed within 47–93 ms.
+- **Other players, controlled media.** Native Windows tests passed 32/32 JS and 57/57 Rust. D3D11VA was active with advancing 1080p H.264, 4K HEVC and Main10 frames, zero sampled drops. Verified 4K → 720p → 480p → Original labels and stats, audio switching, manual next and VTT Off/On. Android TV and phone emulators showed native captions after seeking and timing changes. The phone decoded 1920 × 1080, 1280 × 720 and 854 × 480 with matching selections. Chrome played a movie, episode, captions and Live TV, and kept music controls reachable down to 568 × 320. Apple passed 40/40 Swift and 13/13 Node checks. iOS and tvOS simulators exercised AVPlayer MP4/HLS, 1080p/2160p, caption changes, timing, Off and EOF. Music and audiobook tests used local audio on browser, Android and Apple. Roku has no dedicated music or audiobook sections.
+- **Limits.** The Android test clip repeats its burned-in clock every 8.02 s. The player and cue timeline run continuously. Long keyframe intervals can move a seek several seconds early. Changing Android quality resumed paused playback. Controls can briefly cover or dim captions. Physical UHD Roku, Shield, Fire TV, Apple hardware, LG and Samsung tests were not run. The devices exercised here were the HD stick, Windows PC, Android emulators and Apple simulators. Live music/book providers, independent dialogue sync, full episode handoff, nested Back, Continue Watching fault recovery and the complete Windows input, display and stall matrix remain unverified. Controlled failure tests used isolated media to avoid disrupting other viewers. Some upstream source requests still returned 430 or initial-segment 504 errors. Keep the manual gates above for release.
 
 2026-12-20, post-release documentation verification on the 3.8.2 code
 - Windows `npm.cmd run verify:full` exited 0 with an isolated, initially empty process-local `TEMP` and `TMP`. The Node suite passed **1,829/1,829, 0 failed, 0 skipped**. P9 passed 96/96, P14 257/257, P11 83/83 and the Android JVM suite 83/83. The Android TV emulator used loopback fixtures for 20 channel changes, 2 PiP loops and 10 VOD seeks. No physical-device or external-provider coverage in this rerun.

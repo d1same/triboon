@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="TriboonCaptionTask" extends="Task">
+    <interface>
+        <field id="serverOrigin" type="string" value="" />
+        <field id="url" type="string" value="" />
+        <field id="cancelled" type="boolean" value="false" />
+        <field id="result" type="assocarray" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/TriboonCaptionTask.brs" />
+</component>

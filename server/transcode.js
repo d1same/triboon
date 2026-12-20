@@ -931,7 +931,12 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     const lad = LADDER[height] || LADDER[1080];
     const isVaapi = enc.name === 'h264_vaapi';
     if (isVaapi) vaapiPre = ['-vaapi_device', '/dev/dri/renderD128'];
-    const filters = [`scale=-2:'min(${lad.h},ih)'`];
+    // Cropped UHD movies can exceed Roku's AVC width even at 1080 lines.
+    // Fit both axes before tone mapping and keep 4:2:0 dimensions even.
+    const maxWidth = { 1080: 1920, 720: 1280, 480: 854 }[lad.h];
+    const filters = [isTs
+      ? `scale='min(iw,${maxWidth})':'min(ih,${lad.h})':force_original_aspect_ratio=decrease:force_divisible_by=2`
+      : `scale=-2:'min(${lad.h},ih)'`];
     if (hdr) filters.push('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv');
     filters.push(isVaapi ? 'format=nv12,hwupload' : 'format=yuv420p');
     const encArgs = enc.name === 'libx264'
@@ -1017,10 +1022,16 @@ function spawnLiveHls(inputUrl, { outDir, transcodeVideo = false, segmentTime = 
   const ff = detectFfmpeg();
   if (!ff) throw new Error('ffmpeg not available');
   if (!outDir) throw new Error('spawnLiveHls requires an output directory');
+  // This input must stay on Triboon's proxy. Older bundled FFmpeg builds
+  // reject -max_redirects before reading a single byte from the local hub.
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/api\/iptv\/native\/\d+\?/.test(inputUrl)
+      || new URL(inputUrl).searchParams.get('proxy') !== '1') {
+    throw new Error('Live HLS requires the local IPTV proxy');
+  }
   const args = [
     '-hide_banner', '-loglevel', 'error',
     '-protocol_whitelist', 'http,https,tcp,tls,crypto',
-    '-max_redirects', '0',
+    ...(supportsFfmpegHttpOption('max_redirects') ? ['-max_redirects', '0'] : []),
     '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3',
     '-analyzeduration', '500000', '-probesize', '1000000',
     '-i', inputUrl,

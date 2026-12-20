@@ -111,6 +111,8 @@ pub struct VodPayload {
     #[serde(default)]
     quality_label: String,
     #[serde(default)]
+    transcode_height: u32,
+    #[serde(default)]
     size: u64,
     #[serde(default)]
     duration: f64,
@@ -776,6 +778,7 @@ struct VodRequest {
     start_offset: f64,
     kind: String,
     quality_label: String,
+    transcode_height: u32,
     size: u64,
     duration: f64,
     start_fraction: f64,
@@ -810,6 +813,26 @@ struct LiveRequest {
     candidates: Vec<PlaybackCandidate>,
     guide: bool,
     catchup: bool,
+}
+
+fn active_transcode_height(kind: &str, height: u32, url: &str) -> u32 {
+    if kind != "transcode" {
+        return 0;
+    }
+    // Older web clients sent the requested height only on the playback URL.
+    let height = if height == 0 {
+        url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.query_pairs().find(|(key, _)| key == "height")?.1.parse().ok())
+            .unwrap_or(0)
+    } else {
+        height
+    };
+    // Match the server's transcode ladder and default.
+    match height {
+        480 | 720 | 1080 => height,
+        _ => 1080,
+    }
 }
 
 fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String> {
@@ -853,6 +876,7 @@ fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String>
         episode_label: payload.episode_label,
         source: payload.source,
         delivery: payload.delivery,
+        transcode_height: active_transcode_height(&kind, payload.transcode_height, &url),
         url,
         backdrop_url: validated_optional_artwork(&payload.backdrop_url, server)?,
         start: finite_seconds(payload.start, "start position")?,
@@ -1492,7 +1516,9 @@ struct PlayerUiState {
     buffered: f64,
     volume: f64,
     muted: bool,
+    kind: String,
     quality_label: String,
+    transcode_height: u32,
     source_size: u64,
     subtitle_rel: String,
     subtitle_label: String,
@@ -1549,7 +1575,9 @@ impl Default for PlayerUiState {
             buffered: 0.0,
             volume: 100.0,
             muted: false,
+            kind: default_kind(),
             quality_label: String::new(),
+            transcode_height: 0,
             source_size: 0,
             subtitle_rel: String::new(),
             subtitle_label: String::new(),
@@ -2571,7 +2599,9 @@ impl NativeSession {
             backdrop_url: request.backdrop_url,
             is_live: false,
             buffering: true,
+            kind: request.kind.clone(),
             quality_label: request.quality_label,
+            transcode_height: request.transcode_height,
             source_size: request.size,
             subtitle_rel: request.subtitle.rel.clone(),
             subtitle_label: request.subtitle.label.clone(),
@@ -4120,7 +4150,7 @@ fn stats_value(ui: &PlayerUiState) -> Value {
     json!({
         "player": "libmpv",
         "path": if ui.is_live { "live" } else { "native" },
-        "quality": ui.quality_label,
+        "quality": if ui.transcode_height > 0 { format!("{}p", ui.transcode_height) } else { ui.quality_label.clone() },
         "size": ui.source_size,
         "video": ui.video_codec,
         "audio": ui.audio_codec,
@@ -5500,6 +5530,34 @@ mod tests {
     }
 
     #[test]
+    fn quality_selection_keeps_the_source_label_for_buffering() {
+        let mut payload = json!({
+            "url": format!("{}/api/transcode/a?t=test&height=480", server()),
+            "kind": "transcode", "qualityLabel": "4K", "transcodeHeight": 720, "quietSeek": true
+        });
+        let session_for = |value| {
+            let request = validate_vod(serde_json::from_value(value).unwrap(), server()).unwrap();
+            NativeSession::from_vod(request)
+        };
+        let session = session_for(payload.clone());
+        let snapshot = serde_json::to_value(&session.ui).unwrap();
+        assert_eq!(snapshot["type"], "source_replacing");
+        assert_eq!(snapshot["kind"], "transcode");
+        assert_eq!(snapshot["transcodeHeight"], 720);
+        assert_eq!(snapshot["qualityLabel"], "4K");
+        assert!(likely_heavy_vod(0, &session.ui.quality_label));
+        assert_eq!(stats_value(&session.ui)["quality"], "720p");
+
+        payload.as_object_mut().unwrap().remove("transcodeHeight");
+        assert_eq!(session_for(payload).ui.transcode_height, 480);
+        assert_eq!(active_transcode_height("transcode", 0, "?height=bad"), 1080);
+        assert_eq!(active_transcode_height("transcode", 2160, ""), 1080);
+        for kind in ["direct", "remux"] {
+            assert_eq!(active_transcode_height(kind, 720, "https://example.org/?height=720"), 0);
+        }
+    }
+
+    #[test]
     fn subtitle_delay_pulls_cues_back_by_the_stream_offset_on_a_server_seek() {
         // Resume Dune at 41:10 on a remux: mpv's clock is 0-based, the VTT is movie-absolute.
         assert_eq!(subtitle_delay(0.0, 2470.0), -2470.0);
@@ -5535,6 +5593,7 @@ mod tests {
             start_offset: 120.5,
             kind: "remux".into(),
             quality_label: "4K".into(),
+            transcode_height: 0,
             size: 0,
             duration: 3600.0,
             start_fraction: 0.0,
@@ -5619,6 +5678,7 @@ mod tests {
             start_offset: 0.0,
             kind: "remux".into(),
             quality_label: "4K".into(),
+            transcode_height: 0,
             size: 0,
             duration: 0.0,
             start_fraction: 0.45,

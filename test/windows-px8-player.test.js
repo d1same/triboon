@@ -1001,7 +1001,7 @@ function windowsPlayerHarness() {
   const player = vm.runInNewContext(source.slice(0, boot) + `
     invoke = (cmd, args) => calls.push(args);
     render = renderStats = showControls = setPlayback = () => {};
-    return { state, openMenu, openStats, handleKey, moveFocus, seekRelative, applyEvent, copySession };
+    return { state, openMenu, openStats, openQualityMenu, updateQualityPill, handleKey, moveFocus, seekRelative, applyEvent, copySession };
   })();`, {
     document, window: {}, calls, requestAnimationFrame: fn => fn(),
     setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
@@ -1021,6 +1021,40 @@ function windowsPlayerHarness() {
   }
   return { player, el, document, key, calls, flushSeek };
 }
+
+test('Windows player: quality menu and pill follow the active output through quiet replacements', () => {
+  const { player, el, document, calls } = windowsPlayerHarness();
+  document.createElement = tag => {
+    const node = el(Symbol(tag));
+    node.children = [];
+    node.appendChild = child => node.children.push(child);
+    node.addEventListener = (name, fn) => { node[name] = fn; };
+    return node;
+  };
+  let rows;
+  el('menuList').replaceChildren = (...items) => { rows = items; };
+  el('menuList').querySelector = () => null;
+  const label = row => row.children[0].children[0].textContent;
+  function check(kind, transcodeHeight, selected, pill) {
+    player.applyEvent({ type: 'source_replacing', token: 9, kind, qualityLabel: '4K', transcodeHeight });
+    player.updateQualityPill();
+    player.openQualityMenu();
+    assert.strictEqual(el('qualityPill').textContent, pill);
+    assert.deepStrictEqual(rows.map(label), ['Original quality', '1080p', '720p', '480p']);
+    assert.strictEqual(rows[0].children[0].children[1].textContent, '4K');
+    assert.deepStrictEqual(rows.filter(row => row.classList.contains('selected')).map(label), [selected]);
+  }
+  check('direct', 0, 'Original quality', '4K');
+  rows[2].click();
+  assert.strictEqual(calls[0].payload.quality, 720);
+  assert.strictEqual(calls[0].payload.playbackToken, 9);
+  check('transcode', 720, '720p', '720p');
+  check('transcode', 480, '480p', '480p');
+  check('transcode', 1080, '1080p', '1080p');
+  rows[0].click();
+  assert.strictEqual(calls[1].payload.quality, 'orig');
+  check('remux', 0, 'Original quality', '4K');
+});
 
 test('Windows player: selected and D-pad focused rows stay visible in long menus', () => {
   const { player, el, document, key } = windowsPlayerHarness();

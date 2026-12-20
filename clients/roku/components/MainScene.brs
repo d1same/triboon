@@ -289,6 +289,9 @@ sub bindNodes()
 
     m.playerView = m.top.findNode("playerView")
     m.videoPlayer = m.top.findNode("videoPlayer")
+    m.rtlCaption = m.top.findNode("rtlCaption")
+    m.rtlText = m.top.findNode("rtlCaptionText")
+    m.rtlPlate = m.top.findNode("rtlCaptionPlate")
     m.playerLoading = m.top.findNode("playerLoading")
     m.playerLoadingBg = m.top.findNode("playerLoadingBg")
     m.playerLoadingScrim = m.top.findNode("playerLoadingScrim")
@@ -345,6 +348,9 @@ sub bindNodes()
     m.watchSaveTimer = m.top.findNode("watchSaveTimer")
     m.hudTickTimer = m.top.findNode("hudTickTimer")
     m.bufWatchdogTimer = m.top.findNode("bufWatchdogTimer")
+    m.vodProgressTimer = m.top.findNode("vodProgressTimer")
+    m.vodRetryTimer = m.top.findNode("vodRetryTimer")
+    m.liveBackupTimer = m.top.findNode("liveBackupTimer")
     m.heroBackdropTimer = m.top.findNode("heroBackdropTimer")
     m.searchDebounceTimer = m.top.findNode("searchDebounceTimer")
     m.channelStore = m.top.findNode("channelStore")
@@ -433,6 +439,9 @@ sub setupControls()
 
     m.videoPlayer.observeField("state", "onVideoStateChanged")
     m.videoPlayer.observeField("position", "onVideoPositionChanged")
+    m.vodProgressTimer.observeField("fire", "onVodProgressTick")
+    m.vodRetryTimer.observeField("fire", "onVodRetry")
+    m.liveBackupTimer.observeField("fire", "onLiveBackupTick")
     m.qcPollTimer.observeField("fire", "onQuickConnectPollTick")
     m.watchSaveTimer.observeField("fire", "onWatchSaveTick")
     if m.hudTickTimer <> invalid
@@ -1345,6 +1354,7 @@ sub showView(name as String)
         m.menuEditorOverlay.visible = false
     end if
     if name <> "player"
+        cancelVodRecovery()
         m.watchSaveTimer.control = "stop"
         if m.hudTickTimer <> invalid then m.hudTickTimer.control = "stop"
         if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
@@ -1457,7 +1467,7 @@ sub apiRequest(tag as String, method as String, path as String, body as Object, 
     task.timeoutSec = timeoutSec
     if authenticated then task.token = m.authToken
     if authenticated and m.profileProof <> invalid and m.profileProof <> "" then task.profileProof = m.profileProof
-    if body <> invalid then task.bodyJson = FormatJson(body)
+    if body <> invalid then task.bodyJson = TriboonApiJson(body)
     task.observeField("response", "onApiResponse")
     m.pendingTasks[tag] = task
     task.control = "RUN"
@@ -2646,12 +2656,14 @@ function localPosterFor(it as Object) as String
     return ""
 end function
 
-function localEpisodeStillFor(ep as Object) as String
+function localEpisodeStillFor(ep as Object, wideFallback = "" as String) as String
     if ep = invalid then return ""
     if ep.thumbUrl <> invalid and ep.thumbUrl.ToStr() <> ""
         return TriboonResolveUrl(m.serverUrl, ep.thumbUrl)
     else if ep.backdrop <> invalid and ep.backdrop.ToStr() <> ""
         return TriboonResolveUrl(m.serverUrl, TriboonTmdbImage(ep.backdrop, "w500"))
+    else if wideFallback <> ""
+        return wideFallback
     else if ep.artUrl <> invalid and ep.artUrl.ToStr() <> ""
         return TriboonResolveUrl(m.serverUrl, ep.artUrl)
     else if ep.poster <> invalid and ep.poster.ToStr() <> ""
@@ -6066,6 +6078,13 @@ sub handleTmdbSeason(res as Object)
     root = CreateObject("roSGNode", "ContentNode")
     row = root.createChild("ContentNode")
     row.title = "Season " + seaNum.ToStr() + " (" + res.data.episodes.Count().ToStr() + " Episodes)"
+    ' Episode cards are 16:9. A portrait cover loses the faces and title.
+    fbPoster = ""
+    if m.detailContext.backdropUrl <> invalid and m.detailContext.backdropUrl <> ""
+        fbPoster = m.detailContext.backdropUrl
+    else if m.detailContext.posterPath <> invalid and m.detailContext.posterPath.ToStr() <> ""
+        fbPoster = TriboonTmdbImage(m.detailContext.posterPath, "w342")
+    end if
     for each ep in res.data.episodes
         if ep = invalid or ep.episode_number = invalid then continue for
         if ep.season_number <> invalid and Int(Val(ep.season_number.ToStr())) <> seaNum then continue for
@@ -6074,10 +6093,6 @@ sub handleTmdbSeason(res as Object)
         epRaw = "Episode " + epNum.ToStr()
         if ep.name <> invalid and ep.name.ToStr() <> "" then epRaw = "E" + epNum.ToStr() + " • " + ep.name.ToStr()
         n.title = TriboonFormatParagraph(epRaw, 30, 2)
-        fbPoster = ""
-        if m.detailContext.posterPath <> invalid and m.detailContext.posterPath.ToStr() <> ""
-            fbPoster = TriboonTmdbImage(m.detailContext.posterPath, "w342")
-        end if
         if ep.still_path <> invalid and ep.still_path.ToStr() <> ""
             n.HDPosterUrl = TriboonTmdbImage(ep.still_path, "w500")
         else if fbPoster <> ""
@@ -6315,6 +6330,8 @@ sub handleLocalShowEpisodes(res as Object)
     m.detailContext.seasonFirstEps = seasonFirstEps
     m.detailContext.activeSeasonIdx = 0
     populateSeasonTabs(seasonOrder, 0, seasonCounts)
+    wideFallback = ""
+    if m.detailContext.backdropUrl <> invalid then wideFallback = m.detailContext.backdropUrl
     if firstEp <> invalid and (m.detailContext.backdropUrl = invalid or m.detailContext.backdropUrl = "")
         firstStill = localEpisodeStillFor(firstEp)
         if firstStill <> ""
@@ -6344,9 +6361,10 @@ sub handleLocalShowEpisodes(res as Object)
                 lbl = epTitleRaw
             end if
             n.title = TriboonFormatParagraph(lbl, 30, 2)
-            epImg = localEpisodeStillFor(ep)
+            epImg = localEpisodeStillFor(ep, wideFallback)
             fbShowPoster = ""
             if m.detailContext.posterUrl <> invalid then fbShowPoster = m.detailContext.posterUrl
+            if wideFallback <> "" then fbShowPoster = wideFallback
             if epImg = "" then epImg = fbShowPoster
             n.HDPosterUrl = epImg
             epWk = ""
@@ -6707,6 +6725,9 @@ sub hidePlaybackSpinner()
 end sub
 
 sub showPlaybackLoadingScreen(title as String, statusMsg as String, isLive as Boolean, backdropUrl = "" as String)
+    cancelLiveBackup()
+    cancelVodRecovery()
+    releasePlaySession()
     m.videoHasPlayed = false
     m.videoSwitching = true
     m.videoPlayer.control = "stop"
@@ -7022,9 +7043,9 @@ sub handlePlayTracks(tag as String, res as Object)
             end if
             rebasedSubs = applyRokuSubtitleOffsetSec(existing, subOff)
             m.playContext.subTracks = rebasedSubs
-            if m.videoPlayer <> invalid and m.videoPlayer.content <> invalid
-                m.videoPlayer.content.SubtitleTracks = rebasedSubs
-            end if
+            ' Changing SubtitleTracks on the active ContentNode can close Roku's
+            ' decoder while state still says playing. Offer late tracks in our
+            ' picker and attach them only when binding a new stream.
         end if
     end if
     ' Perform percent-resume restart AFTER populating subTracks & skipSegments so neither is dropped.
@@ -7114,6 +7135,7 @@ sub handleEpisodePartChapters(tag as String, res as Dynamic)
         url = rewriteRokuUrlParam(cand.url, "start", targetSec.ToStr())
         startNativeVideo(url, cand.streamFormat, p.title, false, targetSec, true)
     else
+        if m.rtlTrack <> invalid then m.rtlTrack.replayUntil = invalid
         m.videoPlayer.seek = targetSec
     end if
 end sub
@@ -7294,20 +7316,30 @@ sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
 end sub
 
 function normalizeLiveChannelKeyRoku(rawName as String) as String
-    clean = LCase(rawName)
-    reBracket = CreateObject("roRegex", "\[[^\]]*\]|\([^)]*\)", "i")
-    clean = reBracket.ReplaceAll(clean, " ")
-    rePrefix = CreateObject("roRegex", "^(us|uk|ca|au|de|fr|es|it|nl|ir|ar|tr)\s*[:|/-]\s*", "i")
-    clean = rePrefix.ReplaceAll(clean, "")
-    reQual = CreateObject("roRegex", "\b(4k|uhd|fhd|hd|sd|hevc|h265|60fps|50fps|raw|vip|backup|alt|east|west|tv)\b", "i")
-    clean = reQual.ReplaceAll(clean, " ")
-    reNonAlpha = CreateObject("roRegex", "[^a-z0-9]+", "i")
-    clean = reNonAlpha.ReplaceAll(clean, "")
-    return clean
+    if m.liveKeyPatterns = invalid
+        m.liveKeyPatterns = {
+            bracket: CreateObject("roRegex", "\[[^\]]*\]|\([^)]*\)", "i")
+            prefix: CreateObject("roRegex", "^(us|uk|ca|au|de|fr|es|it|nl|ir|ar|tr)\s*[:|/-]\s*", "i")
+            quality: CreateObject("roRegex", "\b(4k|uhd|fhd|hd|sd|hevc|h265|60fps|50fps|raw|vip|backup|alt|east|west|tv)\b", "i")
+            nonAlpha: CreateObject("roRegex", "[^a-z0-9]+", "i")
+        }
+    end if
+    re = m.liveKeyPatterns
+    clean = re.bracket.ReplaceAll(LCase(rawName), " ")
+    clean = re.prefix.ReplaceAll(clean, "")
+    clean = re.quality.ReplaceAll(clean, " ")
+    return re.nonAlpha.ReplaceAll(clean, "")
 end function
+
+sub cancelLiveBackup()
+    if m.liveBackupScan = invalid then return
+    m.liveBackupTimer.control = "stop"
+    m.liveBackupScan = invalid
+end sub
 
 function tryRokuLiveDuplicateFailover() as Boolean
     if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid then return false
+    if m.liveBackupScan <> invalid then return true
     if m.liveFailoverHops = invalid then m.liveFailoverHops = 0
     if m.liveFailoverHops >= 2 then return false
     if m.liveFailoverTried = invalid then m.liveFailoverTried = {}
@@ -7320,14 +7352,36 @@ function tryRokuLiveDuplicateFailover() as Boolean
     pool = m.liveAllChannels
     if pool = invalid or pool.Count() < 2 then pool = m.liveChannels
     if pool = invalid or pool.Count() < 2 then return false
-    for each candCh in pool
+    ' A full provider lineup can exceed Roku's render-thread timeout. Keep
+    ' one reference to the existing list and yield between small batches.
+    m.liveBackupScan = {pool: pool, pos: 0, key: curKey, seq: m.activePlaySeq}
+    m.playerStatus.text = "Looking for a backup channel..."
+    if m.playerLoading.visible then m.playerLoadingStatus.text = m.playerStatus.text
+    m.liveBackupTimer.control = "start"
+    return true
+end function
+
+sub onLiveBackupTick()
+    scan = m.liveBackupScan
+    if scan = invalid then return
+    if scan.seq <> m.activePlaySeq or m.activeView <> "player" or m.playContext = invalid or m.playContext.kind <> "livetv"
+        cancelLiveBackup()
+        return
+    end if
+    elapsed = CreateObject("roTimespan")
+    limit = scan.pos + 384
+    while scan.pos < scan.pool.Count() and scan.pos < limit
+        if (scan.pos mod 16) = 0 and elapsed.TotalMilliseconds() >= 5 then return
+        candCh = scan.pool[scan.pos]
+        scan.pos = scan.pos + 1
         if candCh <> invalid and candCh.idx <> invalid
             candKeyStr = candCh.idx.ToStr()
             if not m.liveFailoverTried.DoesExist(candKeyStr)
                 candName = ""
                 if candCh.name <> invalid then candName = candCh.name
                 if candName = "" and candCh.title <> invalid then candName = candCh.title
-                if normalizeLiveChannelKeyRoku(candName) = curKey
+                if normalizeLiveChannelKeyRoku(candName) = scan.key
+                    cancelLiveBackup()
                     m.liveFailoverHops = m.liveFailoverHops + 1
                     m.liveFailoverTried[candKeyStr] = true
                     m.nextTuneFromFailover = true
@@ -7335,13 +7389,17 @@ function tryRokuLiveDuplicateFailover() as Boolean
                     if candCh.id <> invalid then candId = candCh.id
                     m.playerStatus.text = "Switched to backup: " + candName
                     tuneLiveChannel(candCh.idx, candId, candName)
-                    return true
+                    return
                 end if
             end if
         end if
-    end for
-    return false
-end function
+    end while
+    if scan.pos < scan.pool.Count() then return
+    cancelLiveBackup()
+    hidePlaybackSpinner()
+    m.playerStatus.text = "Live channel unavailable. Press Back to return."
+    m.playerOverlay.visible = true
+end sub
 
 sub updateLivePlayerEpgLine()
     if m.playerEpgLine <> invalid
@@ -7478,6 +7536,7 @@ sub recallLastLiveChannel()
 end sub
 
 sub reloadOrSwitchLiveStream()
+    cancelLiveBackup()
     if m.playContext = invalid or m.playContext.kind <> "livetv" then return
     if m.liveCandidates <> invalid and m.liveCandidates.Count() > 1
         m.liveCandidateIdx = (m.liveCandidateIdx + 1) mod m.liveCandidates.Count()
@@ -7619,7 +7678,26 @@ sub handleHlsKeyframe(tag as String, res as Object)
 end sub
 
 sub startNativeVideo(url as String, streamFormat as String, title as String, isLive as Boolean, startSec as Integer, preserveSkips = false as Boolean, snappedKf = false as Boolean, exactOffsetSec = -1.0 as Double)
+    cancelVodRecovery()
     if not preserveSkips then resetPlayerSkipState()
+    ' A failed player can retain its errorCode and post a delayed finished
+    ' after the replacement has started. Disconnect callbacks from it.
+    if m.videoSwitching and m.videoPlayer.content <> invalid and m.playContext <> invalid and m.playContext.kind = "vod"
+        oldPlayer = m.videoPlayer
+        oldPlayer.unobserveField("state")
+        oldPlayer.unobserveField("position")
+        oldPlayer.control = "stop"
+        oldPlayer.content = invalid
+        fresh = CreateObject("roSGNode", "Video")
+        fresh.id = "videoPlayer"
+        fresh.width = 1920
+        fresh.height = 1080
+        fresh.enableUI = false
+        m.playerView.replaceChild(fresh, 0)
+        m.videoPlayer = fresh
+        fresh.observeField("state", "onVideoStateChanged")
+        fresh.observeField("position", "onVideoPositionChanged")
+    end if
     m.videoHasPlayed = false
     if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
     m.videoSwitching = true
@@ -7644,6 +7722,8 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
     content.live = isLive
     content.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
     if m.playContext <> invalid
+        m.playContext.boundSubCount = 0
+        m.playContext.attemptStart = startSec
         m.playContext.hlsClockZeroBased = false
         ' The server can send an EVENT playlist even for a fresh start
         ' with no start parameter. Clock origin and duration are independent.
@@ -7687,6 +7767,7 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
         rebasedSubs = applyRokuSubtitleOffsetSec(m.playContext.subTracks, subOff)
         m.playContext.subTracks = rebasedSubs
         content.SubtitleTracks = rebasedSubs
+        m.playContext.boundSubCount = rebasedSubs.Count()
         if m.playContext.selectedSubBase <> invalid and m.playContext.selectedSubBase <> ""
             for each trItem in rebasedSubs
                 if trItem.TrackBaseUrl = m.playContext.selectedSubBase
@@ -7714,9 +7795,19 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
     showView("player")
 
     m.videoPlayer.content = content
-    if restoredSubTrack <> ""
-        m.videoPlayer.globalCaptionMode = "On"
+    if m.rtlTrack <> invalid
+        m.rtlCaption.visible = false
+        m.rtlTrack.current = -1
+        m.rtlTrack.replayUntil = invalid
+        m.videoPlayer.suppressCaptions = true
+        m.videoPlayer.notificationInterval = 0.125
+    else if restoredSubTrack <> ""
         m.videoPlayer.subtitleTrack = restoredSubTrack
+    end if
+    if m.playContext <> invalid and m.playContext.kind = "vod"
+        m.vodLastPosition = 0
+        m.vodStillTicks = 0
+        m.vodProgressTimer.control = "start"
     end if
     m.videoPlayer.control = "play"
     if not isLive then m.watchSaveTimer.control = "start"
@@ -7741,6 +7832,7 @@ end function
 
 sub showPlayerHud()
     m.hudVisible = true
+    positionRtlCaption()
     m.hudIdleTicks = 0
     if m.playerOverlay <> invalid then m.playerOverlay.visible = true
     updatePlayerHudVisuals()
@@ -7751,6 +7843,7 @@ end sub
 
 sub hidePlayerHud()
     m.hudVisible = false
+    positionRtlCaption()
     m.hudIdleTicks = 0
     if m.playerOverlay <> invalid then m.playerOverlay.visible = false
     updatePlayerSkipPill()
@@ -7793,6 +7886,7 @@ end sub
 
 sub onVideoPositionChanged()
     updatePlayerSkipPill()
+    if m.rtlTrack <> invalid then updateRtlCaption()
 end sub
 
 sub updatePlayerSkipPill()
@@ -7832,6 +7926,7 @@ sub updatePlayerSkipPill()
         m.playerSkipFocusIdx = 0
         updatePlayerSkipFocusVisual()
         m.playerSkipPill.visible = true
+        positionRtlCaption()
     end if
 end sub
 
@@ -7853,6 +7948,7 @@ sub triggerPlayerSkipSegment()
     dur = m.videoPlayer.duration
     if dur > 2 and targetLocal > (dur - 2) then targetLocal = Int(dur - 2)
     if m.playContext <> invalid then m.playContext.episodePart = invalid
+    if m.rtlTrack <> invalid then m.rtlTrack.replayUntil = invalid
     m.videoPlayer.seek = targetLocal
 end sub
 
@@ -7962,11 +8058,24 @@ sub updatePlayerHudProgress()
     if offsetSec > 0 and m.playContext.hlsClockZeroBased <> true and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30) then offsetSec = 0
     effPos = rawPos + offsetSec
     effDur = rawDur
-    if offsetSec > 0 and effDur > 0 then effDur = effDur + offsetSec
+    if m.playContext.serverHlsVod = true
+        ' The playlist window grows and resets on a track change. The
+        ' probed runtime already includes everything before the seek.
+        effDur = 0
+        if m.playContext.durationSec <> invalid and m.playContext.durationSec > 0 then effDur = m.playContext.durationSec
+    else if offsetSec > 0 and effDur > 0
+        effDur = effDur + offsetSec
+    end if
     if effPos < 0 then effPos = 0
     if effDur < 0 then effDur = 0
     if m.playerTimeElapsed <> invalid then m.playerTimeElapsed.text = formatClockSec(effPos)
-    if m.playerTimeTotal <> invalid then m.playerTimeTotal.text = formatClockSec(effDur)
+    if m.playerTimeTotal <> invalid
+        if effDur > 0
+            m.playerTimeTotal.text = formatClockSec(effDur)
+        else
+            m.playerTimeTotal.text = "--:--"
+        end if
+    end if
     if m.playerEndsAt <> invalid
         if effDur > effPos + 5
             remSec = Int(effDur - effPos)
@@ -8037,17 +8146,35 @@ sub openPlayerTrackPicker(trackMode as String)
     dlg = CreateObject("roSGNode", "StandardMessageDialog")
     btns = []
     ids = []
-    if trackMode = "cc"
+    if trackMode = "caption_mode"
+        dlg.title = "Captions mode"
+        dlg.message = ["Current: " + m.videoPlayer.globalCaptionMode]
+        btns = ["On", "Off", "On instant replay"]
+        ids = ["On", "Off", "Instant replay"]
+        if CreateObject("roDeviceInfo").GetModelType() = "TV"
+            btns.Push("On mute")
+            ids.Push("When mute")
+        end if
+    else if trackMode = "cc"
         dlg.title = "Subtitles & Captions"
         btns.Push("Off")
         ids.Push("__off__")
         seen = {}
+        ' Roku can prefix TrackName when echoing supplied tracks. Keep
+        ' their original URL and language and list each supplied track once.
+        supplied = {}
+        if m.playContext <> invalid and type(m.playContext.subTracks) = "roArray"
+            for each item in m.playContext.subTracks
+                if item.Description <> invalid then supplied[item.Description] = true
+            end for
+        end if
         tracks = m.videoPlayer.availableSubtitleTracks
         if tracks <> invalid and type(tracks) = "roArray"
             for each tr in tracks
                 lbl = "Track"
                 if tr.Description <> invalid and tr.Description.ToStr() <> ""
                     lbl = tr.Description.ToStr()
+                    if supplied.DoesExist(lbl) then continue for
                 else if tr.Language <> invalid and tr.Language.ToStr() <> ""
                     lbl = UCase(tr.Language.ToStr())
                 end if
@@ -8131,7 +8258,17 @@ sub onPlayerTrackSelected()
     m.top.dialog = invalid
     if idx < 0 or idx >= m.hudTrackIds.Count() then return
     picked = m.hudTrackIds[idx]
+    if m.hudTrackMode = "caption_mode"
+        ' Changing visibility must keep the selected language and stream.
+        m.videoPlayer.globalCaptionMode = picked
+        if m.rtlTrack <> invalid
+            m.rtlTrack.replayUntil = invalid
+            updateRtlCaption()
+        end if
+        return
+    end if
     if m.hudTrackMode = "cc"
+        clearRtlCaptions()
         if picked = "__off__"
             m.videoPlayer.globalCaptionMode = "Off"
             if m.playContext <> invalid then m.playContext.selectedSubBase = ""
@@ -8141,18 +8278,28 @@ sub onPlayerTrackSelected()
             m.playerStatus.text = "Captions: On"
         else
             m.videoPlayer.globalCaptionMode = "On"
-            m.videoPlayer.subtitleTrack = picked
             if m.playContext <> invalid
                 m.playContext.selectedSubBase = picked
                 if m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray"
+                    trackIndex = 0
                     for each trItem in m.playContext.subTracks
                         if trItem <> invalid and trItem.TrackName = picked and trItem.TrackBaseUrl <> invalid and trItem.TrackBaseUrl <> ""
                             m.playContext.selectedSubBase = trItem.TrackBaseUrl
+                            if m.playContext.kind = "vod" and needsRtlCaptions(trItem)
+                                startRtlCaptions(trItem)
+                                return
+                            end if
+                            if m.playContext.kind = "vod" and m.playContext.boundSubCount <> invalid and trackIndex >= m.playContext.boundSubCount
+                                restartVodAt(m.vodCandidateIdx, vodResumePosition())
+                                return
+                            end if
                             exit for
                         end if
+                        trackIndex = trackIndex + 1
                     end for
                 end if
             end if
+            m.videoPlayer.subtitleTrack = picked
             m.playerStatus.text = "Subtitles updated"
         end if
     else if m.hudTrackMode = "audio" and picked <> "__noop__" and picked <> ""
@@ -8190,6 +8337,7 @@ end sub
 
 sub onPlayerHudButton(idx as Integer)
     isLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
+    if m.rtlTrack <> invalid and (idx = 1 or idx = 3) then m.rtlTrack.replayUntil = invalid
     if idx = 0
         saveWatchProgress(false)
         stopPlayerAndReturn()
@@ -8218,6 +8366,101 @@ sub onPlayerHudButton(idx as Integer)
     end if
 end sub
 
+sub cancelVodRecovery()
+    m.vodProgressTimer.control = "stop"
+    m.vodRetryTimer.control = "stop"
+    m.vodRetry = invalid
+end sub
+
+sub releasePlaySession()
+    clearRtlCaptions()
+    if m.playContext = invalid or m.playContext.sessionId = invalid or m.playContext.sessionId = "" then return
+    stopSid = m.playContext.sessionId
+    m.playContext.sessionId = ""
+    m.playStopSeq = (m.playStopSeq + 1) mod 16
+    apiRequest("play_stop_" + m.playStopSeq.ToStr(), "POST", "/api/play/stop", { sessionId: stopSid, client: "roku" }, true, 8)
+end sub
+
+function vodResumePosition() as Integer
+    p = m.playContext
+    mediaPos = m.videoPlayer.position
+    if mediaPos <= 0 and m.vodLastPosition <> invalid then mediaPos = m.vodLastPosition
+    resumeAt = Int(p.attemptStart)
+    if not m.videoHasPlayed or mediaPos < 1 then return resumeAt
+    off = p.hlsOffsetSec
+    if off > 0 and p.hlsClockZeroBased <> true and mediaPos >= off - 10 and m.videoPlayer.duration >= off + 30 then off = 0
+    curSec = Int(mediaPos + off)
+    if curSec > 1 then resumeAt = curSec
+    return resumeAt
+end function
+
+sub restartVodAt(idx as Integer, resumeAt as Integer)
+    cand = m.vodCandidates[idx]
+    candUrl = cand.url
+    if Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0
+        candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
+    end if
+    m.vodCandidateIdx = idx
+    startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
+end sub
+
+' A single decoder failure can emit error, finished and stopped synchronously.
+' Retire that decoder before starting the next candidate on a later event turn.
+sub retryVod(kind as String, detail as String)
+    if m.videoSwitching or m.playContext = invalid or m.playContext.kind <> "vod" then return
+    m.videoSwitching = true
+    m.bufWatchdogTimer.control = "stop"
+    m.vodProgressTimer.control = "stop"
+    m.watchSaveTimer.control = "stop"
+    nextIdx = m.vodCandidateIdx + 1
+    resumeAt = vodResumePosition()
+    if nextIdx < m.vodCandidates.Count()
+        reportRokuPlaybackIssue(kind, detail + " -> fallback")
+        m.vodRetry = {seq: m.activePlaySeq, idx: nextIdx, resumeAt: resumeAt}
+        m.playerStatus.text = "Switching stream..."
+        showPlaybackSpinner(m.playContext.title, m.playerStatus.text, true)
+        m.vodRetryTimer.control = "start"
+    else
+        reportRokuPlaybackIssue("crash", "all candidates failed; last " + detail)
+        saveWatchProgress(false)
+        releasePlaySession()
+        hidePlaybackSpinner()
+        m.playerStatus.text = "Playback could not continue. Press Back to try another source."
+        m.playerOverlay.visible = true
+    end if
+    m.videoPlayer.control = "stop"
+end sub
+
+sub onVodRetry()
+    retry = m.vodRetry
+    m.vodRetry = invalid
+    if retry = invalid or m.activeView <> "player" or m.playContext = invalid then return
+    if m.playContext.kind <> "vod" or retry.seq <> m.activePlaySeq then return
+    restartVodAt(retry.idx, retry.resumeAt)
+end sub
+
+' Roku can stay in "playing" with a closed decoder. Check real media progress,
+' even when the HUD is hidden. Buffering retains its separate 20-second timer.
+sub onVodProgressTick()
+    if m.activeView <> "player" or m.videoSwitching or m.playContext = invalid then return
+    if m.playContext.kind <> "vod" or m.pendingHlsStart <> invalid then return
+    st = m.videoPlayer.state
+    mediaPos = m.videoPlayer.position
+    if st = "paused" or st = "buffering"
+        m.vodStillTicks = 0
+        return
+    end if
+    if st = "playing" and Abs(mediaPos - m.vodLastPosition) >= 0.25
+        m.vodLastPosition = mediaPos
+        m.vodStillTicks = 0
+        return
+    end if
+    m.vodStillTicks = m.vodStillTicks + 1
+    if m.vodStillTicks >= 4 or (st = "stopped" and m.vodStillTicks >= 2)
+        retryVod("buffer", "no video progress " + currentVodCandidateLabel() + " state=" + st + " pos=" + Int(mediaPos).ToStr())
+    end if
+end sub
+
 sub onBufWatchdogFire()
     if m.activeView <> "player" or m.videoPlayer = invalid or m.videoSwitching = true then return
     if m.videoPlayer.state <> "buffering" then return
@@ -8235,29 +8478,7 @@ sub onBufWatchdogFire()
         m.playerStatus.text = "Live channel stalled while buffering. Press Back to return."
         m.playerOverlay.visible = true
     else if m.playContext.kind = "vod"
-        nextIdx = m.vodCandidateIdx + 1
-        if nextIdx < m.vodCandidates.Count()
-            reportRokuPlaybackIssue("buffer", "buffering timeout >20s -> fallback")
-            m.vodCandidateIdx = nextIdx
-            cand = m.vodCandidates[m.vodCandidateIdx]
-            resumeAt = m.playContext.startSec
-            if m.videoHasPlayed
-                offsetSec = 0
-                if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
-                curSec = Int(m.videoPlayer.position) + offsetSec
-                if curSec > 1 then resumeAt = curSec
-            end if
-            candUrl = cand.url
-            if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
-                candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
-            end if
-            m.playerStatus.text = "Switching stream..."
-            startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
-            return
-        end if
-        hidePlaybackSpinner()
-        m.playerStatus.text = "Stream stalled while buffering. Press Back to return."
-        m.playerOverlay.visible = true
+        retryVod("buffer", "buffering timeout >20s " + currentVodCandidateLabel())
     else
         hidePlaybackSpinner()
         m.playerStatus.text = "Stream stalled while buffering. Press Back to return."
@@ -8265,7 +8486,9 @@ sub onBufWatchdogFire()
     end if
 end sub
 
-sub onVideoStateChanged()
+sub onVideoStateChanged(event as Object)
+    if m.activeView <> "player" or m.videoSwitching or m.playContext = invalid or m.pendingHlsStart <> invalid then return
+    if not m.videoPlayer.isSameNode(event.getRoSGNode()) then return
     st = m.videoPlayer.state
     if st = "buffering"
         m.videoSwitching = false
@@ -8280,6 +8503,7 @@ sub onVideoStateChanged()
             m.playerLoadingStatus.text = "Buffering..."
         end if
     else if st = "playing"
+        cancelLiveBackup()
         m.videoSwitching = false
         m.videoHasPlayed = true
         hidePlaybackSpinner()
@@ -8348,29 +8572,7 @@ sub onVideoStateChanged()
         end if
         if isPrematureFinish and m.playContext <> invalid and m.playContext.kind = "vod"
             candLbl = currentVodCandidateLabel()
-            reportRokuPlaybackIssue("end", "premature finish " + candLbl + " played=" + m.videoHasPlayed.ToStr() + " err=" + errCode.ToStr() + " pos=" + Int(playPos).ToStr() + "s dur=" + Int(playDur).ToStr() + "s")
-            m.vodCandidateIdx = m.vodCandidateIdx + 1
-            if m.vodCandidateIdx < m.vodCandidates.Count()
-                cand = m.vodCandidates[m.vodCandidateIdx]
-                m.playerStatus.text = "Reconnecting stream..."
-                resumeAt = m.playContext.startSec
-                if m.videoHasPlayed
-                    offsetSec = 0
-                    if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
-                    curPos = Int(playPos) + offsetSec
-                    if curPos > 1 then resumeAt = curPos
-                end if
-                candUrl = cand.url
-                if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
-                    candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
-                end if
-                startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
-                return
-            end if
-            if m.videoHasPlayed then saveWatchProgress(false)
-            hidePlaybackSpinner()
-            m.playerStatus.text = "Stream ended unexpectedly. Press Back to return."
-            m.playerOverlay.visible = true
+            retryVod("end", "premature finish " + candLbl + " played=" + m.videoHasPlayed.ToStr() + " err=" + errCode.ToStr() + " pos=" + Int(playPos).ToStr() + "s dur=" + Int(playDur).ToStr() + "s")
             return
         end if
         if m.playContext <> invalid and m.playContext.kind = "livetv"
@@ -8418,27 +8620,8 @@ sub onVideoStateChanged()
             if tryRokuLiveDuplicateFailover() then return
         else if m.playContext <> invalid and m.playContext.kind = "vod"
             candLbl = currentVodCandidateLabel()
-            nextIdx = m.vodCandidateIdx + 1
-            if nextIdx < m.vodCandidates.Count()
-                reportRokuPlaybackIssue("source", "video error " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg + " played=" + m.videoHasPlayed.ToStr() + " -> fallback")
-                m.vodCandidateIdx = nextIdx
-                cand = m.vodCandidates[m.vodCandidateIdx]
-                m.playerStatus.text = "Optimizing stream for Roku..."
-                resumeAt = m.playContext.startSec
-                if m.videoHasPlayed
-                    offsetSec = 0
-                    if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
-                    curSec = Int(m.videoPlayer.position) + offsetSec
-                    if curSec > 1 then resumeAt = curSec
-                end if
-                candUrl = cand.url
-                if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
-                    candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
-                end if
-                startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
-                return
-            end if
-            reportRokuPlaybackIssue("crash", "all candidates failed; last " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg)
+            retryVod("source", "video error " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg + " played=" + m.videoHasPlayed.ToStr())
+            return
         end if
         errDetail = ""
         if errMsg <> ""
@@ -8504,6 +8687,8 @@ sub saveWatchProgress(finished as Boolean)
 end sub
 
 sub stopPlayerAndReturn()
+    cancelLiveBackup()
+    cancelVodRecovery()
     m.pendingHlsStart = invalid
     m.playSeq = m.playSeq + 1
     m.activePlaySeq = m.playSeq
@@ -8515,12 +8700,7 @@ sub stopPlayerAndReturn()
     if wasLive
         commitLiveDwellIfReady()
     end if
-    if m.playContext <> invalid and m.playContext.sessionId <> invalid and m.playContext.sessionId <> ""
-        stopSid = m.playContext.sessionId
-        m.playContext.sessionId = ""
-        m.playStopSeq = (m.playStopSeq + 1) mod 16
-        apiRequest("play_stop_" + m.playStopSeq.ToStr(), "POST", "/api/play/stop", { sessionId: stopSid, client: "roku" }, true, 8)
-    end if
+    releasePlaySession()
     m.playContext = invalid
     hidePlaybackSpinner()
     hidePlayerHud()
@@ -9613,6 +9793,16 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     else if m.activeView = "player"
         isLiveNow = (m.playContext <> invalid and m.playContext.kind = "livetv")
         ' SceneGraph sends "rewind" and "replay" for the Rev and InstantReplay remote keys.
+        if key = "options"
+            openPlayerTrackPicker("caption_mode")
+            return true
+        end if
+        if not isLiveNow and (key = "replay" or key = "instantreplay")
+            armRtlReplay()
+            if m.videoPlayer.state = "paused" then m.videoPlayer.control = "resume"
+        else if m.rtlTrack <> invalid and (key = "rewind" or key = "rev" or key = "fastforward")
+            m.rtlTrack.replayUntil = invalid
+        end if
         if key = "play"
             togglePlayerPause()
             return true
@@ -9694,12 +9884,12 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                     triggerPlayerSkipSegment()
                 end if
                 return true
-            else if key = "down" or key = "up" or key = "options"
+            else if key = "down" or key = "up"
                 m.hudBtnIdx = 2
                 showPlayerHud()
                 return true
             end if
-        else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right" or key = "options"
+        else if key = "OK" or key = "up" or key = "down" or key = "left" or key = "right"
             m.hudBtnIdx = 2
             showPlayerHud()
             return true

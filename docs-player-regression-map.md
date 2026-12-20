@@ -210,10 +210,46 @@ them when the table is reorganized:
   grow. On Roku and Apple, use a trusted title runtime or a real end event to
   decide completion. Test fresh and resumed playback with missing metadata.
   See `test/phase4.test.js`, `test/roku-client.test.js` and TriboonCoreTests.
+- **P9 — Live HLS on the installed server.** Exercise the authenticated
+  loopback IPTV proxy with both FFmpeg 8.0.1 and 8.1.1. Check support for
+  the HTTP redirect option before passing it to the live HLS writer. Run
+  the loopback TS regression in `test/audit-invariants.test.js`, then tune
+  and retune on the stick. Force an unavailable channel on a large lineup
+  and try Back while searching for a duplicate. The scan must yield and
+  cancel on a new tune, on recovery or on exit.
+- **P11 — Roku track discovery during playback.** Attach subtitle metadata
+  before assigning the ContentNode to the Video node. When the deferred
+  track probe returns, add late tracks to the picker and leave the active
+  ContentNode alone. Changing its subtitle list on a 3840R closed the
+  decoder at 0.033 seconds while SceneGraph still reported playing. Check
+  that a late embedded track can be selected at the current movie position.
+  Confirm that native time advances after selection. Verify visible English
+  and Persian cues after a seek, then select Off and a different language.
+  The bundled font draws Persian and Arabic text using the original SRT
+  clock. Apply the HLS origin once. Cancel outstanding subtitle tasks on
+  a track change or exit. Keep the total runtime stable after a rebind.
+  Press Star during playback and change caption mode without losing the
+  language. Verify On, Off, On instant replay and, on a Roku TV, On mute.
+  Replay captions end at the position of the most recent Replay press.
+  Ordinary rewind must leave replay-only captions hidden.
+- **P14 — Roku decoder recovery.** During VOD, sample position even while
+  controls are hidden. An idle first frame must eventually try the next
+  stream. A pause must hold its position. A single decoder error followed
+  by finished must consume only one attempt. Back must cancel a queued retry
+  and send the original `sessionId`. Test both HD and UHD input on an HD
+  stick and verify the output width as well as the height. Use
+  `test/roku-client.test.js` and `test/audit-invariants.test.js`.
 - **P11 — Manual file captions after Off.** Selecting an untagged subtitle
   clears the previous Off choice for playback. Keep the track choice tied to
   that release. Tagged tracks can follow the language across index changes.
   See `test/phase4.test.js`.
+- **P15 — Source and playback quality.** The native handoff keeps the
+  original resolution in `qualityLabel` for buffer sizing. `transcodeHeight`
+  carries the requested optimization. Check 480p, 720p, 1080p and Original
+  against the selected video format and menu checkmark. Restoring direct
+  play or remux must clear the previous optimization. Verify the fallback
+  for older servers with only a height in the transcode URL. A 4K source
+  can play at Original quality.
 - **P14 — Concurrent starts and cleanup.** Obtain two actual play responses for
   the same mount and account. Both streams must finish independently. Verify
   same-screen replacement, a canceled shared start before and after FFmpeg

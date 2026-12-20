@@ -107,6 +107,14 @@ The mount can serve several screens. The server supplies the same playback ID
 seeks. Each screen owns its FFmpeg request independently, while active
 requests for the same HLS window can share an encoder.
 
+Roku sends the original `sessionId` on Stop. Preserve the JSON key casing
+when serializing BrightScript fields. The server uses the session's
+`currentMountId` to detach that reader and reject its late segments. Check
+that the last reader releases the encoder even when the mount stays warm.
+If the app exits without sending Stop, a 15-second sweep checks running
+MPEG-TS encoders against the three-minute idle limit. Completed windows
+keep the normal cleanup schedule.
+
 The four-window HLS cap counts pending starts. A request that needs to replace
 an old window reserves a candidate and rechecks it after probing. A capacity
 refusal leaves the old segments available. If every initial request disconnects
