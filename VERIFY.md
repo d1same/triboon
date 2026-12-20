@@ -105,10 +105,10 @@ recovery — those rows stay owner-run.
 
 ### Guided live self-test (real provider, measured)
 
-The dev box has no usenet creds by design, so the automated suite proves engine
-logic on mock NNTP only. To measure the real press→frame→seek→resume path on a
-configured box (the owner's server or unraid), run the guided self-test against
-a running server:
+The Node suite exercises mock NNTP. Check the target server and data source
+before a live run. A loopback fixture cannot establish real provider speed.
+To measure the press → frame → seek → resume path on an authorized, configured
+server, run the guided self-test below.
 
 ```powershell
 $env:TRIBOON_USER="owner"; $env:TRIBOON_PASS="..."
@@ -126,7 +126,53 @@ transcode) and a live **health** verdict. Exit code is non-zero if any title
 fails to produce a playable stream. Budgets default to feels-local targets
 (ready≤3s, 1stByte≤1.5s) and flag `SLOW` rather than hard-failing on timing.
 
+## Review handoff
+
+**Snapshot on 2026-12-20** · [v3.8.2](https://github.com/d1same/triboon/releases/tag/v3.8.2) · Android and Apple build **519** · [commit 444ca91](https://github.com/d1same/triboon/commit/444ca913ec7e75b28f42cbc06a7ad31be6c98d1e)
+
+Start with `git status --short --branch`, `git log -1 --oneline` and
+`git diff --stat v3.8.1..v3.8.2`. Check subsequent changes separately. Read
+[the architecture](docs-architecture.md), [player contracts](docs-player-regression-map.md)
+and the [dated evidence](#latest-evidence) before changing playback.
+Check the running server's `/api/server` independently. A release does not tell
+you which build is installed on a particular server or TV.
+
+### Release follow-up
+
+Recheck current store state before acting. A green job can mean an earlier review
+was preserved. Keep published tags immutable. Check for a newer release before
+retrying any submission and only publish with the owner's authorization.
+
+| Destination | Last observed result | Next check |
+|---|---|---|
+| [GitHub and GHCR](https://github.com/d1same/triboon/actions/runs/50638249346) | Published. Eight file digests matched the manifest and four stable names matched their versioned copies. The public container check passed. | Pin `3.8.2` to reproduce this release. The container's `latest` can advance. |
+| [Google Play](android/play-store/PLAY_STORE_LISTING.md) | [Alpha](https://github.com/d1same/triboon/actions/runs/50638249450) and [internal testing](https://github.com/d1same/triboon/actions/runs/50638904522) confirmed at 519. Internal was 467. Beta unused. [Production submission](https://github.com/d1same/triboon/actions/runs/50639740828) accepted on `production`. No separate `tv:production` track was returned. | Check Publishing overview, review status and phone/TV availability. The public listing still showed 3.7.22 on the checked devices, including Shield. Tester installs were not verified. |
+| [Apple](https://github.com/d1same/triboon/actions/runs/50638249365) | iOS and tvOS 519 uploaded. Both existing reviews were preserved in `WAITING_FOR_REVIEW`. | After those reviews clear, check each version and reuse the uploaded builds per [Apple setup](clients/apple/TESTFLIGHT_SETUP.md). Check the SDK warning before the April 2027 cutoff. |
+| [Microsoft](https://github.com/d1same/triboon/actions/runs/50638249462) | 3.8.2 MSIX submitted for certification. | Check Partner Center for the decision and availability. |
+| [Amazon](https://github.com/d1same/triboon/actions/runs/50638249393) | Signed APK built. An existing review blocked upload. | Check the active submission before retrying via the [Amazon guide](android/amazon-store/AMAZON_STORE_LISTING.md). |
+| [Roku](https://github.com/d1same/triboon/actions/runs/50638249372), [LG](https://github.com/d1same/triboon/actions/runs/50638249430), [Samsung](https://github.com/d1same/triboon/actions/runs/50638249389) | ZIP, IPK and WGT packaged only. | Check the [Roku publishing state and signing rules](clients/roku/ROKU_STORE_LISTING.md) before any action. Never edit the channel during `PUBLISHING`. Store submissions are separate. |
+
+### Next review priorities
+
+1. Reproduce the TV settings scroll and Back checks with a physical remote.
+   Check that Movies focus, visible posters and backdrop move together. Verify
+   subtitles, episode handoff and 4K playback on actual devices. Record Windows
+   `hwdec-current` with advancing frames. Distinguish live provider results from
+   emulator fixtures and simulator builds.
+2. Use an isolated library copy to test Persian and Greek searches, Specials,
+   alternate episode files and resume after a changed scan. Stricter matching
+   can remove old automatic catalog links. Check the [watch key rules](docs-architecture.md#library-watch-keys)
+   before a rescan. Avoid modifying household data to reproduce a test.
+3. Measure cold start and replay separately on the same media and device.
+   Keep the existing warmup policy unless a repeatable gain survives P14.
+   Compare memory after repeated playback, exit and idle cycles. Short stress
+   runs cannot exclude slow leaks.
+
 ### Latest Evidence
+
+2026-12-20, post-release documentation verification on the 3.8.2 code
+- Windows `npm.cmd run verify:full` exited 0 with an isolated, initially empty process-local `TEMP` and `TMP`. The Node suite passed **1,829/1,829, 0 failed, 0 skipped**. P9 passed 96/96, P14 257/257, P11 83/83 and the Android JVM suite 83/83. The Android TV emulator used loopback fixtures for 20 channel changes, 2 PiP loops and 10 VOD seeks. No physical-device or external-provider coverage in this rerun.
+- Two earlier runs hit the 25 s server boot assertion in `test/iptv-cache.test.js` before the test closed stderr. The unchanged test passed five isolated retries in the shared temp environment and three more with an empty scratch directory. With roughly 178,000 entries, a read-only directory listing and metadata pass took about 4 s. The cause of the timeouts remains unconfirmed. Profile `scrubOrphanTempDirs` in `server/store.js` using disposable directories before changing startup. No timeout or assertion changed.
 
 2026-12-20, v3.8.2 build 519 — TV navigation, library compatibility and release verification
 - Windows `npm.cmd run verify:full` exited 0. Windows `npm.cmd test` and offline Ubuntu 24.04 `npm test` each passed **1,829/1,829, 0 failed, 0 skipped**. P9 passed 96/96, P14 257/257, P11 83/83, local next episode 1/1, episode order 24/24 and audit invariants 78/78. All 604 verification inputs matched the checkout before this entry.

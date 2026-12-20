@@ -817,6 +817,20 @@ them when the table is reorganized:
   WebView audio. Verification: `test/phase4.test.js`, Android build/lint, and the
   emulator VOD-seek stress pass.
 
+## Checks for local and desktop playback
+
+- **P12.** Test Persian digits, accent-free Greek queries and an empty filtered
+  page followed by visible results. Open both files of a duplicate episode.
+  Verify the selected bytes, restored focus, unique counts, Specials and Up Next.
+  Compare saved keys before and after a changed scan. See the
+  [library scan rules](docs-architecture.md#local-scan-and-title-pages),
+  `test/library-match.test.js`, `test/library-persian.test.js`,
+  `test/library-scan-cost.test.js` and `test/watch-keys.test.js`.
+- **P15.** Close or change playback token or mode while a seek is pending.
+  A deferred seek must never apply to the replacement stream. Scroll Technical
+  details to both ends with focus on Close. Run `test/windows-px8-player.test.js`
+  and check native playback on hardware separately.
+
 ## Change Rule
 
 For any future player fix:

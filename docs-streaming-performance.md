@@ -222,7 +222,7 @@ For active-player BODY work (startup/seek/playback), if the chosen provider has
 not answered within `HEDGE_MS_DEFAULT` (3s) — because its connections are queued,
 or it went slow *after* the load sort — `NntpPool` speculatively starts the next
 ordered provider too and takes whichever answers first, then aborts the loser.
-So one slow provider costs ~3s, not the full 10s command timeout. A genuine
+The default hedge starts after 3 s. The default command timeout is 8 s. A genuine
 430 / connection error still advances immediately (no hedge wait). Only
 active-player priorities hedge; background/health/read-ahead stay strictly
 sequential so they never double-fetch. When the playhead has under 4 MB cached
@@ -562,7 +562,7 @@ title, `/api/prepare` may return a bounded `prefetch: { id, streamUrl, size, bud
 carrying `priority=read-ahead` (client-cooperative, not counted as an active viewer) so native TV shells can pre-cache opening bytes; otherwise no stream URL is returned. A later Play still performs normal auth, policy, and
 token creation, but the pipeline joins the finished prepared mount (or the
 in-flight prepare) instead of repeating source finding, first-article probe, mount, and
-health gate. That join stays valid after the 60-second search cache expires, so
+health gate. A prepared join can outlive a partial search hit (60 s), so
 Play Next in the last two minutes does not wait on a second indexer fan-out. Two or three people pressing Play at once share indexer fan-out
 and startup mount slots: each Play keeps a front-runner, extra source hedges
 and background `/api/prepare` wait behind those Plays, and a lone Play still

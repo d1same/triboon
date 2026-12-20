@@ -132,7 +132,7 @@ npm test    # run automated Node test suites
 | [`docs-continue-watching.md`](docs-continue-watching.md) | Resume state and Up next |
 | [`docs-app-updates.md`](docs-app-updates.md) | Release and update contracts |
 | [`docs-player-regression-map.md`](docs-player-regression-map.md) | Player regression contracts |
-| [`VERIFY.md`](VERIFY.md) | Release verification log |
+| [`VERIFY.md`](VERIFY.md#review-handoff) | Reviewer handoff, outstanding store checks and test evidence |
 
 ---
 

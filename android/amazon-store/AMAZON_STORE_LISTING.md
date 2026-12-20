@@ -61,7 +61,12 @@ Triboon builds a dedicated, lightweight **Amazon Appstore APK** (`app.triboon.tv
 2. Click **Add a New App → Android**, fill in the copy & assets above, and select **Fire TV** (plus Fire Tablets if desired) under **Device Support**.
 3. Upload `triboon-amazon-vX.Y.Z.apk` from the `Amazon Fire TV APK` GitHub Actions workflow.
 4. In **Testing Instructions**, provide Amazon reviewers a temporary read-only HTTPS demo Triboon server URL + test login with 2–3 open-source videos (*Big Buck Bunny*, *Sintel*) so they can verify Fire TV remote navigation and playback.
-5. **Automated CI Push (Optional):** Once your app ID exists in Amazon Developer Console, add an **App Submission API** Security Profile (`AMAZON_CLIENT_ID`, `AMAZON_CLIENT_SECRET`, `AMAZON_APP_ID` secrets in the `release` environment) to automate draft uploads from `.github/workflows/amazon.yml`.
+5. For [automated submission](../../.github/workflows/amazon.yml), configure the App Submission API security profile with `AMAZON_CLIENT_ID`, `AMAZON_CLIENT_SECRET` and `AMAZON_APP_ID` in the `release` environment. A tag builds the signed APK and attempts submission. Check the final notice for a preserved draft or review.
+
+For a skipped upload, check the pending release in Amazon Developer Console.
+Once it clears, confirm the update is still needed and authorized. Select the
+matching tag in **Actions → amazon fire tv apk → Run workflow** and enable
+`build_signed` and `publish_to_amazon`. Leave `reuse_draft` off.
 
 > Note: Amazon Appstore reviews typically take 1–3 business days. For instant family testing before approval, **Live App Testing (LAT)** delivers updates to invited Amazon accounts directly through the Fire TV Appstore in minutes.
 

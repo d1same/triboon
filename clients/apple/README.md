@@ -17,6 +17,6 @@ xcodebuild -project TriboonApple.xcodeproj -scheme TriboonTV -destination "gener
 
 ## Testing Before TestFlight / App Store
 
-- The `.github/workflows/apple.yml` workflow builds unsigned iOS Simulator (`.app.zip`), iOS device (ARM64), tvOS Simulator, and tvOS device (ARM64) targets on `macos-15` and runs `TriboonCoreTests`.
+- The `.github/workflows/apple.yml` workflow builds unsigned iOS Simulator (`.app.zip`), iOS device (ARM64), tvOS Simulator, and tvOS device (ARM64) targets on `macos-26` and runs `TriboonCoreTests`.
 - You can upload the `TriboonIOS-Simulator.app.zip` artifact directly to TestingBot's **iOS Simulator Live App Testing** without an Apple Developer account.
-- When you are ready for real iPhone/iPad/Apple TV installs and auto-updates via **TestFlight** or the **App Store**, add your Apple Developer signing secrets (or Fastlane) — the bundle IDs (`app.triboon.ios`, `app.triboon.appletv`) and ATS local-network permissions are already configured.
+- Follow [TestFlight and App Store setup](TESTFLIGHT_SETUP.md) for signed uploads, review checks and submission of an existing build. Preserve both registered bundle IDs and the Top Shelf extension.

@@ -6,6 +6,10 @@ provider and streams it while unpacking, with continuous health protection.
 Speed is the #1 product value. See `docs-architecture.md` for the current
 architecture, data model, runtime map, and verify criteria.
 
+Start a review with the [release handoff](VERIFY.md#review-handoff) and the
+[latest test evidence](VERIFY.md#latest-evidence). Recheck store and deployment
+state before retrying a release.
+
 ## Working Process
 
 Always follow the owner's method:

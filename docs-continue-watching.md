@@ -59,16 +59,21 @@ flowchart LR
 
 ## Identity Rules
 
-- Movies use `movie:<tmdbId>`.
-- TV uses `tv:<tmdbId>` for every episode of the same show in the Home row.
-  The row shows the most useful show card: active in-progress beats next-up,
-  then the newest activity wins.
-- When TMDB ids are missing, the row falls back to a cleaned title identity
-  with common quality/source tags stripped so local-only `1080p` and `4K`
-  copies do not create duplicate cards.
-- Exact watch storage still stays episode-level:
-  `tmdb:tv:<id>:s<season>e<episode>`. The show-level identity is only for the
-  Home row merge.
+Home card identity, saved progress and the selected file serve different purposes.
+
+- For catalog rows, Home uses `movie:<tmdbId>` or `tv:<tmdbId>`. In-progress
+  episodes take precedence over next-up cards, then the newest activity wins.
+  Episode progress uses `tmdb:tv:<id>:s<season>e<episode>`.
+- Local keys take priority over guessed title matches. Stable episode keys
+  group by library and show hash. File-keyed alternatives keep their own local
+  identity. A legacy positional episode groups within its library by show title
+  or show index. A cleaned title is a fallback. For films it includes the year
+  when known.
+- In the local episode picker, focus and Play follow the selected file. Group
+  counts and Up Next by season and episode, keeping Specials separate. Two
+  files can point to one TMDB episode and share its progress. Only distinct
+  `watchKey` values give separate progress. See the [library watch keys](docs-architecture.md#library-watch-keys)
+  for recovery after an automatic match is removed.
 
 ## Quality Rules
 
@@ -159,8 +164,9 @@ When changing Continue Watching, verify:
 
 1. A movie watched in 4K resumes as 4K.
 2. A show watched in 4K continues remaining episodes as 4K.
-3. 4K and 1080p versions of the same movie/show do not appear as duplicate
-   Home cards.
+3. Verify that 4K and 1080p copies sharing one card identity merge on Home.
+   Open each local version and check the selected file, saved progress and
+   focus after Back. Do not merge unrelated local keys by title alone.
 4. Removing a middle card keeps focus in Continue Watching near the removed
    position.
 5. Details from a Continue Watching episode opens the show details page, while

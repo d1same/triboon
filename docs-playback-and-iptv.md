@@ -10,12 +10,15 @@ file documents the flow and the important constants that otherwise live in code.
 
 Entry: `POST /api/play` → [`pipeline.play()`](server/pipeline.js). Order:
 
-1. **Search** (`pipeline.search`) — indexer fan-out via [`newznab.js`](server/newznab.js),
-   `Promise.allSettled`, **2000ms per-indexer** timeout, dedupe by normalized
-   title + ~2% size window. A failed indexer never fails the search.
-2. **Title verification + fallbacks** — strict anchored/consecutive match; on empty
-   it retries a simplified query, then a title-only query (up to 3 fan-outs).
-3. **Search cache** — 60s per query key (with/without imdb/tvdb variants).
+1. **Search.** `pipeline.search` calls [the indexers](server/newznab.js)
+   concurrently with a normal 2 s per-indexer budget. Partial results can
+   survive a failed indexer.
+2. **Title verification.** Check title and episode identity before ranking.
+   Fallback queries depend on the search policy. When a second-chance round
+   runs, requests share an 8 s deadline.
+3. **Search cache.** Normal complete results stay fresh for up to two hours.
+   A partial response is retried after a minute. The prepared mount and the
+   bad-source verdict cache have their own lifetimes.
 4. **Rank** ([`scoring.js`](server/scoring.js)) — TRaSH-style custom-format score
    + Triboon stream-class & health signals. Anything `≤ -5000` is unplayable.
 5. **Candidate walk** (`_advance`) — best-first, **MAX_ATTEMPTS=18**,
@@ -26,38 +29,42 @@ Entry: `POST /api/play` → [`pipeline.play()`](server/pipeline.js). Order:
      **bounded health gate (500ms)**.
 6. Return `mountPayload` (stream/remux/transcode URLs, session id, chosen candidate).
 
-### The health gate never blocks first frame
-[`pipeline.js`](server/pipeline.js) races `vf.triage(healthProbeLimit||6)` against a
-**500ms** timer. `blocked` → try next candidate. `verified`/`degraded` → play.
-**Timeout → play anyway**, triage finishes in the background and records the verdict.
-Triage STATs 6 articles (first, last, 4 random) on the `health` NNTP lane.
+### Bounded health check
+
+[The pipeline](server/pipeline.js) gives triage up to **500 ms** before
+proceeding. A blocked result advances to the next source. If the timer wins,
+triage continues in the background. The health lane uses the configured probe
+limit (fallback six), reduced to two while a different mount is playing.
 
 ### Constants (previously code-only)
 | Constant | Value | Where |
 | --- | --- | --- |
-| Per-indexer search timeout | 2000 ms | newznab.js |
-| Search cache TTL | 60 s | pipeline.js |
+| Normal indexer budget / shared second-chance deadline | 2 s / 8 s | pipeline.js |
+| Normal search freshness, complete / partial | 2 h / 60 s | pipeline.js |
 | NZB fetch idle / deadline | 5 s / 15 s | pipeline.js |
 | First-article STAT probe | 800 ms | pipeline.js |
 | Mount deadline | 30 s | pipeline.js |
 | Health gate (soft) | 500 ms | pipeline.js |
 | Candidate walk cap | 18 attempts / 45 s | pipeline.js |
 | Verdict cache TTL / max | 6 h / 10000 entries | server store policy |
-| Prepare walk cap | 6 attempts / 15 s | pipeline.js |
+| Usenet Prepare | Up to 6 per list, 15 s shared budget checked before each attempt | pipeline.js |
 
 ### Auto-advance & prepare
-- A dead source inside one `/api/play` is handled by the candidate walk itself —
-  it tries the next-best source automatically and only errors if **all** fail.
-- `/api/prepare` (detail-page warm) walks a bounded set and mounts the first
-  viable source *without* a playback session. A later exact `/api/play` reuses
-  or joins that prepared/in-flight mount instead of repeating the cold work.
+- A dead source advances the candidate walk until one succeeds, the candidates
+  run out or the attempt or time budget is exhausted.
+- For Usenet, `/api/prepare` checks up to six candidates per list. When policy
+  allows, a failed exact-rank search can fall back to a second list with a
+  relaxed rank. Both share a 15 s budget for starting attempts. An active mount
+  may finish later. Prepare creates no playback session. A matching `/api/play`
+  can join or reuse that mount.
 
 ## 2. Fast startup internals
 
-- **NNTP** ([`nntp.js`](server/nntp.js)): pool pre-warms 4 connections; priority
-  lanes `startup/seek(0) > playback(1) > health(2) > readAhead(3) > background(4)`;
-  least-loaded multi-provider failover with a 60s circuit breaker; stall timeouts
-  `CONNECT 8s / COMMAND 10s / IDLE_RECYCLE 30s`.
+- **NNTP.** [Server startup](server/index.js) warms one login on the first
+  configured account. [The pool](server/nntp.js) orders work by priority from
+  `startup/seek(0)` through `playback(1)`, `health(2)`, `readAhead(3)` and
+  `background(4)`. It uses least-loaded multi-provider failover and timeouts
+  of 8 s to connect, 8 s for commands and 30 s before idle recycling.
 - **VFS** ([`vfs.js`](server/vfs.js)): segment map + read-ahead; a playback-priority
   read can *upgrade* a segment already queued as read-ahead; adaptive read-ahead
   boost when playback waits >250 ms.
@@ -77,15 +84,21 @@ Triage STATs 6 articles (first, last, 4 random) on the `health` NNTP lane.
   [`transcode.js`](server/transcode.js)). **Android** uses ExoPlayer against provider
   TS/HLS first, then server remux fallback.
 
-### Connection lifecycle (no leaks, no artificial caps)
+### Connection lifecycle and source limits
 Every browser ffmpeg remux is killed on client disconnect, channel retune,
 idle/startup timeout, and server shutdown. `beginIptvLiveSlot` closes the
 previous slot before replacement; browser ffmpeg retunes use a **650ms** teardown
 cushion, while the native Node proxy uses **120ms**. Browser startup gives each
 source/attempt **12s to first byte** inside a **30s overall cap**, with a **45s
 idle timeout**. The native proxy has its own **10s first-byte timeout**.
-There is **no artificial cap** on simultaneous single-channel plays — the only cap
-is the intentional 4-pane multiview budget. EPG/Xtream guide refresh is **paused
+A source can set `maxConnections` from 1 to 10. This provider budget is separate
+from the four-pane multiview limit. Same-channel TS viewers can share a feed.
+The join buffer targets 3 MiB. An 8 MiB backlog guard isolates each viewer
+socket or browser remux input. A lone reader of a finite response can pause the
+upstream until its buffer drains. The shared feed guards both first byte and
+a stalled partial playlist with 10 s timers. See `test/iptv-connections.test.js`.
+
+EPG/Xtream guide refresh is **paused
 while any stream is active** (`iptvPlaybackBusy()`), resuming after a 7s cooldown.
 
 ## 4. Resume & Continue Watching
@@ -100,9 +113,10 @@ while any stream is active** (`iptvPlaybackBusy()`), resuming after a 7s cooldow
 - **Continue Watching** (`buildCwItems`): not-watched + position>30s (or Trakt>2%),
   deduped by show identity; server-computed next episode (`/api/watch/next`) carries
   quality rank forward.
-- **Resume goes through the full `/api/play` pipeline** — it re-searches, re-scores,
-  and **re-runs the health gate**, so a stale link fails the gate and the walk picks
-  a fresh source. It does **not** replay a stale mount blindly.
+- **Resume.** Catalog playback can reuse a prepared mount or search results.
+  If the preferred candidate fails, the bounded source walk can advance.
+  For local playback, check the [file identity and saved progress](docs-continue-watching.md#identity-rules)
+  before investigating source selection.
 - **Position handoff**: remux/transcode use a server `start=<sec>` seek; direct play
   seeks the `<video>` element; native ExoPlayer uses `startOffset`.
 

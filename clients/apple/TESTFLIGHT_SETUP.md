@@ -1,6 +1,6 @@
 # Triboon TestFlight & App Store Setup (iPhone, iPad & Apple TV — Zero Mac Needed)
 
-Everything in `clients/apple/` compiles, signs (via Apple Cloud Signing), and uploads directly to **TestFlight** from GitHub Actions `macos-15`. You do **not** need a local Mac.
+The [Apple workflow](../../.github/workflows/apple.yml) uses `macos-26` for builds and Apple Cloud Signing. Steps 1–4 describe first-time setup. For updates to the existing apps, start at Step 5.
 
 ## Step 1 — Enroll in the Apple Developer Program ($99/year)
 1. **Fastest approval method**: Download the official **Apple Developer** app on your iPhone, sign in with your Apple ID (with 2FA enabled), and enroll there — Apple often approves iPhone-app enrollments in minutes to 24 hours.
@@ -16,7 +16,7 @@ Everything in `clients/apple/` compiles, signs (via Apple Cloud Signing), and up
 2. In **App Store Connect** (https://appstoreconnect.apple.com) → **Apps → + New App**:
    - Create **Triboon** (iOS) with Bundle ID `app.triboon.ios`
    - Create **Triboon TV** (tvOS) with Bundle ID `app.triboon.appletv`
-   *(Tip: If you ever want iPhone, iPad, and Apple TV under a single TestFlight link, point both targets to `app.triboon.ios` and click **+ Add tvOS** inside the single `Triboon` app record.)*
+   Keep the registered iOS, tvOS and Top Shelf identifiers distinct on updates.
 
 ## Step 3 — Create One App Store Connect API Key (No `.p12` Cert Needed!)
 1. In **App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys**, click **Generate API Key**.
@@ -34,13 +34,22 @@ Add these 4 secrets to the existing **`release`** GitHub environment:
 - `ASC_ISSUER_ID` — the Issuer ID UUID
 - `ASC_API_KEY_P8_B64` — the base64-encoded `.p8` key from Step 3
 
-## Step 5 — Automatic TestFlight & App Store Submission
-1. **On every `vX.Y.Z` release tag push**, GitHub Actions (`apple client`) automatically compiles, cloud-signs, uploads both `TriboonIOS` (iPhone & iPad) and `TriboonTV` (Apple TV) to **TestFlight**, waits for App Store Connect build processing, attaches the build to the matching `vX.Y.Z` App Store version (`releaseType: AFTER_APPROVAL`), and submits both platforms to **App Store Review** via `clients/apple/scripts/submit-app-store.js`.
-2. For manual runs, open **GitHub → Actions → `apple client` → Run workflow**, set **`upload_testflight`** = **`true`**, **`submit_app_store`** = **`true`** (or `false` for TestFlight-only), and **`platform`** = **`both`** (or `ios` / `tvos`).
-3. Both `Info.plist` files already include `ITSAppUsesNonExemptEncryption = false`, so builds clear Export Compliance automatically.
-4. In **App Store Connect → TestFlight**:
-   - **Internal Testing** (up to 100 team members): **Instant** (no review).
-   - **External Testing** (up to 10,000 friends/family via a single public link): add a group, share the link, and pass one ~24-hour Beta App Review.
+## Step 5 — TestFlight and App Store Review
+
+Release tags trigger builds for iOS and tvOS. With signing configured, CI uploads
+both to TestFlight. The [submission script](scripts/submit-app-store.js) waits
+for each build and attempts review submission. Check the final per-platform
+result. Existing reviews can cause a successful job to skip a submission.
+
+- If a build was already uploaded, verify its marketing version and build number
+  in App Store Connect. After the prior review clears, check that the update is
+  still needed and authorized. In **Actions → apple client → Run workflow**, select
+  the matching tag, leave `upload_testflight` off, set `submit_app_store` on
+  and select `platform` as `ios`, `tvos` or `both`. This reuses the existing build.
+- For a new TestFlight-only upload, enable `upload_testflight` and leave
+  `submit_app_store` off. Enable both only for a new upload and review attempt.
+- Check review state and tester access separately for each platform. Preserve
+  pending reviews. Check the SDK warnings from Xcode before the next release.
 
 ## App Store / Beta Review Tips (Same Clean Rules as Google Play)
 - Position Triboon strictly as a **self-hosted personal media client** (see `clients/apple/APP_STORE_LISTING.md`) — no off-store download links and no third-party media claims.

@@ -6,8 +6,8 @@ update from the same URL every time.
 
 ## Stable Download Link
 
-These links must always point at the newest published Android APK, Windows
-server installer, and Windows desktop client:
+The four stable links point to the latest Android APK, in-place server update
+archive, Windows server installer and Windows desktop client.
 
 ```text
 https://github.com/d1same/triboon/releases/latest/download/triboon.apk
@@ -153,14 +153,22 @@ will treat the APK as a different signing lineage and the normal update will
 fail. Do not publish a replacement stable APK alias until the certificate match
 and higher `versionCode` are confirmed.
 
-For every public release, bump these together:
+## Version files
 
-- `package.json` version.
-- Android `versionName`.
-- Android `versionCode`.
-- Git tag `vX.Y.Z`.
+Keep the following files in sync before verification and tagging.
 
-The public release is not complete until all update surfaces are current:
+- Set `X.Y.Z` in `package.json` and Android `versionName` in
+  `android/app/build.gradle`. Increase Android `versionCode`.
+- In `clients/windows-px8/`, update `package.json`, `package-lock.json` and the
+  app version in `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` and
+  `src-tauri/tauri.conf.json`. Leave dependency versions alone.
+- Set `MARKETING_VERSION` and increment `CURRENT_PROJECT_VERSION` in
+  `clients/apple/project.yml`. Update the major, minor and build components in
+  `clients/roku/manifest` and the app versions in `clients/tizen/config.xml` and
+  `clients/webos/appinfo.json`.
+- Tag the verified commit on `main` as `vX.Y.Z` after the branch checks pass.
+
+## GitHub and container publication checks
 
 - GitHub `main` has the version bump and release fixes.
 - Git tag `vX.Y.Z` points at the same commit.
@@ -168,26 +176,49 @@ The public release is not complete until all update surfaces are current:
   for `latest` and the semver tag, and both pass the anonymous multi-platform
   checks above. Later tested main pushes may advance only `latest` as described
   in the channel contract.
-- The GitHub release has both APK names, both Windows server names, both Windows
-  client names, and `SHA256SUMS.txt`; no preview/native-test artifact is
-  attached.
+- The public release contains the four pairs and checksum manifest listed
+  [above](#release-asset-names). Store binaries stay in their own workflows.
+
+## Store follow-up
+
+Tag workflows run independently of the final GitHub release. Inspect the
+submission logs for each platform. A successful workflow may have built an
+artifact, uploaded a build or preserved a pending review. Record which happened
+and check the store before describing an update as available.
+
+- [Google Play](android/play-store/PLAY_STORE_LISTING.md) uploads to alpha.
+  When authorized, promote that same completed bundle to active testing tracks
+  first and production separately. Both promotions require the tag to match
+  the tip of `origin/main`. Finish them before advancing `main`, even for a
+  documentation commit. Never move a published tag to satisfy that check.
+- [Apple](clients/apple/TESTFLIGHT_SETUP.md), [Amazon](android/amazon-store/AMAZON_STORE_LISTING.md)
+  and [Microsoft](clients/windows-px8/ms-store/MS_STORE_LISTING.md) have separate
+  upload and review states. Check for an existing review or draft before a retry.
+- [Roku](clients/roku/ROKU_STORE_LISTING.md), [LG](clients/webos/WEBOS_STORE_LISTING.md)
+  and [Samsung](clients/tizen/TIZEN_STORE_LISTING.md) workflows produce packages.
+  Their store steps are separate.
 
 ## In-App Update Behavior
 
-The app update button should open only the stable GitHub latest-download link
-for **this device**. Do not point the app at a versioned APK or installer URL,
-because then every release would require a new in-app link or Downloader
-shortcode.
+Open **Preferences → Profiles → App updates** in the shared UI. Store-managed
+clients show their platform's update instructions and hide direct APK and EXE
+downloads. For direct installs, use the stable download link for the device.
+Never hardcode a versioned filename in the update button.
 
-- Android shows only the APK update in **Preferences → Profile & Pins → App updates**. The Windows app button stays hidden.
-- Windows (desktop client or a Windows browser) shows only the Windows app update in **Preferences → Profile & Pins → App updates**. The Android APK button stays hidden.
-- Mac/Linux browsers keep the APK download in **App updates**. Windows installers stay hidden.
-- **Server updates live in one single admin-only panel:** **Server settings → Status → Server update** (`#serverUpdatePanel`). Packaged Windows Server installs update in place via `triboon-app.tar.gz` under the signed Node runtime (with `Triboon-Windows-Server.exe` fallback when needed), Docker shows the GHCR pull command, and source checkouts show `git pull`.
-- The Windows desktop client downloads the official installer, checks it
-  against `SHA256SUMS.txt`, then opens the normal NSIS installer UI. Neither
-  installer path is silent.
+- Direct Android installs show the APK update.
+- The direct Windows client and Windows browsers show the desktop client update.
+- Mac and Linux browsers offer the APK download.
 
-The Android shell pins that link to the official `d1same/triboon` repository.
+**Server settings → Status → Server update** (`#serverUpdatePanel`) is
+admin-only. Packaged Windows Server installs update in place with
+`triboon-app.tar.gz` under the signed Node runtime, with
+`Triboon-Windows-Server.exe` as a fallback. Docker shows the GHCR pull command
+and source checkouts show `git pull`.
+
+The direct Windows desktop client downloads the official installer, checks it
+against `SHA256SUMS.txt`, then opens the normal NSIS installer UI.
+
+The direct-install Android shell pins that link to the official `d1same/triboon` repository.
 Before it opens Package Installer, it parses the downloaded APK and requires
 package `app.triboon.tv`, the pinned production signing-certificate SHA-256,
 and a `versionCode` higher than the installed app. A failed download or any
@@ -267,12 +298,10 @@ Before calling a release done:
   than the prior release.
 - Confirm the APK signing certificate matches the current stable APK signing
   certificate.
-- Confirm stable/versioned APK, Windows server, and Windows client pairs are
-  byte-identical, the asset whitelist has no preview artifact, and
-  `SHA256SUMS.txt` covers all six binaries.
-- Confirm all three stable URLs download the newest APK, Windows server, and
-  Windows client installers; verify the APK version/certificate and every file
-  against `SHA256SUMS.txt`.
+- Compare the four stable/versioned pairs byte for byte. Verify the exact nine
+  asset names and all eight payloads against `SHA256SUMS.txt`.
+- Check all four stable downloads, including the executable-free server archive.
+  Verify the APK version and certificate.
 - Confirm Android accepts the update over the prior installed build when a
   device/emulator is available.
 - Require the public semver verification job to start that anonymously pulled
@@ -290,10 +319,8 @@ Before calling a release done:
 - Keep secrets, local `data/`, logs, databases, old scratch APKs, and signed
   `.pkg` files out of git.
 
-Never tag a public release, mark a release as latest, or tell users to update
-Unraid/Android/Windows until, at the publication moment, the code, anonymously
-pullable multi-platform container tags, isolated public-image smoke, APK pair,
-Windows server pair, Windows client pair, checksum, and Git tag all point to the
-same version and commit. Subsequent tested main pushes may advance the mutable
-`latest` channel; they must never move the release's immutable semver tag or
-native assets.
+The verified tag triggers the build. Before publication, check that the public
+multi-platform container tags, isolated public-image smoke, APK pair, server
+archive pair, both Windows installer pairs and checksum manifest all match the
+tagged commit. Later tested pushes to `main` may advance the container's
+`latest` channel. Keep the semver tag and all published assets immutable.

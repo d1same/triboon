@@ -172,15 +172,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\bench\android-tv-stress.ps
   -NoScreenshot
 ```
 
-The stress helper itself verifies:
+The example above requests 20 seeks and five PiP loops. The release gate in
+`bench/verify-before-update.ps1` uses one page loop, 20 channel changes, two PiP
+loops and ten seeks. Compare results against the arguments for that run.
+
+The stress helper checks the following behaviors.
 
 - Home/menu boot reaches a focusable page.
 - Home, Movies, TV Shows, Watchlist, Calendar, Discover, Live TV, and Music can be opened and backed out repeatedly.
 - Movies/TV Back first opens the section rail/menu, then returns Home on the next Back.
+- Settings navigation checks Profiles and available Playback, Performance and
+  Catalog panels through WebView focus. Check that the bottom is reachable,
+  that the sidebar stays put and that Back returns to the tab. This navigation
+  check does not save settings.
 - Source selection keeps the 1080p and 4K picks separated for the same title.
 - Native Live TV starts on a video channel (radio/offline rows are skipped), then survives 20 Up/Down channel changes without provider-protection or fatal log markers.
 - Native PiP guide opens and Back returns to fullscreen without leaving the screensaver/background behind.
-- VOD survives 20 forward/rewind media-key seeks without a stuck loader.
+- VOD survives the requested forward and rewind seeks without a stuck loader.
 - VOD startup/seek remains responsive while other playback/background work is active; if this fails, review provider capacity, startup reserve, and NNTP priority lanes in `docs-streaming-performance.md`.
 - Online subtitle lookup returns a clean playable/miss response instead of HTTP 401.
 - Native subtitle JVM tests pass through `testDebugUnitTest` before the stress run.
@@ -207,8 +215,8 @@ title key is `-AndroidVodKey`. The lightweight
 `android-tv-smoke.ps1` uses `-VodQualityRank`, `-ResumeSeconds`, and
 `-VodDurationSeconds`.
 
-Keep the complementary checks explicit: attached-library navigation, Preferences/Settings Back,
-and source add/delete are manual emulator/device checks from the checklist above. P9 Node tests own
+Manually verify attached libraries, source add/delete and physical remote
+navigation, including Settings Back and the last Profiles control. P9 Node tests own
 source-scoped cache cleanup, last-intent rapid-zap races, personal-bridge single-flight loading, and
 stable guide-channel identity. Emulator PiP/guide focus races are warnings in the helper; the physical
 Android TV pass remains required before claiming the wider hardware matrix is verified.

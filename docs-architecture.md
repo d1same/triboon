@@ -109,7 +109,7 @@ flowchart LR
 | Streaming engine | `server/nzb.js`, `server/nntp.js`, `server/vfs.js`, `server/rar.js`, `server/zip.js`, `server/archive.js`, `server/par2.js`, `docs-streaming-performance.md` | Clean-room NZB mount, requested-episode selection inside season-pack archives, article reads, RAR/ZIP extent maps, obfuscated volume sets renamed/ordered from par2 FileDesc hashes or RAR5 volume numbers, Range streaming, provider capacity, priority lanes, lost-login (480) socket rebuild, a two-minute pause on new logins that keeps the provider plan, a per-account fresh-login breaker, adaptive read-ahead. |
 | Playback decision | `server/transcode.js`, `server/index.js`, `web/index.html`, `android/.../MainActivity.java`, `clients/windows-px8/` | Source-fit, direct, remux, transcode; background track + chapter probing (`-show_chapters`, `extractSkipSegments()`) after `/api/prepare` powering `#skipChapBtn` (Skip Intro / Recap / Credits); per-series audio & subtitle language memory (`seriesTrackKey` / `loadSeriesTrackPref` / `saveSeriesTrackPref`); `#sleepBtn` video/Live TV sleep timer; Android native caps and Windows `libmpv` native caps feed server policy; full billed cast shown in Player About across Web, Android, and Windows players. |
 | Subtitles | `server/opensubs.js`, `server/mkvsubs.js`, `server/index.js`, `web/index.html`, `MainActivity.java` | Wyzie catalog/release search plus optional OpenSubtitles hash-exact/catalog search, combined ranking, download fallback, WebVTT caches, MKV side-file extraction (`vf._subFfPipes` killed in `releaseMountResources(vf)`) with fast Android 404 retry, and web/native display timelines; built-in extraction is opt-in. |
-| Local libraries | `server/index.js`, `server/library-db.js`, `web/index.html` | Folder scan (`O(eps)` show-episode metadata sync, once-per-process legacy thumb sweep), SQLite-backed bounded pages/lookups, async `fs.promises.stat` + stream destroy-on-close for local playback/artwork/thumbnails. A pass lists each folder once and opens only the NFO files that listing shows; an unchanged pass keeps the SQLite rows. The interval auto-scan waits while any stream or Live TV viewer plays (at most 2 h); "Scan now" never waits. |
+| Local libraries | `server/index.js`, `server/library-db.js`, `server/library-match.js`, `server/library-keys.js`, `server/watch-keys.js`, `web/index.html` | Folder scan (`O(eps)` show-episode metadata sync, once-per-process legacy thumb sweep), SQLite-backed bounded pages/lookups, async `fs.promises.stat` + stream destroy-on-close for local playback/artwork/thumbnails. A pass lists each folder once and opens only the NFO files that listing shows. An unchanged pass keeps the SQLite rows. The interval auto-scan waits while any stream or Live TV viewer plays (at most 2 h). "Scan now" bypasses that wait. |
 | Live TV | `server/index.js`, `server/xmltv.js`, `server/xmltv-worker.js`, `web/index.html`, `MainActivity.java` | Source-scoped shared M3U/Xtream/XMLTV, per-user bounded `iptvAggregateCaches`, precompiled XMLTV/M3U attribute regexes + time-window pre-filtering, warm RAM XMLTV lookup ahead of Xtream panel queries, batched/debounced Xtream EPG persistence, bounded worker-thread guide parsing, coalesced web MSE remux path (0.35 s buffered start), Android native Exo path, and Android device-local personal IPTV. |
 | Music Home | `server/ytmusic.js`, `server/index.js`, `web/index.html` | YouTube Music search/home/charts via optional `ytmusicapi`; public search/radio without an account; dual per-user auth — Google Cloud TV-device OAuth (`ytGoogleRefreshInflight` single-flight refresh + Data API v3 playlists/likes/library with public mix fallback) and encrypted multi-format browser sessions (`cookies.txt`/headers/cURL/`browser.json`); lyrics (fetched only when open, 200-entry LRU) + like; tracked `yt-dlp`/`python3` child processes cleaned up on shutdown, bounded 64 KB stderr, hardened tokenized audio proxy with cookie-free trailer fallback, shuffle next-track prefetch, lock-screen seek sync, `#mnSleep` sleep timer, and unified cross-page `#abMini` dock with 1-tap Stop & auto-stop on video/Live TV/trailer start. |
 | Audiobooks | `server/audible.js`, `server/pubaudio.js`, `server/archive.js`, `server/scoring.js`, `server/pipeline.js`, `server/index.js`, `web/index.html` | Audible catalog/charts/genre chips + LibriVox/Archive.org Free Classics search/playback (with non-empty cache guard); diacritic-folded subtitle-stripped surname matching and container/health verdict scoring; bounded multi-track `_audioStreams` LRU (3 streams × 16 MB, released on mount teardown); saved `resumeFrac` startup, async chapter loading, persisted `AB.speed`, live sleep countdown, in-place chapter seek, MediaSession speed/position sync, and cross-page `#abMini` dock. |
@@ -457,6 +457,11 @@ Playback contract:
   opener left before the provider answered is failed and removed, so the channel
   plays for the next viewer. A browser TS pipe that fails runs the URL remux
   fallback on the same request, and the hub it leaves closes at once.
+- The shared live TS feed retains a rolling join buffer targeting 3 MiB.
+  Each viewer socket or browser FFmpeg input has its own 8 MiB backlog limit.
+  A stalled consumer must not stall other viewers. For a lone reader of a finite
+  stream, pause and wait for drain so the response can finish intact.
+  See `test/iptv-connections.test.js` before changing this behavior.
 - Channel hydration is last-intent-wins. Main, split, and Multiview surfaces own
   independent monotonic tune epochs; a slow response from an older selection
   must not retune after a newer zap or revive a closed pane.
@@ -576,7 +581,26 @@ definitions stay in JSON.
 | `iptvfavs`, `iptvgroups` | `server/index.js` | Per-user Live TV favorites and hidden groups. |
 | Android `personalIptvSources` | `MainActivity.java` | Device-local IPTV sources saved through Android Keystore-backed private preferences, redacted before the web UI reads them. |
 
-### Watch keys of library items (3.4.16)
+### Local scan and title pages
+
+Movie and TV scans guard against replacing a good catalog with a partial one.
+The limits are 10,000 eligible top-level entries, 5,000 entries per folder,
+2,000 episode files per show and 50,000 rows per library including show rows.
+Overflow or a read error on previously indexed storage can stop the scan before
+replacement. A successful scan can still remove files that genuinely disappeared.
+Explicit matches and NFO IDs take precedence. Automatic matches can lose a link
+when title aliases, year or sequel checks reject it. Compare the prior and new
+results on a copy before changing matching rules.
+
+For title search use `GET /api/libraries/:id/items` with `q`, `offset` and
+`limit` (1–500). The server echoes a nonempty title query as `query`. An episode
+request with `showIdx` ignores `q`. Maturity filtering can leave an empty page
+with `hasMore` still true. Advance by the requested page size within bounds,
+even if fewer items are visible. Keep the selected file distinct from the
+season/episode numbers used for counts and Up Next. See
+[Continue Watching](docs-continue-watching.md#identity-rules).
+
+### Library watch keys
 
 Progress, watched ticks, the watchlist and Continue Watching name a library item by its place on
 disk, never by its scan position (`server/library-keys.js`):
@@ -621,6 +645,16 @@ Every library pass (a scan, and a boot pass over the stored items a few seconds 
    (a doubled episode taking over the S/E key when the other copy is removed) carries its rows.
 4. Rows of files that left the library are kept aside (not on a pass that lost half the library),
    come back when the file returns, and are deleted after 30 days.
+
+**Old automatic links (3.8.2).** A stricter matcher can already present both
+versions of the item as local even though the previous raw record still has
+an automatic TMDB ID. On a changed scan that drops that ID, recovery requires
+the same stable local key, kind and file or show directory. The old catalog row
+must be stamped with that exact `meta.localKey`. A conflicting saved path or
+source filename, invisible library, Trakt import, another claim to the catalog
+key or existing destination row blocks this recovery. There is no new startup
+scan. Unstamped rows do not qualify for this special case. See
+[test/watch-keys.test.js](test/watch-keys.test.js).
 
 Before the first move, `watch.json` and `watchlist.json` are copied to
 `backups/watch-keys-<time>/` (path in `watchKeyState`). Up next for local shows is built from the
@@ -921,12 +955,11 @@ Run the narrow test for the area touched, then the full gate before a release:
   `bench/android-tv-stress.ps1`, and inspect logs for fatal/provider errors.
 - Release packaging: run `node --test test/release-contract.test.js` and confirm
   the workflow publishes one complete release from the current `origin/main`
-  commit with `triboon-vX.Y.Z.apk`, `triboon.apk`, `triboon-vX.Y.Z.aab`,
-  `Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Server.exe`,
-  `Triboon-Windows-Client-vX.Y.Z.exe`, `Triboon-Windows-Client.exe`, and
-  `SHA256SUMS.txt` (with Amazon Fire TV APK, Microsoft Store MSIX, and Apple
-  TestFlight/App Store built and submitted via their dedicated workflows). The
-  stable/versioned pairs must be byte-identical, the APK
+  commit with the [four asset pairs](docs-app-updates.md#release-asset-names)
+  and `SHA256SUMS.txt`. The pairs cover the APK, server update archive and both
+  Windows installers. The Play AAB is a separate workflow artifact. Check
+  the [store outcomes](docs-app-updates.md#store-follow-up) independently.
+  The stable/versioned pairs must be byte-identical. The APK
   must have the expected package id/signing certificate/higher versionCode, the
   Windows dependency lock must be honored, and the matching Docker semver image
   must be anonymously pullable before the release is complete. Verify both
