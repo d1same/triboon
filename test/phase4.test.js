@@ -1985,6 +1985,53 @@ test('SRC-1: indexer errors with no releases never mark a title Unavailable; Sou
   assert.doesNotMatch(empty.slice(0, empty.indexOf('r.camOnly')), /\.error\b/, 'the drawer never prints raw indexer error text');
 });
 
+test('Watchlist sorts only allowed rows, keeps stable dates, and applies type changes locally', async () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const rows = [
+    ['movie', 'Zulu 10', 40], ['tv', 'Beta', 8], ['episode', 'Comet', 5],
+    ['movie', 'Zulu 2', 25], ['movie', 'Alpha', null], ['tv', 'Restricted', 55],
+  ].map(([type, title, addedAt], i) => ({ addedAt, key: 'tmdb:' + (type === 'episode' ? 'tv' : type) + ':' + i,
+    meta: { type, title, tmdbId: i, poster: 'poster', backdrop: 'backdrop' } }));
+  const original = JSON.stringify(rows);
+  const waiting = Promise.withResolvers();
+  let loads = 0;
+  const S = { view: 'watchlist', zone: 'rail', maxLevel: 2, watchlist: rows };
+  const nodes = {};
+  const c = require('node:vm').createContext({
+    S, $: id => nodes[id] ||= { dataset: {}, setAttribute() {}, querySelector: () => false },
+    document: { body: { classList: { contains: () => true } } },
+    certTargetForMeta: m => m,
+    certAllowed: (_, id) => id === 5 ? waiting.promise : true,
+    loadWatchlist: async () => { loads++; },
+    renderGrid: items => { S.gridItems = items; S._gridKind = S.view; },
+    requestAnimationFrame: fn => fn(), focusGrid: () => assert.fail('a filter must not steal rail focus'),
+    clearBackdrop() {},
+  });
+  require('node:vm').runInContext(ui.slice(ui.indexOf('function watchlistControls()'), ui.indexOf('async function deleteLibrary(')), c);
+  const loading = c.loadWatchlistView();
+  await Promise.resolve();
+  const change = (type, order) => {
+    nodes.genreSel.value = type;
+    nodes.sortSel.value = order;
+    c.changeWatchlistFilter('sort');
+    return Array.from(S.gridItems || [], it => it.title);
+  };
+  assert.deepStrictEqual(change('tv', 'added.asc'), []);
+  waiting.resolve(false);
+  await loading;
+  assert.deepStrictEqual(Array.from(S.gridItems, it => it.title), ['Comet', 'Beta']);
+  assert.deepStrictEqual(change('movie', 'added.desc'), ['Zulu 10', 'Zulu 2', 'Alpha']);
+  assert.deepStrictEqual(change('movie', 'added.asc'), ['Zulu 2', 'Zulu 10', 'Alpha']);
+  assert.deepStrictEqual(change('', 'title.asc'), ['Alpha', 'Beta', 'Comet', 'Zulu 2', 'Zulu 10']);
+  assert.deepStrictEqual(change('', 'title.desc'), ['Zulu 10', 'Zulu 2', 'Comet', 'Beta', 'Alpha']);
+  assert.deepStrictEqual(change('', 'added.desc'), ['Zulu 10', 'Zulu 2', 'Beta', 'Comet', 'Alpha']);
+  S.watchlistAllowed = rows.slice(0, 1);
+  assert.deepStrictEqual(change('tv', 'title.asc'), []);
+  assert.match(nodes.grid.innerHTML, /All titles/);
+  assert.strictEqual(loads, 1);
+  assert.strictEqual(JSON.stringify(rows), original);
+});
+
 test('Kids catalog stays PG-max and lives on a hideable menu page', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   assert.match(ui, /function kidsCertCap\(\) \{[\s\S]+=== 0 \? 'G' : 'PG'/,
@@ -2025,8 +2072,8 @@ test('Kids catalog stays PG-max and lives on a hideable menu page', () => {
     'the Kids page weaves popular PG-max movies and Kids shows with recent titles');
   assert.match(ui, /if \(v === 'kids' && !opts\.preservePage\) openKidsBrowse\(\)/,
     'switching to Kids loads the Kids catalog');
-  assert.match(ui, /v === 'watchlist' \|\| v === 'livetv' \|\| v === 'kids'/,
-    'Kids has no genre/sort bar');
+  assert.match(ui, /classList\.toggle\('noFilter',\s*\(v === 'library' && !\(S\.currentLib && S\.currentLib\.path\)\) \|\| v === 'livetv' \|\| v === 'kids'\);/,
+    'the noFilter switch hides the genre/sort bar on Kids, Live TV and smart libraries, keeping Watchlist controls available');
   assert.match(ui, /function kidsUiAvailable\(\) \{[\s\S]+!document\.body\.classList\.contains\('androidApp'\)/,
     'Kids menu is desktop/web only; the Android app keeps the old rail');
   assert.match(ui, /else if \(nav === 'kids'\) btn\.style\.display = \(!hideByPref && kidsUiAvailable\(\)\) \? '' : 'none'/,
@@ -5424,9 +5471,11 @@ test('Android native player: direct source and native chrome stay out of the web
     'online subtitle lookup should use the episode-aware query captured during play');
   assert.match(server, /function subtitleReleaseName\(vf\) \{[\s\S]+vf\._releaseName[\s\S]+const releaseName = subtitleReleaseName\(vf\) \|\| vf\.name;[\s\S]+subQuery = vf\._subQuery \|\| vf\._q \|\| releaseName \|\| vf\.name[\s\S]+rankSubs\(combined, releaseName[\s\S]+downloadBestSubtitle\([\s\S]+releaseName,/,
     'online subtitle lookup should rank and download using the selected source release name (Wyzie + OpenSubtitles merged)');
-  assert.match(server, /const ranked = rankSubs\(combined, releaseName[\s\S]+season: rankSeason, episode: rankEpisode[\s\S]+const variants = usableVariants\(ranked, \{ releaseName, season: rankSeason, episode: rankEpisode \}\)\.slice\(0, 12\);/,
+  assert.match(server, /const cardEpisode = translatedEpisode \? episodeParam : null;/,
+    'only translated releases may use the card number for an exact-file subtitle match');
+  assert.match(server, /const ranked = rankSubs\(combined, releaseName[\s\S]+season: rankSeason, episode: rankEpisode[\s\S]+const variants = usableVariants\(ranked, \{ releaseName, season: rankSeason, episode: rankEpisode, cardEpisode \}\)\.slice\(0, 12\);/,
     'the displayed subtitle variant list must be trimmed by usableVariants (hide wrong-episode / non-text rows)');
-  assert.match(server, /if \(!variant && !hasConfidentAutoPick\(variants, \{ releaseName, season: rankSeason, episode: rankEpisode \}\)\) \{[\s\S]+e\.noSubtitles = true;[\s\S]+throw e;/,
+  assert.match(server, /if \(!variant && !hasConfidentAutoPick\(variants, \{ releaseName, season: rankSeason, episode: rankEpisode, cardEpisode \}\)\) \{[\s\S]+e\.noSubtitles = true;[\s\S]+throw e;/,
     'the automatic subtitle pick must refuse to serve a confirmed wrong-episode sub (report no-subtitles instead)');
   assert.match(server, /if \(wantsList\) \{[\s\S]+const menu = distinctVariants\(variants\);[\s\S]+variants: menu\.map\(/,
     'the subtitle menu list must collapse mirror-duplicate rows via distinctVariants (full set kept for download fallback)');
@@ -5480,8 +5529,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'online subtitle URLs should carry a timing shift when sync is adjusted');
   assert.match(ui, /const activeShift = p\.subTrack === rel && Number\.isFinite\(\+p\._subShift\) \? \+p\._subShift : null;[\s\S]+const shift = !list \? \(activeShift !== null \? activeShift : loadSubShift\(rel\)\) : 0;/,
     'native subtitle choice URLs should carry the saved sync for their own row, not the currently active row');
-  assert.match(android, /long live = nativeDisplayPositionMs\(\);[\s\S]+double t = Math\.max\(0, nativeSubtitleMediaMs\(\) \/ 1000\.0 - nativeSubtitleShift\);/,
-    'native subtitle overlay should compare cues against the episode display clock after remux seeks');
+  assert.match(android, /long live = nativeDisplayPositionMs\(\);[\s\S]+double t = nativeSubtitleMediaMs\(\) \/ 1000\.0 - nativeSubtitleShift;/,
+    'native subtitle overlay should compare cues against the episode display clock after remux seeks without clamping negative shifted times to zero');
   assert.match(android, /String selectedSubtitleUrl = subtitleUrlForRel\(choice\.subtitleRel\);[\s\S]+nativeSubtitleShift = nativeShiftFromUrl\(selectedSubtitleUrl\);[\s\S]+ValidatedNativeUrl subtitlePin = cleanSubtitleUrl\.isEmpty\(\) \? null : validateNativePlaybackUrl\(cleanSubtitleUrl\);[\s\S]+nativeSubtitleUrl = subtitlePin == null \? "" : subtitlePin\.connectUrl;[\s\S]+nativeSubtitleHostHeader = subtitlePin == null \? "" : subtitlePin\.hostHeader;/,
     'native subtitle version changes should preserve the saved subtitle sync instead of resetting to zero');
   assert.match(ui, /syncHead\.textContent = subSyncHeadingLabel\(\)[\s\S]+mkRow\('Subtitles later', false, \(\) => shiftSubs\(0\.5\)[\s\S]+mkRow\('Subtitles earlier', false, \(\) => shiftSubs\(-0\.5\)/,
@@ -7316,8 +7365,8 @@ test('Android native player: direct source and native chrome stay out of the web
     'the read timeout widens exactly where playback becomes established (nativeVideoStarted flips true)');
   assert.match(android, /heavyVod \? 22000 : 5000[\s\S]+heavyVod \? 120000 : 75000[\s\S]+heavyVod \? 384 : 96/,
     'high-end Android devices get a deep 4K VOD buffer (384MB ≈ 75s) so transient upstream hiccups never reach the player');
-  assert.match(android, /private void updateNativeLiveWatchdog\(\) \{[\s\S]+boolean waitingForLiveData = state == Player\.STATE_BUFFERING[\s\S]+nativePlayer\.isLoading\(\)[\s\S]+boolean unhealthy = state == Player\.STATE_IDLE \|\| state == Player\.STATE_ENDED \|\| waitingForLiveData[\s\S]+long threshold = nativeLiveStarted \? NATIVE_LIVE_STALL_RECOVERY_MS : NATIVE_LIVE_STARTUP_STALL_RECOVERY_MS;[\s\S]+now - nativeLiveUnhealthySinceMs >= threshold[\s\S]+recoverNativeLivePlayback\(state == Player\.STATE_IDLE \? "idle"/,
-    'native Live TV should recover only after sustained idle, ended, or real data-wait stalls');
+  assert.match(android, /private void updateNativeLiveWatchdog\(\) \{[\s\S]+boolean waitingForLiveData = state == Player\.STATE_BUFFERING[\s\S]+state == Player\.STATE_READY && nativePlayer\.getPlayWhenReady\(\)[\s\S]+!nativePlayer\.isPlaying\(\)[\s\S]+boolean unhealthy = state == Player\.STATE_IDLE \|\| state == Player\.STATE_ENDED \|\| waitingForLiveData[\s\S]+now - nativeLivePlayingSinceMs >= 15000L[\s\S]+long threshold = nativeLiveStarted \? NATIVE_LIVE_STALL_RECOVERY_MS : NATIVE_LIVE_STARTUP_STALL_RECOVERY_MS;[\s\S]+now - nativeLiveUnhealthySinceMs >= threshold[\s\S]+recoverNativeLivePlayback\(state == Player\.STATE_IDLE \? "idle"/,
+    'native Live TV should recover after sustained idle, ended, buffering, or stalled ready states (even when isLoading() is false) and reset recovery budget only after >=15s sustained playback (F15)');
   assert.match(android, /state == Player\.STATE_ENDED && "live"\.equals\(nativeMode\)[\s\S]+recoverNativeLivePlayback\("ended"\)/,
     'native Live TV should restart instead of staying frozen when a live stream ends quietly');
   assert.match(android, /private void recoverNativeLivePlayback\(String reason\) \{[\s\S]+if \(tryNativeLiveFallback\(\)\) return;[\s\S]+nativePlayer\.setMediaItem\(buildNativeMediaItem\(\)\);[\s\S]+nativePlayer\.prepare\(\);[\s\S]+nativePlayer\.play\(\);/,
@@ -12105,6 +12154,32 @@ test('Graphite only (3.5.0): every device and profile gets Graphite, and the the
   assert.match(ui, /<div class="panel" style="display:none"><h2>Theme defaults<\/h2>/);
 });
 
+test('Known For sorts movie releases and TV premieres together before pagination and keeps undated titles last', () => {
+  const ui = fs.readFileSync(require('node:path').join(__dirname, '../web/index.html'), 'utf8');
+  const source = ui.slice(ui.indexOf('function knownForDateKey('), ui.indexOf('async function openPerson('));
+  const known = require('node:vm').runInNewContext(source + '\nknownForCredits', {
+    passesMaturity: c => !c.restricted,
+  });
+  const movie = (id, date, popularity = 1) => ({ id, media_type: 'movie', release_date: date, poster_path: '/poster', popularity });
+  const rows = [
+    movie(1, '1999-12-31', 5000), movie(2, '', 400), movie(3, '2025-02-29', 100),
+    { ...movie(4, '2050-01-01'), media_type: 'tv', first_air_date: '2024-03-01' },
+    movie(4, '2024-02-29'), movie(5, '2024-02'), movie(6, '2024'), movie(7, '2024-03-01', 9),
+    null, { ...movie(8, '2099-01-01'), restricted: true }, { ...movie(9, '2099-01-01'), poster_path: '' },
+    ...Array.from({ length: 28 }, (_, i) => movie(20 + i, '1980-05-04')),
+    { ...movie(2, '2090-06-10'), poster_path: '', backdrop_path: '/art' },
+    movie(10, undefined), movie(11, '2024-13-01', 7),
+  ];
+  const before = JSON.stringify(rows);
+  const result = Array.from(known(rows), c => c.media_type + c.id);
+  assert.deepStrictEqual(result.slice(0, 7), ['movie2', 'movie7', 'tv4', 'movie4', 'movie5', 'movie6', 'movie1']);
+  assert.deepStrictEqual(result.slice(-3), ['movie3', 'movie11', 'movie10']);
+  assert.equal(result.length, 38);
+  assert.equal(known(null).length, 0);
+  assert.equal(JSON.stringify(rows), before);
+  assert.match(ui, /knownForCredits\(p\.combined_credits\?\.cast\)\.map\(mapTmdb\);\s*renderPersonWorks\(credits\)/);
+});
+
 test('Quiet Graphite polish (3.5.0): no amber capitals, quiet credits, calmer page, tidy settings', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const start = ui.indexOf('/* ===== Quiet Graphite (3.5.0');
@@ -13602,7 +13677,7 @@ test('Audit Round 2 (Batches A-C): Server/Docker, Web UI perf/UX, and Android me
   assert.match(zip, /0x07064b50/);
   assert.match(zip, /LOCAL_HEADER_CONCURRENCY/);
   assert.match(vfs, /if \(skip > 0 && reusedFull && dec\.data && skip < dec\.data\.length\) \{\s*const tail = Buffer\.from\(dec\.data\.subarray\(skip\)\);\s*this\._rememberSlice\(i, skip, tail\);/);
-  assert.match(archive, /lastPlaybackOffset = 0/);
+  assert.match(archive, /lastPlaybackOffset = null/);
 
   // Batch B: Web UI compositor EQ, bounded caches, desktop Escape in modals, route overlay close, lyrics guard, idle remote poll, UX pill styling
   assert.match(ui, /@keyframes eqp\{0%,100%\{transform:scaleY\(\.33\)\}50%\{transform:scaleY\(1\)\}\}/);
@@ -14277,4 +14352,763 @@ test('Shield 4K pause-to-resume stuck AudioTrack clock resets in place & escalat
   const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   assert.match(html, /const heavyWebVod = !!\(p && \(\(Number\(p\.size\) \|\| 0\) >= 10 \* 1024 \*\* 3/);
   assert.match(html, /heavyWebVod \? 2200 : 900\);/);
+});
+
+// Run the actual player writers and storage adapters against a disposable server.
+function checkpointClient(api, storage = new Map()) {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const block = (start, end) => {
+    const a = html.indexOf(start), b = html.indexOf(end, a);
+    assert.ok(a > 0 && b > a, start);
+    return html.slice(a, b);
+  };
+  const c = {
+    api, S: { profile: { id: 'p1' }, user: { id: 'u1' }, watchMap: {}, multiView: { slots: [] } },
+    localStorage: {
+      get length() { return storage.size; }, key: (i) => [...storage.keys()][i],
+      getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    setTimeout: () => 1, clearTimeout() {}, watchCacheKey: () => 'p1',
+    vodClockShouldRun: () => false, currentTime: () => c.S.playing.position,
+    totalDuration: () => 2000, isGenuineEpisodeEof: () => false,
+    wlMeta: () => ({ title: 'Timing fixture', type: 'movie' }),
+    multiViewSlotIsVod: () => true, multiViewSlotPosition: (slot) => slot.position,
+    multiViewSlotVideo: () => ({ duration: 2000, paused: true }),
+  };
+  const vm = require('node:vm');
+  vm.createContext(c);
+  vm.runInContext([
+    block('function trackWatchPost(', 'function applyBulkWatchCache('),
+    block('function nextWatchWriteOp(', 'async function removeContinueWatchingItem('),
+    block('function bumpPlayClock(', 'function playbackFinishedDetailTarget('),
+    block('function saveMultiViewVodProgress(', 'function cleanupMultiViewSlot('),
+    block('function profilePrefKey(', 'function prefLang('),
+  ].join('\n'), c);
+  return { c, block };
+}
+
+test('VOD pause retry uses the original write after lost acknowledgments and respects newer actions', async () => {
+  const { bootServer, setupAdmin, httpJson } = require('./helpers');
+  const srv = await bootServer();
+  try {
+    const token = await setupAdmin(srv.port);
+    const uid = srv.store.read('users').list[0].id;
+    const post = async (body) => {
+      const r = await httpJson(srv.port, 'POST', '/api/watch', body, token);
+      assert.strictEqual(r.status, 200);
+      return r.json;
+    };
+    let id = 8000;
+    for (const main of [true, false]) {
+      for (const action of ['retry', 'lost', 'lost-then-close', 'advance', 'remove', 'switch', 'logout']) {
+        const key = 'tmdb:movie:' + ++id;
+        const gate = Promise.withResolvers();
+        const sent = [];
+        const { c } = checkpointClient(async (_url, { body }) => {
+          sent.push({ ...body });
+          if (sent.length === 1) {
+            if (action.startsWith('lost')) await post(body);
+            await gate.promise;
+            throw new Error('interrupted response');
+          }
+          return post(body);
+        });
+        const controller = main ? () => c.saveWatch(true) : () => c.saveMultiViewVodProgress(0, true);
+        const attach = (position, seconds) => {
+          const state = { item: { key, type: 'movie' }, position, _playedAcc: seconds, lastSaved: 300 };
+          if (main) c.S.playing = state;
+          else c.S.multiView.slots[0] = state;
+        };
+        attach(710, 28);
+        const pause = controller();
+        const close = action === 'lost-then-close' ? null : controller();
+        if (action === 'advance') {
+          attach(820, 0);
+          await controller();
+        } else if (action === 'remove') {
+          const { writerId, seq } = c.nextWatchWriteOp(null, key);
+          await post({ writerId, seq, key, profile: 'p1', remove: true });
+        } else if (action === 'switch') c.S.profile.id = 'p2';
+        else if (action === 'logout') c.S.user = null;
+        gate.resolve();
+        await Promise.all([pause, close]);
+        if (!close) await controller();
+        const row = srv.store.read('watch', {})[uid + ':p1:' + key];
+        const label = (main ? 'main ' : 'multiview ') + action;
+        if (action === 'advance') {
+          assert.strictEqual(row.position, 820, label);
+          assert.strictEqual(sent.length, 2, label);
+        } else if (action === 'remove' || action === 'switch' || action === 'logout') {
+          assert.strictEqual(row, undefined, label);
+          assert.strictEqual(sent.length, 1, label);
+        } else {
+          assert.strictEqual(row.position, 710, label);
+          assert.strictEqual(sent.length, 2, label);
+          assert.deepStrictEqual(sent[1], sent[0], label);
+          const events = srv.store.read('watchStats').users[uid].events.filter((e) => e.key === key);
+          assert.strictEqual(events.reduce((n, e) => n + e.duration, 0), 28, label);
+        }
+        assert.strictEqual(c.S._pendingWatchPosts.size, 0, label);
+      }
+    }
+  } finally { await srv.shutdown(); }
+});
+
+test('profile sync retries a first migration across reload and removes only acknowledged remote deletions', async () => {
+  const storage = new Map([
+    ['triboon.profile.p1.slang', 'spa'], ['triboon.profile.p1.subtitleMode', 'always'],
+    ['triboon.quality.p1.__default', '1080p'],
+  ]);
+  const remote = {};
+  let offline = true;
+  const reload = async () => {
+    const { c } = checkpointClient(async (_url, opts) => {
+      if (!opts) return { prefs: { ...remote } };
+      if (offline) throw Object.assign(new Error('busy'), { status: 503 });
+      Object.assign(remote, opts.body.prefs);
+      return { ok: true };
+    }, storage);
+    await c.loadProfilePrefs();
+    await c.flushProfilePrefsUp();
+    return c;
+  };
+  await reload();
+  offline = false;
+  await reload();
+  assert.deepStrictEqual(remote, { slang: 'spa', subtitleMode: 'always', __qualityDefault: '1080p' });
+  remote.alang = 'eng';
+  await reload();
+  delete remote.slang;
+  delete remote.__qualityDefault;
+  delete remote.subtitleMode;
+  storage.set('triboon.profile.p1.subtitleMode', 'manual');
+  storage.set('triboon.profile.p1.localOnly', 'uncommitted');
+  const c = await reload();
+  assert.ok(!storage.has('triboon.profile.p1.slang'));
+  assert.ok(!storage.has('triboon.quality.p1.__default'));
+  assert.strictEqual(storage.get('triboon.profile.p1.alang'), 'eng');
+  assert.strictEqual(storage.get('triboon.profile.p1.subtitleMode'), 'manual');
+  assert.strictEqual(storage.get('triboon.profile.p1.localOnly'), 'uncommitted');
+  c.syncProfilePrefsUp();
+  await c.flushProfilePrefsUp();
+  assert.ok(!Object.hasOwn(remote, 'slang') && !Object.hasOwn(remote, '__qualityDefault'));
+});
+
+test('VOD checkpoint ordering metadata drains across distinct titles and protects an older pending show lookup', async () => {
+  const { c, block } = checkpointClient(async () => ({ ok: true }));
+  for (let n = 0; n < 1200; n++) {
+    c.S.playing = { item: { key: 'tmdb:movie:' + n }, position: 710, _playedAcc: 12 };
+    await Promise.all([c.saveWatch(true), c.saveWatch(true)]);
+    if (n === 600) c.S._watchLookups = 1;
+    if (n === 980) {
+      assert.ok(c.S._watchKeyOpSeq.has('u1:p1|tmdb:movie:601'));
+      c.S._watchLookups = 0;
+    }
+  }
+  assert.strictEqual(c.S._pendingWatchPosts.size, 0);
+  assert.ok(c.S._watchKeyOpSeq.size < 256);
+  assert.strictEqual(c.S.watchMap['tmdb:movie:0'].position, 710, 'clearing writer metadata must not evict a resume point');
+  require('node:vm').runInContext(block('function applyBulkWatchCache(', 'function captureOwner()'), c);
+  const episodes = Array.from({ length: 500 }, (_, n) => ({ key: 'tmdb:tv:321:s1e' + n }));
+  await c.postWatchBulkChunked(episodes, true, { same: () => true });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(c.S._watchKeyOpSeq.size < 256, 'a finished bulk chain must release per-title sequencing records');
+  assert.strictEqual(c.S.watchMap[episodes[499].key].watched, true);
+});
+
+test('untagged file subtitle after Off resumes only on the same release in both player paths', async () => {
+  for (const native of [false, true]) {
+    const { c, block } = checkpointClient(() => Promise.resolve({ ok: true }));
+    Object.assign(c, {
+      window: { __tvNativeVideoProgress() {} }, nativePlaybackCallbackMatches: () => true,
+      nativeSubSeqTake: () => 0, autoSyncNative() {}, langCode: (v) => v || '', LANG_3TO2: {},
+      prefSubtitleMode: () => 'always', episodeKeyParts: () => ({ episode: 1 }),
+      nativeFileSubtitlesOn: () => true, fileSubUsable: () => true, fileSubTransport: () => native ? 'direct' : 'side',
+      fileSideState: async () => 'ok', embeddedSubIsForced: () => false, embeddedSubIsSdh: () => false,
+      subtitleDisplayName: () => 'Unknown', loadSubShift: () => 0, savePrefLang: () => assert.fail('no language to store'),
+      subtitleRelPlayable: () => false, bestFileSubtitleRel: () => '', bestBuiltInSubtitleRel: () => '',
+      autoSubtitleRelFor: () => '', beginSubtitleFetch: () => null, resolveOnlineSubtitleRel: async (r) => r,
+      subtitleAbortIsCurrent: () => true, subtitleUrlForRel: () => '', webSubtitleFetchUrl: () => '',
+      applySubtitleTrack() {}, pushNativeActiveSubtitle() {}, notePlaybackIssue() {},
+      $: () => ({ classList: { add() {}, remove() {}, toggle() {} } }),
+    });
+    require('node:vm').runInContext([
+      block('function seriesTrackKey(', 'function preferredAutoSubtitleLang('),
+      block('function fileSubRel(', 'function fileSubLabel('),
+      block('function fileSubPayload(', 'function bestFileSubtitleRel('),
+      block('function subtitleLangForRel(', 'function nativeKindAvailable('),
+      block('function subChoiceKey(', 'function loadSubShift('),
+      block('function startupSubtitleRelFor(', 'function subtitleRequestParams('),
+      block('window.__tvNativeSubtitleSelect =', 'function nativeSubSeqTake('),
+      block('async function setSubtitle(', 'function shiftSubs('),
+    ].join('\n'), c);
+    const play = (name) => ({
+      name, usingNative: native, item: { key: 'tmdb:tv:900:s1e1', type: 'episode', tmdbId: 900 },
+      tracks: { subs: [{ rel: 0, lang: '', text: true }, { rel: 1, lang: '', text: true }] },
+    });
+    const choose = (rel) => native ? c.window.__tvNativeSubtitleSelect(rel, 1, 500, 1) : c.setSubtitle(rel);
+    c.S.playing = play('sample-a.mkv');
+    await choose(null);
+    assert.strictEqual(c.loadSeriesTrackPref(c.S.playing.item, 'sub'), 'off');
+    await choose('fs:1');
+    assert.strictEqual(c.loadSeriesTrackPref(c.S.playing.item, 'sub'), '');
+    c.S.playing = play('sample-a.mkv');
+    assert.strictEqual(c.startupSubtitleRelFor(c.S.playing), 'fs:1');
+    c.S.playing = play('sample-b.mkv');
+    assert.strictEqual(c.startupSubtitleRelFor(c.S.playing), '');
+  }
+});
+
+function catalogSearchClient({ movies = [], shows = [], library = [], live = async () => [] } = {}) {
+  const input = { value: '' }, grid = { style: { setProperty() {} } };
+  const requests = [], renders = [], appended = [];
+  const { c, block } = checkpointClient(async (url, opts) => {
+    const { pathname, searchParams } = new URL(url, 'http://fixture.local');
+    requests.push({ pathname, searchParams, signal: opts.signal });
+    if (pathname === '/api/libraries/search') return { items: library };
+    const items = pathname === '/api/tmdb/search/movie' ? movies : shows;
+    return { results: typeof items === 'function' ? await items(searchParams) : items };
+  });
+  Object.assign(c.S, { view: 'search', serverInfo: { tmdb: true }, rows: [] });
+  Object.assign(c, {
+    AbortController, $: (id) => id === 'searchInput' ? input : grid, img: (p) => p, POSTER_W: 150,
+    procBackdrop: () => '', ratingsCountHint: String, mapLocal: (_, item) => item,
+    searchChannels: live, liveTvAvailable: () => true, showSearchSuggest() {},
+    resetGridVirtual() {}, clearGridDom() {}, renderGrid() {},
+    renderSearchSections: (sections, opts) => renders.push({
+      query: opts?.query ?? input.value, sections: sections.filter((s) => s.items.length),
+    }),
+    appendSearchSection: (_, items) => appended.push(...items),
+  });
+  require('node:vm').runInContext([
+    block('let searchTimer = null, searchSeq = 0;', 'function cancelSearchFocusLoop('),
+    block('function searchWords(s)', 'function showSearchSuggest(hint, original)'),
+    block('const SEARCH_CLOSE_SEEDS = [', '/* ============ settings'),
+    block('function tagSameTitleYear(items)', '// One card for a catalog item'),
+    block('function mapTmdb(x)', 'function certParams()'),
+  ].join('\n'), c);
+  return { c, block, input, requests, renders, appended };
+}
+
+test('instant and full searches agree on The Office, exact names with articles, and same-name shows', async () => {
+  const shows = [
+    { id: 2001, name: 'The Office', first_air_date: '2001-07-09', vote_count: 980, poster_path: 'uk' },
+    { id: 2316, name: 'The Office', first_air_date: '2005-03-24', vote_count: 4500, poster_path: 'us' },
+  ];
+  const movies = [{ id: 45, title: 'Office Romance', vote_count: 3300, poster_path: 'film' }];
+  const { c, input, requests, renders } = catalogSearchClient({ movies, shows });
+  c.S.rows.push({ items: [...movies, ...shows].map(c.mapTmdb) });
+  c.S.watch = [{ key: 'tmdb:tv:2316:s6e14', title: 'The Office — S06E14', type: 'episode' }];
+  input.value = 'The Office';
+  c.paintInstantSearch(input.value);
+  await c.doSearch();
+  assert.strictEqual(renders.length, 2);
+  for (const { sections } of renders) {
+    assert.strictEqual(sections[0].name, 'TV Shows');
+    assert.deepStrictEqual(Array.from(sections[0].items, (it) => it.year), ['2005', '2001']);
+    assert.deepStrictEqual(Array.from(sections[1].items, (it) => it.title), ['Office Romance']);
+  }
+  assert.strictEqual(requests.length, 3);
+  assert.ok(c.tmdbSearchRank({ name: 'Game of Thrones' }, 'Game of Thrones') >
+    c.tmdbSearchRank({ name: 'Game of Thrones: Revisited', vote_count: 9000 }, 'Game of Thrones'));
+});
+
+test('year-qualified catalog search disambiguates remakes without rewriting numeric titles', async () => {
+  const shows = ['2001', '2005', '2024'].map((year) =>
+    ({ id: Number(year), name: 'The Office', first_air_date: year + '-01-01', poster_path: 'office' }));
+  const library = shows.map((it) => ({ title: it.name, type: 'tv', year: it.first_air_date.slice(0, 4) }));
+  const { c, input, requests, renders } = catalogSearchClient({ shows, library });
+  c.S.rows.push({ items: shows.map(c.mapTmdb) });
+  for (const [query, year] of [['The Office (2001)', '2001'], ['The Office 2005', '2005']]) {
+    input.value = query;
+    c.paintInstantSearch(query);
+    await c.doSearch();
+    const [lib, movie, tv] = requests.splice(0);
+    assert.strictEqual(lib.searchParams.get('q'), 'The Office');
+    assert.strictEqual(movie.searchParams.get('year'), year);
+    assert.strictEqual(tv.searchParams.get('query'), 'The Office');
+    assert.strictEqual(tv.searchParams.get('first_air_date_year'), year);
+    assert.strictEqual(renders.length, 2);
+    for (const result of renders.splice(0)) {
+      assert.strictEqual(result.query, query);
+      assert.ok(result.sections.length);
+      for (const section of result.sections) assert.deepStrictEqual(Array.from(section.items, (it) => it.year), [year]);
+    }
+  }
+  for (const query of ['1923', '2001: A Space Odyssey', 'Blade Runner 2049', 'Class of 1984']) {
+    input.value = query;
+    await c.doSearch();
+    const [, movie, tv] = requests.splice(0);
+    assert.strictEqual(movie.searchParams.get('query'), query);
+    assert.strictEqual(tv.searchParams.get('query'), query);
+  }
+});
+
+test('new searches cancel the previous request, share Enter retries, and discard late TV and channel results', async () => {
+  const old = Promise.withResolvers(), channels = Promise.withResolvers();
+  const { c, input, requests, renders, appended } = catalogSearchClient({
+    shows: (params) => params.get('query') === 'Office' ? old.promise
+      : [{ id: 2316, name: params.get('query'), poster_path: 'series' }],
+    live: async (q) => q === 'The Office' ? channels.promise : [],
+  });
+  input.value = 'Office';
+  const first = c.doSearch(), join = c.doSearch();
+  assert.strictEqual(requests.length, 3);
+  input.value = 'The Office';
+  await c.doSearch();
+  assert.ok(requests.slice(0, 3).every((r) => r.signal.aborted));
+  old.resolve([{ id: 1, name: 'Office', poster_path: 'late' }]);
+  await Promise.all([first, join]);
+  input.value = 'Friends';
+  await c.doSearch();
+  channels.resolve([{ title: 'Late channel' }]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepStrictEqual(renders.map((r) => r.sections[0].items[0].title), ['The Office', 'Friends']);
+  assert.deepStrictEqual(appended, []);
+  assert.strictEqual(requests.length, 9);
+});
+
+function episodeSearchClient() {
+  const { c, block } = checkpointClient();
+  Object.assign(c, {
+    URLSearchParams, img: () => '', clientCaps: () => ({}), prefAudioLang: () => '',
+    qualityRankForItem: () => null, preferredQualityRankForItem: () => null,
+    watchLooksFinished: (w) => w.watched, localEpisodesForShow: () => [],
+    attachLibraryEpisodeFromShow: (_, episode) => episode,
+  });
+  require('node:vm').runInContext([
+    block('function episodeKeyParts(it)', 'async function getPlayerEpisodeContext('),
+    block('const pad2 = (n)', 'function wlMeta(it)'),
+    block('function queryFor(it)', 'function applyTmdbIdentity('),
+    block('function sourceSearchQuery(', 'function releaseResolutionRankFromName('),
+    block('function qualityTitleKey(', 'function qualityPrefStoreKey('),
+    block('function searchAliasesFor(', '// REAL hardware capabilities'),
+    block('function traktResumeFractionForItem(', 'function maybePrepareFocusedHomeCard('),
+    block('function earlyNextUpTarget(show)', 'function pickNextUp(show'),
+    block('function showTitleFromEpisodeItem(it)', '// A card of a library title'),
+    block('function rememberPendingHomeNext(ne)', 'function pendingHomeNextCard(seen)'),
+  ].join('\n'), c);
+  return c;
+}
+
+test('episode cards, Sources and Play agree on series identity, original title, year and zero-padded episode', () => {
+  const c = episodeSearchClient();
+  const show = { type: 'tv', tmdbId: 2316, imdbId: 'tt0386676', tvdbId: 73244, year: '2005',
+    title: 'The Office', originalTitle: 'The Office US', originalLanguage: 'en' };
+  c.S.detailItem = { ...show, tmdbId: 99, year: '2001', originalTitle: 'The Office UK' };
+  for (const [season, episode, token] of [[0, 2, 'S00E02'], [1, 6, 'S01E06'], [6, 14, 'S06E14'], [9, 23, 'S09E23']]) {
+    const card = c.epItemOf(show, { season_number: season }, { episode_number: episode, name: 'Episode name' });
+    c.preparePlaybackSource = () => {};
+    const pending = c.rememberPendingHomeNext({ item: card });
+    for (const it of [card, c.epTarget(show, season, episode, 0), { ...card, q: '' }, pending]) {
+      const params = new URLSearchParams(c.sourceSearchQuery(it)), body = c.playbackRequestBody(it);
+      for (const [name, value] of Object.entries({
+        q: 'The Office ' + token, mediaType: 'tv', tmdbId: 2316, year: 2005, season, ep: episode,
+        imdbid: 'tt0386676', tvdbid: 73244, originalLanguage: 'en', profileId: 'p1',
+      })) {
+        assert.strictEqual(params.get(name), String(value), name);
+        assert.strictEqual(body[name], value, name);
+      }
+      assert.strictEqual(params.get('aliases'), 'The Office US');
+      assert.deepStrictEqual(Array.from(body.aliases), ['The Office US']);
+    }
+  }
+  c.S.detailItem = show;
+  const resumed = c.epTarget({ ...show, originalTitle: undefined }, 3, 7, 0);
+  assert.strictEqual(new URLSearchParams(c.sourceSearchQuery(resumed)).get('aliases'), 'The Office US');
+  assert.deepStrictEqual(Array.from(c.playbackRequestBody(resumed).aliases), ['The Office US']);
+});
+
+test('early episode search respects cached season endings and series finales', () => {
+  const c = episodeSearchClient();
+  const show = { type: 'tv', tmdbId: 2316, year: '2005', title: 'The Office' };
+  c.S.detailPageCache = { 'tv:2316': { data: { seasons: [
+    { season_number: 0, episode_count: 2 }, { season_number: 1, episode_count: 6 },
+    { season_number: 2, episode_count: 22 }, { season_number: 9, episode_count: 23 },
+  ] } } };
+  for (const [watched, next] of [['s1e5', 'S01E06'], ['s1e6', 'S02E01'], ['s9e23', 'S09E23']]) {
+    c.S.watchMap = { ['tmdb:tv:2316:' + watched]: { watched: true } };
+    assert.strictEqual(c.earlyNextUpTarget(show).q, 'The Office ' + next);
+  }
+});
+
+test('quick play and Live TV on-demand search use the TMDB query route and ignore superseded responses', async () => {
+  const { c, block } = catalogSearchClient();
+  const requests = [], opened = [], old = Promise.withResolvers();
+  Object.assign(c, {
+    document: { querySelector: () => null }, liveTuneEpochs: new Map(), showLiveNotice() {},
+    openDetail: (it) => opened.push(it.tmdbId), play: (it) => opened.push(it.tmdbId),
+    api: async (url) => {
+      const { pathname, searchParams } = new URL(url, 'http://fixture.local');
+      if (pathname === '/api/libraries/search') return { items: [] };
+      const query = searchParams.get('query');
+      requests.push([pathname, query]);
+      if (query === 'Friends') return old.promise;
+      return { results: [
+        { id: 999, media_type: 'person', name: 'The Office' },
+        { id: 4, media_type: 'movie', title: 'Office Romance' },
+        { id: 2316, media_type: 'tv', name: 'The Office', first_air_date: '2005-03-24', vote_count: 4500 },
+        { id: 2, media_type: 'tv', name: 'The Office', first_air_date: '2001-07-09', vote_count: 980 },
+      ] };
+    },
+  });
+  require('node:vm').runInContext([
+    block('function captureOwner()', 'async function loadWatchState('),
+    block('async function executeTriboonDeepLink(', 'window.__triboonDeepLink ='),
+    block('function cleanLiveTitleForVod(', 'function loadPlayerAfr()'),
+  ].join('\n'), c);
+  const pending = c.executeTriboonDeepLink({ action: 'play', query: 'Friends' });
+  await c.executeTriboonDeepLink({ action: 'play', query: 'The Office' });
+  old.resolve({ results: [{ id: 1668, media_type: 'tv', name: 'Friends' }] });
+  await pending;
+  assert.strictEqual(await c.watchLiveShowFromStart('The Office (2001) — S01E02'), true);
+  assert.deepStrictEqual(requests, [['/api/tmdb/search/multi', 'Friends'],
+    ['/api/tmdb/search/multi', 'The Office'], ['/api/tmdb/search/multi', 'The Office']]);
+  assert.deepStrictEqual(opened, [2316, 2]);
+});
+
+test('restricted search does not reintroduce adult watchlist covers from account-level caches', async () => {
+  const { c, input, renders } = catalogSearchClient();
+  c.S.maxLevel = 1;
+  c.S.watchlistMap = { private: { key: 'tmdb:tv:12', meta: { title: 'The Office', adult: true, type: 'tv' } } };
+  input.value = 'Office';
+  c.paintInstantSearch(input.value);
+  await c.doSearch();
+  assert.strictEqual(renders.flatMap((r) => r.sections).length, 0);
+});
+
+test('Sources cancels superseded episode lookups on replacement and close, ignoring even non-cooperative results', async () => {
+  const c = episodeSearchClient();
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('async function openSources(it)');
+  const nodes = new Map(), pending = [];
+  Object.assign(c, {
+    AbortController, requestAnimationFrame() {}, applyFocus() {}, esc: String, document: { querySelectorAll: () => [] },
+    $: (id) => {
+      if (!nodes.has(id)) {
+        const classes = new Set();
+        nodes.set(id, { style: {}, classList: { add: (cls) => classes.add(cls),
+          contains: (cls) => classes.has(cls), remove: (cls) => classes.delete(cls) } });
+      }
+      return nodes.get(id);
+    },
+    api: (url, opts) => {
+      const job = Promise.withResolvers();
+      pending.push({ ...job, signal: opts?.signal, params: new URL(url, 'http://fixture.local').searchParams });
+      return job.promise;
+    },
+  });
+  require('node:vm').runInContext(html.slice(start, html.indexOf("$('drawerScrim').addEventListener", start)), c);
+  const show = { title: 'The Office', tmdbId: 2316, year: '2005' };
+  const first = c.openSources(c.epTarget(show, 6, 14, 0));
+  const second = c.openSources(c.epTarget(show, 6, 15, 0));
+  assert.deepStrictEqual(pending.map((job) => job.params.get('ep')), ['14', '15']);
+  assert.strictEqual(pending[0].signal?.aborted, true);
+  pending[1].resolve({ candidates: [] });
+  await second;
+  pending[0].resolve({ candidates: [], camOnly: true });
+  await first;
+  assert.match(c.$('srcList').innerHTML, /No releases found/);
+  const third = c.openSources(c.epTarget(show, 6, 16, 0));
+  c.closeDrawer({ restoreFocus: false });
+  assert.strictEqual(pending[2].signal.aborted, true);
+  pending[2].resolve({ candidates: [] });
+  await third;
+  assert.doesNotMatch(c.$('srcList').innerHTML, /No releases found/);
+});
+
+test('Player track menu skips disabled CC notes and rejects late focus after navigation, rebuild or Back', () => {
+  const { c, block } = checkpointClient();
+  const frames = [], timers = [];
+  let open = true, focused = null, guides = 0, selected = 0;
+  const buttons = ['Off', 'No local subtitles', 'English', 'Spanish'].map((id, i) => ({
+    id, disabled: i === 1, focus() {}, click() { selected = i; },
+    classList: { contains: cls => cls === 'focus' ? focused === buttons[i] : cls === 'sel' && i === 0 },
+  }));
+  const menu = {
+    classList: { contains: cls => cls === 'open' && open, remove: () => { open = false; } },
+    querySelectorAll: sel => sel.includes(':not(:disabled)') ? buttons.filter(b => !b.disabled) : buttons,
+    querySelector: sel => sel === 'button.focus' ? buttons.find(b => b === focused) : buttons[0],
+  };
+  const opener = { id: 'ccBtn', isConnected: true };
+  Object.assign(c.S, { view: 'player', playing: {}, zone: 'seek', trackMenuReturnEl: opener });
+  Object.assign(c, {
+    $: id => id === 'trackMenu' ? menu : { classList: { contains: cls => cls === 'live' } },
+    requestAnimationFrame: cb => frames.push(cb), setTimeout: cb => timers.push(cb),
+    applyFocus: el => { focused = el; }, togglePlayerGuide: () => guides++,
+  });
+  require('node:vm').runInContext([
+    block('function closeTrackMenu(', 'function openTrackMenu('),
+    'function key(k, e = {}) {', block('// CC/audio menu gets its own D-pad loop', "if ($('playerStats').classList.contains('open') &&"), '}',
+  ].join('\n'), c);
+  c.restoreTrackMenuPosition({ scrollTop: 10 });
+  frames.shift()();
+  assert.strictEqual(focused.id, 'Off');
+  c.key('ArrowDown');
+  assert.strictEqual(focused.id, 'English');
+  assert.strictEqual(guides, 0);
+  menu.scrollTop = 25;
+  timers.shift()();
+  assert.strictEqual(menu.scrollTop, 25);
+  assert.strictEqual(focused.id, 'English');
+  c.key('Enter');
+  assert.strictEqual(selected, 2);
+  c.key('ArrowUp');
+  assert.strictEqual(focused.id, 'Off');
+  focused = null;
+  c.restoreTrackMenuPosition({ scrollTop: 40 });
+  c.restoreTrackMenuPosition({ scrollTop: 55 });
+  frames.shift()();
+  assert.strictEqual(focused, null);
+  timers.shift()();
+  timers.shift()();
+  assert.strictEqual(menu.scrollTop, 55);
+  c.key('Escape');
+  frames.splice(0).forEach(cb => cb());
+  assert.strictEqual(focused, opener);
+  open = true;
+  c.restoreTrackMenuPosition();
+  c.closeTrackMenu({ restoreFocus: false });
+  frames.shift()();
+  timers.shift()();
+  assert.strictEqual(focused, opener);
+});
+
+test('Sources isolates hidden controls, honors D-pad Close and keeps fast results focused', async () => {
+  const { c, block } = checkpointClient();
+  assert.match(block('<aside id="drawer"', '</aside>'), /^<aside [^>]*\binert\b/);
+  const nodes = new Map(), frames = [], rows = [];
+  const $ = id => {
+    if (!nodes.has(id)) {
+      const cls = new Set();
+      nodes.set(id, { style: {}, classList: { add: x => cls.add(x), remove: x => cls.delete(x), contains: x => cls.has(x) },
+        querySelectorAll: () => [], addEventListener(name, listener) { this[name] = listener; } });
+    }
+    return nodes.get(id);
+  };
+  const opener = { isConnected: true, offsetParent: {}, closest: () => null };
+  let focus = opener;
+  const flush = () => frames.splice(0).forEach(cb => cb());
+  $('drawer').contains = el => el === $('drawerClose') || rows.includes(el);
+  $('drawerClose').tagName = 'BUTTON';
+  $('srcList').querySelector = sel => sel === '.srcRow' ? rows[0] : null;
+  $('srcList').appendChild = row => rows.push(row);
+  Object.defineProperty($('srcList'), 'innerHTML', { set() { rows.length = 0; } });
+  Object.assign(c, {
+    $, AbortController, esc: String, sourceSearchQuery: () => '', episodeCodeOf: () => '', releaseAudioLabel: () => '',
+    requestAnimationFrame: cb => frames.push(cb), applyFocus: el => { focus = el; },
+    document: { querySelectorAll: sel => sel === '.focus' ? [opener] : sel === '.srcRow' ? rows : [],
+      querySelector: sel => sel === '#drawer .focus' ? focus : null, createElement: () => $('row') },
+  });
+  c.S.view = 'detail';
+  require('node:vm').runInContext([
+    block('const RES_RANK =', "$('btnSources').addEventListener"),
+    block('function drawerRows()', 'function ctlButtons()'),
+    'function key(k, e = {}) {', block("  if ($('drawer').classList.contains('open')) {", '// ----- The rail zone'), '}',
+  ].join('\n'), c);
+  for (const state of ['loading', 'empty', 'error', 'results']) {
+    const job = Promise.withResolvers();
+    c.api = () => job.promise;
+    const pending = c.openSources({ title: 'Test' });
+    assert.strictEqual($('drawer').inert, false);
+    if (state === 'error') job.reject(new Error('offline'));
+    else if (state !== 'loading') job.resolve({ candidates: state === 'results' ? [{ name: 'Test' }] : [] });
+    if (state !== 'loading') await pending;
+    flush();
+    if (state === 'results') {
+      assert.strictEqual(rows.length, 1);
+      assert.strictEqual(focus, rows[0]);
+      c.document.activeElement = $('drawerClose'); // Tab overrides the remote selection
+    } else assert.strictEqual(focus, $('drawerClose'));
+    c.key('Enter', { repeat: true });
+    assert.ok($('drawer').classList.contains('open'));
+    c.key('Enter');
+    assert.ok(!$('drawer').classList.contains('open'));
+    assert.strictEqual($('drawer').inert, true);
+    if (state === 'loading') { job.resolve({ candidates: [] }); await pending; }
+    flush();
+    assert.strictEqual(focus, opener);
+  }
+});
+
+test('Sources from an episode cannot survive a browser jump to an unreleased movie', async () => {
+  const c = episodeSearchClient();
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const nodes = new Map(), sort = { onclick: () => {} }, job = Promise.withResolvers();
+  let signal, navigations = 0;
+  Object.assign(c, {
+    AbortController, history: { state: null }, routeBackPending: true, episodeCodeOf: () => 'S04E03',
+    routeParts: () => ['title', 'movie', '1260649'], routeIsTitle: () => true,
+    applyRoute() { navigations++; },
+    document: { querySelectorAll: s => s === '#srcSort button' ? [sort] : [] },
+    requestAnimationFrame() {}, esc: String,
+    api: (path, options) => { signal = options.signal; return job.promise; },
+    $: id => {
+      if (!nodes.has(id)) {
+        const classes = new Set();
+        nodes.set(id, { style: {}, classList: { add: x => classes.add(x),
+          contains: x => classes.has(x), remove: x => classes.delete(x) } });
+      }
+      return nodes.get(id);
+    },
+  });
+  c.S.view = 'detail';
+  c.$('detail').classList.add('open');
+  const vm = require('node:vm');
+  const start = html.indexOf('async function openSources(it)');
+  vm.runInContext(html.slice(start, html.indexOf("$('drawerScrim').addEventListener", start)), c);
+  const handle = html.indexOf('function handleRouteTraversal()');
+  vm.runInContext(html.slice(handle, html.indexOf("window.addEventListener('popstate'", handle)), c);
+  const pending = c.openSources(c.epTarget({ title: 'The Office', tmdbId: 2316 }, 4, 3, 0));
+  assert.ok(c.$('drawer').classList.contains('open'));
+  c.handleRouteTraversal();
+  assert.strictEqual(navigations, 1);
+  assert.strictEqual(signal.aborted, true);
+  job.resolve({ candidates: [] });
+  await pending;
+  assert.ok(!c.$('drawer').classList.contains('open'));
+  assert.ok(!c.$('drawerScrim').classList.contains('open'));
+  assert.strictEqual(c.$('drawerSub').textContent, '');
+  assert.strictEqual(c.$('srcList').innerHTML, '');
+  assert.strictEqual(sort.onclick, null);
+});
+
+function browseRemoteFixture(tv = true, android = true) {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const take = (from, until) => {
+    const start = html.indexOf(from), end = html.indexOf(until, start);
+    assert.ok(start >= 0 && end > start, from);
+    return html.slice(start, end);
+  };
+  const root = {
+    scrollTop: 0, _cachedPadTop: 10, writes: 0, reads: 0,
+    getBoundingClientRect() { return { top: 30 }; },
+    scrollTo({ top }) { this.scrollTop = top; this.writes++; },
+  };
+  const items = Array.from({ length: 14 }, (_, i) => ({ title: 'Title ' + i, poster: 'Cover ' + i }));
+  const cards = items.map((it, i) => ({
+    dataset: { grid: String(i) },
+    getBoundingClientRect() { root.reads++; return { top: 40 + Math.floor(i / 4) * 300 - root.scrollTop }; },
+    classList: { contains: name => name === 'pcard' },
+  }));
+  const S = { view: 'movies', gridRoot: root, gridItems: items, pointer: true,
+    gridVirt: { root, cols: 4, pitch: 300, firstRow: 0, lastRow: 4, visibleRows: 1 } };
+  const ctx = {
+    S, $: () => null, appMs: () => 500, performance: { now: () => 500 }, isAndroidAppShell: () => android,
+    document: { body: { classList: { contains: name => name === 'tv' && tv } } },
+    leaveRail() {}, shouldVirtualizeGrid: () => !ctx.document.body.classList.contains('mobileShell'),
+    gridLogicalCount: () => items.length, gridElForIndex: i => cards[i], gridEls: () => cards,
+    renderVirtualGridWindow() {}, tmdbAdult: () => false,
+    runBrowse() { S.pageRequests = (S.pageRequests || 0) + 1; },
+    requestBrowseGridPage() { S.pageRequests = (S.pageRequests || 0) + 1; },
+    focusScrollBehavior: () => 'auto', applyFocus: (el, scroll = true) => { S.highlight = Number(el.dataset.grid); S.scrollIntoView = scroll; },
+    setBdInfo() {}, setBackdrop: url => { S.backdrop = url; },
+  };
+  const vm = require('node:vm');
+  const listener = take("document.addEventListener('keydown', (e) => {\n  const k = e.key;\n  // FREEZE-FLOOD GUARD",
+    '  const ae = document.activeElement;');
+  vm.runInNewContext([
+    take('function isTvGateDpadKey(', 'function calendarDpadTarget('),
+    take('function focusGrid(i) {', 'function firstRailPreviewItem()'),
+    listener.replace("document.addEventListener('keydown', (e) => {", 'function keyDown(e) {') + '}',
+  ].join('\n'), ctx);
+  return { ...ctx, root, cards };
+}
+
+test('Movies grid: Android TV bridge keys reclaim scrolling after pointer input and keep the backdrop on the visible row', () => {
+  const { S, root, keyDown, focusGrid } = browseRemoteFixture();
+  focusGrid(1);
+  assert.strictEqual(root.writes, 0, 'hover should never move the viewport');
+  keyDown({ key: 'ArrowDown', isTrusted: false });
+  focusGrid(4);
+  assert.strictEqual(root.scrollTop, 300);
+  assert.strictEqual(S.highlight, 4);
+  assert.strictEqual(S.backdrop, 'Cover 4');
+  assert.strictEqual(S._lastKeyAt, 500);
+  const reads = root.reads;
+  keyDown({ key: 'ArrowRight', repeat: true, isTrusted: false });
+  focusGrid(5);
+  assert.strictEqual(root.reads, reads, 'no new layout reads while the same row remains aligned');
+  assert.strictEqual(root.writes, 1);
+  root.scrollTop = 0; // a rail preview moved the viewport without changing the logical row
+  focusGrid(6);
+  assert.strictEqual(root.scrollTop, 300, 'repair a displaced viewport even on horizontal movement');
+  assert.strictEqual(S.backdrop, 'Cover 6');
+  assert.strictEqual(S.highlight, 6);
+  const desktop = browseRemoteFixture(false);
+  desktop.keyDown({ key: 'ArrowDown', isTrusted: false });
+  assert.strictEqual(desktop.S.pointer, true, 'synthetic events on desktop must not steal pointer mode');
+});
+
+test('Movies grid: a second click on the current catalog returns both selection and viewport to row one', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = ui.indexOf('// A leftover TV/Movies index');
+  const end = ui.indexOf("if (prevView === 'livetv'", start);
+  assert.ok(start >= 0 && end > start);
+  const views = ui.match(/const VIRTUAL_GRID_VIEWS = new Set\(\[.*?\]\);/)[0];
+  const land = new Function('S', '$', 'v', 'prevView', 'opts', views + '\n' + ui.slice(start, end));
+  for (const view of ['movies', 'tv', 'watchlist', 'kids']) {
+    const root = { scrollTop: 2042 };
+    const S = { pointer: true, gridIdx: 25, gridTopRow: 5, _gridAlignedRoot: root, gridColMem: { 5: 3 } };
+    land(S, () => root, view, view, { restoreFocus: true });
+    assert.strictEqual(S.gridIdx, 25);
+    assert.strictEqual(root.scrollTop, 2042, 'Back restores the saved viewport');
+    land(S, () => root, view, view, { keepRail: true });
+    assert.strictEqual(root.scrollTop, 2042, 'a rail preview must not move the viewport');
+    land(S, () => root, view, view, {});
+    assert.strictEqual(S.gridIdx, 0);
+    assert.strictEqual(root.scrollTop, 0, view);
+    assert.strictEqual(S.gridTopRow, 0);
+    assert.deepStrictEqual(S.gridColMem, {});
+    assert.strictEqual(S._gridAlignedRoot, null);
+    assert.strictEqual(S.pointer, true, 'hover scrolling still belongs to the pointer');
+  }
+});
+
+test('Movies grid: desktop incomplete page never focuses an unmounted title or jumps to the first poster', () => {
+  const c = browseRemoteFixture(false);
+  const { S, cards, keyDown, focusGrid } = c;
+  S.gridVirt.totalRows = 3;
+  S.gridVirt.lastRow = 3;
+  cards.length = 12; // two loaded titles are waiting for the remainder of the row
+  keyDown({ key: 'ArrowRight', isTrusted: true, timeStamp: 500 });
+  focusGrid(11);
+  const requests = S.pageRequests;
+  focusGrid(12);
+  assert.strictEqual(S.highlight, 11);
+  assert.strictEqual(S.gridIdx, 11);
+  assert.strictEqual(S.backdrop, 'Cover 11');
+  assert.strictEqual(S.pageRequests, requests + 1, 'the hidden row should request the next page once');
+});
+
+test('Movies grid: a phone touch does not scroll programmatically but a keyboard can reach a lower row', () => {
+  const { S, document, keyDown, focusGrid } = browseRemoteFixture(false);
+  document.body.classList.contains = name => name === 'mobileShell';
+  focusGrid(1);
+  assert.strictEqual(S.scrollIntoView, false);
+  keyDown({ key: 'ArrowDown', isTrusted: true, timeStamp: 500 });
+  focusGrid(9);
+  assert.strictEqual(S.scrollIntoView, true);
+  assert.strictEqual(S.highlight, 9);
+  S.pointer = true;
+  keyDown({ key: 'ArrowUp', isTrusted: false });
+  focusGrid(5);
+  assert.strictEqual(S.scrollIntoView, true, 'the Android bridge also forwards phone and tablet arrows');
+  assert.strictEqual(S.highlight, 5);
+  const iphone = browseRemoteFixture(false, false);
+  iphone.document.body.classList.contains = name => name === 'mobileShell' || name === 'iosPhone';
+  iphone.keyDown({ key: 'ArrowDown', isTrusted: false });
+  iphone.focusGrid(9);
+  assert.strictEqual(iphone.S.scrollIntoView, true, 'forwarded iOS arrows also reveal the selected row');
+  assert.strictEqual(iphone.S.highlight, 9);
+  const ipad = browseRemoteFixture(false, false);
+  ipad.document.body.classList.contains = name => name === 'iosTablet';
+  ipad.keyDown({ key: 'ArrowDown', isTrusted: false });
+  ipad.focusGrid(4);
+  assert.strictEqual(ipad.cards[4].getBoundingClientRect().top - ipad.root.getBoundingClientRect().top, 8,
+    'tablet cards align at the desktop 8px inset');
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(ui, /#browse\{--pageTop:calc\(72px \+ var\(--safeT\)\)\}/,
+    'the iPad grid must clear the same safe area as the pinned filter bar');
 });

@@ -5,9 +5,26 @@
 // are sidecar binaries (present in the Docker image; optional on dev boxes) — when absent we
 // degrade honestly: direct play + "open in VLC", never a broken stream.
 
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
+
+function execProbeAsync(cmd, args, timeout) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, { timeout, windowsHide: true }, (err, stdout, stderr) => {
+        resolve({
+          status: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+        });
+      });
+    } catch {
+      resolve({ status: 1, stdout: '', stderr: '' });
+    }
+  });
+}
 
 let _ffmpeg; // cached detection: { path, version } | null
+let _ffmpegPromise = null;
 function detectFfmpeg() {
   if (_ffmpeg !== undefined) return _ffmpeg;
   for (const cand of [process.env.FFMPEG_PATH, 'ffmpeg'].filter(Boolean)) {
@@ -23,8 +40,27 @@ function detectFfmpeg() {
   _ffmpeg = null;
   return null;
 }
+function detectFfmpegAsync() {
+  if (module.exports.detectFfmpeg !== detectFfmpeg) return Promise.resolve(module.exports.detectFfmpeg());
+  if (_ffmpeg !== undefined) return Promise.resolve(_ffmpeg);
+  if (_ffmpegPromise) return _ffmpegPromise;
+  _ffmpegPromise = (async () => {
+    for (const cand of [process.env.FFMPEG_PATH, 'ffmpeg'].filter(Boolean)) {
+      const r = await execProbeAsync(cand, ['-version'], 4000);
+      if (r.status === 0) {
+        const version = r.stdout.split('\n')[0].trim();
+        _ffmpeg = { path: cand, version };
+        return _ffmpeg;
+      }
+    }
+    _ffmpeg = null;
+    return null;
+  })().finally(() => { _ffmpegPromise = null; });
+  return _ffmpegPromise;
+}
 
 let _ffprobe; // cached: { path } | null
+let _ffprobePromise = null;
 function detectFfprobe() {
   if (_ffprobe !== undefined) return _ffprobe;
   for (const cand of [process.env.FFPROBE_PATH, 'ffprobe'].filter(Boolean)) {
@@ -36,6 +72,19 @@ function detectFfprobe() {
   _ffprobe = null;
   return null;
 }
+function detectFfprobeAsync() {
+  if (_ffprobe !== undefined) return Promise.resolve(_ffprobe);
+  if (_ffprobePromise) return _ffprobePromise;
+  _ffprobePromise = (async () => {
+    for (const cand of [process.env.FFPROBE_PATH, 'ffprobe'].filter(Boolean)) {
+      const r = await execProbeAsync(cand, ['-version'], 4000);
+      if (r.status === 0) { _ffprobe = { path: cand }; return _ffprobe; }
+    }
+    _ffprobe = null;
+    return null;
+  })().finally(() => { _ffprobePromise = null; });
+  return _ffprobePromise;
+}
 
 // The next video keyframe AT-OR-AFTER `targetSec`, for the RECONNECT-resume forward-skip. A copy-remux
 // (-noaccurate_seek -ss) can only START at a coded keyframe, and the fragmented (empty_moov) output is
@@ -44,29 +93,60 @@ function detectFfprobe() {
 // the client re-mounts at the next keyframe AT-OR-AFTER it: playback resumes slightly FORWARD (≤ one
 // GOP), never backward. GATED to reconnects (a ~1-2s probe); user seeks stay instant. Returns targetSec
 // when none is found nearby → the client skips nothing (today's behavior, no regression).
-function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000 } = {}) {
+function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000, baseStart = null, signal = null } = {}) {
   return new Promise((resolve) => {
     const fp = detectFfprobe();
     if (!fp || !(targetSec > 0)) return resolve(targetSec > 0 ? targetSec : 0);
+    if (signal && signal.aborted) return resolve(null);
+    const knownBase = Number.isFinite(baseStart) && baseStart >= 0 ? baseStart : null;
+    const base = knownBase !== null ? knownBase : 0;
+    const interval = knownBase !== null
+      ? `${Math.max(0, base + targetSec)}%+16`
+      : `%+#1,${Math.max(0, targetSec)}%+16`;
     // Demux-only packet scan (no software video frame decode): orders of magnitude faster on 4K HEVC.
     // Stream-parse stdout and kill ffprobe the instant the first keyframe >= targetSec arrives so a
-    // 4K remux resume pulls only ~1-3s instead of reading all 10s (~100MB) over NNTP.
+    // 4K remux resume pulls only ~1-3s instead of reading all 16s over NNTP.
     const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
-      '-read_intervals', `${targetSec}%+10`,
+      '-read_intervals', interval,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-i', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let pending = '', done = false;
     let best = Infinity;
-    const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
+    let sawFirst = false;
+    let retryBase = null;
+    const onAbort = () => { try { p.kill('SIGKILL'); } catch {} finish(null); };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(killer);
+      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+      resolve(v);
+    };
     const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(best !== Infinity ? best : targetSec); }, timeoutMs);
     if (killer.unref) killer.unref();
     const scanLine = (line) => {
       if (done || !line) return;
       const parts = line.split(',');
+      const rawT = parseFloat(parts[0]);
+      if (!Number.isFinite(rawT)) return;
+      if (knownBase === null && !sawFirst) {
+        sawFirst = true;
+        if (rawT > 0.25) {
+          retryBase = rawT;
+          try { p.kill('SIGKILL'); } catch {}
+          done = true;
+          clearTimeout(killer);
+          if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+          ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs, baseStart: retryBase, signal }).then(resolve);
+          return;
+        }
+        return; // skip packet #0 probe line when start_time ~ 0
+      }
       if (parts.length >= 2 && !String(parts[1]).includes('K')) return;
-      const t = parseFloat(parts[0]);
-      if (Number.isFinite(t) && t >= targetSec && t < best) {
-        best = t; // next keyframe at or after the drop, never the one before it
+      const t = rawT - base;
+      if (Number.isFinite(t) && t >= targetSec - 0.001 && t < best) {
+        best = Math.max(0, Math.round(t * 1000) / 1000); // next keyframe at or after the drop, never the one before it
         try { p.kill('SIGKILL'); } catch {}
         finish(best);
       }
@@ -93,32 +173,67 @@ function ffprobeKeyframeAtOrAfter(streamUrl, targetSec, { timeoutMs = 8000 } = {
 // The previous few seconds of keyframes only: one packet at the ask is often a normal frame,
 // and trusting it left every caption early after a skip. Starting at 0:00 does not take this
 // path. Resolves null when ffprobe is missing, times out, or reports nothing usable.
-function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000 } = {}) {
+function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000, baseStart = null, signal = null } = {}) {
   return new Promise((resolve) => {
     const fp = detectFfprobe();
     if (!fp || !(targetSec > 0)) return resolve(null);
-    const from = Math.max(0, targetSec - 10);
+    if (signal && signal.aborted) return resolve(null);
+    const knownBase = Number.isFinite(baseStart) && baseStart >= 0 ? baseStart : null;
+    const base = knownBase !== null ? knownBase : 0;
+    const from = Math.max(0, targetSec - 16);
+    // Include +0.15s past targetSec so a keyframe lying right ON the boundary (e.g. 10.000s for
+    // target 10.0s) is never excluded by ffprobe's exclusive interval upper bound (8th Audit P1).
+    // When `from === 0`, omit the leading seek timestamp (`%end`) so unindexed MPEG-TS files read
+    // from byte 0 instead of byte-seeking past the T=0 IDR into the second GOP (Round 10 #3).
+    const hasProbePrefix = knownBase === null && from > 0;
+    const interval = knownBase !== null
+      ? (from === 0 ? `%${base + targetSec + 0.15}` : `${base + from}%${base + targetSec + 0.15}`)
+      : (from === 0 ? `%+#1,%${targetSec + 0.15}` : `%+#1,${from}%${targetSec + 0.15}`);
     const args = ['-v', 'error', '-probesize', '1000000', '-analyzeduration', '500000',
-      '-read_intervals', `${from}%${targetSec}`,
+      '-read_intervals', interval,
       '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', '-i', streamUrl];
     const p = spawn(fp.path, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
     let pending = '', done = false;
     let best = null;
-    const finish = (v) => { if (done) return; done = true; clearTimeout(killer); resolve(v); };
+    let sawFirst = false;
+    const onAbort = () => { try { p.kill('SIGKILL'); } catch {} finish(null); };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(killer);
+      if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+      resolve(v);
+    };
     const killer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} finish(best); }, timeoutMs);
     if (killer.unref) killer.unref();
     const scanLine = (line) => {
       if (done || !line) return;
       const parts = line.split(',');
-      const t = parseFloat(parts[0]);
-      if (!Number.isFinite(t)) return;
+      const rawT = parseFloat(parts[0]);
+      if (!Number.isFinite(rawT)) return;
+      if (knownBase === null && !sawFirst) {
+        sawFirst = true;
+        if (rawT > 0.25) {
+          // Nonzero stream start_time (e.g. MPEG-TS ~1.48s or offset MKV 100s): re-probe shifted
+          // into container time so media-relative timestamps (0..duration) align with `-ss`.
+          try { p.kill('SIGKILL'); } catch {}
+          done = true;
+          clearTimeout(killer);
+          if (signal) try { signal.removeEventListener('abort', onAbort); } catch {}
+          ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs, baseStart: rawT, signal }).then(resolve);
+          return;
+        }
+        if (hasProbePrefix) return; // skip duplicate packet #0 probe line only when `%+#1,` was requested
+      }
+      const t = rawT - base;
       if (t > targetSec + 0.05 && best !== null) {
         try { p.kill('SIGKILL'); } catch {}
         finish(best);
         return;
       }
       if (parts.length >= 2 && !String(parts[1]).includes('K')) return;
-      if (t <= targetSec + 0.01 && (best === null || t > best)) best = Math.max(0, t);
+      if (t <= targetSec + 0.015 && (best === null || t > best)) best = Math.max(0, t);
     };
     p.stdout.on('data', (d) => {
       if (done) return;
@@ -136,6 +251,7 @@ function ffprobeKeyframeAtOrBefore(streamUrl, targetSec, { timeoutMs = 8000 } = 
 }
 
 let _ffmpegHttpOptions; // cached protocol option help text
+let _ffmpegHttpOptionsPromise = null;
 function supportsFfmpegHttpOption(option) {
   const ff = detectFfmpeg();
   if (!ff) return false;
@@ -148,6 +264,18 @@ function supportsFfmpegHttpOption(option) {
     }
   }
   return new RegExp(`(^|\\s)-${option}\\s`).test(_ffmpegHttpOptions);
+}
+function supportsFfmpegHttpOptionAsync() {
+  if (_ffmpegHttpOptions !== undefined) return Promise.resolve(_ffmpegHttpOptions);
+  if (_ffmpegHttpOptionsPromise) return _ffmpegHttpOptionsPromise;
+  _ffmpegHttpOptionsPromise = (async () => {
+    const ff = await detectFfmpegAsync();
+    if (!ff) { _ffmpegHttpOptions = ''; return ''; }
+    const r = await execProbeAsync(ff.path, ['-hide_banner', '-h', 'protocol=http'], 5000);
+    _ffmpegHttpOptions = `${r.stdout || ''}\n${r.stderr || ''}`;
+    return _ffmpegHttpOptions;
+  })().catch(() => { _ffmpegHttpOptions = ''; return ''; }).finally(() => { _ffmpegHttpOptionsPromise = null; });
+  return _ffmpegHttpOptionsPromise;
 }
 
 // Decide the playback method for a mount + client capabilities.
@@ -388,6 +516,7 @@ function parseProbeStreams(j) {
   const fmt = (j && j.format) || {};
   const result = {
     duration: parseFloat(fmt.duration) || null,
+    startTime: Number.isFinite(parseFloat(fmt.start_time)) ? Math.max(0, parseFloat(fmt.start_time)) : 0,
     format: String(fmt.format_name || ''),
     bitRate: parseInt(fmt.bit_rate, 10) || null,
     video: [], audio: [], subs: [],
@@ -555,9 +684,9 @@ function runFfmpegAsync(bin, args, timeoutMs) {
 function warmEncoder() {
   if (_encoder !== undefined) return Promise.resolve(_encoder);
   if (_encoderWarm) return _encoderWarm;
-  const ff = detectFfmpeg();
-  if (!ff) { _encoder = null; return Promise.resolve(null); }
   _encoderWarm = (async () => {
+    const ff = await detectFfmpegAsync();
+    if (!ff) { _encoder = null; return null; }
     const list = (await runFfmpegAsync(ff.path, ['-hide_banner', '-encoders'], 6000)).out;
     for (const p of ENCODER_PREFS) {
       if (!list.includes(' ' + p.name + ' ')) continue;
@@ -621,6 +750,8 @@ function spawnTranscode(streamUrl, { startSeconds = 0, audioTrack = 0, height = 
   const ff = detectFfmpeg();
   const enc = detectEncoder();
   if (!ff || !enc) throw new Error('no H.264 encoder available');
+  const relaxedProbe = !!(arguments[1] && arguments[1].relaxedProbe);
+  const isTsInput = !!(arguments[1] && arguments[1].isTsInput);
   const lad = LADDER[height] || LADDER[1080];
   const isVaapi = enc.name === 'h264_vaapi';
   const filters = [`scale=-2:'min(${lad.h},ih)'`];
@@ -629,12 +760,29 @@ function spawnTranscode(streamUrl, { startSeconds = 0, audioTrack = 0, height = 
   const encArgs = enc.name === 'libx264'
     ? ['-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-crf', '21', '-maxrate', lad.maxb, '-bufsize', '24M']
     : ['-c:v', enc.name, '-b:v', lad.vb, '-maxrate', lad.maxb];
+  // MPEG-TS has no seek index: a single pre-`-i` `-ss` byte-estimate can land past the preceding
+  // IDR keyframe, leaving video waiting until the next GOP (~1.3s+ late) while audio starts on time.
+  // Two-stage seek (coarse pre-seek before `-i` + accurate post-seek after `-i`) guarantees frame-exact
+  // A/V start on MPEG-TS with nonzero start_time & B-frames (8th Audit P2).
+  let postSeekArgs = [];
+  let probeArgs;
+  if (isTsInput && startSeconds > 0) {
+    const preSeek = Math.max(0, startSeconds - 8);
+    const postSeek = Math.round((startSeconds - preSeek) * 1000) / 1000;
+    probeArgs = preSeek > 0 ? ['-ss', String(preSeek)] : [];
+    if (postSeek > 0) postSeekArgs = ['-ss', String(postSeek)];
+  } else {
+    probeArgs = relaxedProbe
+      ? (startSeconds > 0 ? ['-ss', String(startSeconds)] : [])
+      : (startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-ss', String(startSeconds)] : ['-analyzeduration', '1500000', '-probesize', '3000000']);
+  }
   const args = [
     '-hide_banner', '-loglevel', 'error',
     ...(isVaapi ? ['-vaapi_device', '/dev/dri/renderD128'] : []),
-    ...(startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-ss', String(startSeconds)] : []),  // re-encode → accurate seek is exact for BOTH tracks
+    ...probeArgs,  // re-encode → accurate seek is exact for BOTH tracks
     '-i', streamUrl,
-    '-map', '0:v:0', '-map', `0:a:${audioTrack}?`,
+    ...postSeekArgs,
+    '-map', '0:v:0', '-map', audioTrack > 0 ? `0:a:${audioTrack}` : `0:a:${audioTrack}?`,
     '-vf', filters.join(','),
     ...encArgs,
     // safeStereo: a plain browser <video>/MSE surface commonly plays 5.1 AAC as VIDEO-WITH-NO-AUDIO
@@ -727,17 +875,29 @@ const REMUX_MOVFLAGS = 'frag_keyframe+empty_moov+default_base_moof+delay_moov+ne
 function spawnRemux(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, safeStereo = false } = {}) {
   const ff = detectFfmpeg();
   if (!ff) throw new Error('ffmpeg not available');
+  const relaxedProbe = !!(arguments[1] && arguments[1].relaxedProbe);
+  const aacAdtsToAsc = !!(arguments[1] && arguments[1].aacAdtsToAsc);
+  const seekExactKeyframe = !!(arguments[1] && arguments[1].seekExactKeyframe);
+  // Cap input probing on normal fast starts so 80GB+ 4K TrueHD/PGS remuxes emit the first fMP4
+  // frame promptly; `relaxedProbe` restores full FFmpeg defaults for delayed-audio MPEG-TS or
+  // retry after a 0-byte cold-probe failure (Issue 02).
+  // When seeking to a verified keyframe (`seekExactKeyframe`), pass `-seek2any 1` so FFmpeg's
+  // Matroska demuxer never steps back an entire GOP (5–10s early) on B-frame H.264/HEVC MKVs (8th Audit P1).
+  const probeArgs = relaxedProbe
+    ? (startSeconds > 0 ? ['-noaccurate_seek', '-ss', String(startSeconds)] : [])
+    : (startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-noaccurate_seek', '-ss', String(startSeconds)] : ['-analyzeduration', '1500000', '-probesize', '3000000']);
+  const inputSeekArgs = (seekExactKeyframe && startSeconds > 0)
+    ? (relaxedProbe ? ['-seek2any', '1', '-ss', String(startSeconds)] : ['-analyzeduration', '1000000', '-probesize', '2000000', '-seek2any', '1', '-ss', String(startSeconds)])
+    : probeArgs;
   const args = [
     '-hide_banner', '-loglevel', 'error',
-    // Cap input probing on seeks/remounts so 80GB+ 4K TrueHD/PGS remuxes emit the first fMP4 frame
-    // promptly instead of reading 5s/5MB of multi-track streams over NNTP before starting.
-    ...(startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000', '-noaccurate_seek', '-ss', String(startSeconds)] : []),
+    ...inputSeekArgs,
     '-i', streamUrl,
-    '-map', '0:v:0', '-map', `0:a:${audioTrack}?`,
+    '-map', '0:v:0', '-map', audioTrack > 0 ? `0:a:${audioTrack}` : `0:a:${audioTrack}?`,
     '-c:v', 'copy',                     // remux: video NEVER re-encoded here
     ...(transcodeAudio
       ? ['-c:a', 'aac', '-b:a', safeStereo ? '192k' : '384k', '-ac', safeStereo ? '2' : '6']
-      : ['-c:a', 'copy']),
+      : (aacAdtsToAsc ? ['-c:a', 'copy', '-bsf:a', 'aac_adtstoasc'] : ['-c:a', 'copy'])),
     ...REMUX_SYNC_FLAGS,
     '-movflags', REMUX_MOVFLAGS,
     '-f', 'mp4', 'pipe:1',
@@ -783,8 +943,14 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
       '-force_key_frames', `expr:gte(t,n_forced*${Math.max(1, parseInt(segmentTime, 10) || 2)})`,
     ];
   }
+  const seekExactKeyframe = !!(arguments[1] && arguments[1].seekExactKeyframe);
+  const willEncodeHold = !isTs && holdSegments && allowVideoEncode && videoTranscodeEnabled();
+  const willEncodeVideo = isTs ? !!transcodeVideo : (willEncodeHold || (!holdSegments && !!transcodeVideo));
+  const isCopyVideo = !willEncodeVideo;
   const seekArgs = startSeconds > 0
-    ? (transcodeVideo && !holdSegments ? ['-ss', String(startSeconds)] : ['-noaccurate_seek', '-ss', String(startSeconds)])
+    ? (willEncodeVideo
+        ? ['-ss', String(startSeconds)]
+        : (seekExactKeyframe && isCopyVideo ? ['-seek2any', '1', '-ss', String(startSeconds)] : ['-noaccurate_seek', '-ss', String(startSeconds)]))
     : [];
   const defaultListSize = holdSegments ? '0' : '10';
   const listSize = hlsCap > 0 ? String(Math.min(holdSegments ? hlsCap : 10, hlsCap)) : defaultListSize;
@@ -795,19 +961,24 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     '-force_key_frames', 'expr:gte(t,n_forced*2)',
     '-b:v', '2500k', '-maxrate', '3000k', '-bufsize', '3000k',
   ] : tcVideoArgs;
+  const relaxedProbe = !!(arguments[1] && arguments[1].relaxedProbe);
+  const aacAdtsToAsc = !isTs && !!(arguments[1] && arguments[1].aacAdtsToAsc);
+  const hlsProbeArgs = relaxedProbe ? [] : [
+    // Cap input probing for MPEG-TS HLS (Roku/TV) and seek/remount restarts (Apple TV/iOS/Cast/Roku)
+    // so 80GB+ 4K files don't probe 5 MB / 5 s over NNTP before emitting the first HLS segment.
+    ...(isTs ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
+    ...(!isTs && startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
+  ];
   // A rolling window is right for a live-style player that stays on the newest
   // pieces. Jellyfin's player seeks to a clock time, so it needs every piece
   // from the start kept until the watch is over (unless TRIBOON_HLS_MAX_SEGMENTS caps /tmp).
   const args = [
     '-hide_banner', '-loglevel', 'error',
-    // Cap input probing for MPEG-TS HLS (Roku/TV) and seek/remount restarts (Apple TV/iOS/Cast/Roku)
-    // so 80GB+ 4K files don't probe 5 MB / 5 s over NNTP before emitting the first HLS segment.
-    ...(isTs ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
-    ...(!isTs && startSeconds > 0 ? ['-analyzeduration', '1000000', '-probesize', '2000000'] : []),
+    ...hlsProbeArgs,
     ...vaapiPre,
     ...seekArgs,
     '-i', streamUrl,
-    '-map', '0:v:0', '-map', `0:a:${audioTrack}?`,
+    '-map', '0:v:0', '-map', audioTrack > 0 ? `0:a:${audioTrack}` : `0:a:${audioTrack}?`,
     // The phone asks for one piece at a time. A copied piece is about as big as
     // a slow link can move in those two seconds, so the next piece is late and
     // the spinner shows. A smaller picture arrives early. iOS keeps the copy.
@@ -816,7 +987,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     ...(isTs && !transcodeVideo ? ['-c:v', 'copy'] : (isTs && transcodeVideo ? tcVideoArgs : (holdSegments && (!allowVideoEncode || !videoTranscodeEnabled()) ? ['-c:v', 'copy'] : holdVideoArgs))),
     ...(transcodeAudio || transcodeVideo
       ? ['-c:a', 'aac', '-ar', '48000', '-b:a', safeStereo ? '192k' : '384k', '-ac', safeStereo ? '2' : '6']
-      : ['-c:a', 'copy']),
+      : (aacAdtsToAsc ? ['-c:a', 'copy', '-bsf:a', 'aac_adtstoasc'] : ['-c:a', 'copy'])),
     // A restart mid-list must stamp piece N at N*segmentTime like the first run did.
     // Without it piece 30 says 0s instead of 60s and the player's clock jumps back.
     // frag_discont puts the time in each piece; the offset alone only lands in the
@@ -1042,6 +1213,7 @@ function spawnSubtitleExtract(streamUrl, subTrack) {
 // constant offset AND framerate drift (23.976<->25) without flags. It uses ffmpeg to read the
 // reference audio, so callers must run it OFF the hot path.
 let _alass; // cached: { path } | null
+let _alassPromise = null;
 function detectSubSync() {
   if (_alass !== undefined) return _alass;
   for (const cand of [process.env.ALASS_PATH, 'alass', 'alass-cli'].filter(Boolean)) {
@@ -1055,6 +1227,23 @@ function detectSubSync() {
   }
   _alass = null;
   return null;
+}
+function detectSubSyncAsync() {
+  if (module.exports.detectSubSync !== detectSubSync) return Promise.resolve(module.exports.detectSubSync());
+  if (_alass !== undefined) return Promise.resolve(_alass);
+  if (_alassPromise) return _alassPromise;
+  _alassPromise = (async () => {
+    for (const cand of [process.env.ALASS_PATH, 'alass', 'alass-cli'].filter(Boolean)) {
+      const r = await execProbeAsync(cand, ['--help'], 5000);
+      if (r.status === 0 || /alass|Language-Agnostic|reference-file/i.test(r.stdout + r.stderr)) {
+        _alass = { path: cand };
+        return _alass;
+      }
+    }
+    _alass = null;
+    return null;
+  })().finally(() => { _alassPromise = null; });
+  return _alassPromise;
 }
 // Align `inPath` (an unsynced .srt) to `refPath` and write `outPath`. The reference may be the
 // playback stream URL (alass extracts audio via ffmpeg) or another subtitle file. alass auto-
@@ -1107,4 +1296,4 @@ function probeCacheKey(name, size) {
   return `p2|${label}|${bytes}`;
 }
 
-module.exports = { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
+module.exports = { detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, supportsFfmpegHttpOptionAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };

@@ -201,6 +201,29 @@ test('search: a card query with the TMDB SxxEyy token still searches the release
     assert.ok(asked.length && asked.every((e) => e === 9), `searched ${asked.join(',')}`);
   });
 });
+test('search: structured season and episode override stale or spaced card numbers', async () => {
+  for (const q of ['Paper Street S02E01', 'Paper Street S03 E09', 'Paper Street 03x09']) {
+    await withIndexer(async (pipeline, asked) => {
+      const r = await pipeline.search({ q, season: 3, ep: 9 }, policyFor(8));
+      assert.match(top(r), /S03E09/, q);
+      assert.ok(asked.length && asked.every((e) => e === 9), q);
+    });
+  }
+});
+
+test('search: resolve shifted numbering before spending an NZB grab on the wrong episode', async () => {
+  await withIndexer(async (pipeline) => {
+    const grabs = [];
+    pipeline._startNzbFetch = async (candidate) => { grabs.push(candidate.name); };
+    for (let i = 0; i < 2; i++) {
+      const r = await pipeline.search({ q: 'Paper Street S03E08', season: 3, ep: 8 }, policyFor(8));
+      assert.match(top(r), /S03E09/);
+    }
+    assert.equal(grabs.length, 1, 'one warm fetch across cold search and repeat');
+    assert.match(grabs[0], /S03E09/, 'E08 was a different episode');
+  });
+});
+
 test('search: a card query with the TMDB token follows the release titles (evidence path)', async () => {
   await withIndexer(async (pipeline, asked) => {
     const r = await pipeline.search({ q: 'Paper Street S03E08', season: 3, ep: 8 }, policyFor(8));

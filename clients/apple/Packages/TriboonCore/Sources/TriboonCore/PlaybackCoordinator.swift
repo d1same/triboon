@@ -8,9 +8,11 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
     public let subtitle: String
     public let candidateURLs: [URL]
     public let startSeconds: Double
+    public let startFraction: Double
     public let startOffset: Double
     public let expectedDuration: Double
     public let isLive: Bool
+    public let isCatchup: Bool
     public let playbackToken: Int
     public let watchKey: String?
     public let watchMeta: WatchRowMeta?
@@ -23,9 +25,11 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
         subtitle: String = "",
         candidateURLs: [URL],
         startSeconds: Double = 0,
+        startFraction: Double = 0,
         startOffset: Double = 0,
         expectedDuration: Double = 0,
         isLive: Bool = false,
+        isCatchup: Bool = false,
         playbackToken: Int = 0,
         watchKey: String? = nil,
         watchMeta: WatchRowMeta? = nil,
@@ -37,9 +41,11 @@ public struct TriboonPlaybackRequest: Identifiable, Equatable, Sendable {
         self.subtitle = subtitle
         self.candidateURLs = candidateURLs
         self.startSeconds = max(0, startSeconds)
+        self.startFraction = (startFraction.isFinite && startFraction > 0 && startFraction < 0.96) ? startFraction : 0
         self.startOffset = max(0, startOffset)
         self.expectedDuration = max(0, expectedDuration)
         self.isLive = isLive
+        self.isCatchup = isCatchup || candidateURLs.first.map({ $0.path.contains("/api/iptv/catchup-") }) ?? false
         self.playbackToken = playbackToken
         self.watchKey = watchKey
         self.watchMeta = watchMeta
@@ -79,10 +85,13 @@ public enum ApplePlayerEngineKind: String, Sendable {
 @MainActor
 public final class TriboonPlaybackCoordinator: ObservableObject {
     public let player = AVPlayer()
+    private let videoLayers = NSHashTable<AVPlayerLayer>.weakObjects()
     @Published public private(set) var currentRequest: TriboonPlaybackRequest?
     @Published public private(set) var isPlaying = false
     @Published public private(set) var isBuffering = false
     @Published public private(set) var hasStartedRendering = false
+    public private(set) var hasReachedEnd = false
+    public private(set) var hasSeeked = false
     @Published public private(set) var currentSeconds: Double = 0
     @Published public private(set) var totalDurationSeconds: Double = 0
     @Published public private(set) var lastError: String?
@@ -94,6 +103,12 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
 
     private var candidateIndex = 0
     private var activeStartOffset: Double = 0
+    private var pendingStartFraction: Double = 0
+    private var pendingExactLocalSeek: Double?
+    private var pendingHLSURL: URL?
+    private var pendingHLSTargetSeconds: Double?
+    private var hlsLoadGen: Int = 0
+    private var hlsPreflightTask: Task<Void, Never>?
     private var activeCandidateURL: URL?
     private var statusObserver: NSKeyValueObservation?
     private var timeControlObserver: NSKeyValueObservation?
@@ -104,6 +119,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private var didReportReady = false
     private var resumePositionOnFailover: Double = 0
     private var subtitleCues: [SidecarSubtitleCue] = []
+    private var subtitleMaxCueDuration: Double = 30
     private var subtitleShiftSeconds: Double = 0
     private var subtitleTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
@@ -127,6 +143,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
 
     deinit {
         subtitleTask?.cancel()
+        hlsPreflightTask?.cancel()
         watchdogTask?.cancel()
         statusObserver?.invalidate()
         timeControlObserver?.invalidate()
@@ -141,6 +158,16 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         }
     }
 
+    public func attachVideoLayer(_ layer: AVPlayerLayer) {
+        videoLayers.add(layer)
+        layer.player = currentRequest == nil ? nil : player
+    }
+
+    public func detachVideoLayer(_ layer: AVPlayerLayer) {
+        videoLayers.remove(layer)
+        if layer.player === player { layer.player = nil }
+    }
+
     public func load(_ request: TriboonPlaybackRequest) {
         stop(notify: false)
         guard !request.candidateURLs.isEmpty else {
@@ -150,8 +177,11 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         }
         configureAudioSession()
         currentRequest = request
+        hasSeeked = false
+        for layer in videoLayers.allObjects { layer.player = player }
         candidateIndex = 0
         activeStartOffset = request.startOffset
+        pendingStartFraction = (!request.isLive && request.startSeconds <= 1 && request.startOffset <= 1) ? request.startFraction : 0
         activeCandidateURL = nil
         didInitialSeek = false
         didReportReady = false
@@ -163,8 +193,15 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         lastError = nil
         subtitleTask?.cancel()
         subtitleTask = nil
+        hlsPreflightTask?.cancel()
+        hlsPreflightTask = nil
+        hlsLoadGen &+= 1
+        pendingExactLocalSeek = nil
+        pendingHLSURL = nil
+        pendingHLSTargetSeconds = nil
         cancelWatchdog()
         subtitleCues = []
+        subtitleMaxCueDuration = 30
         subtitleShiftSeconds = 0
         durationOverride = 0
         setIfChanged(\.playbackRate, 1.0)
@@ -237,11 +274,20 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         let hadRequest = currentRequest != nil
         subtitleTask?.cancel()
         subtitleTask = nil
+        hlsPreflightTask?.cancel()
+        hlsPreflightTask = nil
+        hlsLoadGen &+= 1
+        pendingExactLocalSeek = nil
+        pendingHLSURL = nil
+        pendingHLSTargetSeconds = nil
         cancelWatchdog()
         subtitleCues = []
+        subtitleMaxCueDuration = 30
         subtitleShiftSeconds = 0
         activeStartOffset = 0
+        pendingStartFraction = 0
         activeCandidateURL = nil
+        hasReachedEnd = false
         durationOverride = 0
         setIfChanged(\.playbackRate, 1.0)
         setIfChanged(\.hasLoadedSidecarSubtitles, false)
@@ -251,6 +297,12 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         clearItemObservers()
         timeControlObserver?.invalidate()
         timeControlObserver = nil
+        // A layer still presenting the old item can block AVFoundation's player and
+        // display queues against each other on rapid stop/reopen. SwiftUI can keep
+        // the surface mounted across requests, so detach it before clearing the item.
+        for layer in videoLayers.allObjects where layer.player === player {
+            layer.player = nil
+        }
         player.pause()
         player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
@@ -273,19 +325,72 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         return activeStartOffset + raw
     }
 
-    public func currentDurationSeconds() -> Double {
-        let itemDur = player.currentItem?.duration.seconds ?? 0
-        let fallback = max(currentRequest?.expectedDuration ?? 0, durationOverride)
+    public nonisolated static func isHLSURL(_ url: URL) -> Bool {
+        url.path.contains("/api/hls/") || url.absoluteString.lowercased().contains(".m3u8")
+    }
+
+    private nonisolated static func hlsURLStartSeconds(_ url: URL) -> Double {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let raw = comps.queryItems?.first(where: { $0.name == "start" })?.value,
+              let val = Double(raw), val.isFinite, val > 0
+        else { return 0 }
+        return val
+    }
+
+    // A generated HLS playlist can still be growing when AVPlayer reports a finite
+    // duration. Its current edge is useful for scrubbing, never for completion.
+    nonisolated static func titleDurationSeconds(
+        url: URL?, known: Double, itemDur: Double, activeStartOffset: Double, didEnd: Bool = false
+    ) -> Double {
+        if !didEnd, url?.path.contains("/api/hls/") == true, known <= 30 { return known }
         if itemDur.isFinite && itemDur > 1 {
-            return max(itemDur + activeStartOffset, fallback)
+            return max(itemDur + activeStartOffset, known)
         }
-        return fallback
+        return known
+    }
+
+    public func currentDurationSeconds() -> Double {
+        Self.titleDurationSeconds(
+            url: activeCandidateURL,
+            known: max(currentRequest?.expectedDuration ?? 0, durationOverride),
+            itemDur: player.currentItem?.duration.seconds ?? 0,
+            activeStartOffset: activeStartOffset,
+            didEnd: hasReachedEnd
+        )
+    }
+
+    public var seekBarDurationSeconds: Double {
+        if totalDurationSeconds > 1 { return totalDurationSeconds }
+        guard let edge = player.currentItem?.duration.seconds, edge.isFinite, edge > 1 else { return 0 }
+        return activeStartOffset + edge
     }
 
     public func overrideExpectedDuration(_ seconds: Double) {
         guard seconds.isFinite && seconds > 1 else { return }
         durationOverride = max(durationOverride, seconds)
         setIfChanged(\.totalDurationSeconds, currentDurationSeconds().rounded())
+        applyPendingStartFractionIfReady()
+    }
+
+    @discardableResult
+    private func applyPendingStartFractionIfReady() -> Bool {
+        guard pendingStartFraction > 0,
+              let req = currentRequest,
+              !req.isLive,
+              player.currentItem?.status == .readyToPlay else { return false }
+        let known = max(req.expectedDuration, durationOverride)
+        let isHLS = activeCandidateURL.map(Self.isHLSURL) ?? false
+        let dur = isHLS ? known : currentDurationSeconds()
+        guard dur > 30 else { return false }
+        let frac = pendingStartFraction
+        pendingStartFraction = 0
+        let target = min(dur - 5, max(0, frac * dur))
+        if target > 5 {
+            let prevItem = player.currentItem
+            seek(toTitleSeconds: target)
+            return player.currentItem !== prevItem
+        }
+        return false
     }
 
     public func setPlaybackRate(_ rate: Float) {
@@ -305,6 +410,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         subtitleTask?.cancel()
         subtitleTask = nil
         subtitleCues = []
+        subtitleMaxCueDuration = 30
         setIfChanged(\.hasLoadedSidecarSubtitles, false)
         setIfChanged(\.sidecarSyncStatus, nil)
         setIfChanged(\.sidecarSyncShiftMs, nil)
@@ -317,26 +423,43 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         guard audioIndex >= 0,
               let req = currentRequest,
               !req.isLive,
-              let currentURL = activeCandidateURL,
-              let remounted = Self.rewriteHLSURL(currentURL, startSeconds: currentTitleSeconds(), audioTrack: audioIndex)
+              let baseURL = pendingHLSURL ?? activeCandidateURL else { return false }
+        let atSec = max(0, pendingHLSTargetSeconds ?? currentTitleSeconds())
+        guard let rewritten = Self.rewriteHLSURL(baseURL, startSeconds: atSec, audioTrack: audioIndex)
         else { return false }
-        let atSec = max(0, currentTitleSeconds())
-        activeStartOffset = atSec
-        didInitialSeek = true
+        let remounted = Self.ensureHLSPlaySession(rewritten, sessionId: req.sessionId)
+        // Do NOT mutate `activeStartOffset` or `activeCandidateURL` until the new AVPlayerItem
+        // actually replaces `player.currentItem`, so an immediate exit or overlapping seek never
+        // double-counts the new offset onto the old item's clock (Round 10 #3).
         setIfChanged(\.currentSeconds, atSec)
         setIfChanged(\.isBuffering, true)
-        startItem(url: remounted, for: req)
+        startHLSItemAligned(url: remounted, requestedStart: atSec, markInitialSeekDone: true, for: req)
         updateActiveSubtitleCue(at: atSec)
         return true
     }
 
     public func seek(toTitleSeconds seconds: Double) {
+        hasSeeked = true
+        hasReachedEnd = false
+        pendingStartFraction = 0
+        let hadPendingHLSURL = pendingHLSURL
+        // Always cancel any pending HLS preflight before applying a newer seek (local or remount)
+        // so an older switch/seek can never complete later and clobber the user's newest position (Round 10 #3).
+        if hlsPreflightTask != nil {
+            hlsPreflightTask?.cancel()
+            hlsPreflightTask = nil
+            hlsLoadGen &+= 1
+            pendingExactLocalSeek = nil
+            pendingHLSURL = nil
+            pendingHLSTargetSeconds = nil
+        }
         let dur = currentDurationSeconds()
         let clamped = dur > 1 ? min(max(0, seconds), dur) : max(0, seconds)
         let local = clamped - activeStartOffset
 
-        // If seeking inside currently seekable media (all of MP4 or already-emitted HLS event window), seek instantly.
-        if local >= 0 && isLocalTimeSeekable(local) {
+        // If seeking inside currently seekable media (all of MP4 or already-emitted HLS event window)
+        // and no audio-track remount was pending, seek instantly.
+        if hadPendingHLSURL == nil && local >= 0 && isLocalTimeSeekable(local) {
             let target = CMTime(seconds: local, preferredTimescale: 600)
             setIfChanged(\.currentSeconds, clamped)
             player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
@@ -347,13 +470,12 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         // For Triboon server HLS remuxes (/api/hls/), remount the stream at the target second cleanly
         // so Apple TV & iOS can scrub anywhere in a 3-hour 4K MKV without waiting for linear ffmpeg encoding.
         if let req = currentRequest, !req.isLive,
-           let currentURL = activeCandidateURL,
-           let remounted = Self.rewriteHLSStartURL(currentURL, startSeconds: clamped) {
-            activeStartOffset = clamped
-            didInitialSeek = true
+           let currentURL = hadPendingHLSURL ?? activeCandidateURL,
+           let rewritten = Self.rewriteHLSStartURL(currentURL, startSeconds: clamped) {
+            let remounted = Self.ensureHLSPlaySession(rewritten, sessionId: req.sessionId)
             setIfChanged(\.currentSeconds, clamped)
             setIfChanged(\.isBuffering, true)
-            startItem(url: remounted, for: req)
+            startHLSItemAligned(url: remounted, requestedStart: clamped, markInitialSeekDone: true, for: req)
             updateActiveSubtitleCue(at: clamped)
             return
         }
@@ -404,6 +526,46 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     /// Rewrites `start=<sec>` on a Triboon `/api/hls/` URL while strictly preserving scheme, host, port, and path.
     public nonisolated static func rewriteHLSStartURL(_ url: URL, startSeconds: Double) -> URL? {
         rewriteHLSURL(url, startSeconds: startSeconds, audioTrack: nil)
+    }
+
+    /// Ensures a Triboon `/api/hls/` URL carries the stable `ps=<sessionId>` identity so repeated
+    /// remounts by one viewer supersede only their own prior window without hitting the 4-window cap.
+    public nonisolated static func ensureHLSPlaySession(_ url: URL, sessionId: String?) -> URL {
+        guard let sid = sessionId, !sid.isEmpty,
+              url.path.contains("/api/hls/"),
+              var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        var items = comps.queryItems ?? []
+        if items.contains(where: { $0.name == "ps" && !($0.value ?? "").isEmpty }) {
+            return url
+        }
+        items.append(URLQueryItem(name: "ps", value: sid))
+        comps.queryItems = items
+        return comps.url ?? url
+    }
+
+    /// Removes any server-side `shift` query parameter from a Triboon subtitle URL so the
+    /// client renderer remains the single owner of subtitle timing offsets (never double-shifted).
+    public nonisolated static func stripShiftQueryParam(from url: URL) -> (url: URL, shift: Double?) {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems, !items.isEmpty else {
+            return (url, nil)
+        }
+        var extracted: Double? = nil
+        var kept: [URLQueryItem] = []
+        kept.reserveCapacity(items.count)
+        for item in items {
+            if item.name.lowercased() == "shift" {
+                if let raw = item.value, let parsed = Double(raw), parsed.isFinite {
+                    extracted = parsed
+                }
+                continue
+            }
+            kept.append(item)
+        }
+        if kept.count == items.count { return (url, nil) }
+        comps.queryItems = kept.isEmpty ? nil : kept
+        return (comps.url ?? url, extracted)
     }
 
     /// Matches Android (`mediaMs / 1000 - shift`) and Web (`cue.start + shift`):
@@ -509,7 +671,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
             if didReportReady && !active.isLive {
                 let played = currentTitleSeconds()
                 if played > 1 {
-                    resumePositionOnFailover = max(active.startSeconds, played)
+                    resumePositionOnFailover = played
                     didInitialSeek = false
                 }
             }
@@ -529,12 +691,119 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
             onError?(msg, currentTitleSeconds(), currentDurationSeconds(), request.playbackToken)
             return
         }
-        let url = request.candidateURLs[index]
+        var url = request.candidateURLs[index]
+        if !request.isLive {
+            let isHLS = Self.isHLSURL(url)
+            let resumeTarget = resumePositionOnFailover > 1
+                ? resumePositionOnFailover
+                : (index > 0 ? max(request.startOffset, request.startSeconds) : 0)
+            if isHLS {
+                url = Self.ensureHLSPlaySession(url, sessionId: request.sessionId)
+                var requestedStart: Double = 0
+                var markSeekDone = false
+                if resumeTarget > 1, let rewritten = Self.rewriteHLSStartURL(url, startSeconds: resumeTarget) {
+                    url = rewritten
+                    requestedStart = resumeTarget
+                    markSeekDone = true
+                } else if index == 0 {
+                    let urlStart = Self.hlsURLStartSeconds(url)
+                    requestedStart = max(request.startOffset, urlStart)
+                    if requestedStart > 1 {
+                        markSeekDone = true
+                    }
+                }
+                if requestedStart > 0 {
+                    startHLSItemAligned(url: url, requestedStart: requestedStart, markInitialSeekDone: markSeekDone, for: request)
+                    return
+                }
+                startItem(url: url, for: request, startOffset: 0, markInitialSeekDone: markSeekDone)
+                return
+            } else {
+                if resumePositionOnFailover > 1 || index > 0 {
+                    didInitialSeek = false
+                }
+                startItem(url: url, for: request, startOffset: 0)
+                return
+            }
+        }
         startItem(url: url, for: request)
     }
 
-    private func startItem(url: URL, for request: TriboonPlaybackRequest) {
+    /// Preflights a zero-based `/api/hls/` playlist with `start > 0` to read the server's true decoded
+    /// media origin (`x-triboon-start-offset`, including explicit `0`) so copy-video keyframe snapping
+    /// never shifts captions, UI clock, or saved resume ahead of the decoded video frames (9th Audit #2 + Round 10 #3).
+    private func startHLSItemAligned(
+        url: URL,
+        requestedStart: Double,
+        markInitialSeekDone: Bool = false,
+        for request: TriboonPlaybackRequest
+    ) {
+        hlsPreflightTask?.cancel()
+        hlsLoadGen &+= 1
+        let gen = hlsLoadGen
+        pendingExactLocalSeek = nil
+        guard !request.isLive, Self.isHLSURL(url), requestedStart > 0 else {
+            pendingHLSURL = nil
+            pendingHLSTargetSeconds = nil
+            startItem(url: url, for: request, startOffset: max(0, requestedStart), markInitialSeekDone: markInitialSeekDone)
+            return
+        }
+        pendingHLSURL = url
+        pendingHLSTargetSeconds = requestedStart
+        hlsPreflightTask = Task.detached(priority: .userInitiated) { [weak self] in
+            var resolvedOffset = requestedStart
+            do {
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                req.setValue("application/vnd.apple.mpegurl, */*", forHTTPHeaderField: "Accept")
+                let (_, response) = try await TriboonAPIClient.defaultAPISession.data(for: req)
+                if Task.isCancelled { return }
+                if let http = response as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode),
+                   let rawHeader = http.value(forHTTPHeaderField: "x-triboon-start-offset"),
+                   let parsed = Double(rawHeader.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   parsed.isFinite, parsed >= 0, parsed <= requestedStart + 0.05 {
+                    resolvedOffset = parsed
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if Task.isCancelled || (error as NSError).code == NSURLErrorCancelled { return }
+            }
+            await MainActor.run { [weak self, resolvedOffset] in
+                guard let self, self.hlsLoadGen == gen,
+                      let active = self.currentRequest, active.id == request.id else { return }
+                self.hlsPreflightTask = nil
+                self.pendingHLSURL = nil
+                self.pendingHLSTargetSeconds = nil
+                let preRoll = requestedStart - resolvedOffset
+                self.startItem(
+                    url: url,
+                    for: request,
+                    startOffset: resolvedOffset,
+                    exactLocalSeek: preRoll > 0.25 ? preRoll : nil,
+                    markInitialSeekDone: markInitialSeekDone
+                )
+                self.updateActiveSubtitleCue(at: self.currentTitleSeconds())
+            }
+        }
+    }
+
+    private func startItem(
+        url: URL,
+        for request: TriboonPlaybackRequest,
+        startOffset: Double? = nil,
+        exactLocalSeek: Double? = nil,
+        markInitialSeekDone: Bool = false
+    ) {
+        hasReachedEnd = false
         activeCandidateURL = url
+        if let startOffset {
+            activeStartOffset = startOffset
+        }
+        if markInitialSeekDone {
+            didInitialSeek = true
+        }
+        pendingExactLocalSeek = exactLocalSeek
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = request.isLive ? 8 : 18
         armWatchdog(for: request)
@@ -543,17 +812,28 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             let status = observed.status
             let errorMessage = observed.error?.localizedDescription
-            Task { @MainActor [weak self] in
-                guard let self, let active = self.currentRequest, active.id == request.id else { return }
+            Task { @MainActor [weak self, weak observed] in
+                guard let self, let observed, self.player.currentItem === observed,
+                      let active = self.currentRequest, active.id == request.id else { return }
                 switch status {
                 case .readyToPlay:
+                    let fallbackStart = max(active.startSeconds, active.startOffset)
                     let seekTarget = self.resumePositionOnFailover > 1
                         ? max(0, self.resumePositionOnFailover - self.activeStartOffset)
-                        : active.startSeconds
-                    if !self.didInitialSeek && seekTarget > 1 && !active.isLive {
+                        : max(0, fallbackStart - self.activeStartOffset)
+                    if let exactLocal = self.pendingExactLocalSeek, exactLocal > 0.25, !active.isLive {
+                        self.pendingExactLocalSeek = nil
+                        self.didInitialSeek = true
+                        let cm = CMTime(seconds: exactLocal, preferredTimescale: 600)
+                        self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                    } else if !self.didInitialSeek && seekTarget > 1 && !active.isLive {
                         self.didInitialSeek = true
                         let cm = CMTime(seconds: seekTarget, preferredTimescale: 600)
                         self.player.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+                    } else if self.pendingStartFraction > 0 && !active.isLive {
+                        if self.applyPendingStartFractionIfReady() {
+                            return
+                        }
                     }
                     if !self.didReportReady {
                         self.didReportReady = true
@@ -581,7 +861,12 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let active = self.currentRequest, active.id == request.id else { return }
+                if active.isLive && !active.isCatchup {
+                    self.handleCandidateFailure(reason: "Live stream ended unexpectedly", for: active)
+                    return
+                }
                 self.setIfChanged(\.isPlaying, false)
+                self.hasReachedEnd = true
                 self.onEnded?(self.currentTitleSeconds(), self.currentDurationSeconds(), active.playbackToken)
             }
         }
@@ -625,7 +910,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                     self.setIfChanged(\.hasStartedRendering, true)
                 }
                 let now = Date()
-                if now.timeIntervalSince(self.lastProgressEmit) >= 1.9 {
+                if !self.hasReachedEnd, now.timeIntervalSince(self.lastProgressEmit) >= 1.9 {
                     self.lastProgressEmit = now
                     self.onProgress?(nowSec, durSec, active.playbackToken)
                 }
@@ -645,14 +930,16 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         subtitleTask?.cancel()
         if !preserveExistingUntilLoaded {
             subtitleCues = []
+            subtitleMaxCueDuration = 30
             setIfChanged(\.hasLoadedSidecarSubtitles, false)
             setIfChanged(\.sidecarSyncStatus, nil)
             setIfChanged(\.sidecarSyncShiftMs, nil)
             setIfChanged(\.activeSubtitleText, nil)
         }
+        let cleanURL = Self.stripShiftQueryParam(from: url).url
         subtitleTask = Task.detached(priority: .utility) { [weak self] in
             do {
-                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+                var req = URLRequest(url: cleanURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
                 req.setValue("text/vtt, text/plain, */*", forHTTPHeaderField: "Accept")
                 let (data, response) = try await TriboonAPIClient.defaultAPISession.data(for: req)
                 if Task.isCancelled { return }
@@ -666,9 +953,11 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 let syncHeader = http.value(forHTTPHeaderField: "x-triboon-subsync")
                 let shiftMs = http.value(forHTTPHeaderField: "x-triboon-subsync-shift").flatMap(Double.init)
                 let parsed = Self.parseWebVTT(text)
+                let maxDur = max(30, parsed.reduce(0.0) { max($0, max(0, $1.end - $1.start)) })
                 await MainActor.run { [weak self] in
                     guard let self, !Task.isCancelled else { return }
                     self.subtitleCues = parsed
+                    self.subtitleMaxCueDuration = maxDur
                     self.setIfChanged(\.hasLoadedSidecarSubtitles, !parsed.isEmpty)
                     self.setIfChanged(\.sidecarSyncStatus, syncHeader)
                     self.setIfChanged(\.sidecarSyncShiftMs, shiftMs)
@@ -703,7 +992,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         }
         var lines: [String] = []
         var idx = lo - 1
-        while idx >= 0 && (adjusted - subtitleCues[idx].start) <= 30 {
+        while idx >= 0 && (adjusted - subtitleCues[idx].start) <= subtitleMaxCueDuration {
             let cue = subtitleCues[idx]
             if adjusted >= cue.start && adjusted <= cue.end {
                 lines.append(cue.text)

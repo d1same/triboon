@@ -39,6 +39,7 @@ fi
 mkdir -p "${INSTALL_DIR}/data" "${INSTALL_DIR}/backups"
 chown -R 1000:1000 "${INSTALL_DIR}/data"
 chmod 0750 "${INSTALL_DIR}/data"
+chmod 0700 "${INSTALL_DIR}/backups"
 
 # 3. Resolve HTTPS domain (custom TRIBOON_DOMAIN or automatic <ip>.sslip.io)
 DOMAIN="${TRIBOON_DOMAIN:-}"
@@ -149,8 +150,13 @@ case "$cmd" in
     ;;
   backup)
     ts="$(date -u +%Y%m%d-%H%M%S)"
+    mkdir -p "${DIR}/backups"
+    chmod 0700 "${DIR}/backups"
     out="${DIR}/backups/triboon-data-${ts}.tar.gz"
-    tar -czf "$out" -C "$DIR" data .env
+    if docker compose ps --status running --services 2>/dev/null | grep -qx 'triboon'; then
+      docker compose exec -T triboon node -e "try{const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/data/library.db');db.exec('PRAGMA wal_checkpoint(TRUNCATE);');db.close();}catch{}" >/dev/null 2>&1 || true
+    fi
+    (umask 077 && tar -czf "$out" -C "$DIR" data .env)
     chmod 600 "$out"
     echo "Backup saved: $out"
     ;;

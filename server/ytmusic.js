@@ -9,7 +9,19 @@
 //   - same-origin keeps our stream-token auth working and dodges CORS.
 // So the browser plays /api/music/stream/<id>?t=… and we Range-proxy the bytes.
 
-const { spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync, execFile } = require('child_process');
+
+function execProbeAsync(cmd, args, timeout) {
+  return new Promise((resolve) => {
+    try {
+      execFile(cmd, args, { timeout, windowsHide: true }, (err, stdout) => {
+        resolve({ status: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || '') });
+      });
+    } catch {
+      resolve({ status: 1, stdout: '' });
+    }
+  });
+}
 const fs = require('fs');
 const https = require('https');
 const os = require('os');
@@ -73,6 +85,7 @@ function withYtmApiSlot(fn, { priority = 0 } = {}) {
 // Detection mirrors detectFfmpeg: env override → a `yt-dlp` binary on PATH → the pip module
 // (`python -m yt_dlp`), so it works whether yt-dlp is a standalone exe or a pip install.
 let _ytdlp; // { cmd:[...argv prefix], version } | null
+let _ytdlpPromise = null;
 function detectYtdlp() {
   if (_ytdlp !== undefined) return _ytdlp;
   if (process.env.TRIBOON_MUSIC === '0' || process.env.TRIBOON_STORE_DEMO === '1') { _ytdlp = null; return null; }
@@ -89,12 +102,32 @@ function detectYtdlp() {
   _ytdlp = null;
   return null;
 }
-function _resetDetection() { _ytdlp = undefined; } // tests
+function detectYtdlpAsync() {
+  if (module.exports.detectYtdlp !== detectYtdlp) return Promise.resolve(module.exports.detectYtdlp());
+  if (_ytdlp !== undefined) return Promise.resolve(_ytdlp);
+  if (process.env.TRIBOON_MUSIC === '0' || process.env.TRIBOON_STORE_DEMO === '1') { _ytdlp = null; return Promise.resolve(null); }
+  if (_ytdlpPromise) return _ytdlpPromise;
+  _ytdlpPromise = (async () => {
+    const cands = [];
+    if (process.env.YTDLP_PATH) cands.push([process.env.YTDLP_PATH]);
+    cands.push(['yt-dlp'], ['yt-dlp.exe']);
+    for (const py of [process.env.PYTHON_PATH, 'python3', 'python'].filter(Boolean)) cands.push([py, '-m', 'yt_dlp']);
+    for (const cmd of cands) {
+      const r = await execProbeAsync(cmd[0], [...cmd.slice(1), '--version'], 8000);
+      if (r.status === 0) { _ytdlp = { cmd, version: r.stdout.trim().split('\n')[0] }; return _ytdlp; }
+    }
+    _ytdlp = null;
+    return null;
+  })().finally(() => { _ytdlpPromise = null; });
+  return _ytdlpPromise;
+}
+function _resetDetection() { _ytdlp = undefined; _ytdlpPromise = null; } // tests
 
 // Optional fast catalog helper. ytmusicapi is excellent for search/radio metadata, but it is
 // not a playback resolver; yt-dlp remains the only thing that turns a track id into a direct
 // audio stream. Docker installs it, while bare installs can skip it and keep the old path.
 let _ytmApi; // { cmd:[python], version } | null
+let _ytmApiPromise = null;
 let _ytmApiRunnerForTest = null;
 function detectYtMusicApi() {
   if (_ytmApiRunnerForTest) return { cmd: ['test-python'], version: 'test' };
@@ -113,7 +146,27 @@ function detectYtMusicApi() {
   _ytmApi = null;
   return null;
 }
-function _resetYtMusicApiDetection() { _ytmApi = undefined; _ytmApiRunnerForTest = null; }
+function detectYtMusicApiAsync() {
+  if (module.exports.detectYtMusicApi !== detectYtMusicApi) return Promise.resolve(module.exports.detectYtMusicApi());
+  if (_ytmApiRunnerForTest) return Promise.resolve({ cmd: ['test-python'], version: 'test' });
+  if (_ytmApi !== undefined) return Promise.resolve(_ytmApi);
+  if (process.env.TRIBOON_YTMUSICAPI === '0' || process.env.TRIBOON_STORE_DEMO === '1') { _ytmApi = null; return Promise.resolve(null); }
+  if (_ytmApiPromise) return _ytmApiPromise;
+  _ytmApiPromise = (async () => {
+    const script = "import ytmusicapi; print(getattr(ytmusicapi, '__version__', 'unknown'))";
+    for (const py of [process.env.PYTHON_PATH, 'python3', 'python'].filter(Boolean)) {
+      const r = await execProbeAsync(py, ['-c', script], 8000);
+      if (r.status === 0) {
+        _ytmApi = { cmd: [py], version: r.stdout.trim().split('\n')[0] || 'unknown' };
+        return _ytmApi;
+      }
+    }
+    _ytmApi = null;
+    return null;
+  })().finally(() => { _ytmApiPromise = null; });
+  return _ytmApiPromise;
+}
+function _resetYtMusicApiDetection() { _ytmApi = undefined; _ytmApiPromise = null; _ytmApiRunnerForTest = null; }
 function _setYtMusicApiRunnerForTest(fn) {
   _ytmApiRunnerForTest = typeof fn === 'function' ? fn : null;
   _ytmApi = _ytmApiRunnerForTest ? { cmd: ['test-python'], version: 'test' } : undefined;
@@ -785,19 +838,20 @@ const TRAILER_MUX_MAX_HEIGHT = Math.max(360, Math.min(1080, parseInt(process.env
 const _videoStreamCache = new Map();
 const _videoStreamInflight = new Map();
 const _trailerMuxFiles = new Map(); // cacheKey -> { file, at, bytes }
+const { detectFfmpeg, detectFfmpegAsync } = require('./transcode');
 let _ffmpegBin;
 
 function detectFfmpegForTrailers() {
   if (_ffmpegBin !== undefined) return _ffmpegBin;
-  const cands = [process.env.FFMPEG_PATH, 'ffmpeg', 'ffmpeg.exe'].filter(Boolean);
-  for (const bin of cands) {
-    try {
-      const r = spawnSync(bin, ['-version'], { timeout: 4000, windowsHide: true });
-      if (r.status === 0) { _ffmpegBin = bin; return _ffmpegBin; }
-    } catch {}
-  }
-  _ffmpegBin = null;
-  return null;
+  const shared = detectFfmpeg();
+  _ffmpegBin = shared && shared.path ? shared.path : null;
+  return _ffmpegBin;
+}
+async function detectFfmpegForTrailersAsync() {
+  if (_ffmpegBin !== undefined) return _ffmpegBin;
+  const shared = await detectFfmpegAsync();
+  _ffmpegBin = shared && shared.path ? shared.path : null;
+  return _ffmpegBin;
 }
 function trailerMuxDir() {
   const dir = path.join(os.tmpdir(), 'triboon-trailers');
@@ -1430,7 +1484,7 @@ async function googleRateSong(accessToken, videoId, liked = true) {
 }
 
 module.exports = {
-  detectYtdlp, detectYtMusicApi, killAllChildren,
+  detectYtdlp, detectYtdlpAsync, detectYtMusicApi, detectYtMusicApiAsync, killAllChildren,
   search, resolveStream, resolveVideoStream, listPlaylists, playlistTracks, watchQueue, trackLyrics, rateSong, homeRows,
   browserAuthFromCookies, normalizeSessionInput,
   startGoogleDeviceAuth, pollGoogleDeviceAuth, refreshGoogleOAuthToken,

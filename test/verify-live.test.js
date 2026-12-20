@@ -6,7 +6,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { isRadioLike, pickLiveVideoChannels } = require('../bench/live-channel-pick');
-const { parseArgs } = require('../bench/verify-live');
+const { parseArgs, parseTitle, playBody, ccProbePath } = require('../bench/verify-live');
+
+test('live CC probe sends the same title and episode as Play, including specials', () => {
+  const m = { id: 'test/id', streamUrl: '/api/stream/test?t=abc%2B123' };
+  const pathFor = spec => ccProbePath(m, playBody(parseTitle(spec), {}).body);
+  for (const season of [0, 2]) {
+    const url = new URL(pathFor(`Show|tt1234567|${season}|3|1080p`), 'http://localhost');
+    assert.strictEqual(url.pathname, '/api/ossubs/test%2Fid');
+    assert.deepStrictEqual(Object.fromEntries(url.searchParams), {
+      list: '1', t: 'abc+123', imdb: 'tt1234567', season: String(season), episode: '3',
+    });
+  }
+  assert.strictEqual(pathFor('Movie|tt7654321'), '/api/ossubs/test%2Fid?list=1&t=abc%2B123&imdb=tt7654321');
+  assert.strictEqual(ccProbePath({ id: '1' }), '/api/ossubs/1?list=1');
+});
 
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');

@@ -163,3 +163,100 @@ test('Coming Soon: server-flagged unreleased movies, theater HC/DCPRip bootlegs,
     true,
   );
 });
+
+test('Coming Soon: date and status veto a convincing single source on search, prepare, manual picks and resume', async (t) => {
+  const { bootServer, setupAdmin, httpJson } = require('./helpers');
+  const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const dates = (...entries) => ({ results: [{ release_dates: entries.map(([type, release_date]) => ({ type, release_date })) }] });
+  const rows = [
+    { release_date: day(1), status: 'Released' },
+    { release_date: day(12), release_dates: dates([1, day(-5)]) },
+    { status: 'Post Production' },
+    { release_date: day(-20), release_dates: dates([3, day(-20)], [4, day(8)]) },
+    { release_date: day(0), status: 'Released' },
+    { release_date: day(15), release_dates: dates([4, day(-3)], [5, day(40)]) },
+    { release_date: '1999-01-01', release_dates: dates([5, day(45)]) },
+    { release_date: day(-10), status: 'Released' },
+  ];
+  const mock = require('node:http').createServer((req, res) => {
+    const id = Number(/^\/3\/movie\/(\d+)/.exec(req.url)?.[1]);
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(id ? { id, title: 'Future Feature', ...rows[id - 1] } : { results: [] }));
+  });
+  await new Promise((resolve) => mock.listen(0, '127.0.0.1', resolve));
+  t.after(() => mock.close());
+  const app = await bootServer({ TMDB_BASE: 'http://127.0.0.1:' + mock.address().port + '/3' });
+  t.after(() => app.shutdown());
+  const token = await setupAdmin(app.port);
+  const post = (route, body) => httpJson(app.port, 'POST', route, body, token);
+  assert.equal((await post('/api/settings', { tmdbKey: 'offline-fixture' })).status, 200);
+  const fake = { name: 'Future.Feature.1080p.WEB-DL.H264', size: 3000000000 };
+  const calls = [];
+  app.pipeline.search = async () => { calls.push('search'); return { candidates: [fake], errors: [] }; };
+  for (const method of ['prepare', 'play']) app.pipeline[method] = async () => {
+    calls.push(method);
+    throw new Error('unexpected mount');
+  };
+  const spec = (tmdbId) => ({ q: 'Future Feature', mediaType: 'movie', tmdbId });
+  const search = (id) => httpJson(app.port, 'GET', '/api/search?' + new URLSearchParams(spec(id)), null, token);
+  for (const [i, date] of [day(1), day(12), '', day(8)].entries()) {
+    const result = await search(i + 1);
+    assert.equal(result.status, 200);
+    assert.equal(result.json.unreleased, true, 'no fake source on movie ' + (i + 1));
+    assert.equal(result.json.releaseDate, date);
+    assert.deepEqual(result.json.candidates, []);
+  }
+  for (const extra of [{}, { pick: fake.name }, { pickKey: 'saved', pinnedResume: true }]) {
+    const prep = await post('/api/prepare', { ...spec(1), ...extra });
+    assert.equal(prep.status, 200);
+    assert.equal(prep.json.prepared, false);
+    assert.equal(prep.json.unreleased, true);
+    const play = await post('/api/play', { ...spec(1), ...extra });
+    assert.equal(play.status, 404);
+    assert.equal(play.json.unreleased, true);
+    assert.match(play.json.error, /Coming soon/i);
+  }
+  assert.deepEqual(calls, [], 'no search, provider work or mount');
+  for (const id of [5, 6, 7, 8]) {
+    const result = await search(id);
+    assert.equal(result.status, 200);
+    assert.equal(result.json.candidates.length, 1, 'released title ' + id + ' still searches');
+  }
+  assert.deepEqual(calls, Array(4).fill('search'));
+});
+
+test('Coming Soon: a late fake 4K result cannot unlock an unreleased movie or displace a local file', async () => {
+  let respond;
+  const item = { type: 'movie', tmdbId: 77, title: 'Future Feature' };
+  const state = { detailReq: 4, detailData: null };
+  const els = {};
+  const el = (id) => els[id] ||= { style: {}, dataset: {}, textContent: '', disabled: false,
+    classList: { add() {}, remove() {}, toggle() {} } };
+  const ctx = vm.createContext({
+    S: state, $: el, detailPlayTarget: null,
+    api: () => new Promise((resolve) => { respond = resolve; }),
+    todayStr: () => '2026-12-10', fmtDate: (s) => s,
+    cachedTmdbDetail: () => state.detailData,
+    availabilitySearchItem: (it) => it, queryFor: () => item.title,
+    localTitleHasPlayback: (it) => !!it.owned, localPlaybackRankForItem: () => 3,
+    sourceIdentityFor: () => ({ imdbid: 'tt1234567' }), sourceSearchQuery: () => '',
+    rewarmDetailForQualityDefault() {}, startLocalPlaybackLookup() {}, waitMs: () => null,
+    userCanPlay4k: () => true,
+  });
+  vm.runInContext(html.slice(html.indexOf('function movieComingSoonInfo('), html.indexOf('function closeDetail() {')), ctx);
+  const pending = ctx.checkAvailability(item);
+  state.detailData = { id: 77, release_date: '2026-12-11', status: 'Released' };
+  respond({ candidates: [{ attributes: { resolution: '2160p' } }] });
+  await pending;
+  assert.equal(el('dPlayLabel').textContent, 'Coming Soon · 2026-12-11');
+  assert.equal(el('dPlay').disabled, true);
+  assert.equal(el('dSources').style.display, 'none');
+  assert.equal(el('qToggle').style.display, 'none');
+  el('dPlay').disabled = false;
+  await ctx.checkAvailability({ ...item, owned: true });
+  assert.equal(el('dPlay').disabled, false);
+  assert.equal(ctx.movieRemoteBlock({ ...item, type: 'episode' }), null);
+  state.detailData = { id: 77, status: 'Released', release_date: '2026-12-01' };
+  assert.equal(ctx.movieRemoteBlock(item), null, 'recent alone cannot hide a legitimate source');
+  assert.equal(ctx.movieRemoteBlock(item, { unreleased: true, releaseDate: '2026-12-30' }).date, '2026-12-30');
+});

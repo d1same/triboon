@@ -213,7 +213,7 @@ struct TriboonWebView: UIViewRepresentable {
                 case "active_subtitle":
                     let rel = payloadDict["subtitleRel"] as? String ?? ""
                     let urlStr = payloadDict["subtitleUrl"] as? String ?? ""
-                    let shift = payloadDict["subtitleShift"] as? Double ?? 0
+                    let shift = (payloadDict["subtitleShift"] as? NSNumber)?.doubleValue
                     session.applyActiveSubtitle(rel: rel, urlString: urlStr, shift: shift)
                 case "audio_choices":
                     if let raw = payloadDict["choices"],
@@ -246,10 +246,10 @@ struct TriboonWebView: UIViewRepresentable {
                 case "up_next":
                     if let data = try? JSONSerialization.data(withJSONObject: payloadDict),
                        let state = try? Self.decoder.decode(BridgeUpNextState.self, from: data) {
-                        session.upNext = state
+                        session.setUpNext(state)
                     }
                 case "up_next_hide":
-                    session.upNext = nil
+                    session.setUpNext(nil)
                 case "skip_segments":
                     if let raw = payloadDict["segments"],
                        let data = try? JSONSerialization.data(withJSONObject: raw),

@@ -79,7 +79,7 @@ struct ApplePlayerView: View {
 
             // Native AVPlayerLayer + AVPictureInPictureController (zero stock HUD clutter, full PiP & AirPlay support)
             IOSVideoLayerView(
-                player: playback.player,
+                playback: playback,
                 fillScreen: fillScreen,
                 isPiPActive: isPiPActive,
                 pipBridge: pipBridge,
@@ -552,9 +552,9 @@ struct ApplePlayerView: View {
     }
 
     private var vodBottomBar: some View {
-        let total = max(1, playback.totalDurationSeconds)
+        let total = playback.seekBarDurationSeconds
         let displayed = isScrubbing ? scrubSeconds : playback.currentSeconds
-        let fraction = min(1, max(0, displayed / total))
+        let fraction = total > 1 ? min(1, max(0, displayed / total)) : 0
         let remaining = max(0, total - displayed)
 
         return VStack(spacing: 10) {
@@ -601,8 +601,9 @@ struct ApplePlayerView: View {
                     )
                 }
                 .frame(height: 28)
+                .allowsHitTesting(total > 1)
 
-                Text("−\(formatTime(remaining))")
+                Text(playback.totalDurationSeconds > 1 ? "−\(formatTime(remaining))" : "--:--")
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.74))
                     .frame(minWidth: 58, alignment: .trailing)
@@ -969,7 +970,7 @@ struct ApplePlayerView: View {
         Section("Channels (\(filtered.count))") {
             ForEach(filtered) { ch in
                 Button {
-                    session.selectLiveChannel(ch.idx)
+                    session.selectLiveChannel(ch.idx, chid: ch.chid)
                     activeSheet = nil
                 } label: {
                     HStack(spacing: 10) {
@@ -1260,7 +1261,7 @@ private struct SidecarSubtitleOverlay: View {
 // MARK: - Native AVPlayerLayer + AVPictureInPictureController (Zero Leak)
 
 private struct IOSVideoLayerView: UIViewRepresentable {
-    let player: AVPlayer
+    let playback: TriboonPlaybackCoordinator
     let fillScreen: Bool
     let isPiPActive: Bool
     let pipBridge: IOSPiPBridge
@@ -1275,7 +1276,8 @@ private struct IOSVideoLayerView: UIViewRepresentable {
         let view = PlayerLayerUIView()
         view.backgroundColor = .black
         view.playerLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
-        view.playerLayer.player = player
+        view.playback = playback
+        playback.attachVideoLayer(view.playerLayer)
         context.coordinator.attachPiP(to: view.playerLayer)
         return view
     }
@@ -1284,8 +1286,10 @@ private struct IOSVideoLayerView: UIViewRepresentable {
         context.coordinator.isPiPActive = isPiPActive
         context.coordinator.onPiPStateChange = onPiPStateChange
         context.coordinator.onPiPClosed = onPiPClosed
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+        if uiView.playback !== playback {
+            uiView.playback?.detachVideoLayer(uiView.playerLayer)
+            uiView.playback = playback
+            playback.attachVideoLayer(uiView.playerLayer)
         }
         let targetGravity: AVLayerVideoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
         if uiView.playerLayer.videoGravity != targetGravity {
@@ -1296,15 +1300,18 @@ private struct IOSVideoLayerView: UIViewRepresentable {
     static func dismantleUIView(_ uiView: PlayerLayerUIView, coordinator: Coordinator) {
         if !coordinator.isPiPActive {
             coordinator.detachPiP()
+            uiView.playback?.detachVideoLayer(uiView.playerLayer)
             uiView.playerLayer.player = nil
         }
     }
 
     final class PlayerLayerUIView: UIView {
+        weak var playback: TriboonPlaybackCoordinator?
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
     }
 
+    @MainActor
     final class Coordinator: NSObject, AVPictureInPictureControllerDelegate {
         private let pipBridge: IOSPiPBridge
         var onPiPStateChange: (Bool) -> Void
@@ -1331,10 +1338,8 @@ private struct IOSVideoLayerView: UIViewRepresentable {
             ctrl.delegate = self
             ctrl.canStartPictureInPictureAutomaticallyFromInline = true
             pipController = ctrl
-            Task { @MainActor [weak self] in
-                self?.pipBridge.controller = ctrl
-                self?.pipBridge.isPossible = ctrl.isPictureInPicturePossible
-            }
+            pipBridge.controller = ctrl
+            pipBridge.isPossible = ctrl.isPictureInPicturePossible
             possibleObs = ctrl.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] observed, _ in
                 let possible = observed.isPictureInPicturePossible
                 Task { @MainActor [weak self] in
@@ -1348,37 +1353,41 @@ private struct IOSVideoLayerView: UIViewRepresentable {
             possibleObs = nil
             pipController?.delegate = nil
             pipController = nil
-            Task { @MainActor [weak self] in
-                self?.pipBridge.controller = nil
-                self?.pipBridge.isPossible = false
-            }
+            pipBridge.controller = nil
+            pipBridge.isPossible = false
         }
 
-        func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-            isRestoringFromPiP = false
-            isPiPActive = true
-            onPiPStateChange(true)
-        }
-
-        func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-            isPiPActive = false
-            if isRestoringFromPiP {
+        nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            MainActor.assumeIsolated {
                 isRestoringFromPiP = false
-                onPiPStateChange(false)
-            } else {
-                detachPiP()
-                onPiPClosed()
+                isPiPActive = true
+                onPiPStateChange(true)
             }
         }
 
-        func pictureInPictureController(
+        nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+            MainActor.assumeIsolated {
+                isPiPActive = false
+                if isRestoringFromPiP {
+                    isRestoringFromPiP = false
+                    onPiPStateChange(false)
+                } else {
+                    detachPiP()
+                    onPiPClosed()
+                }
+            }
+        }
+
+        nonisolated func pictureInPictureController(
             _ pictureInPictureController: AVPictureInPictureController,
             restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
         ) {
-            isRestoringFromPiP = true
-            isPiPActive = false
-            onPiPStateChange(false)
-            completionHandler(true)
+            MainActor.assumeIsolated {
+                isRestoringFromPiP = true
+                isPiPActive = false
+                onPiPStateChange(false)
+                completionHandler(true)
+            }
         }
     }
 }

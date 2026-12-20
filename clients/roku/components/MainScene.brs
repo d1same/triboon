@@ -33,6 +33,14 @@ sub init()
     m.vodCandidateIdx = 0
     m.liveChannels = []
     m.liveChannelPos = -1
+    diPref = CreateObject("roDeviceInfo")
+    prefUuid = ""
+    if diPref <> invalid then prefUuid = diPref.GetRandomUUID()
+    if prefUuid = invalid or prefUuid = "" then prefUuid = CreateObject("roDateTime").AsSeconds().ToStr()
+    m.prefWriterId = "roku_" + Left(prefUuid, 16)
+    m.prefWriteSeq = 0
+    m.watchWriterId = "roku_w_" + Left(prefUuid, 16)
+    m.watchWriteSeq = 0
     m.pendingTasks = {}
     m.homeRowsCache = {}
     m.discoverTabCache = {}
@@ -61,6 +69,7 @@ sub init()
     m.playSeq = 0
     m.activePlaySeq = 0
     m.issueSeq = 0
+    m.playStopSeq = 0
     m.suppressNextOk = false
     m.suppressOkTimer = CreateObject("roTimespan")
     m.epgReqKey = ""
@@ -94,6 +103,7 @@ sub init()
     m.sourcePickCandidates = []
     m.sourcePickCtx = invalid
     m.filterBtnIdx = 0
+    resetWatchlistFilters()
     m.catalogFilters = {
         movies: { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All" },
         tv: { genreId: "", genreName: "All", sortKey: "default", sortLabel: "Default", watchFilter: "all", watchLabel: "All" }
@@ -257,6 +267,13 @@ sub bindNodes()
     m.seasonTabs = m.top.findNode("seasonTabs")
     m.episodeRows = m.top.findNode("episodeRows")
     m.detailExtraRows = m.top.findNode("detailExtraRows")
+    m.personView = m.top.findNode("personView")
+    m.personStatus = m.top.findNode("personStatus")
+    m.personPhoto = m.top.findNode("personPhoto")
+    m.personGrid = m.top.findNode("personGrid")
+    m.personGrid.observeField("itemFocused", "onPersonWorkFocused")
+    m.personGrid.observeField("itemSelected", "onPersonWorkSelected")
+    m.person = invalid
     m.detailActions = []
     m.detailHasExtras = false
     m.watchlistMap = {}
@@ -329,6 +346,7 @@ sub bindNodes()
     m.qcPollTimer = m.top.findNode("qcPollTimer")
     m.watchSaveTimer = m.top.findNode("watchSaveTimer")
     m.hudTickTimer = m.top.findNode("hudTickTimer")
+    m.bufWatchdogTimer = m.top.findNode("bufWatchdogTimer")
     m.heroBackdropTimer = m.top.findNode("heroBackdropTimer")
     m.searchDebounceTimer = m.top.findNode("searchDebounceTimer")
     m.channelStore = m.top.findNode("channelStore")
@@ -421,6 +439,9 @@ sub setupControls()
     m.watchSaveTimer.observeField("fire", "onWatchSaveTick")
     if m.hudTickTimer <> invalid
         m.hudTickTimer.observeField("fire", "onHudTick")
+    end if
+    if m.bufWatchdogTimer <> invalid
+        m.bufWatchdogTimer.observeField("fire", "onBufWatchdogFire")
     end if
     if m.heroBackdropTimer <> invalid
         m.heroBackdropTimer.observeField("fire", "onHeroBackdropTick")
@@ -739,20 +760,40 @@ sub handleProfilePrefs(res as Object)
                     loaded.Push({ idx: Int(Val(rItem.idx.ToStr())), id: rChId, title: rTitle, chPos: -1 })
                 end if
             end for
+            m.liveRecentChannels = loaded
             if loaded.Count() > 0
-                m.liveRecentChannels = loaded
                 m.lastLiveChannel = loaded[0]
+            else
+                m.lastLiveChannel = invalid
             end if
         end if
     end if
 end sub
+
+function nextPrefWriteSeq() as Integer
+    if m.prefWriteSeq = invalid then m.prefWriteSeq = 0
+    m.prefWriteSeq = m.prefWriteSeq + 1
+    return m.prefWriteSeq
+end function
+
+function nextRecentPrefWriteSeq() as Integer
+    if m.recentPrefWriteSeq = invalid then m.recentPrefWriteSeq = 0
+    m.recentPrefWriteSeq = m.recentPrefWriteSeq + 1
+    return m.recentPrefWriteSeq
+end function
+
+function nextWatchWriteSeq() as Integer
+    if m.watchWriteSeq = invalid then m.watchWriteSeq = 0
+    m.watchWriteSeq = m.watchWriteSeq + 1
+    return m.watchWriteSeq
+end function
 
 sub saveMenuPrefs()
     if m.menuPrefs = invalid then m.menuPrefs = defaultMenuPrefsObject()
     m.menuPrefs = normalizeMenuPrefsObject(m.menuPrefs)
     jsonStr = FormatJson(m.menuPrefs)
     TriboonRegWrite("menu_prefs_" + m.profileId, jsonStr)
-    apiRequest("save_profile_prefs", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { menu: jsonStr } }, true, 12)
+    apiRequest("save_profile_prefs", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { menu: jsonStr }, writerId: m.prefWriterId, seq: nextPrefWriteSeq() }, true, 12)
     rebuildSidebarWithLibraries(m.librariesMeta)
     stillVisible = false
     for each tk in m.tabKeys
@@ -1251,6 +1292,13 @@ end sub
 sub showView(name as String)
     prevView = m.activeView
     m.activeView = name
+    if name <> "detail" and name <> "player" then clearPerson()
+    ' Release paged episode data and stop in-flight lookups on Back. The
+    ' player still needs this detail for Next, watch state and its return.
+    if prevView = "detail" and name <> "player" and name <> "detail"
+        clearDetailRequests()
+        m.detailContext = invalid
+    end if
     if prevView <> name and (name = "detail" or name = "player")
         markListSelectionGuard()
     end if
@@ -1271,6 +1319,7 @@ sub showView(name as String)
     if name <> "player"
         m.watchSaveTimer.control = "stop"
         if m.hudTickTimer <> invalid then m.hudTickTimer.control = "stop"
+        if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
         m.hudVisible = false
         hidePlaybackSpinner()
     end if
@@ -1352,14 +1401,19 @@ end sub
 ' BACKGROUND API TASK DISPATCH
 ' =============================================================================
 
-sub apiRequest(tag as String, method as String, path as String, body as Object, authenticated as Boolean, timeoutSec = 15 as Integer)
+sub cancelApiTask(tag as String)
     if m.pendingTasks.DoesExist(tag)
         oldTask = m.pendingTasks[tag]
         if oldTask <> invalid
             oldTask.unobserveField("response")
             oldTask.control = "STOP"
         end if
+        m.pendingTasks.Delete(tag)
     end if
+end sub
+
+sub apiRequest(tag as String, method as String, path as String, body as Object, authenticated as Boolean, timeoutSec = 15 as Integer)
+    cancelApiTask(tag)
     task = CreateObject("roSGNode", "TriboonApiTask")
     task.requestTag = tag
     task.method = method
@@ -1386,30 +1440,29 @@ function isCancellableTabTaskTag(tag as String) as Boolean
     if Left(tag, 9) = "discover_" or Left(tag, 9) = "disc_tab_" then return true
     if Left(tag, 8) = "cal_tab_" or Left(tag, 7) = "cal_tv_" then return true
     if Left(tag, 9) = "lib_view_" or Left(tag, 8) = "lib_row_" then return true
-    if Left(tag, 11) = "iptv_guide_" or tag = "iptv_epg" or tag = "iptv_channels" then return true
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "search_trending" or tag = "iptv_channels_search" then return true
+    if Left(tag, 11) = "iptv_guide_" or tag = "iptv_epg" or Left(tag, 9) = "iptv_epg_" or tag = "iptv_channels" then return true
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "search_trending" or tag = "iptv_channels_search" or tag = "watch_local_lookup" then return true
     if Left(tag, 7) = "movies_" or Left(tag, 3) = "tv_" then return true
     return false
 end function
 
 sub cancelTabTasks()
+    m.pendingWatchResume = invalid
     if m.pendingTasks = invalid then return
     toStop = []
     for each tk in m.pendingTasks.Keys()
         if isCancellableTabTaskTag(tk) then toStop.Push(tk)
     end for
     for each tk in toStop
-        t = m.pendingTasks[tk]
-        if t <> invalid
-            t.unobserveField("response")
-            t.control = "STOP"
-        end if
-        m.pendingTasks.Delete(tk)
+        cancelApiTask(tk)
     end for
 end sub
 
 sub clearUserSessionCaches()
     cancelTabTasks()
+    resetWatchlistFilters()
+    m.watchlistRows = invalid
+    m.watchlistView = []
     m.watchedMap = {}
     m.watchedShowIds = {}
     m.watchedItems = []
@@ -1454,6 +1507,12 @@ sub onApiResponse(event as Object)
     tag = res.tag
     srcNode = event.getRoSGNode()
     if srcNode <> invalid then srcNode.unobserveField("response")
+    ' A canceled task can already have a response queued. Only the current
+    ' request may populate the catalog, episode list or release picker.
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
+        if not m.pendingTasks.DoesExist(tag) then return
+        if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
+    end if
     if tag <> invalid and m.pendingTasks.DoesExist(tag)
         curTask = m.pendingTasks[tag]
         if curTask = invalid or srcNode = invalid or curTask.isSameNode(srcNode)
@@ -1488,7 +1547,7 @@ sub onApiResponse(event as Object)
         handleProfilePinVerify(res)
     else if tag = "profile_prefs"
         handleProfilePrefs(res)
-    else if tag = "save_profile_prefs"
+    else if tag = "save_profile_prefs" or tag = "save_profile_prefs_live_recent"
         ' Persisted remotely to /api/me/prefs; local registry already updated.
     else if tag = "home_watch_local_art"
         handleWatchArtLookup(res)
@@ -1502,10 +1561,13 @@ sub onApiResponse(event as Object)
         handleCalendarTabResponse(tag, res)
     else if tag = "watchlist_toggle"
         handleWatchlistToggle(res)
-    else if tag = "trailer_resolve"
-        handleTrailerResolve(res)
+    else if tag = "trailer_resolve" or Left(tag, 16) = "trailer_resolve_"
+        handleTrailerResolve(tag, res)
     else if tag = "play_tracks" or Left(tag, 12) = "play_tracks_"
         handlePlayTracks(tag, res)
+        if tag = ("play_tracks_" + m.activePlaySeq.ToStr()) then requestEpisodePartChapters()
+    else if Left(tag, 14) = "part_chapters_"
+        handleEpisodePartChapters(tag, res)
     else if Left(tag, 5) = "home_"
         if tag = "home_libs"
             handleHomeLibrariesList(res)
@@ -1538,13 +1600,13 @@ sub onApiResponse(event as Object)
         handleIptvGuide(res)
     else if tag = "iptv_fav"
         handleIptvFav(res)
-    else if tag = "iptv_epg"
-        handleIptvEpg(res)
-    else if tag = "iptv_play"
-        handleIptvPlay(res)
+    else if tag = "iptv_epg" or Left(tag, 9) = "iptv_epg_"
+        handleIptvEpg(tag, res)
+    else if tag = "iptv_play" or Left(tag, 10) = "iptv_play_"
+        handleIptvPlay(tag, res)
     else if tag = "sources_search"
         handleSourcesSearch(res)
-    else if tag = "watch_remove"
+    else if tag = "watch_remove" or Left(tag, 13) = "watch_remove_"
         handleWatchRemove(res)
     else if tag = "search_multi" or tag = "search_local"
         handleSearchResults(tag, res)
@@ -1552,13 +1614,17 @@ sub onApiResponse(event as Object)
         handleSearchTrending(res)
     else if tag = "tmdb_detail"
         handleTmdbDetail(res)
+    else if tag = "tmdb_person"
+        handleTmdbPerson(res)
     else if tag = "local_tmdb_detail"
         handleLocalTmdbDetail(res)
     else if tag = "tmdb_season"
         handleTmdbSeason(res)
-    else if tag = "play_vod"
-        handlePlayVodResponse(res)
-    else if tag = "play_stop" or Left(tag, 11) = "roku_issue_"
+    else if tag = "play_vod" or Left(tag, 9) = "play_vod_"
+        handlePlayVodResponse(tag, res)
+    else if Left(tag, 7) = "hls_kf_"
+        handleHlsKeyframe(tag, res)
+    else if tag = "play_stop" or Left(tag, 10) = "play_stop_" or Left(tag, 11) = "roku_issue_"
         ' Fire-and-forget playback stop / diagnostic beacon.
     end if
 end sub
@@ -1620,6 +1686,7 @@ end sub
 
 sub startQuickConnect()
     m.qcCode = ""
+    m.qcSecret = ""
     m.qcCodeLabel.text = "Requesting..."
     m.loginStatus.text = "Requesting 6-digit Quick Connect code..."
     apiRequest("qc_create", "POST", "/api/quickconnect", { deviceName: "Roku TV" }, false, 10)
@@ -1632,6 +1699,8 @@ sub handleQuickConnectCreate(res as Object)
         return
     end if
     m.qcCode = res.data.code.ToStr()
+    m.qcSecret = ""
+    if res.data.secret <> invalid then m.qcSecret = res.data.secret.ToStr()
     m.qcCodeLabel.text = m.qcCode
     m.loginStatus.text = "Waiting for approval in Triboon..."
     m.qcPollTimer.control = "start"
@@ -1639,7 +1708,11 @@ end sub
 
 sub onQuickConnectPollTick()
     if m.activeView <> "login" or m.qcCode = "" then return
-    apiRequest("qc_poll", "GET", "/api/quickconnect/" + m.qcCode, invalid, false, 8)
+    pollUrl = "/api/quickconnect/" + m.qcCode
+    if m.qcSecret <> invalid and m.qcSecret <> ""
+        pollUrl = pollUrl + "?secret=" + m.qcSecret.EncodeUriComponent()
+    end if
+    apiRequest("qc_poll", "GET", pollUrl, invalid, false, 8)
 end sub
 
 sub handleQuickConnectPoll(res as Object)
@@ -1850,6 +1923,11 @@ sub focusActiveBrowseContent()
         return
     end if
     if isGridTabKey(m.activeTab) and m.browseGrid <> invalid and m.browseGrid.visible
+        if m.activeTab = "watchlist" and m.watchlistRows <> invalid and not m.browseHasRows
+            m.browseFilterBar.setFocus(true)
+            updateBrowseFilterBarVisuals(true)
+            return
+        end if
         m.browseGrid.setFocus(true)
     else if m.browseRows <> invalid
         m.browseRows.setFocus(true)
@@ -1858,6 +1936,9 @@ end sub
 
 sub loadTab(tabKey as String)
     cancelTabTasks()
+    m.watchlistRows = invalid
+    m.watchlistView = []
+    m.filterBtnIdx = 0
     m.activeTab = tabKey
     activeIdx = 1
     if activeIdx >= m.tabKeys.Count() then activeIdx = 0
@@ -1903,7 +1984,6 @@ sub loadTab(tabKey as String)
     end if
     isLiveTab = (tabKey = "livetv")
     isSearchTab = (tabKey = "search")
-    isCatalogTab = isCatalogTabKey(tabKey)
     isGridTab = isGridTabKey(tabKey)
     if m.liveGuideView <> invalid
         m.liveGuideView.visible = isLiveTab
@@ -1915,21 +1995,18 @@ sub loadTab(tabKey as String)
         m.searchDebounceTimer.control = "stop"
     end if
     if m.browseFilterBar <> invalid
-        m.browseFilterBar.visible = isCatalogTab
+        m.browseFilterBar.visible = isGridTab
     end if
     m.browseRows.visible = (not isLiveTab and not isSearchTab and not isGridTab)
     if m.browseGrid <> invalid
         m.browseGrid.visible = (not isLiveTab and not isSearchTab and isGridTab)
-        if isCatalogTab
+        if isGridTab
             m.browseGrid.translation = [128, 292]
         else
             m.browseGrid.translation = [128, 258]
         end if
     end if
-    if isCatalogTab
-        ensureTabFilter(tabKey)
-        updateBrowseFilterBarVisuals(false)
-    end if
+    if isGridTab then updateBrowseFilterBarVisuals(false)
     if tabKey <> "search" and m.activeView = "browse"
         focusActiveBrowseContent()
     end if
@@ -2235,19 +2312,30 @@ sub handleWatchlistToggle(res as Object)
     end if
     if m.activeView = "detail" and m.detailContext <> invalid
         refreshDetailActionBar()
-    else if m.activeView = "browse" and m.activeTab = "watchlist"
+    end if
+    if m.activeTab = "watchlist"
         apiRequest("tab_watchlist", "GET", "/api/watchlist", invalid, true, 12)
     end if
 end sub
+
+function watchlistMediaType(w as Object) as String
+    key = LCase(w.key.ToStr())
+    kind = ""
+    if w.meta.type <> invalid then kind = LCase(w.meta.type.ToStr())
+    if Left(key, 10) = "audiobook:" or kind = "audiobook" then return ""
+    if Left(key, 8) = "tmdb:tv:" then return "tv"
+    if Left(key, 11) = "tmdb:movie:" then return "movie"
+    if kind = "tv" or kind = "series" or kind = "show" or kind = "episode" then return "tv"
+    return "movie"
+end function
 
 function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
     if parent = invalid or w = invalid or w.key = invalid then return false
     wk = w.key.ToStr()
     meta = w.meta
     if meta = invalid then return false
-    wType = ""
-    if meta.type <> invalid then wType = LCase(meta.type.ToStr())
-    if Left(LCase(wk), 10) = "audiobook:" or wType = "audiobook" then return false
+    wType = watchlistMediaType(w)
+    if wType = "" then return false
     rawTitle = "Saved"
     if meta.title <> invalid and meta.title.ToStr() <> "" then rawTitle = meta.title.ToStr()
     wPoster = ""
@@ -2277,13 +2365,11 @@ function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
     if tmdbIdNum = 0 and Left(LCase(wk), 5) = "tmdb:"
         kp = wk.Split(":")
         if kp.Count() >= 3
-            wType = LCase(kp[1])
             tmdbIdNum = Int(Val(kp[2]))
         end if
     end if
     if tmdbIdNum > 0
-        mType = "movie"
-        if wType = "tv" or wType = "series" then mType = "tv"
+        mType = wType
         pPath = ""
         if meta.poster <> invalid then pPath = meta.poster.ToStr()
         item = parent.createChild("ContentNode")
@@ -2306,7 +2392,7 @@ function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
         return true
     else if meta.libId <> invalid and meta.idx <> invalid
         locKind = "movie"
-        if wType = "tv" or wType = "series" or wType = "show" then locKind = "show"
+        if wType = "tv" then locKind = "show"
         item = parent.createChild("ContentNode")
         item.title = TriboonFormatText(rawTitle)
         if wPoster <> "" then item.HDPosterUrl = wPoster
@@ -2332,30 +2418,107 @@ function appendWatchlistItemToParent(parent as Object, w as Dynamic) as Boolean
     return false
 end function
 
+sub resetWatchlistFilters()
+    m.watchlistType = "All"
+    m.watchlistSort = "Newest"
+end sub
+
+sub openWatchlistPicker(kind as String)
+    if kind = "type"
+        choices = ["All", "Movies", "TV Shows"]
+        labels = ["All titles", "Movies", "TV shows"]
+        prompt = "Show titles"
+        current = m.watchlistType
+    else
+        choices = ["Newest", "Oldest", "A–Z", "Z–A"]
+        labels = ["Newest added", "Oldest added", "Title A–Z", "Title Z–A"]
+        prompt = "Sort Watchlist"
+        current = m.watchlistSort
+    end if
+    acts = []
+    for each choice in choices
+        acts.Push({ act: "watchlist_filter", kind: kind, value: choice })
+    end for
+    showActionMenu(prompt, "Current: " + current, labels, acts)
+end sub
+
 sub handleWatchlistTab(res as Object)
-    if res.ok and res.data <> invalid and type(res.data) = "roArray"
-        m.watchlistMap = {}
-        for each w in res.data
-            if w <> invalid and w.key <> invalid and w.key.ToStr() <> ""
-                m.watchlistMap[w.key.ToStr()] = true
-            end if
-        end for
-    end if
     if m.activeTab <> "watchlist" or m.browseGrid = invalid then return
-    gridRoot = CreateObject("roSGNode", "ContentNode")
-    added = 0
-    if res.ok and res.data <> invalid and type(res.data) = "roArray"
-        for each w in res.data
-            if appendWatchlistItemToParent(gridRoot, w) then added = added + 1
-        end for
+    if not res.ok or type(res.data) <> "roArray"
+        m.browseStatus.text = "Could not load Watchlist. Select Watchlist again to retry."
+        return
     end if
+    m.watchlistRows = res.data
+    m.watchlistMap = {}
+    for each w in m.watchlistRows
+        if w <> invalid and w.key <> invalid and w.key.ToStr() <> ""
+            m.watchlistMap[w.key.ToStr()] = true
+        end if
+    end for
+    renderWatchlistGrid()
+end sub
+
+' The server returns newest added first. Keep that array and the membership map intact.
+' Only the view is sorted, so switching back to Date added requires no extra API calls.
+function watchlistProjection(rows as Object, showType as String, order as String) as Object
+    view = []
+    alphabetical = (order = "A–Z" or order = "Z–A")
+    undated = []
+    for each w in rows
+        if w = invalid or w.key = invalid or w.meta = invalid then continue for
+        media = watchlistMediaType(w)
+        if media = "" then continue for
+        if showType = "Movies" and media <> "movie" then continue for
+        if showType = "TV Shows" and media <> "tv" then continue for
+        entry = { row: w }
+        if alphabetical
+            entry.title = "Saved"
+            if w.meta.title <> invalid then entry.title = w.meta.title.ToStr().Trim()
+        else if w.addedAt = invalid or Val(w.addedAt.ToStr()) <= 0
+            undated.Push(entry)
+            continue for
+        end if
+        view.Push(entry)
+    end for
+    if alphabetical then view.SortBy("title", "i")
+    if order = "Oldest" or order = "Z–A"
+        lo = 0
+        hi = view.Count() - 1
+        while lo < hi
+            saved = view[lo]
+            view[lo] = view[hi]
+            view[hi] = saved
+            lo = lo + 1
+            hi = hi - 1
+        end while
+    end if
+    view.Append(undated)
+    return view
+end function
+
+' A Watchlist can hold 5,000 titles. Build at most eight rows of poster nodes per batch.
+sub appendWatchlistBatch(gridRoot as Object)
+    count = m.watchlistView.Count()
+    added = 0
+    while m.watchlistCursor < count and added < 56
+        idx = m.watchlistCursor
+        m.watchlistCursor = m.watchlistCursor + 1
+        if appendWatchlistItemToParent(gridRoot, m.watchlistView[idx].row) then added = added + 1
+    end while
+end sub
+
+sub renderWatchlistGrid()
+    if m.activeTab <> "watchlist" or m.watchlistRows = invalid or m.browseGrid = invalid then return
+    m.watchlistView = watchlistProjection(m.watchlistRows, m.watchlistType, m.watchlistSort)
+    m.watchlistCursor = 0
+    gridRoot = CreateObject("roSGNode", "ContentNode")
+    appendWatchlistBatch(gridRoot)
     m.browseGrid.content = gridRoot
-    if added > 0
+    if gridRoot.getChildCount() > 0
         m.browseHasRows = true
         m.browseStatus.text = ""
         m.browseGrid.jumpToItem = 0
         syncBrowseHeroToFocused()
-        if m.activeView = "browse" and not m.navBar.isInFocusChain() then m.browseGrid.setFocus(true)
     else
         m.browseHasRows = false
         m.browseHeroTitle.text = "WATCHLIST"
@@ -2368,6 +2531,14 @@ sub handleWatchlistTab(res as Object)
             m.browseBackdrop.uri = ""
         end if
         m.browseStatus.text = "Your Watchlist is empty. Open any movie or show and select Watchlist to save it here."
+        if m.watchlistType <> "All" and m.watchlistRows.Count() > 0
+            m.browseStatus.text = "No matches. Change Type or select Reset to see all saved titles."
+        end if
+        m.filterBtnIdx = 0
+    end if
+    if m.activeView = "browse" and not m.navBar.isInFocusChain()
+        updateBrowseFilterBarVisuals(false)
+        focusActiveBrowseContent()
     end if
 end sub
 
@@ -2841,15 +3012,22 @@ end function
 
 sub updateBrowseFilterBarVisuals(barHasFocus as Boolean)
     if m.browseFilterBar = invalid then return
-    if not isCatalogTabKey(m.activeTab) then return
-    ensureTabFilter(m.activeTab)
-    f = m.catalogFilters[m.activeTab]
-    if f = invalid then return
-    if m.filterLbls[0] <> invalid then m.filterLbls[0].text = "Genre: " + f.genreName
-    if m.filterLbls[1] <> invalid then m.filterLbls[1].text = "Sort: " + f.sortLabel
-    if m.filterLbls[2] <> invalid then m.filterLbls[2].text = "Status: " + f.watchLabel
-    isDefaultSort = (f.sortKey = "default" or f.sortKey = "added.desc")
-    act = [(f.genreId <> ""), (not isDefaultSort), (f.watchFilter <> "all")]
+    if not isGridTabKey(m.activeTab) then return
+    if m.activeTab = "watchlist"
+        m.filterLbls[0].text = "Type: " + m.watchlistType
+        m.filterLbls[1].text = "Sort: " + m.watchlistSort
+        m.filterLbls[2].text = "Reset"
+        act = [(m.watchlistType <> "All"), (m.watchlistSort <> "Newest"), false]
+    else
+        ensureTabFilter(m.activeTab)
+        f = m.catalogFilters[m.activeTab]
+        if f = invalid then return
+        if m.filterLbls[0] <> invalid then m.filterLbls[0].text = "Genre: " + f.genreName
+        if m.filterLbls[1] <> invalid then m.filterLbls[1].text = "Sort: " + f.sortLabel
+        if m.filterLbls[2] <> invalid then m.filterLbls[2].text = "Status: " + f.watchLabel
+        isDefaultSort = (f.sortKey = "default" or f.sortKey = "added.desc")
+        act = [(f.genreId <> ""), (not isDefaultSort), (f.watchFilter <> "all")]
+    end if
     for i = 0 to 2
         foc = barHasFocus and (i = m.filterBtnIdx)
         if m.filterBgs[i] <> invalid
@@ -3411,18 +3589,29 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
         if w.watched <> true and w.hidden <> true
             playPos = 0.0
             playDur = 0.0
+            traktPct = 0.0
             if w.position <> invalid then playPos = Val(w.position.ToStr())
             if w.duration <> invalid then playDur = Val(w.duration.ToStr())
+            if w.traktPct <> invalid then traktPct = Val(w.traktPct.ToStr())
             prog = 0.0
             if playDur > 1 then prog = playPos / playDur
             meta = w.meta
+            if playPos < 15 and traktPct >= 2 and traktPct < 94
+                prog = traktPct / 100.0
+                if playDur > 30
+                    playPos = Int(playDur * prog)
+                else if meta <> invalid and meta.runtime <> invalid and Val(meta.runtime.ToStr()) > 1
+                    playDur = Val(meta.runtime.ToStr()) * 60.0
+                    playPos = Int(playDur * prog)
+                end if
+            end if
             wkRaw = ""
             if w.key <> invalid then wkRaw = LCase(w.key.ToStr())
             mTypeRaw = ""
             if meta <> invalid and meta.type <> invalid then mTypeRaw = LCase(meta.type.ToStr())
             ' Keep audiobooks out of video Continue Watching (matching web UI)
             if Left(wkRaw, 10) = "audiobook:" or mTypeRaw = "audiobook" then continue for
-            if playPos >= 15 and prog < 0.94 and meta <> invalid
+            if (playPos >= 15 or (traktPct >= 2 and traktPct < 94)) and prog < 0.94 and meta <> invalid
                 cwId = continueWatchingIdentityFor(w, meta)
                 if cwId <> "" and seenCw.DoesExist(cwId) then continue for
                 if cwId <> "" then seenCw[cwId] = true
@@ -3495,6 +3684,7 @@ sub addWatchRow(root as Object, rowTitle as String, watchRows as Dynamic)
                     watchKey: w.key,
                     resumePos: Int(playPos),
                     resumeDur: Int(playDur),
+                    traktPct: traktPct,
                     progress: prog,
                     year: wYear,
                     mediaType: wType,
@@ -4088,7 +4278,6 @@ sub onLiveGuideRowSelected()
     nd = m.liveGuideList.content.getChild(idx)
     if nd = invalid then return
     markListSelectionGuard()
-    m.liveChannelPos = idx
     rawTitle = nd.title
     if nd.HasField("rawName") and nd.rawName <> invalid and nd.rawName.ToStr() <> ""
         rawTitle = nd.rawName.ToStr()
@@ -4262,7 +4451,7 @@ end sub
 
 sub handleSearchResults(tag as String, res as Object)
     if m.activeTab <> "search" or Len(m.searchDraft.Trim()) < 2 then return
-    if m.searchReqQuery <> m.lastSearchQuery then return
+    if m.searchReqQuery <> m.lastSearchQuery or m.searchReqQuery <> m.searchDraft.Trim() then return
     if res.ok and res.data <> invalid
         m.searchCache[tag] = res.data
     else
@@ -4273,6 +4462,7 @@ end sub
 
 sub renderUnifiedSearchResults()
     if m.activeTab <> "search" then return
+    if m.lastSearchQuery <> m.searchDraft.Trim() then return
     if Len(m.lastSearchQuery.Trim()) < 2
         renderSearchEmptyState()
         return
@@ -4295,7 +4485,8 @@ sub renderUnifiedSearchResults()
                 nd = tmpParent.getChild(beforeCnt)
                 rawT = nd.title
                 if nd.HasField("rawTitle") and nd.rawTitle <> invalid and nd.rawTitle.ToStr() <> "" then rawT = nd.rawTitle.ToStr()
-                dk = "local:" + LCase(rawT)
+                ' Remakes and different libraries can share exactly the same title.
+                dk = "local:" + nd.libId.ToStr() + ":" + nd.localIdx.ToStr()
                 if not seenKey.DoesExist(dk)
                     seenKey[dk] = true
                     locTag = "Local"
@@ -4352,6 +4543,7 @@ sub renderUnifiedSearchResults()
                 rawName = "Channel"
                 if ch.name <> invalid and ch.name.ToStr() <> "" then rawName = ch.name.ToStr()
                 dk = "live:" + LCase(rawName)
+                if ch.id <> invalid and ch.id.ToStr() <> "" then dk = "live:" + ch.id.ToStr()
                 if not seenKey.DoesExist(dk)
                     seenKey[dk] = true
                     nd = tmpParent.createChild("ContentNode")
@@ -4561,7 +4753,11 @@ sub onBrowseGridItemFocused()
     item = m.browseGrid.content.getChild(idx)
     if item <> invalid then applyBrowseHeroItem(item)
     ' Trigger next pages smoothly when within 3 rows (21 posters) of the bottom of the grid
-    if Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
+    if m.activeTab = "watchlist"
+        if idx >= totalItems - 21 and m.watchlistCursor < m.watchlistView.Count()
+            appendWatchlistBatch(m.browseGrid.content)
+        end if
+    else if Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
         if idx >= totalItems - 21
             loadLibraryTabRows(m.activeTab, m.libViewItems.Count())
         end if
@@ -4653,7 +4849,7 @@ sub applyBrowseHeroItem(item as Object)
             cachedEpg = m.liveEpgCache[epgKey]
             if cachedEpg <> "" then ov = cachedEpg
         else
-            apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + item.channelIdx.ToStr() + "?cid=" + item.channelId.ToStr().EncodeUriComponent(), invalid, true, 8)
+            apiRequest("iptv_epg_browse", "GET", "/api/iptv/epg/" + item.channelIdx.ToStr() + "?cid=" + item.channelId.ToStr().EncodeUriComponent(), invalid, true, 8)
         end if
     else
         m.epgReqKey = ""
@@ -4707,6 +4903,10 @@ end sub
 
 sub openBrowseItem(item as Object)
     if item = invalid then return
+    if m.pendingWatchResume <> invalid
+        cancelApiTask("watch_local_lookup")
+        m.pendingWatchResume = invalid
+    end if
 
     kind = item.itemKind
     rawT = item.title
@@ -4792,14 +4992,6 @@ sub openBrowseItem(item as Object)
     end if
 
     if kind = "livetv"
-        m.liveChannelPos = -1
-        for i = 0 to m.liveChannels.Count() - 1
-            ch = m.liveChannels[i]
-            if ch <> invalid and ((ch.id <> invalid and ch.id.ToStr() = item.channelId) or ch.idx = item.channelIdx)
-                m.liveChannelPos = i
-                exit for
-            end if
-        end for
         tuneLiveChannel(item.channelIdx, item.channelId, rawT)
         return
     end if
@@ -4830,6 +5022,9 @@ sub openBrowseItem(item as Object)
         end if
         if locLib <> "" and locIdx >= 0
             startLocalPlayback(locLib, locIdx, rawT, wKey, resumeSec, meta)
+            if resumeSec <= 0 and item.traktPct <> invalid and Val(item.traktPct.ToStr()) > 1 and m.playContext <> invalid
+                m.playContext.startFraction = Val(item.traktPct.ToStr()) / 100.0
+            end if
             return
         end if
         if Left(LCase(wKey), 6) = "local:"
@@ -4878,6 +5073,9 @@ sub openBrowseItem(item as Object)
         if meta.year <> invalid and Val(meta.year.ToStr()) > 0 then yearNum = Int(Val(meta.year.ToStr()))
         if tmdbNum > 0
             startCatalogPlayback(qTitle, mType, yearNum, tmdbNum, seaNum, epNum, wKey, resumeSec, meta)
+            if resumeSec <= 0 and item.traktPct <> invalid and Val(item.traktPct.ToStr()) >= 2 and m.playContext <> invalid
+                m.playContext.startFraction = Val(item.traktPct.ToStr()) / 100.0
+            end if
         else
             m.browseStatus.text = "Open this item from its library to resume."
         end if
@@ -4940,7 +5138,16 @@ sub handleWatchLocalLookup(res as Object)
     end if
 end sub
 
+sub clearDetailRequests()
+    for each tag in ["tmdb_detail", "tmdb_season", "local_tmdb_detail", "local_show_eps", "sources_search"]
+        cancelApiTask(tag)
+    end for
+    m.sourcePickCtx = invalid
+    m.episodeRows.content = invalid
+end sub
+
 sub openTmdbDetail(item as Object, rawTitle as String)
+    clearDetailRequests()
     m.detailContext = {
         kind: "tmdb",
         tmdbId: Int(Val(item.tmdbId.ToStr())),
@@ -4956,6 +5163,7 @@ sub openTmdbDetail(item as Object, rawTitle as String)
         comingSoonLabel: "",
         trailer: invalid,
         activeSeason: 1,
+        unreleasedKeys: {},
         seasons: []
     }
     if item.HasField("voteAverage") and item.voteAverage <> invalid
@@ -5113,6 +5321,14 @@ sub refreshDetailActionBar()
         acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
         acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
     end if
+    if m.detailContext.kind = "tmdb"
+        playKey = "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
+        if m.detailContext.mediaType = "tv" then playKey = playKey + ":s" + sNum.ToStr() + "e1"
+        if detailIsUnreleased(playKey)
+            acts[0].label = "Coming Soon"
+            acts[0].hint = "Not available to stream yet."
+        end if
+    end if
     setDetailActions(acts)
 end sub
 
@@ -5130,6 +5346,8 @@ sub buildDetailExtraRows(d as Object)
             if c = invalid or c.name = invalid or c.name.ToStr().Trim() = "" then continue for
             cn = castRow.createChild("ContentNode")
             actorName = c.name.ToStr().Trim()
+            personId = 0
+            if c.id <> invalid then personId = Int(Val(c.id.ToStr()))
             charName = ""
             if c.character <> invalid then charName = c.character.ToStr().Trim()
             cn.title = TriboonFormatText(actorName)
@@ -5138,6 +5356,7 @@ sub buildDetailExtraRows(d as Object)
             end if
             cn.addFields({
                 itemKind: "cast",
+                personId: personId,
                 actorName: actorName,
                 characterName: charName,
                 progress: 0.0
@@ -5241,6 +5460,7 @@ sub onDetailExtraFocused()
 end sub
 
 sub onDetailExtraSelected()
+    if m.activeView <> "detail" or m.personView.visible then return
     if m.detailExtraRows = invalid or m.detailExtraRows.content = invalid then return
     sel = m.detailExtraRows.rowItemSelected
     if sel = invalid or sel.Count() < 2 then return
@@ -5248,12 +5468,180 @@ sub onDetailExtraSelected()
     if row = invalid then return
     it = row.getChild(sel[1])
     if it = invalid then return
-    if it.HasField("itemKind") and it.itemKind = "tmdb"
+    if it.HasField("itemKind") and it.itemKind = "cast"
+        if it.personId > 0 then openPerson(it, sel)
+    else if it.HasField("itemKind") and it.itemKind = "tmdb"
         markListSelectionGuard()
         rawT = it.title
         if it.HasField("rawTitle") and it.rawTitle <> invalid and it.rawTitle <> "" then rawT = it.rawTitle.ToStr()
         openTmdbDetail(it, rawT)
     end if
+end sub
+
+function personWorkDate(dt as Dynamic, iso as Object) as String
+    unknown = "0000-00-00"
+    if dt = invalid then return unknown
+    stamp = dt.ToStr().Trim()
+    if not iso.IsMatch(stamp) then return unknown
+    yr = Int(Val(Left(stamp, 4)))
+    if yr = 0 then return unknown
+    if Len(stamp) = 4 then return stamp + "-00-00"
+    if Len(stamp) = 7 then return stamp + "-00"
+    mo = Int(Val(Mid(stamp, 6, 2)))
+    days = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if yr mod 4 = 0 and (yr mod 100 <> 0 or yr mod 400 = 0) then days[2] = 29
+    if Int(Val(Right(stamp, 2))) > days[mo] then return unknown
+    return stamp
+end function
+
+' Sort distinct ISO dates, not individual credits. Each bucket preserves TMDB's
+' order for ties. The shared grid appender deduplicates by type and id afterwards.
+function personWorksNewestFirst(credits as Object) as Object
+    dates = []
+    buckets = {}
+    iso = CreateObject("roRegex", "^[0-9]{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12][0-9]|3[01]))?)?$", "")
+    for each work in credits
+        if type(work) <> "roAssociativeArray" then continue for
+        if work.media_type <> "movie" and work.media_type <> "tv" then continue for
+        if work.id = invalid or work.adult = true then continue for
+        if (work.poster_path = invalid or work.poster_path = "") and (work.backdrop_path = invalid or work.backdrop_path = "") then continue for
+        dt = work.release_date
+        if work.media_type = "tv" then dt = work.first_air_date
+        stamp = personWorkDate(dt, iso)
+        ' Use the same date for the focused title and year as for ordering.
+        work.release_date = stamp
+        if not buckets.DoesExist(stamp)
+            dates.Push(stamp)
+            buckets[stamp] = []
+        end if
+        buckets[stamp].Push(work)
+    end for
+    dates.Sort()
+    works = []
+    for i = dates.Count() - 1 to 0 step -1
+        works.Append(buckets[dates[i]])
+    end for
+    return works
+end function
+
+sub clearPerson()
+    if m.person = invalid then return
+    cancelApiTask("tmdb_person")
+    m.person = invalid
+    m.personView.visible = false
+    m.personGrid.content = invalid
+    m.personPhoto.uri = ""
+end sub
+
+sub openPerson(actor as Object, selection as Object)
+    clearPerson()
+    m.person = { id: actor.personId, selection: selection, origin: invalid, works: [], cursor: 0, seen: {} }
+    m.top.findNode("personName").text = actor.title
+    m.personPhoto.uri = actor.HDPosterUrl
+    if m.personPhoto.uri = "" then m.personPhoto.uri = "pkg:/images/ui/triboon-mark.png"
+    m.personStatus.text = "Loading titles..."
+    m.personView.visible = true
+    m.personView.setFocus(true)
+    apiRequest("tmdb_person", "GET", "/api/tmdb/person/" + actor.personId.ToStr() + "?append_to_response=combined_credits", invalid, true, 12)
+end sub
+
+sub closePerson()
+    selection = m.person.selection
+    clearPerson()
+    m.episodeRows.visible = false
+    m.detailExtraRows.visible = true
+    m.detailExtraRows.jumpToRowItem = selection
+    m.detailExtraRows.setFocus(true)
+    onDetailExtraFocused()
+end sub
+
+sub handleTmdbPerson(res as Object)
+    if m.activeView <> "detail" or m.person = invalid or not m.personView.visible then return
+    if not res.ok or res.data = invalid or res.data.id <> m.person.id
+        m.personStatus.text = "Could not load titles. Press Back to return to the cast."
+        return
+    end if
+    m.personStatus.text = "No titles available. Press Back to return to the cast."
+    if res.data.combined_credits = invalid or type(res.data.combined_credits.cast) <> "roArray" then return
+    m.person.works = personWorksNewestFirst(res.data.combined_credits.cast)
+    grid = CreateObject("roSGNode", "ContentNode")
+    appendPersonBatch(grid)
+    if grid.getChildCount() = 0 then return
+    m.personGrid.content = grid
+    m.personGrid.jumpToItem = 0
+    m.personGrid.setFocus(true)
+    onPersonWorkFocused()
+end sub
+
+' Avoid creating hundreds of SceneGraph nodes up front for prolific actors.
+sub appendPersonBatch(grid as Object)
+    target = grid.getChildCount() + 56
+    while m.person.cursor < m.person.works.Count() and grid.getChildCount() < target
+        idx = m.person.cursor
+        work = m.person.works[idx]
+        m.person.works[idx] = invalid
+        m.person.cursor = idx + 1
+        if work.poster_path = invalid or work.poster_path = "" then work.poster_path = work.backdrop_path
+        appendTmdbItemToParent(grid, work, "", "all", m.person.seen)
+    end while
+end sub
+
+sub onPersonWorkFocused()
+    if m.person = invalid or not m.personView.visible or m.personGrid.content = invalid then return
+    idx = m.personGrid.itemFocused
+    grid = m.personGrid.content
+    if idx < 0 or idx >= grid.getChildCount() then return
+    work = grid.getChild(idx)
+    info = "Movie"
+    if work.mediaType = "tv" then info = "TV series"
+    if work.year > 0 then info = info + "   •   " + work.year.ToStr()
+    m.personStatus.text = info + "   •   " + work.title
+    if idx + 14 >= grid.getChildCount() and m.person.cursor < m.person.works.Count() then appendPersonBatch(grid)
+end sub
+
+sub onPersonWorkSelected()
+    if m.activeView <> "detail" or m.person = invalid or not m.personView.visible or m.personGrid.content = invalid then return
+    idx = m.personGrid.itemSelected
+    work = m.personGrid.content.getChild(idx)
+    if work = invalid then return
+    ' Retain one origin only. Exploring another actor replaces it instead of
+    ' growing an unbounded chain of detail, season and cast nodes.
+    m.person.origin = {
+        context: m.detailContext, poster: m.detailPoster.uri, extras: m.detailExtraRows.content,
+        seasons: m.seasonTabs.content, episodes: m.episodeRows.content, workIndex: idx,
+        badges: [m.detailBadgeLabels[0].text, m.detailBadgeLabels[1].text, m.detailBadgeLabels[2].text]
+    }
+    m.personView.visible = false
+    markListSelectionGuard()
+    openTmdbDetail(work, work.rawTitle)
+end sub
+
+sub returnToPerson()
+    clearDetailRequests()
+    saved = m.person.origin
+    m.person.origin = invalid
+    m.detailContext = saved.context
+    m.detailTitle.text = TriboonFormatText(saved.context.title)
+    m.detailPoster.uri = saved.poster
+    m.detailBackdrop.uri = saved.context.backdropUrl
+    setBadges(m.detailBadgeGroups, m.detailBadgeLabels, saved.badges)
+    setFormattedDescription(m.detailOverview, saved.context.overview, 50, 4)
+    m.seasonTabs.content = saved.seasons
+    m.seasonTabs.visible = (saved.seasons <> invalid)
+    m.episodeRows.content = saved.episodes
+    m.episodeRows.visible = false
+    m.detailHasExtras = true
+    m.detailExtraRows.content = saved.extras
+    m.detailExtraRows.translation = [82, 492]
+    if saved.seasons <> invalid
+        m.seasonTabs.jumpToRowItem = [0, saved.context.activeSeasonIdx]
+        m.detailExtraRows.translation = [82, 562]
+    end if
+    refreshDetailActionBar()
+    m.personView.visible = true
+    m.personGrid.jumpToItem = saved.workIndex
+    m.personGrid.setFocus(true)
+    onPersonWorkFocused()
 end sub
 
 sub toggleDetailWatchlist()
@@ -5291,13 +5679,14 @@ sub startTrailerPlayback()
     m.detailStatus.text = "Loading trailer..."
     m.playContext = { kind: "trailer", title: m.detailContext.title + " — Trailer", watchKey: "", startSec: 0, hlsOffsetSec: 0, originView: "detail", playSeq: m.playSeq }
     if tr.site = "vimeo"
-        apiRequest("trailer_resolve", "GET", "/api/trailer/vimeo/" + tr.key.EncodeUriComponent(), invalid, true, 15)
+        apiRequest("trailer_resolve_" + m.activePlaySeq.ToStr(), "GET", "/api/trailer/vimeo/" + tr.key.EncodeUriComponent(), invalid, true, 15)
     else
-        apiRequest("trailer_resolve", "GET", "/api/trailer/" + tr.key.EncodeUriComponent(), invalid, true, 15)
+        apiRequest("trailer_resolve_" + m.activePlaySeq.ToStr(), "GET", "/api/trailer/" + tr.key.EncodeUriComponent(), invalid, true, 15)
     end if
 end sub
 
-sub handleTrailerResolve(res as Object)
+sub handleTrailerResolve(tag as String, res as Object)
+    if tag <> "trailer_resolve" and tag <> ("trailer_resolve_" + m.activePlaySeq.ToStr()) then return
     if m.playContext = invalid or m.playContext.kind <> "trailer" or m.playContext.playSeq <> m.activePlaySeq then return
     if not res.ok or res.data = invalid or res.data.streamUrl = invalid or res.data.streamUrl.ToStr() = ""
         m.detailStatus.text = "Trailer unavailable right now."
@@ -5430,13 +5819,20 @@ sub selectSeasonByIndex(idx as Integer)
     m.detailContext.activeSeason = picked
     m.detailContext.activeSeasonIdx = idx
     syncSeasonTabSelection(idx)
-    updateTmdbTvButtons()
-    if m.episodeRows <> invalid then m.episodeRows.visible = true
     if m.detailExtraRows <> invalid then m.detailExtraRows.visible = false
     if prevSeason <> picked or m.episodeRows.content = invalid or m.episodeRows.content.getChildCount() = 0
+        m.detailContext.focusSeasonEpisodes = m.seasonTabs <> invalid and m.seasonTabs.isInFocusChain()
+        if prevSeason = picked and m.pendingTasks.DoesExist("tmdb_season") then return
+        cancelApiTask("sources_search")
+        m.sourcePickCtx = invalid
+        m.episodeRows.content = invalid
+        m.episodeRows.visible = false
         m.detailStatus.text = "Loading Season " + picked.ToStr() + "..."
         apiRequest("tmdb_season", "GET", "/api/tmdb/tv/" + m.detailContext.tmdbId.ToStr() + "/season/" + picked.ToStr(), invalid, true, 12)
+    else
+        m.episodeRows.visible = true
     end if
+    updateTmdbTvButtons()
 end sub
 
 sub onSeasonTabFocused()
@@ -5510,7 +5906,11 @@ sub updateLocalShowButtons()
 end sub
 
 sub handleTmdbSeason(res as Object)
-    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "tmdb" or m.detailContext.mediaType <> "tv" or not res.ok or res.data = invalid or res.data.episodes = invalid then return
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "tmdb" or m.detailContext.mediaType <> "tv" then return
+    if not res.ok or res.data = invalid or res.data.episodes = invalid
+        m.detailStatus.text = "Unable to load episodes. Select the season to retry."
+        return
+    end if
     seaNum = 1
     if m.detailContext.activeSeason <> invalid then seaNum = Int(Val(m.detailContext.activeSeason.ToStr()))
     if res.data.season_number <> invalid and Int(Val(res.data.season_number.ToStr())) <> seaNum then return
@@ -5518,6 +5918,8 @@ sub handleTmdbSeason(res as Object)
     row = root.createChild("ContentNode")
     row.title = "Season " + seaNum.ToStr() + " (" + res.data.episodes.Count().ToStr() + " Episodes)"
     for each ep in res.data.episodes
+        if ep = invalid or ep.episode_number = invalid then continue for
+        if ep.season_number <> invalid and Int(Val(ep.season_number.ToStr())) <> seaNum then continue for
         n = row.createChild("ContentNode")
         epNum = Int(Val(ep.episode_number.ToStr()))
         epRaw = "Episode " + epNum.ToStr()
@@ -5548,13 +5950,22 @@ sub handleTmdbSeason(res as Object)
             progress: 0.0
         })
     end for
+    if row.getChildCount() = 0
+        m.detailStatus.text = "No episodes listed for this season."
+        return
+    end if
     m.episodeRows.content = root
     m.episodeRows.visible = true
     refreshDetailActionBar()
     m.detailStatus.text = "Press DOWN to choose an episode"
+    if m.detailContext.focusSeasonEpisodes = true and m.activeView = "detail" and m.seasonTabs <> invalid and m.seasonTabs.isInFocusChain()
+        foc = m.seasonTabs.rowItemFocused
+        if foc <> invalid and foc.Count() > 1 and foc[1] = m.detailContext.activeSeasonIdx then m.episodeRows.setFocus(true)
+    end if
 end sub
 
 sub openLocalMovieDetail(item as Object, rawTitle as String)
+    clearDetailRequests()
     wk = ""
     if item.HasField("watchKey") and item.watchKey <> invalid then wk = item.watchKey.ToStr()
     locTmdb = 0
@@ -5607,6 +6018,7 @@ sub openLocalMovieDetail(item as Object, rawTitle as String)
 end sub
 
 sub openLocalShowDetail(item as Object, rawTitle as String)
+    clearDetailRequests()
     locTmdb = 0
     if item.HasField("tmdbId") and item.tmdbId <> invalid then locTmdb = Int(Val(item.tmdbId.ToStr()))
     locLibName = "Library"
@@ -5618,6 +6030,8 @@ sub openLocalShowDetail(item as Object, rawTitle as String)
         libId: item.libId,
         libName: locLibName,
         showIdx: Int(Val(item.localIdx.ToStr())),
+        episodeOffset: 0,
+        episodeItems: [],
         tmdbId: locTmdb,
         title: rawTitle,
         year: Int(Val(item.year.ToStr())),
@@ -5651,7 +6065,7 @@ sub openLocalShowDetail(item as Object, rawTitle as String)
     m.detailHasExtras = false
     refreshDetailActionBar()
     showView("detail")
-    apiRequest("local_show_eps", "GET", "/api/libraries/" + item.libId + "/items?showIdx=" + m.detailContext.showIdx.ToStr() + "&limit=200", invalid, true, 15)
+    requestLocalEpisodePage()
     if locTmdb > 0 and (locOv = "" or item.backdropUrl = invalid or item.backdropUrl = "")
         apiRequest("local_tmdb_detail", "GET", "/api/tmdb/tv/" + locTmdb.ToStr(), invalid, true, 10)
     end if
@@ -5679,8 +6093,21 @@ sub handleLocalTmdbDetail(res as Object)
     end if
 end sub
 
+sub requestLocalEpisodePage()
+    path = "/api/libraries/" + m.detailContext.libId + "/items?showIdx=" + m.detailContext.showIdx.ToStr()
+    apiRequest("local_show_eps", "GET", path + "&limit=200&offset=" + m.detailContext.episodeOffset.ToStr(), invalid, true, 15)
+end sub
+
 sub handleLocalShowEpisodes(res as Object)
-    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "local_show" or not res.ok or res.data = invalid or res.data.items = invalid then return
+    if (m.activeView <> "detail" and m.activeView <> "player") or m.detailContext = invalid or m.detailContext.kind <> "local_show" then return
+    if not res.ok or res.data = invalid or res.data.items = invalid
+        m.detailContext.episodeItems = invalid
+        m.detailStatus.text = "Unable to load episodes. Reopen this series to try again."
+        return
+    end if
+    pageStart = 0
+    if res.data.offset <> invalid then pageStart = Int(Val(res.data.offset.ToStr()))
+    if pageStart <> m.detailContext.episodeOffset or m.detailContext.episodeItems = invalid then return
     if res.data.show <> invalid
         sh = res.data.show
         if sh.overview <> invalid and sh.overview.ToStr().Trim() <> "" and (m.detailContext.overview = invalid or m.detailContext.overview = "")
@@ -5692,7 +6119,18 @@ sub handleLocalShowEpisodes(res as Object)
             m.detailBackdrop.uri = m.detailContext.backdropUrl
         end if
     end if
-    items = res.data.items
+    m.detailContext.episodeItems.Append(res.data.items)
+    ' A profile can hide entries on a page. Use the server's page width,
+    ' including for an empty filtered page, rather than the visible count.
+    pageWidth = 200
+    if res.data.limit <> invalid then pageWidth = Int(Val(res.data.limit.ToStr()))
+    if res.data.hasMore = true and pageWidth > 0 and pageWidth <= 200
+        m.detailContext.episodeOffset = pageStart + pageWidth
+        requestLocalEpisodePage()
+        return
+    end if
+    items = m.detailContext.episodeItems
+    m.detailContext.episodeItems = invalid
     if items.Count() = 0
         m.detailStatus.text = "No playable episodes found for this series."
         return
@@ -5818,6 +6256,7 @@ sub onEpisodeItemFocused()
     else
         m.detailStatus.text = ep.title
     end if
+    if ep.HasField("watchKey") and detailIsUnreleased(ep.watchKey) then m.detailStatus.text = "Coming Soon — " + m.detailStatus.text
     if ep.HasField("epOverview") and ep.epOverview <> invalid and ep.epOverview.ToStr().Trim() <> ""
         setFormattedDescription(m.detailOverview, ep.epOverview.ToStr(), 50, 4)
     else if m.detailContext <> invalid and m.detailContext.overview <> invalid and m.detailContext.overview <> ""
@@ -5995,6 +6434,7 @@ sub playEpisodeNodeAt(rowIdx as Integer, epIdx as Integer)
             episodeTitle: ep.epTitle,
             type: "tv",
             tmdbId: m.detailContext.tmdbId,
+            year: m.detailContext.year,
             season: seaNum,
             episode: epNum,
             poster: m.detailContext.posterPath,
@@ -6024,7 +6464,9 @@ function getNextEpisodeNode() as Dynamic
     if row = invalid then return invalid
     nxtIdx = m.playContext.episodeIndex + 1
     if nxtIdx < 0 or nxtIdx >= row.getChildCount() then return invalid
-    return row.getChild(nxtIdx)
+    nxt = row.getChild(nxtIdx)
+    if nxt <> invalid and nxt.HasField("watchKey") and detailIsUnreleased(nxt.watchKey) then return invalid
+    return nxt
 end function
 
 sub playNextEpisode()
@@ -6134,7 +6576,16 @@ sub showPlaybackLoadingScreen(title as String, statusMsg as String, isLive as Bo
     showView("player")
 end sub
 
+function detailIsUnreleased(key as String) as Boolean
+    if m.detailContext = invalid or m.detailContext.kind <> "tmdb" or m.detailContext.unreleasedKeys = invalid then return false
+    return m.detailContext.unreleasedKeys.DoesExist(key)
+end function
+
 sub startCatalogPlayback(title as String, mType as String, yearVal as Dynamic, tmdbId as Integer, seasonVal as Dynamic, epVal as Dynamic, watchKey as String, startSec as Integer, meta as Object, displayTitle = "" as String, pickKey = "" as String)
+    if m.activeView = "detail" and detailIsUnreleased(watchKey)
+        m.detailStatus.text = "Coming Soon — not available to stream yet."
+        return
+    end if
     m.playSeq = m.playSeq + 1
     m.activePlaySeq = m.playSeq
     originView = m.activeView
@@ -6161,7 +6612,7 @@ sub startCatalogPlayback(title as String, mType as String, yearVal as Dynamic, t
     if yearVal <> invalid and Int(Val(yearVal.ToStr())) > 0 then body.year = Int(Val(yearVal.ToStr()))
     if seasonVal <> invalid then body.season = Int(Val(seasonVal.ToStr()))
     if epVal <> invalid then body.ep = Int(Val(epVal.ToStr()))
-    apiRequest("play_vod", "POST", "/api/play", body, true, 60)
+    apiRequest("play_vod_" + m.activePlaySeq.ToStr(), "POST", "/api/play", body, true, 60)
 end sub
 
 sub startLocalPlayback(libId as String, localIdx as Integer, title as String, watchKey as String, startSec as Integer, meta as Object)
@@ -6178,7 +6629,7 @@ sub startLocalPlayback(libId as String, localIdx as Integer, title as String, wa
     showPlaybackLoadingScreen(title, loadMsg, false, resolveBackdropForPlayback(meta))
     m.playContext = { kind: "vod", title: title, watchKey: watchKey, startSec: startSec, hlsOffsetSec: 0, meta: meta, originView: originView, playSeq: m.playSeq }
     body = { profileId: m.profileId, client: "roku", caps: TriboonRokuCaps() }
-    apiRequest("play_vod", "POST", "/api/local/" + libId + "/" + localIdx.ToStr() + "/play", body, true, 30)
+    apiRequest("play_vod_" + m.activePlaySeq.ToStr(), "POST", "/api/local/" + libId + "/" + localIdx.ToStr() + "/play", body, true, 30)
 end sub
 
 function friendlyRokuError(raw as Dynamic, fallback as String) as String
@@ -6246,8 +6697,15 @@ sub reportRokuPlaybackIssue(kind as String, detail as String)
     apiRequest("roku_issue_" + m.issueSeq.ToStr(), "POST", "/api/playback-issue", payload, true, 8)
 end sub
 
-sub handlePlayVodResponse(res as Object)
-    if m.playContext = invalid or m.playContext.playSeq <> m.activePlaySeq then return
+sub handlePlayVodResponse(tag as String, res as Object)
+    tagMatches = (tag = "play_vod" or tag = ("play_vod_" + m.activePlaySeq.ToStr()))
+    if not tagMatches or m.playContext = invalid or m.playContext.kind <> "vod" or m.playContext.playSeq <> m.activePlaySeq
+        if res.ok and res.data <> invalid and res.data.sessionId <> invalid and res.data.sessionId.ToStr() <> ""
+            m.playStopSeq = (m.playStopSeq + 1) mod 16
+            apiRequest("play_stop_" + m.playStopSeq.ToStr(), "POST", "/api/play/stop", { sessionId: res.data.sessionId.ToStr(), client: "roku" }, true, 8)
+        end if
+        return
+    end if
     if not res.ok or res.data = invalid
         if res.status <> 401
             reportRokuPlaybackIssue("source", "api/play failed status=" + res.status.ToStr() + " err=" + res.error)
@@ -6263,6 +6721,9 @@ sub handlePlayVodResponse(res as Object)
     if res.data.sessionId <> invalid and res.data.sessionId.ToStr() <> ""
         m.playContext.sessionId = res.data.sessionId.ToStr()
     end if
+    if res.data.duration <> invalid and Val(res.data.duration.ToStr()) > 30
+        m.playContext.durationSec = Val(res.data.duration.ToStr())
+    end if
     if res.data.name <> invalid and res.data.name.ToStr() <> ""
         m.playContext.fileName = res.data.name.ToStr()
     else if res.data.candidate <> invalid and res.data.candidate.name <> invalid
@@ -6270,6 +6731,17 @@ sub handlePlayVodResponse(res as Object)
     end if
     startSec = 0
     if m.playContext <> invalid then startSec = m.playContext.startSec
+    ' Only a fresh play of a shared episode file can use its chapter boundary.
+    if startSec <= 0 and (m.playContext.startFraction = invalid or m.playContext.startFraction <= 0)
+        if type(res.data.episodePart) = "roAssociativeArray" then m.playContext.episodePart = res.data.episodePart
+    end if
+    if startSec <= 0 and m.playContext <> invalid and m.playContext.startFraction <> invalid and m.playContext.startFraction > 0
+        if res.data.duration <> invalid and Val(res.data.duration.ToStr()) > 30
+            startSec = Int(Val(res.data.duration.ToStr()) * m.playContext.startFraction)
+            m.playContext.startSec = startSec
+            m.playContext.startFraction = 0.0
+        end if
+    end if
     allowHlsTs = true
     if m.serverSupportsHlsTs = false then allowHlsTs = false
     m.vodCandidates = TriboonOrderedVodStreams(m.serverUrl, res.data, startSec, allowHlsTs)
@@ -6287,6 +6759,8 @@ sub handlePlayVodResponse(res as Object)
     m.detailStatus.text = ""
     m.browseStatus.text = ""
     m.playContext.subTracks = TriboonBuildSubtitleTracks(m.serverUrl, res.data, m.playContext.meta)
+    m.playContext.mountId = ""
+    if res.data.id <> invalid then m.playContext.mountId = res.data.id.ToStr()
     m.playContext.streamToken = ""
     if res.data.streamToken <> invalid then m.playContext.streamToken = res.data.streamToken.ToStr()
     m.playContext.subtitleBase = ""
@@ -6305,6 +6779,27 @@ end sub
 sub handlePlayTracks(tag as String, res as Object)
     if m.playContext = invalid or not res.ok or res.data = invalid then return
     if tag <> "play_tracks" and tag <> ("play_tracks_" + m.activePlaySeq.ToStr()) then return
+    if res.data.audio <> invalid and type(res.data.audio) = "roArray"
+        aList = []
+        aRel = 0
+        for each tr in res.data.audio
+            if tr <> invalid
+                lbl = "Audio " + (aRel + 1).ToStr()
+                if tr.label <> invalid and tr.label.ToStr() <> ""
+                    lbl = tr.label.ToStr()
+                else if tr.lang <> invalid and tr.lang.ToStr() <> ""
+                    lbl = UCase(tr.lang.ToStr())
+                    if tr.codec <> invalid and tr.codec.ToStr() <> "" then lbl = lbl + " (" + UCase(tr.codec.ToStr()) + ")"
+                end if
+                aList.Push({ rel: aRel, label: lbl })
+                aRel = aRel + 1
+            end if
+        end for
+        m.playContext.audioTracks = aList
+    end if
+    if res.data.duration <> invalid and Val(res.data.duration.ToStr()) > 30
+        m.playContext.durationSec = Val(res.data.duration.ToStr())
+    end if
     if res.data.skipSegments <> invalid and type(res.data.skipSegments) = "roArray"
         segs = []
         for each sg in res.data.skipSegments
@@ -6323,40 +6818,162 @@ sub handlePlayTracks(tag as String, res as Object)
         m.playerSkipUsed = {}
         updatePlayerSkipPill()
     end if
-    if m.playContext.subtitleBase = invalid or m.playContext.subtitleBase = "" or m.playContext.streamToken = invalid or m.playContext.streamToken = "" then return
-    if res.data.subs = invalid or type(res.data.subs) <> "roArray" then return
-    existing = m.playContext.subTracks
-    if existing = invalid then existing = []
-    tokEnc = m.playContext.streamToken.EncodeUriComponent()
-    added = false
-    for each s in res.data.subs
-        if s <> invalid and s.index <> invalid
-            codec = ""
-            if s.codec <> invalid then codec = LCase(s.codec.ToStr())
-            ' Skip bitmap PGS/VobSub tracks that cannot become SRT text captions
-            if codec = "hdmv_pgs_subtitle" or codec = "dvd_subtitle" or codec = "pgssub" then continue for
-            langCode = "eng"
-            lbl = "Embedded Subtitle"
-            if s.lang <> invalid and s.lang.ToStr() <> ""
-                langCode = LCase(Left(s.lang.ToStr(), 3))
-                lbl = UCase(s.lang.ToStr()) + " (Embedded)"
+    if m.playContext.subtitleBase <> invalid and m.playContext.subtitleBase <> "" and m.playContext.streamToken <> invalid and m.playContext.streamToken <> "" and res.data.subs <> invalid and type(res.data.subs) = "roArray"
+        existing = m.playContext.subTracks
+        if existing = invalid then existing = []
+        seenBase = {}
+        for each ex in existing
+            if ex <> invalid
+                exBase = ""
+                if ex.TrackBaseUrl <> invalid and ex.TrackBaseUrl.ToStr() <> ""
+                    exBase = ex.TrackBaseUrl.ToStr()
+                else if ex.TrackName <> invalid
+                    exBase = ex.TrackName.ToStr()
+                end if
+                if exBase <> "" then seenBase[exBase] = true
             end if
-            if s.title <> invalid and s.title.ToStr() <> "" then lbl = s.title.ToStr() + " (Embedded)"
-            u = TriboonResolveUrl(m.serverUrl, m.playContext.subtitleBase + "/" + Int(Val(s.index.ToStr())).ToStr() + "?t=" + tokEnc + "&format=srt")
-            existing.Push({ Language: langCode, Description: lbl, TrackName: u })
-            added = true
+        end for
+        tokEnc = m.playContext.streamToken.EncodeUriComponent()
+        added = false
+        for each s in res.data.subs
+            if s <> invalid
+                rawSubIdx = invalid
+                if s.rel <> invalid
+                    rawSubIdx = s.rel
+                else if s.index <> invalid
+                    rawSubIdx = s.index
+                end if
+                if rawSubIdx = invalid then continue for
+                if s.text <> invalid and s.text = false then continue for
+                codec = ""
+                if s.codec <> invalid then codec = LCase(s.codec.ToStr())
+                ' Skip bitmap PGS/VobSub/DVB tracks that cannot become SRT text captions
+                if codec = "hdmv_pgs_subtitle" or codec = "dvd_subtitle" or codec = "pgssub" or codec = "dvb_subtitle" or codec = "xsub" then continue for
+                subIdx = Int(Val(rawSubIdx.ToStr()))
+                if subIdx < 0 then continue for
+                langCode = "eng"
+                lbl = "Embedded Subtitle"
+                if s.lang <> invalid and s.lang.ToStr() <> ""
+                    langCode = LCase(Left(s.lang.ToStr(), 3))
+                    lbl = UCase(s.lang.ToStr()) + " (Embedded)"
+                end if
+                if s.title <> invalid and s.title.ToStr() <> "" then lbl = s.title.ToStr() + " (Embedded)"
+                u = TriboonResolveUrl(m.serverUrl, m.playContext.subtitleBase + "/" + subIdx.ToStr() + "?t=" + tokEnc + "&format=srt")
+                if not seenBase.DoesExist(u)
+                    seenBase[u] = true
+                    existing.Push({ Language: langCode, Description: lbl, TrackName: u, TrackBaseUrl: u })
+                    added = true
+                end if
+            end if
+        end for
+        if added
+            subOff = 0.0
+            if m.playContext.hlsClockZeroBased = true and m.playContext.hlsOffsetSec <> invalid and m.playContext.hlsOffsetSec > 0
+                subOff = m.playContext.hlsOffsetSec * 1.0
+            end if
+            rebasedSubs = applyRokuSubtitleOffsetSec(existing, subOff)
+            m.playContext.subTracks = rebasedSubs
+            if m.videoPlayer <> invalid and m.videoPlayer.content <> invalid
+                m.videoPlayer.content.SubtitleTracks = rebasedSubs
+            end if
         end if
-    end for
-    if added
-        m.playContext.subTracks = existing
-        if m.videoPlayer <> invalid and m.videoPlayer.content <> invalid
-            m.videoPlayer.content.SubtitleTracks = existing
+    end if
+    ' Perform percent-resume restart AFTER populating subTracks & skipSegments so neither is dropped.
+    if m.playContext.startFraction <> invalid and m.playContext.startFraction > 0 and m.playContext.startSec <= 0
+        if res.data.duration <> invalid and Val(res.data.duration.ToStr()) > 30
+            targetSec = Int(Val(res.data.duration.ToStr()) * m.playContext.startFraction)
+            m.playContext.startFraction = 0.0
+            if targetSec > 15 and m.vodCandidates <> invalid and m.vodCandidateIdx >= 0 and m.vodCandidateIdx < m.vodCandidates.Count()
+                savedSkips = m.playerSkipSegments
+                m.playContext.startSec = targetSec
+                cand = m.vodCandidates[m.vodCandidateIdx]
+                candUrl = cand.url
+                if Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0
+                    candUrl = rewriteRokuUrlParam(candUrl, "start", targetSec.ToStr())
+                end if
+                startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, targetSec, true)
+                if savedSkips <> invalid and savedSkips.Count() > 0
+                    m.playerSkipSegments = savedSkips
+                    updatePlayerSkipPill()
+                end if
+                return
+            end if
         end if
     end if
 end sub
 
-sub handleIptvEpg(res as Object)
+' Like the web player, follow a chapter near this part's share of the file, never a guessed timestamp.
+' Wait for playback and the normal track probe first. A growing HLS playlist is not a full duration.
+sub requestEpisodePartChapters()
+    p = m.playContext
+    if p = invalid or p.kind <> "vod" or p.playSeq <> m.activePlaySeq or m.activeView <> "player" then return
+    if p.episodePart = invalid or p.partRequested = true or p.startSec > 0 then return
+    if p.startFraction <> invalid and p.startFraction > 0 then return
+    part = p.episodePart
+    if part.index = invalid or part["of"] = invalid then return
+    partIndex = Val(part.index.ToStr())
+    partCount = Val(part["of"].ToStr())
+    if partIndex <= 1 or partCount < partIndex or partCount > 6 or partIndex <> Int(partIndex) or partCount <> Int(partCount) then return
+    p.partRequested = true
+    if p.mountId = invalid or p.mountId = "" or p.durationSec = invalid or p.durationSec <= 0
+        handleEpisodePartChapters("part_chapters_" + m.activePlaySeq.ToStr(), invalid)
+        return
+    end if
+    apiRequest("part_chapters_" + m.activePlaySeq.ToStr(), "GET", "/api/audiobook/chapters/" + p.mountId.EncodeUriComponent(), invalid, true, 12)
+end sub
+
+function episodePartChapterSec(chapters as Dynamic, duration as Double, partIndex as Integer, partCount as Integer) as Integer
+    if type(chapters) <> "roArray" or duration <= 0 or partIndex <= 1 or partCount < partIndex then return 0
+    want = duration * (partIndex - 1) / partCount
+    nearest = 0
+    bestGap = duration
+    for each chapter in chapters
+        if type(chapter) <> "roAssociativeArray" or chapter.startMs = invalid then continue for
+        sec = Val(chapter.startMs.ToStr()) / 1000.0
+        gap = Abs(sec - want)
+        if sec > 0 and sec < duration and gap <= duration * 0.15 and gap < bestGap
+            nearest = Int(sec)
+            bestGap = gap
+        end if
+    end for
+    return nearest
+end function
+
+sub handleEpisodePartChapters(tag as String, res as Dynamic)
+    p = m.playContext
+    if tag <> ("part_chapters_" + m.activePlaySeq.ToStr()) or p = invalid or p.playSeq <> m.activePlaySeq then return
+    if m.activeView <> "player" or p.kind <> "vod" or p.episodePart = invalid or p.startSec > 0 then return
+    if p.startFraction <> invalid and p.startFraction > 0 then return
+    part = p.episodePart
+    p.episodePart = invalid
+    if m.videoPlayer.state <> "playing" or m.vodCandidateIdx < 0 or m.vodCandidateIdx >= m.vodCandidates.Count() then return
+    partIndex = Int(Val(part.index.ToStr()))
+    partCount = Int(Val(part["of"].ToStr()))
+    targetSec = 0
+    if res <> invalid and res.ok and res.data <> invalid and p.durationSec <> invalid
+        targetSec = episodePartChapterSec(res.data.chapters, p.durationSec, partIndex, partCount)
+    end if
+    if targetSec <= 0
+        m.playerStatus.text = "This file holds Parts 1 to " + partCount.ToStr() + " together. Part " + partIndex.ToStr() + " starts later in the file."
+        showPlayerHud()
+        return
+    end if
+    p.startSec = targetSec
+    p.partNotice = "Part " + partIndex.ToStr() + " of " + partCount.ToStr() + " starts at " + formatClockSec(targetSec)
+    cand = m.vodCandidates[m.vodCandidateIdx]
+    if Instr(1, cand.url, "/api/hls/") > 0 or Instr(1, cand.url, "/api/remux/") > 0 or Instr(1, cand.url, "/api/transcode/") > 0
+        url = rewriteRokuUrlParam(cand.url, "start", targetSec.ToStr())
+        startNativeVideo(url, cand.streamFormat, p.title, false, targetSec, true)
+    else
+        m.videoPlayer.seek = targetSec
+    end if
+end sub
+
+sub handleIptvEpg(tag as String, res as Object)
     if not res.ok or res.data = invalid then return
+    if tag <> "iptv_epg_browse" and Left(tag, 9) = "iptv_epg_" and m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
+        if Mid(tag, 10) <> m.playContext.channelIdx.ToStr() then return
+    end if
     nowT = ""
     nowTm = ""
     nowD = ""
@@ -6375,6 +6992,23 @@ sub handleIptvEpg(res as Object)
         nxtT = TriboonFormatText(rawNxtT)
         if res.data.next.start <> invalid then nxtTm = "Up next • " + TriboonFormatClockMs(res.data.next.start)
     end if
+    if tag = "iptv_epg_browse"
+        if m.epgReqKey <> invalid and m.epgReqKey <> ""
+            epgSummary = ""
+            if nowT <> ""
+                epgSummary = "Now: " + nowT
+                if nowTm <> "" then epgSummary = epgSummary + " (" + nowTm + ")"
+                if nxtT <> "" then epgSummary = epgSummary + "  •  Next: " + nxtT
+            else if nxtT <> ""
+                epgSummary = "Next: " + nxtT
+            end if
+            m.liveEpgCache[m.epgReqKey] = epgSummary
+            if epgSummary <> "" and m.activeView <> "player" and m.browseHeroOverview <> invalid
+                setFormattedDescription(m.browseHeroOverview, epgSummary, 58, 2)
+            end if
+        end if
+        return
+    end if
     if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
         k = m.playContext.channelIdx.ToStr()
         if nowT <> "" or nxtT <> ""
@@ -6387,7 +7021,8 @@ sub handleIptvEpg(res as Object)
     end if
 end sub
 
-sub handleIptvPlay(res as Object)
+sub handleIptvPlay(tag as String, res as Object)
+    if tag <> "iptv_play" and tag <> ("iptv_play_" + m.activePlaySeq.ToStr()) then return
     if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.playSeq <> m.activePlaySeq then return
     if not res.ok or res.data = invalid
         errMsg = friendlyRokuError(res.error, "Live TV channel is unavailable.")
@@ -6415,8 +7050,14 @@ sub recordLiveRecentChannel(chIdx as Integer, chId as String, chTitle as String,
     nextList = [entry]
     if m.liveRecentChannels <> invalid
         for each existing in m.liveRecentChannels
-            if existing <> invalid and existing.idx <> chIdx and nextList.Count() < 5
-                nextList.Push(existing)
+            if existing <> invalid and nextList.Count() < 5
+                sameEntry = false
+                if chId <> "" and existing.id <> invalid and existing.id <> ""
+                    sameEntry = (existing.id = chId)
+                else
+                    sameEntry = (existing.idx = chIdx)
+                end if
+                if not sameEntry then nextList.Push(existing)
             end if
         end for
     end if
@@ -6429,17 +7070,46 @@ sub recordLiveRecentChannel(chIdx as Integer, chId as String, chTitle as String,
                 compact.Push({ idx: item.idx, chid: item.id, name: item.title })
             end if
         end for
-        apiRequest("save_profile_prefs", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { liveRecent: FormatJson(compact) } }, true, 10)
+        apiRequest("save_profile_prefs_live_recent", "POST", "/api/me/prefs", { profile: m.profileId, prefs: { liveRecent: FormatJson(compact) }, writerId: m.prefWriterId + "_recent", seq: nextRecentPrefWriteSeq() }, true, 10)
     end if
 end sub
 
+function findLiveChannelPos(list as Object, chId as String, chIdx as Integer) as Integer
+    if list = invalid or list.Count() = 0 then return -1
+    if chId <> ""
+        sawId = false
+        for i = 0 to list.Count() - 1
+            ch = list[i]
+            if ch <> invalid and ch.id <> invalid and ch.id.ToStr() <> ""
+                sawId = true
+                if ch.id.ToStr() = chId then return i
+            end if
+        end for
+        if sawId then return -1
+    end if
+    if chIdx >= 0
+        for i = 0 to list.Count() - 1
+            ch = list[i]
+            if ch <> invalid and ch.idx <> invalid and Int(Val(ch.idx.ToStr())) = chIdx
+                return i
+            end if
+        end for
+    end if
+    return -1
+end function
+
 sub commitLiveDwellIfReady()
     if m.playContext = invalid or m.playContext.kind <> "livetv" or m.playContext.channelIdx = invalid then return
+    if m.liveDwellSpan = invalid and m.liveDwellIntentional <> true then return
     elapsedMs = 0
     if m.liveDwellSpan <> invalid then elapsedMs = m.liveDwellSpan.TotalMilliseconds()
     if m.liveDwellIntentional = true or elapsedMs >= 3000
-        recordLiveRecentChannel(m.playContext.channelIdx, m.playContext.channelId, m.playContext.title, m.liveChannelPos)
+        resolvedPos = findLiveChannelPos(m.liveChannels, m.playContext.channelId, m.playContext.channelIdx)
+        if resolvedPos < 0 then resolvedPos = m.liveChannelPos
+        recordLiveRecentChannel(m.playContext.channelIdx, m.playContext.channelId, m.playContext.title, resolvedPos)
     end if
+    m.liveDwellSpan = invalid
+    m.liveDwellIntentional = false
 end sub
 
 sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
@@ -6463,13 +7133,14 @@ sub tuneLiveChannel(channelIdx as Integer, channelId as String, title as String)
     fmtTitle = TriboonFormatText(title)
     m.browseStatus.text = "Tuning " + fmtTitle + "..."
     m.playContext = { kind: "livetv", title: title, channelIdx: channelIdx, channelId: channelId, watchKey: "", startSec: 0, hlsOffsetSec: 0, playSeq: m.playSeq }
+    m.liveChannelPos = findLiveChannelPos(m.liveChannels, channelId, channelIdx)
     showPlaybackLoadingScreen(title, "Tuning channel...", true)
     updateLivePlayerEpgLine()
     cid = channelId.EncodeUriComponent()
-    apiRequest("iptv_play", "GET", "/api/iptv/play/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 15)
+    apiRequest("iptv_play_" + m.activePlaySeq.ToStr(), "GET", "/api/iptv/play/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 15)
     if not (m.liveGuideBatchCache.DoesExist(channelIdx.ToStr()) and isLiveGuideCacheFresh(m.liveGuideBatchCache[channelIdx.ToStr()]))
         m.epgReqKey = channelIdx.ToStr() + ":" + channelId
-        apiRequest("iptv_epg", "GET", "/api/iptv/epg/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 10)
+        apiRequest("iptv_epg_" + channelIdx.ToStr(), "GET", "/api/iptv/epg/" + channelIdx.ToStr() + "?cid=" + cid + iptvProfileParam(), invalid, true, 10)
     end if
 end sub
 
@@ -6553,14 +7224,53 @@ end sub
 
 function getLiveRecentChoices() as Object
     curIdx = -1
-    if m.playContext <> invalid and m.playContext.kind = "livetv" and m.playContext.channelIdx <> invalid
-        curIdx = m.playContext.channelIdx
+    curId = ""
+    if m.playContext <> invalid and m.playContext.kind = "livetv"
+        if m.playContext.channelIdx <> invalid then curIdx = m.playContext.channelIdx
+        if m.playContext.channelId <> invalid then curId = m.playContext.channelId
     end if
+    pool = m.liveAllChannels
+    hasPool = (pool <> invalid and pool.Count() > 0)
     out = []
     if m.liveRecentChannels <> invalid
         for each item in m.liveRecentChannels
-            if item <> invalid and item.idx <> curIdx and out.Count() < 4
-                out.Push(item)
+            if item <> invalid and out.Count() < 4
+                itemId = ""
+                if item.id <> invalid then itemId = item.id
+                isCur = false
+                if curId <> "" and itemId <> ""
+                    isCur = (itemId = curId)
+                else
+                    isCur = (item.idx = curIdx)
+                end if
+                if not isCur
+                    resolved = item
+                    if hasPool and itemId <> ""
+                        matched = invalid
+                        for pIdx = 0 to pool.Count() - 1
+                            cand = pool[pIdx]
+                            if cand <> invalid and cand.id <> invalid and cand.id = itemId
+                                matched = cand
+                                exit for
+                            end if
+                        end for
+                        if matched = invalid
+                            resolved = invalid
+                        else
+                            rTitle = item.title
+                            if matched.name <> invalid and matched.name <> "" then rTitle = matched.name
+                            rIdx = Int(Val(matched.idx.ToStr()))
+                            rPos = findLiveChannelPos(m.liveChannels, itemId, rIdx)
+                            resolved = { idx: rIdx, id: itemId, title: rTitle, chPos: rPos }
+                        end if
+                    else
+                        rPos = findLiveChannelPos(m.liveChannels, itemId, item.idx)
+                        if rPos >= 0
+                            resolved = { idx: item.idx, id: itemId, title: item.title, chPos: rPos }
+                        end if
+                    end if
+                    if resolved <> invalid then out.Push(resolved)
+                end if
             end if
         end for
     end if
@@ -6595,7 +7305,6 @@ sub onLiveRecentDialogSelected()
     m.top.dialog = invalid
     if pickIdx >= 0 and m.recentPickerItems <> invalid and pickIdx < m.recentPickerItems.Count()
         ch = m.recentPickerItems[pickIdx]
-        if ch.chPos <> invalid then m.liveChannelPos = ch.chPos
         tuneLiveChannel(ch.idx, ch.id, ch.title)
     end if
 end sub
@@ -6616,7 +7325,6 @@ sub recallLastLiveChannel()
         return
     end if
     prev = choices[0]
-    if prev.chPos <> invalid then m.liveChannelPos = prev.chPos
     tuneLiveChannel(prev.idx, prev.id, prev.title)
 end sub
 
@@ -6637,49 +7345,207 @@ sub reloadOrSwitchLiveStream()
 end sub
 
 sub stepLiveChannel(delta as Integer)
-    if m.liveChannels = invalid or m.liveChannels.Count() < 2 then return
-    n = m.liveChannels.Count()
-    if m.liveChannelPos < 0 then m.liveChannelPos = 0
-    m.liveChannelPos = (m.liveChannelPos + delta + n) mod n
-    ch = m.liveChannels[m.liveChannelPos]
-    if ch = invalid then return
+    curId = ""
+    curIdx = -1
+    if m.playContext <> invalid and m.playContext.kind = "livetv"
+        if m.playContext.channelId <> invalid then curId = m.playContext.channelId.ToStr()
+        if m.playContext.channelIdx <> invalid then curIdx = Int(Val(m.playContext.channelIdx.ToStr()))
+    end if
+    list = m.liveChannels
+    curPos = -1
+    if list <> invalid and list.Count() >= 2
+        curPos = findLiveChannelPos(list, curId, curIdx)
+    end if
+    if curPos < 0 and m.liveAllChannels <> invalid and m.liveAllChannels.Count() >= 2
+        allPos = findLiveChannelPos(m.liveAllChannels, curId, curIdx)
+        if allPos >= 0
+            list = m.liveAllChannels
+            curPos = allPos
+        end if
+    end if
+    if list = invalid or list.Count() < 2
+        list = m.liveAllChannels
+        if list = invalid or list.Count() < 2 then return
+    end if
+    n = list.Count()
+    if curPos < 0
+        if m.liveChannelPos >= 0 and m.liveChannelPos < n
+            curPos = m.liveChannelPos
+        else
+            curPos = 0
+        end if
+    end if
+    nextPos = (curPos + delta + n) mod n
+    ch = list[nextPos]
+    if ch = invalid or ch.idx = invalid then return
     cid = ""
     if ch.id <> invalid then cid = ch.id.ToStr()
     chName = "Channel"
     if ch.name <> invalid and ch.name.ToStr() <> "" then chName = ch.name.ToStr()
-    if ch.idx = invalid then return
     m.nextTuneFromZap = true
     tuneLiveChannel(Int(Val(ch.idx.ToStr())), cid, chName)
 end sub
 
-sub startNativeVideo(url as String, streamFormat as String, title as String, isLive as Boolean, startSec as Integer)
-    resetPlayerSkipState()
+function rewriteRokuUrlParam(url as String, paramName as String, paramVal as String) as String
+    if url = "" or paramName = "" then return url
+    qPos = Instr(1, url, "?")
+    if qPos = 0 then return url + "?" + paramName + "=" + paramVal
+    baseUrl = Left(url, qPos - 1)
+    query = Mid(url, qPos + 1)
+    parts = query.Split("&")
+    outQ = ""
+    prefix = LCase(paramName) + "="
+    for each p in parts
+        if p <> "" and Left(LCase(p), Len(prefix)) <> prefix
+            if outQ <> "" then outQ = outQ + "&"
+            outQ = outQ + p
+        end if
+    end for
+    if outQ <> "" then outQ = outQ + "&"
+    outQ = outQ + paramName + "=" + paramVal
+    return baseUrl + "?" + outQ
+end function
+
+function applyRokuSubtitleOffset(tracks as Dynamic, offsetSec as Integer) as Object
+    return applyRokuSubtitleOffsetSec(tracks, offsetSec * 1.0)
+end function
+
+function applyRokuSubtitleOffsetSec(tracks as Dynamic, offsetSec as Double) as Object
+    outTracks = []
+    if tracks = invalid or type(tracks) <> "roArray" then return outTracks
+    offMs = Int(offsetSec * 1000.0 + 0.5)
+    offStr = ""
+    if offMs > 0 then offStr = Str(offMs / 1000.0).Trim()
+    for each trItem in tracks
+        if trItem <> invalid
+            baseUrl = ""
+            if trItem.TrackBaseUrl <> invalid and trItem.TrackBaseUrl.ToStr() <> ""
+                baseUrl = trItem.TrackBaseUrl.ToStr()
+            else if trItem.TrackName <> invalid
+                baseUrl = trItem.TrackName.ToStr()
+            end if
+            effUrl = baseUrl
+            if offStr <> "" and baseUrl <> ""
+                if Instr(1, baseUrl, "/api/subtitle/") > 0 or Instr(1, baseUrl, "/api/releasesub/") > 0 or Instr(1, baseUrl, "/api/ossubs/") > 0
+                    effUrl = rewriteRokuUrlParam(baseUrl, "offset", offStr)
+                end if
+            end if
+            langVal = "eng"
+            if trItem.Language <> invalid and trItem.Language.ToStr() <> "" then langVal = trItem.Language.ToStr()
+            descVal = "Subtitle"
+            if trItem.Description <> invalid and trItem.Description.ToStr() <> "" then descVal = trItem.Description.ToStr()
+            outTracks.Push({ Language: langVal, Description: descVal, TrackName: effUrl, TrackBaseUrl: baseUrl })
+        end if
+    end for
+    return outTracks
+end function
+
+sub handleHlsKeyframe(tag as String, res as Object)
+    pending = m.pendingHlsStart
+    if pending = invalid then return
+    if m.activeView <> "player" or pending.seq <> m.activePlaySeq or tag <> ("hls_kf_" + pending.seq.ToStr()) then return
+    m.pendingHlsStart = invalid
+    useUrl = pending.url
+    useStart = pending.startSec
+    exactOffset = pending.startSec * 1.0
+    rawKf = invalid
+    if res <> invalid and res.ok and res.data <> invalid
+        if res.data.k <> invalid
+            rawKf = res.data.k
+        else if res.data.keyframe <> invalid
+            rawKf = res.data.keyframe
+        end if
+    end if
+    if rawKf <> invalid
+        kfVal = Val(rawKf.ToStr())
+        isExact = (res.data.exact = invalid or res.data.exact = true)
+        if kfVal >= 0 and (isExact or kfVal <= (pending.startSec + 0.05))
+            exactOffset = kfVal
+            useStart = Int(kfVal)
+            kfStr = Str(Int(kfVal * 1000.0 + 0.5) / 1000.0).Trim()
+            useUrl = rewriteRokuUrlParam(useUrl, "start", kfStr)
+        end if
+    end if
+    startNativeVideo(useUrl, pending.streamFormat, pending.title, false, useStart, pending.preserveSkips, true, exactOffset)
+end sub
+
+sub startNativeVideo(url as String, streamFormat as String, title as String, isLive as Boolean, startSec as Integer, preserveSkips = false as Boolean, snappedKf = false as Boolean, exactOffsetSec = -1.0 as Double)
+    if not preserveSkips then resetPlayerSkipState()
     m.videoHasPlayed = false
+    if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
     m.videoSwitching = true
     m.videoPlayer.control = "stop"
     m.videoSwitching = false
+    if not isLive and not snappedKf and startSec > 0 and Instr(1, url, "/api/hls/") > 0 and Instr(1, url, "fmt=ts") > 0 and Instr(1, url, "transcode=1") = 0
+        if m.playContext <> invalid and m.playContext.mountId <> invalid and m.playContext.mountId <> "" and m.playContext.streamToken <> invalid and m.playContext.streamToken <> ""
+            m.pendingHlsStart = { seq: m.activePlaySeq, url: url, streamFormat: streamFormat, title: title, startSec: startSec, preserveSkips: preserveSkips }
+            kfPath = "/api/keyframe/" + m.playContext.mountId + "?at=" + startSec.ToStr() + "&before=1&t=" + TriboonUrlEncode(m.playContext.streamToken)
+            m.playerStatus.text = "Resuming at " + formatClockSec(startSec) + "..."
+            apiRequest("hls_kf_" + m.activePlaySeq.ToStr(), "GET", kfPath, invalid, false, 3)
+            return
+        end if
+    end if
+    m.pendingHlsStart = invalid
+    effOffset = startSec * 1.0
+    if exactOffsetSec >= 0 then effOffset = exactOffsetSec
     content = CreateObject("roSGNode", "ContentNode")
     content.url = url
     content.streamFormat = streamFormat
     content.title = TriboonFormatText(title)
     content.live = isLive
     content.HttpCertificatesFile = "common:/certs/ca-bundle.crt"
-    if not isLive and m.playContext <> invalid and m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray" and m.playContext.subTracks.Count() > 0
-        content.SubtitleTracks = m.playContext.subTracks
+    if m.playContext <> invalid
+        m.playContext.hlsClockZeroBased = false
+        ' The server can send an EVENT playlist even for a fresh start
+        ' with no start parameter. Clock origin and duration are independent.
+        m.playContext.serverHlsVod = (not isLive and Instr(1, url, "/api/hls/") > 0)
     end if
-    if not isLive and startSec > 1 and Instr(1, url, "fmt=ts") > 0 and Instr(1, url, "&start=") > 0
-        ' MPEG-TS VOD HLS starts segment 0 at startSec without fMP4 pad.m4s clock padding
-        if m.playContext <> invalid then m.playContext.hlsOffsetSec = startSec
+    hasStartParam = (Instr(1, url, "&start=") > 0 or Instr(1, url, "?start=") > 0)
+    if not isLive and effOffset > 0 and Instr(1, url, "fmt=ts") > 0 and hasStartParam
+        ' MPEG-TS VOD HLS starts segment 0 at the snapped keyframe origin without fMP4 pad.m4s clock padding
+        if m.playContext <> invalid
+            m.playContext.hlsOffsetSec = effOffset
+            m.playContext.hlsClockZeroBased = (m.serverSupportsHlsTs = true)
+        end if
+    else if not isLive and effOffset = 0 and Instr(1, url, "fmt=ts") > 0 and hasStartParam
+        ' Keyframe snapped to 0s: stream starts at movie origin 0 without artificial offset
+        if m.playContext <> invalid
+            m.playContext.hlsOffsetSec = 0.0
+            m.playContext.hlsClockZeroBased = (m.serverSupportsHlsTs = true)
+        end if
     else if not isLive and startSec > 1 and Instr(1, url, "vod=1") > 0
         ' Full-timeline fMP4 vod=1 HLS embeds the absolute movie clock and starts at startSec automatically
-        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
-    else if not isLive and startSec > 1 and Instr(1, url, "&start=") > 0
-        if m.playContext <> invalid then m.playContext.hlsOffsetSec = startSec
-    else if not isLive and startSec > 1 and streamFormat = "mp4"
+        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0.0
+    else if not isLive and effOffset > 0 and hasStartParam
+        if m.playContext <> invalid
+            m.playContext.hlsOffsetSec = effOffset
+            if Instr(1, url, "/api/remux/") > 0 or Instr(1, url, "/api/transcode/") > 0
+                m.playContext.hlsClockZeroBased = true
+            end if
+        end if
+    else if not isLive and startSec > 1 and (streamFormat = "mp4" or streamFormat = "mkv")
         content.playStart = startSec
-        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
+        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0.0
     else
-        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0
+        if m.playContext <> invalid then m.playContext.hlsOffsetSec = 0.0
+    end if
+    restoredSubTrack = ""
+    if not isLive and m.playContext <> invalid and m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray" and m.playContext.subTracks.Count() > 0
+        subOff = 0.0
+        if m.playContext.hlsClockZeroBased = true and m.playContext.hlsOffsetSec <> invalid and m.playContext.hlsOffsetSec > 0
+            subOff = m.playContext.hlsOffsetSec * 1.0
+        end if
+        rebasedSubs = applyRokuSubtitleOffsetSec(m.playContext.subTracks, subOff)
+        m.playContext.subTracks = rebasedSubs
+        content.SubtitleTracks = rebasedSubs
+        if m.playContext.selectedSubBase <> invalid and m.playContext.selectedSubBase <> ""
+            for each trItem in rebasedSubs
+                if trItem.TrackBaseUrl = m.playContext.selectedSubBase
+                    restoredSubTrack = trItem.TrackName
+                    exit for
+                end if
+            end for
+        end if
     end if
 
     m.playerTitle.text = TriboonFormatText(title)
@@ -6699,6 +7565,10 @@ sub startNativeVideo(url as String, streamFormat as String, title as String, isL
     showView("player")
 
     m.videoPlayer.content = content
+    if restoredSubTrack <> ""
+        m.videoPlayer.globalCaptionMode = "On"
+        m.videoPlayer.subtitleTrack = restoredSubTrack
+    end if
     m.videoPlayer.control = "play"
     if not isLive then m.watchSaveTimer.control = "start"
 end sub
@@ -6833,6 +7703,7 @@ sub triggerPlayerSkipSegment()
     if targetLocal < 0 then targetLocal = 0
     dur = m.videoPlayer.duration
     if dur > 2 and targetLocal > (dur - 2) then targetLocal = Int(dur - 2)
+    if m.playContext <> invalid then m.playContext.episodePart = invalid
     m.videoPlayer.seek = targetLocal
 end sub
 
@@ -6939,7 +7810,7 @@ sub updatePlayerHudProgress()
     if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
     rawPos = m.videoPlayer.position
     rawDur = m.videoPlayer.duration
-    if offsetSec > 0 and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30) then offsetSec = 0
+    if offsetSec > 0 and m.playContext.hlsClockZeroBased <> true and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30) then offsetSec = 0
     effPos = rawPos + offsetSec
     effDur = rawDur
     if offsetSec > 0 and effDur > 0 then effDur = effDur + offsetSec
@@ -6998,6 +7869,7 @@ end sub
 
 sub seekPlayerRelative(deltaSec as Integer)
     if m.videoPlayer = invalid or m.playContext = invalid then return
+    m.playContext.episodePart = invalid
     if m.playContext.kind = "livetv"
         if deltaSec < 0 then stepLiveChannel(-1) else stepLiveChannel(1)
         return
@@ -7060,7 +7932,17 @@ sub openPlayerTrackPicker(trackMode as String)
     else
         dlg.title = "Audio Track"
         tracks = m.videoPlayer.availableAudioTracks
-        if tracks <> invalid and type(tracks) = "roArray" and tracks.Count() > 0
+        serverAudio = invalid
+        if m.playContext <> invalid and m.playContext.audioTracks <> invalid and type(m.playContext.audioTracks) = "roArray"
+            serverAudio = m.playContext.audioTracks
+        end if
+        if serverAudio <> invalid and serverAudio.Count() > 1 and (tracks = invalid or tracks.Count() <= 1)
+            for each tr in serverAudio
+                btns.Push(tr.label)
+                ids.Push("__hls_audio__:" + tr.rel.ToStr())
+            end for
+            dlg.message = ["Select an audio stream"]
+        else if tracks <> invalid and type(tracks) = "roArray" and tracks.Count() > 0
             idxNum = 1
             for each tr in tracks
                 lbl = "Audio " + idxNum.ToStr()
@@ -7103,6 +7985,7 @@ sub onPlayerTrackSelected()
     if m.hudTrackMode = "cc"
         if picked = "__off__"
             m.videoPlayer.globalCaptionMode = "Off"
+            if m.playContext <> invalid then m.playContext.selectedSubBase = ""
             m.playerStatus.text = "Subtitles: Off"
         else if picked = "__cc_on__"
             m.videoPlayer.globalCaptionMode = "On"
@@ -7110,11 +7993,48 @@ sub onPlayerTrackSelected()
         else
             m.videoPlayer.globalCaptionMode = "On"
             m.videoPlayer.subtitleTrack = picked
+            if m.playContext <> invalid
+                m.playContext.selectedSubBase = picked
+                if m.playContext.subTracks <> invalid and type(m.playContext.subTracks) = "roArray"
+                    for each trItem in m.playContext.subTracks
+                        if trItem <> invalid and trItem.TrackName = picked and trItem.TrackBaseUrl <> invalid and trItem.TrackBaseUrl <> ""
+                            m.playContext.selectedSubBase = trItem.TrackBaseUrl
+                            exit for
+                        end if
+                    end for
+                end if
+            end if
             m.playerStatus.text = "Subtitles updated"
         end if
     else if m.hudTrackMode = "audio" and picked <> "__noop__" and picked <> ""
-        m.videoPlayer.audioTrack = picked
-        m.playerStatus.text = "Audio track updated"
+        if Left(picked, 14) = "__hls_audio__:"
+            audioRelStr = Mid(picked, 15)
+            if m.playContext <> invalid and m.vodCandidates <> invalid and m.vodCandidateIdx >= 0 and m.vodCandidateIdx < m.vodCandidates.Count()
+                cand = m.vodCandidates[m.vodCandidateIdx]
+                offsetSec = 0
+                if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
+                curPos = Int(m.videoPlayer.position) + offsetSec
+                if curPos < 0 then curPos = 0
+                newUrl = rewriteRokuUrlParam(cand.url, "audio", audioRelStr)
+                if curPos > 1 and (Instr(1, newUrl, "/api/hls/") > 0 or Instr(1, newUrl, "/api/remux/") > 0 or Instr(1, newUrl, "/api/transcode/") > 0)
+                    newUrl = rewriteRokuUrlParam(newUrl, "start", curPos.ToStr())
+                end if
+                cand.url = newUrl
+                savedSkips = m.playerSkipSegments
+                savedSkipUsed = m.playerSkipUsed
+                m.playerStatus.text = "Switching audio track..."
+                startNativeVideo(newUrl, cand.streamFormat, m.playContext.title, false, curPos, true)
+                if savedSkips <> invalid and savedSkips.Count() > 0
+                    m.playerSkipSegments = savedSkips
+                    if savedSkipUsed <> invalid then m.playerSkipUsed = savedSkipUsed
+                    updatePlayerSkipPill()
+                end if
+                return
+            end if
+        else
+            m.videoPlayer.audioTrack = picked
+            m.playerStatus.text = "Audio track updated"
+        end if
     end if
     showPlayerHud()
 end sub
@@ -7149,10 +8069,61 @@ sub onPlayerHudButton(idx as Integer)
     end if
 end sub
 
+sub onBufWatchdogFire()
+    if m.activeView <> "player" or m.videoPlayer = invalid or m.videoSwitching = true then return
+    if m.videoPlayer.state <> "buffering" then return
+    if m.playContext = invalid then return
+    if m.playContext.kind = "livetv"
+        m.liveCandidateIdx = m.liveCandidateIdx + 1
+        if m.liveCandidateIdx < m.liveCandidates.Count()
+            cand = m.liveCandidates[m.liveCandidateIdx]
+            m.playerStatus.text = "Reconnecting channel..."
+            startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
+            return
+        end if
+        if tryRokuLiveDuplicateFailover() then return
+        hidePlaybackSpinner()
+        m.playerStatus.text = "Live channel stalled while buffering. Press Back to return."
+        m.playerOverlay.visible = true
+    else if m.playContext.kind = "vod"
+        nextIdx = m.vodCandidateIdx + 1
+        if nextIdx < m.vodCandidates.Count()
+            reportRokuPlaybackIssue("buffer", "buffering timeout >20s -> fallback")
+            m.vodCandidateIdx = nextIdx
+            cand = m.vodCandidates[m.vodCandidateIdx]
+            resumeAt = m.playContext.startSec
+            if m.videoHasPlayed
+                offsetSec = 0
+                if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
+                curSec = Int(m.videoPlayer.position) + offsetSec
+                if curSec > 1 then resumeAt = curSec
+            end if
+            candUrl = cand.url
+            if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
+                candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
+            end if
+            m.playerStatus.text = "Switching stream..."
+            startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
+            return
+        end if
+        hidePlaybackSpinner()
+        m.playerStatus.text = "Stream stalled while buffering. Press Back to return."
+        m.playerOverlay.visible = true
+    else
+        hidePlaybackSpinner()
+        m.playerStatus.text = "Stream stalled while buffering. Press Back to return."
+        m.playerOverlay.visible = true
+    end if
+end sub
+
 sub onVideoStateChanged()
     st = m.videoPlayer.state
     if st = "buffering"
         m.videoSwitching = false
+        if m.bufWatchdogTimer <> invalid
+            m.bufWatchdogTimer.control = "stop"
+            m.bufWatchdogTimer.control = "start"
+        end if
         m.playerStatus.text = "Buffering..."
         if m.videoHasPlayed
             showPlaybackSpinner("", "", false, "")
@@ -7167,18 +8138,26 @@ sub onVideoStateChanged()
             m.playContext.tracksFetched = true
             apiRequest("play_tracks_" + m.activePlaySeq.ToStr(), "GET", m.playContext.tracksUrl, invalid, true, 12)
         end if
+        if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
         if m.playContext <> invalid and m.playContext.kind = "livetv"
             ' Keep Live TV channel banner up briefly then auto-hide via hudTickTimer
+            showPlayerHud()
+        else if m.playContext <> invalid and m.playContext.partNotice <> invalid
+            m.playerStatus.text = m.playContext.partNotice
+            m.playContext.partNotice = invalid
             showPlayerHud()
         else
             m.playerStatus.text = ""
             hidePlayerHud()
+            if m.playContext <> invalid and m.playContext.tracksUrl = "" then requestEpisodePartChapters()
         end if
     else if st = "paused"
+        if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
         hidePlaybackSpinner()
         m.playerStatus.text = "Paused"
         showPlayerHud()
     else if st = "finished"
+        if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
         if m.videoSwitching = true
             return
         end if
@@ -7189,10 +8168,33 @@ sub onVideoStateChanged()
         errCode = m.videoPlayer.errorCode
         isPrematureFinish = (m.videoHasPlayed <> true) or (errCode <> 0)
         if not isPrematureFinish and m.playContext <> invalid and m.playContext.kind = "vod"
-            if playDur <= 60 and playPos < 45
-                isPrematureFinish = true
-            else if playDur > 60 and playPos < (playDur - 30)
-                isPrematureFinish = true
+            offsetSec = 0
+            if m.playContext.hlsOffsetSec <> invalid and m.playContext.hlsOffsetSec > 0 then offsetSec = m.playContext.hlsOffsetSec
+            if offsetSec > 0 and m.playContext.hlsClockZeroBased <> true and playPos >= (offsetSec - 10) and playDur >= (offsetSec + 30)
+                offsetSec = 0
+            end if
+            effPos = playPos + offsetSec
+            effDur = playDur
+            if offsetSec > 0 and playDur > 0
+                effDur = offsetSec + playDur
+            end if
+            if m.playContext.durationSec <> invalid and m.playContext.durationSec > effDur
+                effDur = m.playContext.durationSec
+            end if
+            if offsetSec > 0
+                if effDur <= 0 and playPos < 45
+                    isPrematureFinish = true
+                else if effDur <= 60 and effPos < 45
+                    isPrematureFinish = true
+                else if effDur > 60 and effPos < (effDur - 30)
+                    isPrematureFinish = true
+                end if
+            else
+                if playDur <= 60 and playPos < 45
+                    isPrematureFinish = true
+                else if effDur > 60 and playPos < (effDur - 30)
+                    isPrematureFinish = true
+                end if
             end if
         end if
         if isPrematureFinish and m.playContext <> invalid and m.playContext.kind = "vod"
@@ -7207,9 +8209,13 @@ sub onVideoStateChanged()
                     offsetSec = 0
                     if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
                     curPos = Int(playPos) + offsetSec
-                    if curPos > resumeAt then resumeAt = curPos
+                    if curPos > 1 then resumeAt = curPos
                 end if
-                startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, resumeAt)
+                candUrl = cand.url
+                if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
+                    candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
+                end if
+                startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
                 return
             end if
             if m.videoHasPlayed then saveWatchProgress(false)
@@ -7218,7 +8224,24 @@ sub onVideoStateChanged()
             m.playerOverlay.visible = true
             return
         end if
+        if m.playContext <> invalid and m.playContext.kind = "livetv"
+            m.liveCandidateIdx = m.liveCandidateIdx + 1
+            if m.liveCandidateIdx < m.liveCandidates.Count()
+                cand = m.liveCandidates[m.liveCandidateIdx]
+                m.playerStatus.text = "Reconnecting channel..."
+                startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, true, 0)
+                return
+            end if
+            if tryRokuLiveDuplicateFailover() then return
+            hidePlaybackSpinner()
+            m.playerStatus.text = "Live stream ended unexpectedly. Press Back to return."
+            m.playerOverlay.visible = true
+            return
+        end if
         if m.videoHasPlayed <> true or errCode <> 0
+            hidePlaybackSpinner()
+            m.playerStatus.text = "Playback could not start. Press Back to return."
+            m.playerOverlay.visible = true
             return
         end if
         saveWatchProgress(true)
@@ -7228,6 +8251,7 @@ sub onVideoStateChanged()
         end if
         stopPlayerAndReturn()
     else if st = "error"
+        if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
         if m.videoSwitching = true then return
         errCode = m.videoPlayer.errorCode
         errMsg = ""
@@ -7256,9 +8280,13 @@ sub onVideoStateChanged()
                     offsetSec = 0
                     if m.playContext.hlsOffsetSec <> invalid then offsetSec = m.playContext.hlsOffsetSec
                     curSec = Int(m.videoPlayer.position) + offsetSec
-                    if curSec > resumeAt then resumeAt = curSec
+                    if curSec > 1 then resumeAt = curSec
                 end if
-                startNativeVideo(cand.url, cand.streamFormat, m.playContext.title, false, resumeAt)
+                candUrl = cand.url
+                if resumeAt > 1 and (Instr(1, candUrl, "/api/hls/") > 0 or Instr(1, candUrl, "/api/remux/") > 0 or Instr(1, candUrl, "/api/transcode/") > 0)
+                    candUrl = rewriteRokuUrlParam(candUrl, "start", resumeAt.ToStr())
+                end if
+                startNativeVideo(candUrl, cand.streamFormat, m.playContext.title, false, resumeAt, true)
                 return
             end if
             reportRokuPlaybackIssue("crash", "all candidates failed; last " + candLbl + " code=" + errCode.ToStr() + " msg=" + errMsg)
@@ -7285,46 +8313,72 @@ sub saveWatchProgress(finished as Boolean)
     rawPos = m.videoPlayer.position
     rawDur = m.videoPlayer.duration
     ' Guard against double-counting offset if an older server ignored fmt=ts and embedded absolute clock
-    if offsetSec > 0 and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30)
+    if offsetSec > 0 and m.playContext.hlsClockZeroBased <> true and rawPos >= (offsetSec - 10) and rawDur >= (offsetSec + 30)
         offsetSec = 0
     end if
     playPos = rawPos + offsetSec
     playDur = rawDur
     if offsetSec > 0 and playDur > 0 then playDur = playDur + offsetSec
+    if m.playContext.durationSec <> invalid and m.playContext.durationSec > playDur
+        playDur = m.playContext.durationSec
+    end if
     if playPos < 5 and not finished then return
     isWatched = finished
-    if playDur > 1 and (playPos / playDur) >= 0.94 then isWatched = true
+    durReliable = not (m.playContext.hlsClockZeroBased = true and (m.playContext.durationSec = invalid or m.playContext.durationSec <= 60))
+    if m.playContext.serverHlsVod = true
+        if m.playContext.durationSec <> invalid and m.playContext.durationSec > 0
+            playDur = m.playContext.durationSec
+        else if not finished
+            ' The player only knows the duration of the pieces available so far.
+            ' Keep the absolute resume position without saving a false runtime.
+            durReliable = false
+            playDur = 0
+        end if
+    end if
+    if durReliable and playDur > 60 and (playPos / playDur) >= 0.94 then isWatched = true
 
+    wSeq = nextWatchWriteSeq()
     payload = {
         key: m.playContext.watchKey,
         profile: m.profileId,
         position: playPos,
         duration: playDur,
-        watched: isWatched
+        watched: isWatched,
+        writerId: m.watchWriterId,
+        seq: wSeq
     }
     if m.playContext.meta <> invalid then payload.meta = m.playContext.meta
     if finished
         m.watchedMap[m.playContext.watchKey] = true
     end if
-    apiRequest("watch_save", "POST", "/api/watch", payload, true, 10)
+    apiRequest("watch_save_" + wSeq.ToStr(), "POST", "/api/watch", payload, true, 10)
 end sub
 
 sub stopPlayerAndReturn()
+    m.pendingHlsStart = invalid
     m.playSeq = m.playSeq + 1
+    m.activePlaySeq = m.playSeq
     m.videoSwitching = false
     m.videoHasPlayed = false
     m.watchSaveTimer.control = "stop"
+    if m.bufWatchdogTimer <> invalid then m.bufWatchdogTimer.control = "stop"
+    wasLive = (m.playContext <> invalid and m.playContext.kind = "livetv")
+    if wasLive
+        commitLiveDwellIfReady()
+    end if
     if m.playContext <> invalid and m.playContext.sessionId <> invalid and m.playContext.sessionId <> ""
         stopSid = m.playContext.sessionId
         m.playContext.sessionId = ""
-        apiRequest("play_stop", "POST", "/api/play/stop", { sessionId: stopSid, client: "roku" }, true, 8)
+        m.playStopSeq = (m.playStopSeq + 1) mod 16
+        apiRequest("play_stop_" + m.playStopSeq.ToStr(), "POST", "/api/play/stop", { sessionId: stopSid, client: "roku" }, true, 8)
     end if
+    m.playContext = invalid
     hidePlaybackSpinner()
     hidePlayerHud()
     resetPlayerSkipState()
     m.videoPlayer.control = "stop"
     m.videoPlayer.content = invalid
-    if m.playContext <> invalid and m.playContext.kind = "livetv"
+    if wasLive
         showView("browse")
     else if m.detailContext <> invalid
         showView("detail")
@@ -7490,6 +8544,7 @@ sub openContextOptionsMenu()
     end if
 
     if m.activeView = "browse" and m.activeTab = "watchlist"
+        if m.browseFilterBar.isInFocusChain() then return
         focNode = getFocusedBrowseNode()
         if focNode <> invalid and focNode.HasField("itemKind") and (focNode.itemKind = "tmdb" or focNode.itemKind = "local")
             wk = watchKeyForBrowseNode(focNode)
@@ -7567,10 +8622,12 @@ sub openContextOptionsMenu()
     if m.activeView = "detail" and m.detailContext <> invalid
         btns = []
         acts = []
+        sourceEpisodeIndex = invalid
         if m.episodeRows <> invalid and m.episodeRows.isInFocusChain() and m.episodeRows.content <> invalid and m.episodeRows.rowItemFocused <> invalid and m.episodeRows.rowItemFocused.Count() >= 2
             epRow = m.episodeRows.content.getChild(m.episodeRows.rowItemFocused[0])
             if epRow <> invalid
                 epNd = epRow.getChild(m.episodeRows.rowItemFocused[1])
+                if epNd <> invalid and epNd.HasField("episodeNum") then sourceEpisodeIndex = m.episodeRows.rowItemFocused[1]
                 if epNd <> invalid and epNd.HasField("watchKey") and epNd.watchKey <> invalid and epNd.watchKey.ToStr() <> ""
                     epKey = epNd.watchKey.ToStr()
                     epW = m.watchedMap.DoesExist(epKey)
@@ -7630,7 +8687,7 @@ sub openContextOptionsMenu()
         end if
         if m.detailContext.kind = "tmdb"
             btns.Push("Choose Source / Release...")
-            acts.Push({ act: "pick_source" })
+            acts.Push({ act: "pick_source", episodeIndex: sourceEpisodeIndex })
         end if
         btns.Push("Search Movies, Shows & Local Files...")
         acts.Push({ act: "global_search" })
@@ -7667,6 +8724,10 @@ sub onActionMenuSelected()
         if item.act = "play_pick" and m.sourcePickCtx <> invalid
             sc = m.sourcePickCtx
             startCatalogPlayback(sc.title, sc.mediaType, sc.year, sc.tmdbId, sc.season, sc.ep, sc.watchKey, 0, sc.meta, sc.dispTitle, item.pickKey)
+            if sc.mediaType = "tv" and m.playContext <> invalid and m.playContext.watchKey = sc.watchKey
+                m.playContext.episodeRowIndex = 0
+                m.playContext.episodeIndex = sc.episodeIndex
+            end if
         end if
         return
     end if
@@ -7696,12 +8757,17 @@ sub onActionMenuSelected()
         loadTab("search")
     else if item.act = "cw_remove"
         m.browseStatus.text = "Removing """ + item.title + """ from Continue Watching..."
-        apiRequest("watch_remove", "POST", "/api/watch", { profile: m.profileId, key: item.key, remove: true }, true, 12)
+        wSeq = nextWatchWriteSeq()
+        apiRequest("watch_remove_" + wSeq.ToStr(), "POST", "/api/watch", { profile: m.profileId, key: item.key, remove: true, writerId: m.watchWriterId, seq: wSeq }, true, 12)
     else if item.act = "watchlist_remove"
         m.browseStatus.text = "Removing from Watchlist..."
         apiRequest("watchlist_toggle", "POST", "/api/watchlist", { key: item.key, on: false }, true, 12)
+    else if item.act = "watchlist_filter" and m.activeTab = "watchlist"
+        if item.kind = "type" then m.watchlistType = item.value else m.watchlistSort = item.value
+        updateBrowseFilterBarVisuals(false)
+        renderWatchlistGrid()
     else if item.act = "pick_source"
-        openSourcesPicker()
+        openSourcesPicker(item.episodeIndex)
     else if item.act = "open_genre"
         openCatalogFilterPicker("genre")
     else if item.act = "open_sort"
@@ -7816,9 +8882,10 @@ sub applyLocalWatchState(wk as String, newWatched as Boolean, meta as Object)
         end for
         m.watchedItems = kept
     end if
-    payload = { profile: m.profileId, key: wk, watched: newWatched, position: 0, duration: 0, meta: meta }
+    wSeq = nextWatchWriteSeq()
+    payload = { profile: m.profileId, key: wk, watched: newWatched, position: 0, duration: 0, meta: meta, writerId: m.watchWriterId, seq: wSeq }
     if not newWatched then payload.unwatch = true
-    apiRequest("watch_save", "POST", "/api/watch", payload, true, 10)
+    apiRequest("watch_save_" + wSeq.ToStr(), "POST", "/api/watch", payload, true, 10)
 end sub
 
 sub toggleWatchedFromBrowseNode(wk as String, newWatched as Boolean, nd as Object)
@@ -7901,7 +8968,8 @@ sub toggleSeasonWatched(rowIdx as Integer, newWatched as Boolean)
         sk = "tmdb:tv:" + m.detailContext.tmdbId.ToStr()
         if newWatched then m.watchedShowIds[sk] = true else m.watchedShowIds.Delete(sk)
     end if
-    apiRequest("watch_bulk", "POST", "/api/watch/bulk", { profile: m.profileId, watched: newWatched, items: bulkItems }, true, 15)
+    wSeq = nextWatchWriteSeq()
+    apiRequest("watch_bulk_" + wSeq.ToStr(), "POST", "/api/watch/bulk", { profile: m.profileId, watched: newWatched, items: bulkItems, writerId: m.watchWriterId, seq: wSeq }, true, 15)
     if newWatched
         m.detailStatus.text = "Marked entire season as Watched (" + bulkItems.Count().ToStr() + " episodes)"
     else
@@ -7921,9 +8989,8 @@ sub handleWatchRemove(res as Object)
     end if
 end sub
 
-sub openSourcesPicker()
+sub openSourcesPicker(episodeIndex = invalid as Dynamic)
     if m.detailContext = invalid or m.detailContext.kind <> "tmdb" then return
-    m.detailStatus.text = "Searching available releases..."
     seaNum = invalid
     epNum = invalid
     key = "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
@@ -7934,12 +9001,17 @@ sub openSourcesPicker()
             seaNum = Int(Val(m.detailContext.activeSeason.ToStr()))
         end if
         epNum = 1
-        if m.episodeRows <> invalid and m.episodeRows.isInFocusChain() and m.episodeRows.rowItemFocused <> invalid and m.episodeRows.rowItemFocused.Count() >= 2
+        ' The options dialog owns focus by the time its action runs. Keep the
+        ' episode selected before the dialog opened, including its Next index.
+        if episodeIndex <> invalid
+            if m.episodeRows = invalid or m.episodeRows.content = invalid then return
             epRow = m.episodeRows.content.getChild(0)
-            if epRow <> invalid
-                epNd = epRow.getChild(m.episodeRows.rowItemFocused[1])
-                if epNd <> invalid and epNd.HasField("episodeNum") then epNum = Int(Val(epNd.episodeNum.ToStr()))
-            end if
+            if epRow = invalid then return
+            epNd = epRow.getChild(episodeIndex)
+            if epNd = invalid or not epNd.HasField("episodeNum") or epNd.seasonNum <> seaNum then return
+            epNum = Int(Val(epNd.episodeNum.ToStr()))
+        else
+            episodeIndex = 0
         end if
         key = key + ":s" + seaNum.ToStr() + "e" + epNum.ToStr()
         dispTitle = m.detailContext.title + " S" + seaNum.ToStr() + "E" + epNum.ToStr()
@@ -7963,6 +9035,7 @@ sub openSourcesPicker()
         tmdbId: m.detailContext.tmdbId,
         season: seaNum,
         ep: epNum,
+        episodeIndex: episodeIndex,
         watchKey: key,
         meta: meta,
         dispTitle: dispTitle
@@ -7972,12 +9045,28 @@ sub openSourcesPicker()
         path = path + "&year=" + Int(Val(m.detailContext.year.ToStr())).ToStr()
     end if
     if seaNum <> invalid then path = path + "&season=" + seaNum.ToStr() + "&ep=" + epNum.ToStr()
+    m.detailStatus.text = "Searching available releases..."
     apiRequest("sources_search", "GET", path, invalid, true, 25)
 end sub
 
 sub handleSourcesSearch(res as Object)
-    if m.activeView <> "detail" then return
+    if m.activeView <> "detail" or m.detailContext = invalid or m.detailContext.kind <> "tmdb" then return
+    sc = m.sourcePickCtx
+    if sc = invalid or sc.tmdbId <> m.detailContext.tmdbId or sc.mediaType <> m.detailContext.mediaType then return
+    if sc.mediaType = "tv" and sc.season <> m.detailContext.activeSeason then return
     m.detailStatus.text = ""
+    if res.ok and res.data <> invalid
+        if res.data.unreleased = true and (res.data.candidates = invalid or res.data.candidates.Count() = 0)
+            m.detailContext.unreleasedKeys[sc.watchKey] = true
+            refreshDetailActionBar()
+            m.detailStatus.text = "Coming Soon — not available to stream yet."
+            return
+        end if
+        if detailIsUnreleased(sc.watchKey)
+            m.detailContext.unreleasedKeys.Delete(sc.watchKey)
+            refreshDetailActionBar()
+        end if
+    end if
     if not res.ok or res.data = invalid or res.data.candidates = invalid or res.data.candidates.Count() = 0
         m.detailStatus.text = "No sources found for this title."
         return
@@ -8072,6 +9161,11 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         end if
         return false
+    end if
+
+    if m.activeView = "detail" and m.personView.visible
+        if key = "back" then closePerson()
+        return true
     end if
 
     if key = "options" and (m.activeView = "browse" or m.activeView = "detail")
@@ -8213,7 +9307,17 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 updateBrowseFilterBarVisuals(true)
                 return true
             else if key = "OK"
-                if m.filterBtnIdx = 0
+                if m.activeTab = "watchlist"
+                    if m.filterBtnIdx = 0
+                        openWatchlistPicker("type")
+                    else if m.filterBtnIdx = 1
+                        openWatchlistPicker("sort")
+                    else
+                        resetWatchlistFilters()
+                        updateBrowseFilterBarVisuals(false)
+                        renderWatchlistGrid()
+                    end if
+                else if m.filterBtnIdx = 0
                     openCatalogFilterPicker("genre")
                 else if m.filterBtnIdx = 1
                     openCatalogFilterPicker("sort")
@@ -8223,6 +9327,11 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 return true
             else if key = "down" or key = "back"
                 updateBrowseFilterBarVisuals(false)
+                if key = "back" and m.activeTab = "watchlist" and not m.browseHasRows
+                    m.navBar.setFocus(true)
+                    updateNavBarVisuals(true)
+                    return true
+                end if
                 focusActiveBrowseContent()
                 syncBrowseHeroToFocused()
                 return true
@@ -8273,8 +9382,9 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                     updateDetailButtonsVisuals(false)
                     m.episodeRows.setFocus(true)
                     return true
-                else if m.detailExtraRows <> invalid and m.detailExtraRows.visible
+                else if m.detailExtraRows <> invalid and m.detailHasExtras
                     updateDetailButtonsVisuals(false)
+                    m.detailExtraRows.visible = true
                     m.detailExtraRows.setFocus(true)
                     return true
                 end if
@@ -8291,7 +9401,8 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                 end if
                 if m.episodeRows.visible
                     m.episodeRows.setFocus(true)
-                else if m.detailExtraRows <> invalid and m.detailExtraRows.visible
+                else if m.detailExtraRows <> invalid and m.detailHasExtras
+                    m.detailExtraRows.visible = true
                     m.detailExtraRows.setFocus(true)
                 end if
                 return true
@@ -8327,23 +9438,24 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
         end if
     else if m.activeView = "player"
         isLiveNow = (m.playContext <> invalid and m.playContext.kind = "livetv")
+        ' SceneGraph sends "rewind" and "replay" for the Rev and InstantReplay remote keys.
         if key = "play"
             togglePlayerPause()
             return true
-        else if key = "instantreplay" and isLiveNow
+        else if (key = "replay" or key = "instantreplay") and isLiveNow
             recallLastLiveChannel()
             return true
-        else if key = "rev" or key = "instantreplay"
+        else if key = "rewind" or key = "rev" or key = "replay" or key = "instantreplay"
             seekPlayerRelative(-10)
             return true
         else if key = "fastforward"
             seekPlayerRelative(10)
             return true
         else if isLiveNow and (key = "channelup" or (key = "up" and not m.hudVisible))
-            stepLiveChannel(-1)
+            stepLiveChannel(1)
             return true
         else if isLiveNow and (key = "channeldown" or (key = "down" and not m.hudVisible))
-            stepLiveChannel(1)
+            stepLiveChannel(-1)
             return true
         else if isLiveNow and not m.hudVisible and key = "right"
             m.liveRightDown = true
@@ -8434,6 +9546,10 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             stopPlayerAndReturn()
             return true
         else if m.activeView = "detail"
+            if m.person <> invalid and m.person.origin <> invalid
+                returnToPerson()
+                return true
+            end if
             showView("browse")
             if m.activeTab = "home"
                 apiRequest("home_watch", "GET", "/api/watch?profile=" + m.profileId.EncodeUriComponent(), invalid, true, 12)

@@ -84,7 +84,7 @@ public struct MenuPrefs: Codable, Equatable, Sendable {
         known = (try? c.decode([String].self, forKey: .known)) ?? Self.defaultOrder
     }
 
-    public func resolvedOrder(libraryIds: [String]) -> [String] {
+    public func resolvedOrder(libraryIds: [String], audiobooksAllowed: Bool? = nil) -> [String] {
         let libKeys = libraryIds.map { "lib:\($0)" }
         let allowed = Set(Self.defaultOrder + libKeys)
         var out: [String] = []
@@ -98,6 +98,9 @@ public struct MenuPrefs: Codable, Equatable, Sendable {
         for key in libKeys where seen.insert(key).inserted {
             out.append(key)
         }
+        // Apply account restrictions after restoring missing default tabs.
+        // Keep the synced order and the profile's own visibility choices intact.
+        if audiobooksAllowed == false { out.removeAll { $0 == "audiobooks" } }
         return out
     }
 }
@@ -140,6 +143,11 @@ public struct ProfilePrefsResponse: Decodable, Sendable {
     }
 }
 
+public struct ProfilePrefsSaveResponse: Decodable, Sendable {
+    public let ok: Bool?
+    public let stale: Bool?
+}
+
 public struct LoginResponse: Codable, Sendable {
     public let token: String?
     public let user: TriboonUser?
@@ -155,6 +163,7 @@ public struct LoginResponse: Codable, Sendable {
 
 public struct QuickConnectCreateResponse: Codable, Sendable {
     public let code: String
+    public let secret: String?
     public let expiresIn: Int?
 }
 
@@ -292,17 +301,37 @@ public struct TMDBPersonDetail: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var filmography: [TMDBTitle] {
-        var seen = Set<String>()
-        var out: [TMDBTitle] = []
         let all = (combinedCredits?.cast ?? []) + (combinedCredits?.crew ?? [])
-        for item in all where item.posterPath != nil {
-            let kind = item.isTV ? "tv" : "movie"
-            let k = "\(kind):\(item.id)"
-            if seen.insert(k).inserted {
-                out.append(item)
+        let ranked = all.filter { $0.posterPath != nil }
+            .map { (title: $0, date: Self.creditDate($0.isTV ? $0.firstAirDate : $0.releaseDate)) }
+            .sorted {
+                if $0.date != $1.date { return $0.date > $1.date }
+                return ($0.title.voteAverage ?? 0) > ($1.title.voteAverage ?? 0)
             }
+        // Sort before deduplication so the newest dated credit wins across cast and crew.
+        var seen = Set<String>()
+        var titles: [TMDBTitle] = []
+        for entry in ranked where seen.insert(entry.title.watchKey).inserted {
+            titles.append(entry.title)
+            if titles.count == 36 { break }
         }
-        return out.sorted { ($0.voteAverage ?? 0) > ($1.voteAverage ?? 0) }.prefix(36).map { $0 }
+        return titles
+    }
+
+    // YYYYMMDD, with missing precision set to zero. Invalid or absent dates sort last.
+    private static func creditDate(_ raw: String?) -> Int {
+        guard let raw else { return 0 }
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count), parts[0].count == 4,
+              parts.dropFirst().allSatisfy({ $0.count == 2 }),
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let year = Int(parts[0]), year > 0 else { return 0 }
+        if parts.count == 1 { return year * 10000 }
+        guard let month = Int(parts[1]), (1...12).contains(month) else { return 0 }
+        if parts.count == 2 { return year * 10000 + month * 100 }
+        guard let day = Int(parts[2]),
+              DateComponents(year: year, month: month, day: day).isValidDate(in: Calendar(identifier: .iso8601)) else { return 0 }
+        return year * 10000 + month * 100 + day
     }
 }
 
@@ -695,6 +724,11 @@ public struct WatchRowMeta: Codable, Hashable, Sendable {
     public let backdrop: String?
     public let libId: String?
     public let idx: Int?
+    public let author: String?
+    public let cover: String?
+    public let abTrack: Int?
+    public let abOffset: Int?
+    public let abTracks: Int?
 
     public init(
         title: String? = nil,
@@ -707,7 +741,12 @@ public struct WatchRowMeta: Codable, Hashable, Sendable {
         poster: String? = nil,
         backdrop: String? = nil,
         libId: String? = nil,
-        idx: Int? = nil
+        idx: Int? = nil,
+        author: String? = nil,
+        cover: String? = nil,
+        abTrack: Int? = nil,
+        abOffset: Int? = nil,
+        abTracks: Int? = nil
     ) {
         self.title = title
         self.episodeTitle = episodeTitle
@@ -720,6 +759,11 @@ public struct WatchRowMeta: Codable, Hashable, Sendable {
         self.backdrop = backdrop
         self.libId = libId
         self.idx = idx
+        self.author = author
+        self.cover = cover
+        self.abTrack = abTrack
+        self.abOffset = abOffset
+        self.abTracks = abTracks
     }
 
     public init(from decoder: Decoder) throws {
@@ -735,6 +779,11 @@ public struct WatchRowMeta: Codable, Hashable, Sendable {
         backdrop = try c.decodeIfPresent(String.self, forKey: .backdrop)
         libId = try c.decodeIfPresent(String.self, forKey: .libId)
         idx = c.decodeFlexibleIntIfPresent(forKey: .idx)
+        author = try? c.decode(String.self, forKey: .author)
+        cover = try? c.decode(String.self, forKey: .cover)
+        abTrack = c.decodeFlexibleIntIfPresent(forKey: .abTrack)
+        abOffset = c.decodeFlexibleIntIfPresent(forKey: .abOffset)
+        abTracks = c.decodeFlexibleIntIfPresent(forKey: .abTracks)
     }
 }
 
@@ -742,20 +791,28 @@ public struct WatchRow: Codable, Identifiable, Hashable, Sendable {
     public let key: String
     public let position: Double
     public let duration: Double
+    public let traktPct: Double?
     public let watched: Bool?
     public let updatedAt: Double?
     public let meta: WatchRowMeta?
 
     public var id: String { key }
 
+    public var resumeFraction: Double {
+        guard position < 15, let p = traktPct, p.isFinite, p >= 2, p < 94 else { return 0 }
+        return p / 100.0
+    }
+
     public var progress: Double {
-        guard duration > 1 else { return 0 }
-        return min(1, max(0, position / duration))
+        if duration > 1 && position > 0 {
+            return min(1, max(0, position / duration))
+        }
+        return resumeFraction
     }
 
     public var isResumable: Bool {
         if key.lowercased().hasPrefix("audiobook:") { return false }
-        return watched != true && position >= 15 && (duration <= 0 || progress < 0.94)
+        return watched != true && (position >= 15 || resumeFraction > 0) && (duration <= 0 || progress < 0.94)
     }
 }
 
@@ -861,6 +918,9 @@ public struct LocalItem: Codable, Identifiable, Hashable, Sendable {
 public struct LocalLibraryItemsResponse: Codable, Sendable {
     public let items: [LocalItem]
     public let total: Int?
+    public let hasMore: Bool?
+    public let offset: Int?
+    public let limit: Int?
 }
 
 public struct PlayCandidateSummary: Codable, Hashable, Sendable {
@@ -884,9 +944,34 @@ public struct PlayAudioFile: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
+public struct EpisodePart: Codable, Sendable {
+    public let index: Int
+    public let of: Int
+
+    public func needsChapter(resumeSeconds: Double, resumeFraction: Double) -> Bool {
+        index > 1 && index <= of && of <= 6 && resumeSeconds == 0 && resumeFraction == 0
+    }
+
+    /// As in the web player, a proportional point is only a hint for finding
+    /// a real chapter. Never use a single episode's catalog runtime here.
+    public func chapterStart(in data: AudiobookChaptersResponse, fileDuration: Double?) -> Double? {
+        guard needsChapter(resumeSeconds: 0, resumeFraction: 0) else { return nil }
+        let duration = fileDuration.flatMap { $0.isFinite && $0 > 1 ? $0 : nil }
+            ?? (data.runtimeMs ?? 0) / 1000
+        guard duration.isFinite, duration > 1 else { return nil }
+        let target = duration * Double(index - 1) / Double(of)
+        guard let nearest = data.chapters?.map(\.startSeconds)
+            .filter({ $0 > 0 && $0 < duration })
+            .min(by: { abs($0 - target) < abs($1 - target) }),
+            abs(nearest - target) <= duration * 0.15 else { return nil }
+        return nearest
+    }
+}
+
 public struct PlayResponse: Codable, Sendable {
     public let id: String?
     public let sessionId: String?
+    public let episodePart: EpisodePart?
     public let name: String?
     public let streamUrl: String?
     public let hlsUrl: String?
@@ -908,6 +993,7 @@ public struct PlayResponse: Codable, Sendable {
     public init(
         id: String? = nil,
         sessionId: String? = nil,
+        episodePart: EpisodePart? = nil,
         name: String? = nil,
         streamUrl: String? = nil,
         hlsUrl: String? = nil,
@@ -928,6 +1014,7 @@ public struct PlayResponse: Codable, Sendable {
     ) {
         self.id = id
         self.sessionId = sessionId
+        self.episodePart = episodePart
         self.name = name
         self.streamUrl = streamUrl
         self.hlsUrl = hlsUrl
@@ -972,14 +1059,19 @@ public struct PlayResponse: Codable, Sendable {
         return []
     }
 
-    /// Picks the best AVPlayer-compatible URL on Apple platforms:
-    /// prefers native HLS for MKV/remux streams and direct MP4/M4V/MOV (plus audio containers) when streamable directly.
-    public func preferredAppleURL(
+    /// Ordered AVPlayer-compatible candidate URLs on Apple platforms:
+    /// direct MP4/M4V/MOV first (when streamable directly) followed by server `/api/hls/` fallback,
+    /// so an unplayable direct container automatically falls back to HLS before advancing sources.
+    public func appleCandidateURLs(
         baseOrigin: String,
-        preferHLS: Bool = true,
         startSeconds: Double = 0,
         audioTrack: Int? = nil
-    ) -> URL? {
+    ) -> [URL] {
+        var out: [URL] = []
+        let appendUnique: (URL?) -> Void = { candidate in
+            guard let candidate, !out.contains(candidate) else { return }
+            out.append(candidate)
+        }
         let lowerName = (name ?? "").lowercased()
         let directContainerOK = lowerName.hasSuffix(".mp4")
             || lowerName.hasSuffix(".m4v")
@@ -991,25 +1083,44 @@ public struct PlayResponse: Codable, Sendable {
             || lowerName.hasSuffix(".wav")
             || lowerName.hasSuffix(".flac")
 
-        if directContainerOK && (audioTrack == nil || audioTrack == 0),
-           let direct = TriboonServerURL.sanitizeMediaURL(streamUrl, baseOrigin: baseOrigin, requireSameOrigin: true) {
-            return direct
-        }
+        let direct = TriboonServerURL.sanitizeMediaURL(streamUrl, baseOrigin: baseOrigin, requireSameOrigin: true)
+        var hls: URL?
         if let hlsRaw = hlsUrl {
             let sep = hlsRaw.contains("?") ? "&" : "?"
             var extra: [String] = []
             if startSeconds > 1 { extra.append("start=\(Int(startSeconds))") }
             if let audioTrack, audioTrack >= 0 { extra.append("audio=\(audioTrack)") }
             extra.append("vcopy=1")
-            let withParams = "\(hlsRaw)\(sep)\(extra.joined(separator: "&"))"
-            if let hls = TriboonServerURL.sanitizeMediaURL(withParams, baseOrigin: baseOrigin, requireSameOrigin: true) {
-                return hls
+            if let sid = sessionId, !sid.isEmpty,
+               !hlsRaw.contains("&ps="), !hlsRaw.contains("?ps=") {
+                let encSid = sid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sid
+                extra.append("ps=\(encSid)")
             }
+            let withParams = "\(hlsRaw)\(sep)\(extra.joined(separator: "&"))"
+            hls = TriboonServerURL.sanitizeMediaURL(withParams, baseOrigin: baseOrigin, requireSameOrigin: true)
         }
-        if let direct = TriboonServerURL.sanitizeMediaURL(streamUrl, baseOrigin: baseOrigin, requireSameOrigin: true) {
-            return direct
+
+        if directContainerOK && (audioTrack == nil || audioTrack == 0) {
+            appendUnique(direct)
+            appendUnique(hls)
+        } else {
+            appendUnique(hls)
+            appendUnique(direct)
         }
-        return TriboonServerURL.sanitizeMediaURL(remuxUrl, baseOrigin: baseOrigin, requireSameOrigin: true)
+        appendUnique(TriboonServerURL.sanitizeMediaURL(remuxUrl, baseOrigin: baseOrigin, requireSameOrigin: true))
+        return out
+    }
+
+    /// Picks the best AVPlayer-compatible URL on Apple platforms:
+    /// prefers native HLS for MKV/remux streams and direct MP4/M4V/MOV (plus audio containers) when streamable directly.
+    public func preferredAppleURL(
+        baseOrigin: String,
+        preferHLS: Bool = true,
+        startSeconds: Double = 0,
+        audioTrack: Int? = nil
+    ) -> URL? {
+        let _ = preferHLS
+        return appleCandidateURLs(baseOrigin: baseOrigin, startSeconds: startSeconds, audioTrack: audioTrack).first
     }
 }
 
@@ -1020,6 +1131,42 @@ public struct ProbedVideoTrack: Codable, Hashable, Sendable {
     public let height: Int?
     public let hdr: Bool?
     public let rangeType: String?
+
+    enum CodingKeys: String, CodingKey {
+        case index, rel, codec, width, height, hdr, rangeType
+    }
+
+    public init(index: Int? = nil, codec: String? = nil, width: Int? = nil, height: Int? = nil, hdr: Bool? = nil, rangeType: String? = nil) {
+        self.index = index
+        self.codec = codec
+        self.width = width
+        self.height = height
+        self.hdr = hdr
+        self.rangeType = rangeType
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rel = try c.decodeIfPresent(Int.self, forKey: .rel)
+        let idx = try c.decodeIfPresent(Int.self, forKey: .index)
+        self.index = rel ?? idx
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width)
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height)
+        self.hdr = try c.decodeIfPresent(Bool.self, forKey: .hdr)
+        self.rangeType = try c.decodeIfPresent(String.self, forKey: .rangeType)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(index, forKey: .rel)
+        try c.encodeIfPresent(index, forKey: .index)
+        try c.encodeIfPresent(codec, forKey: .codec)
+        try c.encodeIfPresent(width, forKey: .width)
+        try c.encodeIfPresent(height, forKey: .height)
+        try c.encodeIfPresent(hdr, forKey: .hdr)
+        try c.encodeIfPresent(rangeType, forKey: .rangeType)
+    }
 }
 
 public struct ProbedAudioTrack: Codable, Identifiable, Hashable, Sendable {
@@ -1034,8 +1181,70 @@ public struct ProbedAudioTrack: Codable, Identifiable, Hashable, Sendable {
     public let audioDescription: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case index, codec, language, title, channels, channelLayout, comment, audioDescription
+        case index, rel, codec, language, lang, title, channels, channelLayout, comment, audioDescription
         case isDefault = "default"
+    }
+
+    public init(
+        index: Int,
+        codec: String? = nil,
+        language: String? = nil,
+        title: String? = nil,
+        channels: Int? = nil,
+        channelLayout: String? = nil,
+        isDefault: Bool? = nil,
+        comment: Bool? = nil,
+        audioDescription: Bool? = nil
+    ) {
+        self.index = index
+        self.codec = codec
+        self.language = language
+        self.title = title
+        self.channels = channels
+        self.channelLayout = channelLayout
+        self.isDefault = isDefault
+        self.comment = comment
+        self.audioDescription = audioDescription
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        // Server `/api/tracks` emits relative track IDs as `rel` (`0`, `1`, ...) and language as `lang`;
+        // accept both `rel`/`index` and `lang`/`language` so decoding never drops audio/subtitle/chapter metadata (Round 10 #4).
+        let rel = try c.decodeIfPresent(Int.self, forKey: .rel)
+        let idx = try c.decodeIfPresent(Int.self, forKey: .index)
+        guard let resolvedIndex = rel ?? idx else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.rel,
+                DecodingError.Context(codingPath: c.codingPath, debugDescription: "Missing both 'rel' and 'index' on audio track")
+            )
+        }
+        self.index = resolvedIndex
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        let fullLang = try c.decodeIfPresent(String.self, forKey: .language)
+        let shortLang = try c.decodeIfPresent(String.self, forKey: .lang)
+        self.language = (fullLang?.isEmpty == false) ? fullLang : shortLang
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.channels = try c.decodeIfPresent(Int.self, forKey: .channels)
+        self.channelLayout = try c.decodeIfPresent(String.self, forKey: .channelLayout)
+        self.isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault)
+        self.comment = try c.decodeIfPresent(Bool.self, forKey: .comment)
+        self.audioDescription = try c.decodeIfPresent(Bool.self, forKey: .audioDescription)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(index, forKey: .rel)
+        try c.encode(index, forKey: .index)
+        try c.encodeIfPresent(codec, forKey: .codec)
+        try c.encodeIfPresent(language, forKey: .lang)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(channels, forKey: .channels)
+        try c.encodeIfPresent(channelLayout, forKey: .channelLayout)
+        try c.encodeIfPresent(isDefault, forKey: .isDefault)
+        try c.encodeIfPresent(comment, forKey: .comment)
+        try c.encodeIfPresent(audioDescription, forKey: .audioDescription)
     }
 
     public var id: Int { index }
@@ -1081,8 +1290,64 @@ public struct ProbedSubtitleTrack: Codable, Identifiable, Hashable, Sendable {
     public let isDefault: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case index, codec, language, title, text, forced, sdh
+        case index, rel, codec, language, lang, title, text, forced, sdh
         case isDefault = "default"
+    }
+
+    public init(
+        index: Int,
+        codec: String? = nil,
+        language: String? = nil,
+        title: String? = nil,
+        text: Bool? = nil,
+        forced: Bool? = nil,
+        sdh: Bool? = nil,
+        isDefault: Bool? = nil
+    ) {
+        self.index = index
+        self.codec = codec
+        self.language = language
+        self.title = title
+        self.text = text
+        self.forced = forced
+        self.sdh = sdh
+        self.isDefault = isDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rel = try c.decodeIfPresent(Int.self, forKey: .rel)
+        let idx = try c.decodeIfPresent(Int.self, forKey: .index)
+        guard let resolvedIndex = rel ?? idx else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.rel,
+                DecodingError.Context(codingPath: c.codingPath, debugDescription: "Missing both 'rel' and 'index' on subtitle track")
+            )
+        }
+        self.index = resolvedIndex
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec)
+        let fullLang = try c.decodeIfPresent(String.self, forKey: .language)
+        let shortLang = try c.decodeIfPresent(String.self, forKey: .lang)
+        self.language = (fullLang?.isEmpty == false) ? fullLang : shortLang
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.text = try c.decodeIfPresent(Bool.self, forKey: .text)
+        self.forced = try c.decodeIfPresent(Bool.self, forKey: .forced)
+        self.sdh = try c.decodeIfPresent(Bool.self, forKey: .sdh)
+        self.isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(index, forKey: .rel)
+        try c.encode(index, forKey: .index)
+        try c.encodeIfPresent(codec, forKey: .codec)
+        try c.encodeIfPresent(language, forKey: .lang)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(forced, forKey: .forced)
+        try c.encodeIfPresent(sdh, forKey: .sdh)
+        try c.encodeIfPresent(isDefault, forKey: .isDefault)
     }
 
     public var id: Int { index }
@@ -1233,6 +1498,40 @@ public struct SourceSearchResponse: Codable, Sendable {
     public let camOnly: Bool?
 }
 
+/// Bind a source list to the exact movie or episode for which it was requested.
+public struct CatalogSources {
+    private var requestID: UUID?
+    private var target: String?
+    private var results: [SourceCandidate] = []
+    private var unreleasedKeys: Set<String> = []
+
+    public init() {}
+
+    public mutating func begin(_ key: String) -> UUID {
+        let id = UUID()
+        target = key
+        requestID = id
+        results = []
+        return id
+    }
+
+    public mutating func finish(_ id: UUID, response: SourceSearchResponse?) {
+        guard id == requestID, let target else { return }
+        requestID = nil
+        guard let response else { return }
+        results = response.candidates ?? []
+        if response.unreleased == true && results.isEmpty {
+            unreleasedKeys.insert(target)
+        } else {
+            unreleasedKeys.remove(target)
+        }
+    }
+
+    public func candidates(for key: String?) -> [SourceCandidate] { target == key ? results : [] }
+    public func isLoading(_ key: String?) -> Bool { requestID != nil && target == key }
+    public func isComingSoon(_ key: String?) -> Bool { key.map(unreleasedKeys.contains) ?? false }
+}
+
 public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
     public let key: String
     public let addedAt: Double?
@@ -1251,8 +1550,15 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
         return key
     }
 
+    public var isTV: Bool {
+        switch meta?.type {
+        case "tv", "episode", "show": return true
+        default: return key.hasPrefix("tmdb:tv:")
+        }
+    }
+
     public func toTMDBTitle() -> TMDBTitle? {
-        let isTVKey = key.hasPrefix("tmdb:tv:") || meta?.type == "tv"
+        let isTVKey = isTV
         let parsedId: Int? = {
             if let tid = meta?.tmdbId { return tid }
             let parts = key.split(separator: ":")
@@ -1272,6 +1578,50 @@ public struct WatchlistItem: Codable, Identifiable, Hashable, Sendable {
             releaseDate: isTVKey ? nil : yearStr,
             firstAirDate: isTVKey ? yearStr : nil
         )
+    }
+}
+
+/// Presentation only. Keep the original keys and timestamps through filtering so a movie
+/// and a series with the same numeric TMDB id remain distinct, even after reordering.
+public struct WatchlistSelection: Hashable, Sendable {
+    public enum Filter: String, CaseIterable, Sendable {
+        case all = "All titles", movies = "Movies", shows = "TV shows"
+    }
+    public enum Sort: String, CaseIterable, Sendable {
+        case newest = "Newest added", oldest = "Oldest added", ascending = "Title A–Z", descending = "Title Z–A"
+    }
+
+    public var filter: Filter
+    public var sort: Sort
+
+    public init(filter: Filter = .all, sort: Sort = .newest) {
+        self.filter = filter
+        self.sort = sort
+    }
+
+    public func apply(to entries: [WatchlistItem]) -> [WatchlistItem] {
+        var rows = filter == .all ? entries : entries.filter { $0.isTV == (filter == .shows) }
+        // Swift's stable sort keeps the server order for ties. Undated imports always go last.
+        switch sort {
+        case .newest, .oldest:
+            func timestamp(_ row: WatchlistItem) -> Double? {
+                guard let value = row.addedAt, value.isFinite, value > 0 else { return nil }
+                return value
+            }
+            rows.sort { lhs, rhs in
+                guard let a = timestamp(lhs) else { return false }
+                guard let b = timestamp(rhs) else { return true }
+                return sort == .newest ? a > b : a < b
+            }
+        case .ascending, .descending:
+            let locale = Locale.current
+            let before: ComparisonResult = sort == .ascending ? .orderedAscending : .orderedDescending
+            rows.sort { lhs, rhs in
+                lhs.displayTitle.compare(rhs.displayTitle, options: [.caseInsensitive, .diacriticInsensitive, .numeric],
+                                         locale: locale) == before
+            }
+        }
+        return rows
     }
 }
 
@@ -1592,6 +1942,48 @@ public struct AudiobookItem: Codable, Identifiable, Hashable, Sendable {
     public var isPublicDomain: Bool {
         let src = (source ?? "").lowercased()
         return src == "librivox" || src == "archive"
+    }
+
+    public var watchKey: String {
+        if isPublicDomain, let source { return "audiobook:pub:\(source):\(key ?? id)" }
+        return "audiobook:\(id)"
+    }
+
+    /// The web player stores all public-domain editions and multi-file books on
+    /// a 0...1000 scale. Only abOffset is a timestamp within the selected part.
+    public func progressRow(track: Int, count: Int, offset: Double, duration: Double) -> WatchRow? {
+        guard track >= 0, track < count, offset.isFinite, offset >= 0,
+              duration.isFinite, duration > 0, track > 0 || offset >= 5 else { return nil }
+        let timedParts = count > 1 || isPublicDomain
+        let seconds = min(offset, duration)
+        guard seconds < Double(Int.max) else { return nil }
+        let fraction = (Double(track) + seconds / duration) / Double(count)
+        let meta = WatchRowMeta(
+            title: title, episodeTitle: author, type: "audiobook", poster: cover,
+            author: author, cover: cover, abTrack: timedParts ? track : nil,
+            abOffset: timedParts ? Int(seconds) : nil, abTracks: timedParts ? count : nil
+        )
+        return WatchRow(
+            key: watchKey, position: timedParts ? (fraction * 1000).rounded() : seconds,
+            duration: timedParts ? 1000 : duration, traktPct: nil, watched: fraction >= 0.92,
+            updatedAt: nil, meta: meta
+        )
+    }
+}
+
+public extension WatchRow {
+    func audiobookResume(trackCount: Int) -> (track: Int, offset: Double) {
+        guard trackCount > 0, key.hasPrefix("audiobook:") else { return (0, 0) }
+        if let track = meta?.abTrack {
+            guard track >= 0, track < trackCount, (meta?.abTracks ?? trackCount) == trackCount,
+                  let offset = meta?.abOffset, offset >= 0 else { return (0, 0) }
+            return (track, Double(offset))
+        }
+        // Never feed scaled progress into an unmarked single-file seek or
+        // guess which part an older per-file checkpoint referred to.
+        guard trackCount == 1, meta?.abTracks == nil, position.isFinite, position >= 5,
+              duration <= 0 || position < duration else { return (0, 0) }
+        return (0, position)
     }
 }
 

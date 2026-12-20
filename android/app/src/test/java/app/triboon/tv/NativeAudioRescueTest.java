@@ -18,6 +18,18 @@ import java.util.Collections;
 
 public class NativeAudioRescueTest {
 
+    @Test
+    public void stalledDolbyStartupAndRemountRecoverAtFirstFullTickOnlyWithData() {
+        assertTrue(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3, true, 1000, 13305, 11000));
+        assertTrue(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3_JOC, true, 1000, 6052, 10000));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3, true, 999, 13305, 11000));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3, true, 1300, 4999, 11000));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3, true, 1300, 6052, 9999));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_E_AC3, false, 1100, 13305, 11000));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_PCM_16BIT, true, 1100, 13305, 11000));
+        assertFalse(NativeAudioRescue.earlyPassthroughReset(C.ENCODING_INVALID, true, 1100, 13305, 11000));
+    }
+
     private static Tracks.Group group(String mime, int support, boolean selected) {
         Format format = new Format.Builder().setSampleMimeType(mime).build();
         return new Tracks.Group(new TrackGroup(format), false, new int[]{support}, new boolean[]{selected});

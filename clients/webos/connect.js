@@ -17,6 +17,8 @@
   let busy = false;
   let activeOrigin = '';
   let connectSeq = 0;
+  let autoConnectTimer = null;
+  const LAUNCHED_KEY = 'triboon.webos.launched';
 
   function setStatus(message, kind) {
     statusEl.textContent = message || '';
@@ -33,7 +35,8 @@
   }
 
   function cancelConnect() {
-    if (!busy) return false;
+    if (!busy && !autoConnectTimer) return false;
+    if (autoConnectTimer) { clearTimeout(autoConnectTimer); autoConnectTimer = null; }
     connectSeq += 1;
     setBusy(false);
     retryBtn.hidden = !activeOrigin;
@@ -45,7 +48,7 @@
   function getSavedServer() {
     try {
       return helpers.normalizeServerUrl(window.localStorage.getItem(STORAGE_KEY) || '');
-    } catch {
+    } catch (_e) {
       return '';
     }
   }
@@ -53,7 +56,7 @@
   function saveServer(origin) {
     try {
       window.localStorage.setItem(STORAGE_KEY, origin);
-    } catch {}
+    } catch (_e) {}
   }
 
   function exitWebOSApp() {
@@ -62,16 +65,16 @@
         window.webOS.platformBack();
         return;
       }
-    } catch {}
+    } catch (_e) {}
     try {
       if (window.PalmSystem && typeof window.PalmSystem.platformBack === 'function') {
         window.PalmSystem.platformBack();
         return;
       }
-    } catch {}
+    } catch (_e) {}
     try {
       window.close();
-    } catch {}
+    } catch (_e) {}
   }
 
   function probeReachableFallback(origin) {
@@ -97,7 +100,7 @@
             else finish(new Error('This address did not respond as a Triboon server.'));
           };
           img.onerror = () => finish(new Error('This address did not respond as a Triboon server.'));
-          img.src = origin + '/T-Logo.svg?t=' + Date.now();
+          img.src = origin + '/T-Logo.png?t=' + Date.now();
         } catch (e) {
           finish(new Error((e && e.message) || 'Could not reach server.'));
         }
@@ -160,7 +163,7 @@
               return;
             }
             finish(null, parsed);
-          } catch {
+          } catch (_e) {
             finish(new Error('Invalid response from server.'));
           }
         };
@@ -177,8 +180,9 @@
     });
   }
 
-  function connectTo(rawUrl) {
+  function connectTo(rawUrl, opts) {
     if (busy) return;
+    if (autoConnectTimer) { clearTimeout(autoConnectTimer); autoConnectTimer = null; }
     const origin = helpers.normalizeServerUrl(rawUrl);
     if (!origin) {
       setStatus('Enter a valid http:// or https:// server address (e.g. http://192.168.1.50:7777).', 'err');
@@ -190,21 +194,31 @@
     setBusy(true);
     setStatus('Connecting to ' + origin + '… (Press Back or Change Server to edit)', '');
     if (cancelBtn) cancelBtn.focus();
-    probeServer(origin)
-      .then((info) => {
-        if (seq !== connectSeq) return;
-        saveServer(origin);
-        const launch = helpers.buildServerLaunchUrl(origin);
-        setStatus('Connected to Triboon ' + (info.version || '') + '. Opening…', 'ok');
-        window.location.assign(launch);
-      })
-      .catch((err) => {
-        if (seq !== connectSeq) return;
-        setBusy(false);
-        retryBtn.hidden = false;
-        setStatus((err && err.message) || 'Could not connect to server.', 'err');
-        retryBtn.focus();
-      });
+    const runProbe = () => {
+      autoConnectTimer = null;
+      if (seq !== connectSeq) return;
+      probeServer(origin)
+        .then((info) => {
+          if (seq !== connectSeq) return;
+          saveServer(origin);
+          try { window.sessionStorage.setItem(LAUNCHED_KEY, '1'); } catch (_e) {}
+          const launch = helpers.buildServerLaunchUrl(origin);
+          setStatus('Connected to Triboon ' + (info.version || '') + '. Opening…', 'ok');
+          window.location.assign(launch);
+        })
+        .catch((err) => {
+          if (seq !== connectSeq) return;
+          setBusy(false);
+          retryBtn.hidden = false;
+          setStatus((err && err.message) || 'Could not connect to server.', 'err');
+          retryBtn.focus();
+        });
+    };
+    if (opts && opts.auto) {
+      autoConnectTimer = setTimeout(runProbe, 1200);
+    } else {
+      runProbe();
+    }
   }
 
   form.addEventListener('submit', (e) => {
@@ -253,15 +267,35 @@
     else input.focus();
   });
 
+  function consumeReturnedFlag() {
+    try {
+      if (window.sessionStorage.getItem(LAUNCHED_KEY) === '1') {
+        window.sessionStorage.removeItem(LAUNCHED_KEY);
+        return true;
+      }
+    } catch (_e) {}
+    return false;
+  }
+
+  window.addEventListener('pageshow', (e) => {
+    if (e && e.persisted) {
+      consumeReturnedFlag();
+      cancelConnect();
+      setBusy(false);
+      setStatus('Enter a new Triboon server address or press Connect to retry.', '');
+      input.focus();
+    }
+  });
+
   const params = new URLSearchParams(window.location.search || '');
-  const forceChange = params.get('change') === '1';
+  const forceChange = params.get('change') === '1' || consumeReturnedFlag();
   const saved = getSavedServer();
   if (saved) {
     input.value = saved;
     savedUrlEl.textContent = saved;
     savedRow.hidden = false;
     if (!forceChange) {
-      connectTo(saved);
+      connectTo(saved, { auto: true });
       return;
     }
     setStatus('Enter a new Triboon server address or press Connect to retry.', '');

@@ -338,6 +338,13 @@ test('Apple tvOS Quiet Graphite 3.5 parity: collapsible left rail, live clock, q
   const tvPicker = read('clients/apple/Sources/tvOS/TVProfilePickerView.swift');
   assert.match(tvPlayer, /struct TVPlayerLoadingOverlay:\s*View/);
   assert.match(tvPlayer, /vodSeekBar/);
+  assert.match(tvPlayer, /func playerTimeContrast\(\)[^}]*foregroundStyle\(Color\.white\)[^}]*background[^}]*Color\.black\.opacity\(/);
+  for (const label of ['Text("Ends at ', 'Text(formatTime(cur))', 'Text(playback.totalDurationSeconds > 1 ? formatTime(dur)']) {
+    const start = tvPlayer.indexOf(label);
+    assert.ok(start >= 0, 'missing tvOS time label ' + label);
+    assert.match(tvPlayer.slice(start).split(/\n\s*(?:Text\(|Spacer\(|})/, 1)[0], /\.playerTimeContrast\(\)/,
+      'time labels need local contrast over bright video');
+  }
   assert.match(tvPlayer, /subtitlePickerSheet/);
   assert.match(tvPlayer, /audioPickerSheet/);
   assert.match(tvPlayer, /struct TVLivePiPOverlay:\s*View/);
@@ -651,6 +658,19 @@ test('Store-compliance hardening: Apple iosApp shell guard, store update guards,
   assert.match(tvAudio, /AVAudioSession\.sharedInstance\(\)[\s\S]+?\.setCategory\(\s*\.playback/);
   assert.match(tvAudio, /\.focusSection\(\)/);
   assert.match(tvAudio, /findPublicDomainFallback/);
+  assert.match(tvAudio, /if !refreshToken, let raw = track\.streamUrl/, 'a renewed play must bypass the old queued URL');
+  assert.match(tvAudio, /if resolvedURL != nil \{[\s\S]+?refreshToken: true/, 'only cached music URLs receive a refresh attempt');
+  assert.match(tvAudio, /currentItem === observed else \{ return \}\s+if let retry/, 'a late failure cannot restart the previous song');
+  const partState = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  assert.match(partState, /part\.needsChapter\(resumeSeconds: resolvedResume, resumeFraction: startFraction\)/);
+  assert.match(partState, /currentRequest\?\.id == requestID,\s+!self\.playback\.hasSeeked, !self\.playback\.hasReachedEnd/,
+    'a chapter response must not move a replaced, manually sought or ended episode');
+  assert.match(partState, /part\.chapterStart\(in: chapters,[\s\S]+?self\.playback\.seek\(toTitleSeconds: start\)/);
+  assert.match(tvAudio, /audiobookProgress\?\(book\.watchKey\)/, 'both search and browse resume the saved public-domain key');
+  assert.match(tvAudio, /saved\?\.audiobookResume\(trackCount: tracks\.count\)/, 'audiobook seek uses the resolved track list');
+  assert.match(tvAudio, /api\.stopPlaySession\(sessionId: sessionID\)/, 'mounted audiobook sessions are released');
+  assert.match(tvAudio, /defer \{ if !handedOff \{ release\(\) \} \}/, 'cancelled and unusable mounts release before fallback');
+  assert.match(tvAudio, /replaceCurrentItem\(with: nil\)\s+releaseAudiobookSession\?\(\)\s+releaseAudiobookSession = nil\s+queue = \[\]/, 'stopping audio drops the old mount and queue');
   assert.match(iosApp, /AVAudioSession\.sharedInstance\(\)\.setCategory\(\s*\.playback/);
 
   // 8) tvOS Skip "Who's watching?" setting uses Quiet Graphite Off/On segmented buttons (not bare SwiftUI Toggle)
@@ -670,7 +690,7 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
   const workflow = read('.github/workflows/apple.yml');
   assert.match(workflow, /submit_app_store:/);
   assert.match(workflow, /node clients\/apple\/scripts\/submit-app-store\.js/);
-  assert.match(workflow, /startsWith\(github\.ref,\s*'refs\/tags\/v'\)\s*\|\|\s*inputs\.submit_app_store/);
+  assert.match(workflow, /\(github\.event_name == 'push' && startsWith\(github\.ref,\s*'refs\/tags\/v'\)\)\s*\|\|\s*\(github\.event_name == 'workflow_dispatch' && inputs\.submit_app_store\)/);
 
   // 2) Real ES256 JWT generation & cryptographic signature verification (IEEE P1363)
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -787,7 +807,7 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
         });
       }
       if (method === 'GET' && url.includes('/apps/app-tv-1/reviewSubmissions') && url.includes('WAITING_FOR_REVIEW')) {
-        return respond(200, { data: [{ id: 'sub-tv-old', attributes: { state: 'WAITING_FOR_REVIEW' } }] });
+        return respond(200, { data: tvCanceled ? [] : [{ id: 'sub-tv-old', attributes: { state: 'WAITING_FOR_REVIEW' } }] });
       }
       if (method === 'PATCH' && url.endsWith('/reviewSubmissions/sub-tv-old')) {
         tvCanceled = true;
@@ -815,6 +835,7 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
     },
   });
   const tvRes = await asc.submitPlatform(tvClient, asc.DEFAULT_TARGETS.tvos, {
+    replaceReviewId: 'sub-tv-old',
     version: '3.7.10',
     build: '504',
     whatsNew: 'Bug fixes',
@@ -831,4 +852,128 @@ test('Apple App Store auto-submission: ES256 JWT, iOS/tvOS submission flow, edge
   const inReviewCls = asc.classifyVersions([{ id: 'v1', attributes: { versionString: '3.7.9', appStoreState: 'IN_REVIEW' } }], '3.7.10');
   assert.strictEqual(inReviewCls.editable, null);
   assert.strictEqual(inReviewCls.lockedOlder.id, 'v1');
+});
+
+test('Apple tag submissions leave active reviews and editable drafts untouched unless explicitly named', async () => {
+  const asc = require('../clients/apple/scripts/submit-app-store.js');
+  const opts = { appId: 'app', platform: 'IOS', version: '3.8.0', label: 'iOS' };
+  const version = state => ({ id: 'version', attributes: { appStoreState: state, versionString: '3.7.22' } });
+  const review = (state, id = 'manual') => ({ id, attributes: { state } });
+  let versions = [], reviews = [];
+  const writes = [];
+  const client = { async request(method, path) {
+    if (method !== 'GET') { writes.push(path); throw new Error('unexpected write: ' + path); }
+    if (path.includes('/appStoreVersions')) return { ok: true, json: { data: versions } };
+    return { ok: true, json: { data: reviews } };
+  } };
+  assert.ok(!asc.parseArgs([]).replaceReviewId && !asc.parseArgs([]).reuseVersionId);
+  assert.strictEqual(asc.parseArgs(['--replace-review-id', 'old']).replaceReviewId, 'old');
+  assert.strictEqual(asc.parseArgs(['--reuse-version-id', 'draft']).reuseVersionId, 'draft');
+  for (const state of ['WAITING_FOR_REVIEW', 'WAITING_FOR_EXPORT_COMPLIANCE', 'IN_REVIEW', 'PREPARE_FOR_SUBMISSION', 'DEVELOPER_REJECTED']) {
+    versions = [version(state)];
+    assert.ok((await asc.ensureAppStoreVersion(client, opts)).skipped, state);
+  }
+  versions = [version('WAITING_FOR_REVIEW')];
+  reviews = [review('WAITING_FOR_REVIEW')];
+  assert.ok((await asc.ensureAppStoreVersion(client, { ...opts, replaceReviewId: 'unrelated' })).skipped);
+  reviews.push(review('WAITING_FOR_REVIEW', 'another'));
+  assert.ok((await asc.ensureAppStoreVersion(client, { ...opts, replaceReviewId: 'manual' })).skipped);
+  versions = [version('PREPARE_FOR_SUBMISSION'), version('IN_REVIEW')];
+  assert.ok((await asc.ensureAppStoreVersion(client, { ...opts, reuseVersionId: 'version' })).skipped);
+  versions = [version('READY_FOR_SALE')];
+  for (const state of ['READY_FOR_REVIEW', 'UNRESOLVED_ISSUES', 'WAITING_FOR_REVIEW']) {
+    reviews = [review(state)];
+    assert.ok((await asc.ensureAppStoreVersion(client, opts)).skipped);
+    assert.strictEqual(await asc.submitVersionForReview(client, opts), null);
+  }
+  reviews = null;
+  await assert.rejects(asc.ensureAppStoreVersion(client, opts), /Failed listing review submissions/);
+  reviews = [];
+  versions = [version('PREPARE_FOR_SUBMISSION')];
+  versions[0].attributes.versionString = opts.version;
+  assert.ok((await asc.ensureAppStoreVersion(client, opts)).skipped);
+  assert.ok((await asc.ensureAppStoreVersion(client, { ...opts, reuseVersionId: 'other' })).skipped);
+  assert.strictEqual((await asc.ensureAppStoreVersion(client, { ...opts, reuseVersionId: 'version' })).skipped, false);
+  assert.deepStrictEqual(writes, []);
+  const conflict = { async request(method, path) {
+    if (method === 'GET') return { ok: true, json: { data: [] } };
+    writes.push(method + ' ' + path);
+    if (path === '/reviewSubmissions') return { ok: true, json: { data: { id: 'fresh' } } };
+    return { ok: false, status: 409 };
+  } };
+  await assert.rejects(asc.submitVersionForReview(conflict, { ...opts, versionId: 'version' }), /Failed adding version/);
+  assert.deepStrictEqual(writes, ['POST /reviewSubmissions', 'POST /reviewSubmissionItems']);
+});
+
+test('Apple App Store auto-submission (NEW-19): preserves existing whatsNew, handles WAITING_FOR_EXPORT_COMPLIANCE, checks PATCH /builds, safe dispatch default', async () => {
+  const crypto = require('node:crypto');
+  const asc = require('../clients/apple/scripts/submit-app-store.js');
+  const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  const respond = (status, json) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(json) });
+
+  // 1) Workflow dispatch defaults submit_app_store to false
+  const wf = read('.github/workflows/apple.yml');
+  assert.match(wf, /submit_app_store:[\s\S]{0,180}default:\s*false/);
+
+  // 2) Existing non-empty whatsNew is preserved unless overwriteWhatsNew is true
+  const patchedLocs = [];
+  const c1 = asc.createAscClient({
+    keyId: 'K1', issuerId: 'I1', privateKeyPem: privPem,
+    fetchImpl: async (url, opts = {}) => {
+      const m = opts.method || 'GET';
+      if (m === 'GET' && String(url).includes('/appStoreVersionLocalizations')) {
+        return respond(200, { data: [{ id: 'loc-1', attributes: { locale: 'en-US', whatsNew: 'Custom owner notes' } }] });
+      }
+      if (m === 'PATCH') { patchedLocs.push(url); return respond(200, { data: { id: 'loc-1' } }); }
+      return respond(200, { data: [] });
+    },
+  });
+  await asc.updateWhatsNewIfUpdate(c1, { versionId: 'v1', hasPriorLive: true, whatsNew: 'Default notes', label: 'iOS' });
+  assert.strictEqual(patchedLocs.length, 0, 'existing non-empty whatsNew must not be overwritten by default');
+
+  // 3) WAITING_FOR_EXPORT_COMPLIANCE skips cleanly instead of attempting to cancel
+  const c2Calls = [];
+  const c2 = asc.createAscClient({
+    keyId: 'K1', issuerId: 'I1', privateKeyPem: privPem,
+    fetchImpl: async (url, opts = {}) => {
+      c2Calls.push({ method: opts.method || 'GET', url: String(url) });
+      return respond(200, { data: [{ id: 'v-old', attributes: { versionString: '3.7.9', appStoreState: 'WAITING_FOR_EXPORT_COMPLIANCE' } }] });
+    },
+  });
+  const ensured = await asc.ensureAppStoreVersion(c2, { appId: 'a1', platform: 'IOS', version: '3.7.10', label: 'iOS', sleepImpl: async () => {} });
+  assert.strictEqual(ensured.skipped, true);
+  assert.match(ensured.reason, /WAITING_FOR_EXPORT_COMPLIANCE/);
+  assert.strictEqual(c2Calls.some((x) => x.method === 'PATCH' || x.method === 'POST'), false);
+
+  // 4) WAITING_FOR_REVIEW with 0 cancelable reviewSubmissions skips cleanly instead of falling through to POST (409)
+  const cWaitCalls = [];
+  const cWait = asc.createAscClient({
+    keyId: 'K1', issuerId: 'I1', privateKeyPem: privPem,
+    fetchImpl: async (url, opts = {}) => {
+      const m = opts.method || 'GET';
+      cWaitCalls.push({ method: m, url: String(url) });
+      if (String(url).includes('/reviewSubmissions')) return respond(200, { data: [] });
+      return respond(200, { data: [{ id: 'v-wait', attributes: { versionString: '3.7.9', appStoreState: 'WAITING_FOR_REVIEW' } }] });
+    },
+  });
+  const ensuredWait = await asc.ensureAppStoreVersion(cWait, { appId: 'a1', platform: 'IOS', version: '3.7.10', label: 'iOS', replaceReviewId: 'sub-old', sleepImpl: async () => {} });
+  assert.strictEqual(ensuredWait.skipped, true);
+  assert.match(ensuredWait.reason, /no cancelable reviewSubmission/);
+  assert.strictEqual(cWaitCalls.some((x) => x.method === 'POST'), false, 'must never POST a conflicting /appStoreVersions when canceled === 0');
+
+  // 4) Failed PATCH /builds export-compliance update throws
+  const c3 = asc.createAscClient({
+    keyId: 'K1', issuerId: 'I1', privateKeyPem: privPem,
+    fetchImpl: async (url, opts = {}) => {
+      if ((opts.method || 'GET') === 'GET') {
+        return respond(200, { data: [{ id: 'b-1', attributes: { version: '517', processingState: 'VALID', usesNonExemptEncryption: null } }] });
+      }
+      return respond(500, { errors: [{ code: 'SERVER_ERROR', title: 'Boom' }] });
+    },
+  });
+  await assert.rejects(
+    () => asc.waitForValidBuild(c3, { appId: 'a1', version: '3.7.23', build: '517', label: 'iOS', pollIntervalMs: 1, pollTimeoutMs: 500, sleepImpl: async () => {} }),
+    /export compliance/i
+  );
 });

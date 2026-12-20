@@ -82,3 +82,133 @@ test('Microsoft Store API uploader: builds Entra token params, marks old package
   const uploaderSrc = read('clients/windows-px8/scripts/upload-ms-store.js');
   assert.doesNotMatch(uploaderSrc, /\/submissions`[\s\S]{0,120}body:\s*'\{\}'/);
 });
+
+test('Microsoft Store API uploader (F19): preserves manual PendingCommit drafts and fails closed on 503 status lookup', async () => {
+  const os = require('node:os');
+  const uploader = require('../clients/windows-px8/scripts/upload-ms-store.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-msstore-'));
+  const fakeMsix = path.join(tmpDir, 'Triboon-Windows-Store-v3.7.22.msix');
+  fs.writeFileSync(fakeMsix, 'fake-msix-payload');
+  const origFetch = global.fetch;
+
+  const makeRes = (status, json) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => (json == null ? '' : JSON.stringify(json)),
+  });
+
+  try {
+    // 1) Existing manual draft (PendingCommit) without --replace-draft must be skipped without DELETE
+    const calls1 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls1.push({ method, url: String(url) });
+      if (String(url).includes('oauth2/token')) return makeRes(200, { access_token: 'tok-1' });
+      if (String(url).endsWith('/applications/9N12LTV21B88')) return makeRes(200, { pendingApplicationSubmission: { id: 'sub-manual' } });
+      if (String(url).endsWith('/submissions/sub-manual') && method === 'GET') return makeRes(200, { id: 'sub-manual', status: 'PendingCommit' });
+      throw new Error(`Unexpected MS Store call: ${method} ${url}`);
+    };
+    const res1 = await uploader.publishMsix({
+      appId: '9N12LTV21B88', tenantId: 'tid', clientId: 'cid', clientSecret: 'sec', msixPath: fakeMsix, commit: true,
+    });
+    assert.strictEqual(res1.skipped, true);
+    assert.strictEqual(res1.reason, 'PendingCommit');
+    assert.strictEqual(calls1.some((c) => c.method === 'DELETE'), false, 'manual PendingCommit draft must NEVER be deleted');
+
+    // 2) Failed pending submission lookup (HTTP 503) must fail closed without DELETE
+    const calls2 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls2.push({ method, url: String(url) });
+      if (String(url).includes('oauth2/token')) return makeRes(200, { access_token: 'tok-2' });
+      if (String(url).endsWith('/applications/9N12LTV21B88')) return makeRes(200, { pendingApplicationSubmission: { id: 'sub-503' } });
+      if (String(url).endsWith('/submissions/sub-503') && method === 'GET') return makeRes(503, { message: 'Service Unavailable' });
+      throw new Error(`Unexpected MS Store call on 503: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.publishMsix({
+        appId: '9N12LTV21B88', tenantId: 'tid', clientId: 'cid', clientSecret: 'sec', msixPath: fakeMsix, commit: true,
+      }),
+      /503/
+    );
+    assert.strictEqual(calls2.some((c) => c.method === 'DELETE'), false, 'HTTP 503 status lookup must NEVER trigger DELETE');
+
+    // 3) Missing status field must also fail closed without DELETE
+    const calls3 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls3.push({ method, url: String(url) });
+      if (String(url).includes('oauth2/token')) return makeRes(200, { access_token: 'tok-3' });
+      if (String(url).endsWith('/applications/9N12LTV21B88')) return makeRes(200, { pendingApplicationSubmission: { id: 'sub-nostatus' } });
+      if (String(url).endsWith('/submissions/sub-nostatus') && method === 'GET') return makeRes(200, { id: 'sub-nostatus' });
+      throw new Error(`Unexpected MS Store call on missing status: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.publishMsix({
+        appId: '9N12LTV21B88', tenantId: 'tid', clientId: 'cid', clientSecret: 'sec', msixPath: fakeMsix, commit: true,
+      }),
+      /missing status/i
+    );
+    assert.strictEqual(calls3.some((c) => c.method === 'DELETE'), false);
+
+    // 4) Mid-upload failure after POST /submissions cleans up ONLY the self-created draft (NEW-P1-11)
+    const calls4 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls4.push({ method, url: String(url) });
+      if (String(url).includes('oauth2/token')) return makeRes(200, { access_token: 'tok-4' });
+      if (String(url).endsWith('/applications/9N12LTV21B88')) return makeRes(200, {});
+      if (String(url).endsWith('/submissions') && method === 'POST') {
+        return makeRes(200, { id: 'sub-fresh-4', fileUploadUrl: 'https://blob.example/upload', applicationPackages: [] });
+      }
+      if (String(url).endsWith('/submissions/sub-fresh-4') && method === 'PUT') return makeRes(500, { message: 'PUT failed' });
+      if (String(url).endsWith('/submissions/sub-fresh-4') && method === 'DELETE') return makeRes(200, {});
+      throw new Error(`Unexpected MS Store call on cleanup test: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.publishMsix({
+        appId: '9N12LTV21B88', tenantId: 'tid', clientId: 'cid', clientSecret: 'sec', msixPath: fakeMsix, commit: true,
+      }),
+      /Update submission sub-fresh-4 failed/
+    );
+    assert.strictEqual(
+      calls4.some((c) => c.method === 'DELETE' && c.url.endsWith('/submissions/sub-fresh-4')),
+      true,
+      'failed upload must clean up the fresh submission draft it just created'
+    );
+
+    // 5) CertificationFailed and CommitFailed are rejected by default (Issue 21), allowed only when --replace-draft is set
+    assert.strictEqual(uploader.parseArgs([]).replaceDraft, false, 'parseArgs defaults replaceDraft to false');
+    assert.strictEqual(uploader.parseArgs(['--replace-draft']).replaceDraft, true);
+    for (const failState of ['CertificationFailed', 'CommitFailed']) {
+      const delCalls = [];
+      global.fetch = async (url, opts = {}) => {
+        const method = opts.method || 'GET';
+        if (method === 'DELETE') delCalls.push(String(url));
+        if (String(url).includes('oauth2/token')) return makeRes(200, { access_token: 'tok-5' });
+        if (String(url).endsWith('/applications/9N12LTV21B88')) return makeRes(200, { pendingApplicationSubmission: { id: 'sub-cf' } });
+        if (String(url).endsWith('/submissions/sub-cf') && method === 'GET') {
+          return makeRes(200, { id: 'sub-cf', status: failState, statusDetails: { errors: [{ code: 'InvalidPackage' }] } });
+        }
+        throw new Error(`Unexpected call: ${method} ${url}`);
+      };
+      await assert.rejects(
+        () => uploader.publishMsix({
+          appId: '9N12LTV21B88', tenantId: 'tid', clientId: 'cid', clientSecret: 'sec', msixPath: fakeMsix, commit: true,
+        }),
+        new RegExp(failState)
+      );
+      assert.strictEqual(delCalls.length, 0, `${failState} must NOT be deleted without --replace-draft`);
+    }
+
+    // 6) ms-store.yml exposes replace_draft, does not shadow GITHUB_REF_NAME, and fails closed when publish_to_ms_store lacks secrets
+    const wf = read('.github/workflows/ms-store.yml');
+    assert.match(wf, /replace_draft:/);
+    assert.match(wf, /--replace-draft/);
+    assert.doesNotMatch(wf, /^\s*GITHUB_REF_NAME:/m, 'ms-store.yml must not shadow built-in GITHUB_REF_NAME');
+    assert.match(wf, /PUBLISH_REQUESTED.*true/);
+  } finally {
+    global.fetch = origFetch;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

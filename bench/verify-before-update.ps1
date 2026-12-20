@@ -200,6 +200,11 @@ Invoke-Gate "Episode order / shifted-season & part matching" {
   Assert-ExitCode "test/episode-order.test.js"
 }
 
+Invoke-Gate "Audit anti-regression invariants" {
+  & node --test --test-force-exit test/audit-invariants.test.js
+  Assert-ExitCode "test/audit-invariants.test.js"
+}
+
 Invoke-Gate "full Node suite" {
   & npm.cmd test
   Assert-ExitCode "npm.cmd test"

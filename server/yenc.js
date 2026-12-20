@@ -113,11 +113,16 @@ function decodeLegacy(articleBuf, opts = {}) {
   // A checksum that matched is the strongest proof the bytes are right: some encoders write the
   // WHOLE-file size in =yend size= or an off-by-one =ypart end, and those articles are fine. The
   // declared-length comparisons only decide when there is no checksum to lean on.
+  const yendSizeMatches = yendSize === null || decoded === yendSize
+    || (sawPart && partLen !== null && decoded === partLen && meta.size !== null && yendSize === meta.size);
+  const complete = endSeen && decoded > 0
+    && yendSizeMatches
+    && (partLen === null || decoded === partLen);
   const intact = endSeen && decoded > 0
     && (expectCrc !== null
       ? crcOk
-      : ((yendSize === null || decoded === yendSize) && (partLen === null || decoded === partLen)));
-  return { data, part, size: meta.size, name: meta.name, crcOk, intact, decodedLen: decoded };
+      : (yendSizeMatches && (partLen === null || decoded === partLen)));
+  return { data, part, size: meta.size, name: meta.name, crcOk, intact, complete, decodedLen: decoded };
 }
 
 // Hot path. Same contract as decodeLegacy (differential fuzz in e2e), but the CRC is computed once
@@ -184,11 +189,16 @@ function decode(articleBuf, opts = {}) {
   const data = skipDecoded > 0 ? all.subarray(Math.min(skipDecoded, decoded)) : all;
   const part = meta.begin !== null ? { begin: meta.begin, end: meta.end } : null;
   const partLen = part && Number.isFinite(part.end) ? part.end - part.begin : null;
+  const yendSizeMatches = yendSize === null || decoded === yendSize
+    || (sawPart && partLen !== null && decoded === partLen && meta.size !== null && yendSize === meta.size);
+  const complete = endSeen && decoded > 0
+    && yendSizeMatches
+    && (partLen === null || decoded === partLen);
   const intact = endSeen && decoded > 0
     && (expectCrc !== null
       ? crcOk
-      : ((yendSize === null || decoded === yendSize) && (partLen === null || decoded === partLen)));
-  return { data, part, size: meta.size, name: meta.name, crcOk, intact, decodedLen: decoded };
+      : (yendSizeMatches && (partLen === null || decoded === partLen)));
+  return { data, part, size: meta.size, name: meta.name, crcOk, intact, complete, decodedLen: decoded };
 }
 
 module.exports = { encodePart, decode, decodeLegacy, crc32 };

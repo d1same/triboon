@@ -492,6 +492,48 @@ test('Windows client: web telemetry identifies libmpv and reports the desktop ve
     'client version labels identify the Windows desktop client');
 });
 
+test('Windows Live TV: late channel validation cannot report failure over a newer selection', async () => {
+  const { window } = loadBridge();
+  const failures = [], pending = [];
+  window.__tvNativeLiveError = message => failures.push(message);
+  window.__TRIBOON_WINDOWS_INVOKE__ = (command, args) => {
+    if (command !== 'windows_player_play_live') return Promise.resolve();
+    const task = Promise.withResolvers();
+    pending.push({ ...task, id: args.payload.windowsLiveId });
+    return task.promise;
+  };
+  const player = window.TriboonTV;
+  const tune = i => player.playLive({ url: '/api/iptv/stream/' + i });
+  tune(1);
+  tune(2);
+  pending[1].resolve();
+  pending[0].reject(new Error('late channel'));
+  await new Promise(setImmediate);
+  assert.deepStrictEqual(failures, []);
+  assert.ok(pending[1].id > pending[0].id);
+  window.__triboonWindowsLiveError(pending[0].id, 'obsolete');
+  window.__triboonWindowsLiveError(pending[1].id, 'current');
+  assert.deepStrictEqual(failures, ['current']);
+  for (const replace of [
+    () => player.closeVideo(),
+    () => player.showVideoLoading({ title: 'Test' }),
+    () => player.playVideo({ url: '/api/stream/abc' }),
+    () => player.changeServer(),
+  ]) {
+    tune(3);
+    const older = pending.at(-1);
+    replace();
+    older.reject(new Error('late failure'));
+    window.__triboonWindowsLiveError(older.id, 'late error');
+    await new Promise(setImmediate);
+    assert.deepStrictEqual(failures, ['current']);
+  }
+  tune(4);
+  pending.at(-1).reject(new Error('current channel failed'));
+  await new Promise(setImmediate);
+  assert.deepStrictEqual(failures, ['current', 'Windows player could not start Live TV']);
+});
+
 test('Windows client: native events preserve playback identity and full lifecycle', () => {
   const { window } = loadBridge();
   const seen = [];
@@ -894,4 +936,43 @@ test('Cross-platform Skip Recap / Skip Intro / Skip Credits: D-pad focus, click-
   assert.match(winHtml, /id="skipChapWrap"[\s\S]{0,300}id="skipChapDismiss"/);
   assert.match(winJs, /if \(skipChapterVisible\(\)\) \{ dismissSkipChapter\(\); return; \}/);
   assert.match(winJs, /if \(handleSkipChapterKey\(event, controlsWereHidden\)\) return;/);
+});
+
+test('Windows client (NEW-4A): handleKey executes live key events (z, Space, ArrowRight, Escape) without TDZ ReferenceError', () => {
+  const winJs = read('clients/windows-px8/ui/player.js');
+  const start = winJs.indexOf('function handleKey(event) {');
+  const end = winJs.indexOf('\n  function setupMediaKeys()', start);
+  assert.ok(start > 0 && end > start, 'handleKey should be extractable');
+  const fnSrc = winJs.slice(start, end);
+  let aspectCycles = 0;
+  let toggled = 0;
+  let seeks = [];
+  let backs = 0;
+  const noopCls = { contains: () => false, add() {}, remove() {}, toggle() {} };
+  const fakeEl = () => ({ classList: noopCls, click() {}, focus() {}, closest: () => null, scrollWidth: 0, clientWidth: 0, scrollLeft: 0 });
+  const handleKey = new Function(
+    'document', 'window', 'state', '$', 'isPanelOpen', 'upNextVisible', 'send',
+    'showControls', 'handleBack', 'handleUpNextKey', 'handleSkipChapterKey', 'closePanels',
+    'moveFocus', 'togglePlayback', 'seekRelative', 'toggleFullscreen', 'openSubtitleMenu',
+    'openStats', 'titleInfoHasPeople', 'openAbout',
+    `${fnSrc}\nreturn handleKey;`
+  )(
+    { activeElement: { tagName: 'BODY', closest: () => null }, body: { classList: noopCls } },
+    { __triboonCycleAspect: () => { aspectCycles++; } },
+    { mode: 'vod', hasNext: false, titleInfo: null },
+    fakeEl, () => false, () => false, () => {},
+    () => {}, () => { backs++; }, () => false, () => false, () => {},
+    () => {}, () => { toggled++; }, (d) => seeks.push(d), () => {}, () => {},
+    () => {}, () => false, () => {},
+  );
+  const mkEvt = (key) => ({ key, altKey: false, ctrlKey: false, metaKey: false, repeat: false, preventDefault() {} });
+  handleKey(mkEvt('z'));
+  handleKey(mkEvt('Z'));
+  handleKey(mkEvt(' '));
+  handleKey(mkEvt('ArrowRight'));
+  handleKey(mkEvt('Escape'));
+  assert.strictEqual(aspectCycles, 2, 'z/Z must cycle aspect ratio without TDZ error');
+  assert.strictEqual(toggled, 1, 'Space must toggle playback');
+  assert.deepStrictEqual(seeks, [30], 'ArrowRight must seek +30s');
+  assert.strictEqual(backs, 1, 'Escape must invoke handleBack');
 });

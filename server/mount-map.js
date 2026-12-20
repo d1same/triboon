@@ -59,6 +59,26 @@ class MountMapStore {
     return mapKey(nzbXml);
   }
 
+  async getAsync(nzbXmlOrKey) {
+    const key = /^[a-f0-9]{64}$/.test(String(nzbXmlOrKey || '')) ? nzbXmlOrKey : mapKey(nzbXmlOrKey);
+    if (!key || !this.dir) return null;
+    if (this.mem.has(key)) {
+      const hit = this.mem.get(key);
+      this._remember(key, hit);
+      return hit;
+    }
+    try {
+      const raw = await fs.promises.readFile(path.join(this.dir, key), 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.volumes)) return null;
+      if (parsed.password) return null;
+      this._remember(key, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
   get(nzbXmlOrKey) {
     const key = /^[a-f0-9]{64}$/.test(String(nzbXmlOrKey || '')) ? nzbXmlOrKey : mapKey(nzbXmlOrKey);
     if (!key || !this.dir) return null;

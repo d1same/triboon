@@ -191,12 +191,14 @@ jobs:
             sleep 2
           done
           EXPECTED_VERSION="$expected_version" node <<'NODE'
-          const response = await fetch('http://127.0.0.1:17777/api/server');
-          if (!response.ok) throw new Error(`/api/server HTTP ${response.status}`);
-          const body = await response.json();
-          if (body.version !== process.env.EXPECTED_VERSION) {
-            throw new Error(`/api/server version ${body.version} != ${process.env.EXPECTED_VERSION}`);
-          }
+          (async () => {
+            const response = await fetch('http://127.0.0.1:17777/api/server');
+            if (!response.ok) throw new Error(`/api/server HTTP ${response.status}`);
+            const body = await response.json();
+            if (body.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`/api/server version ${body.version} != ${process.env.EXPECTED_VERSION}`);
+            }
+          })().catch((err) => { console.error(err); process.exit(1); });
           NODE
 
   # Tags build immutable artifacts only. One final publisher assembles every required asset into a
@@ -347,7 +349,7 @@ jobs:
           retention-days: 2
 
   docker-release:
-    needs: [release-preflight, release-apk, release-windows-server, windows-client]
+    needs: [release-preflight, release-apk, release-windows-server, release-app-bundle, windows-client]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -373,7 +375,9 @@ jobs:
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository }}
-          tags: type=semver,pattern={{version}}
+          tags: |
+            type=semver,pattern={{version}}
+            type=raw,value=latest
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
@@ -446,12 +450,14 @@ jobs:
             sleep 2
           done
           EXPECTED_VERSION="$expected_version" node <<'NODE'
-          const response = await fetch('http://127.0.0.1:17777/api/server');
-          if (!response.ok) throw new Error(`/api/server HTTP ${response.status}`);
-          const body = await response.json();
-          if (body.version !== process.env.EXPECTED_VERSION) {
-            throw new Error(`/api/server version ${body.version} != ${process.env.EXPECTED_VERSION}`);
-          }
+          (async () => {
+            const response = await fetch('http://127.0.0.1:17777/api/server');
+            if (!response.ok) throw new Error(`/api/server HTTP ${response.status}`);
+            const body = await response.json();
+            if (body.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`/api/server version ${body.version} != ${process.env.EXPECTED_VERSION}`);
+            }
+          })().catch((err) => { console.error(err); process.exit(1); });
           NODE
 
   publish-release:

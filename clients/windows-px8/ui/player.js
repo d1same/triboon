@@ -1223,6 +1223,7 @@
     const rangeFocused = tag === 'INPUT' && document.activeElement.type === 'range';
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+    const key = String(event.key || '').toLowerCase();
     if (state.mode === 'live' && /^[0-9]$/.test(event.key) && !isPanelOpen() && !upNextVisible()) {
       event.preventDefault();
       send('live_digit', { digit: Number(event.key) });
@@ -1273,7 +1274,6 @@
       moveFocus(event.key === 'ArrowRight' ? 1 : -1);
       return;
     }
-    const key = event.key.toLowerCase();
     if (event.key === ' ' || key === 'k' || key === 'mediaplaypause') { event.preventDefault(); togglePlayback(); }
     else if (event.key === 'ArrowLeft' || key === 'j' || key === 'mediarewind') { event.preventDefault(); seekRelative(-10); }
     else if (event.key === 'ArrowRight' || key === 'l' || key === 'mediafastforward') { event.preventDefault(); seekRelative(30); }

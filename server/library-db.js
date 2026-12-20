@@ -32,6 +32,8 @@ class LibraryDb {
 
   _open() {
     this._newEpisodesStmt = null;
+    this._byIdxStmt = null;
+    this._byKeyStmt = null;
     try {
       fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       const { DatabaseSync } = require('node:sqlite');
@@ -147,15 +149,20 @@ class LibraryDb {
   }
 
   close() {
-    if (!this.db) return;
-    this.checkpoint();
+    this._newEpisodesStmt = null;
+    this._byIdxStmt = null;
+    this._byKeyStmt = null;
+    if (!this.db) { this.available = false; return; }
+    this.checkpoint({ truncate: true });
     try { this.db.close(); } catch {}
+    this.db = null;
+    this.available = false;
   }
 
-  checkpoint() {
+  checkpoint({ truncate = false } = {}) {
     if (!this.available || !this.db) return false;
     try {
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;');
+      this.db.exec(truncate ? 'PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;' : 'PRAGMA wal_checkpoint(PASSIVE);');
       return true;
     } catch (e) {
       this.error = e;
@@ -187,62 +194,75 @@ class LibraryDb {
   touchLibrary(libId, scannedAt) {
     if (!this.available || !this.db) return false;
     try {
-      const r = this.db.prepare('UPDATE library_meta SET scanned_at = ? WHERE lib_id = ?').run(scannedAt, libId);
-      if (r && r.changes) {
-        const hit = this._searchCache.get(libId);
-        if (hit) hit.scannedAt = scannedAt;
-        const gh = this._genreCache.get(libId);
-        if (gh) gh.scannedAt = scannedAt;
-        const fh = this._facetCache.get(libId);
-        if (fh) fh.scannedAt = scannedAt;
-      }
-      return !!(r && r.changes);
+      return this._withIoRetry(() => {
+        if (!this.available || !this.db) return false;
+        const r = this.db.prepare('UPDATE library_meta SET scanned_at = ? WHERE lib_id = ?').run(scannedAt, libId);
+        if (r && r.changes) {
+          const hit = this._searchCache.get(libId);
+          if (hit) hit.scannedAt = scannedAt;
+          const gh = this._genreCache.get(libId);
+          if (gh) gh.scannedAt = scannedAt;
+          const fh = this._facetCache.get(libId);
+          if (fh) fh.scannedAt = scannedAt;
+        }
+        return !!(r && r.changes);
+      });
     } catch (e) { this.error = e; return false; }
   }
 
   replaceLibrary(libId, scannedAt, items = []) {
     if (!this.available || !this.db) return false;
     try {
-      const insert = this.db.prepare(`
-      INSERT INTO library_items
-      (lib_id, idx, kind, show_idx, tmdb_id, season, episode, title, title_key, year, rating,
-       added_at, file, art_file, dir, genres, payload, item_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-      this.db.exec('BEGIN IMMEDIATE');
-      this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
-      this.db.prepare('INSERT OR REPLACE INTO library_meta (lib_id, scanned_at) VALUES (?, ?)')
-        .run(libId, scannedAt);
-      for (const item of items) {
-        insert.run(
-          libId,
-          Number.isInteger(item.idx) ? item.idx : 0,
-          String(item.kind || 'movie'),
-          item.showIdx === undefined || item.showIdx === null ? null : parseInt(item.showIdx, 10),
-          item.tmdbId ? parseInt(item.tmdbId, 10) : null,
-          item.s ? parseInt(item.s, 10) : null,
-          item.e ? parseInt(item.e, 10) : null,
-          String(item.title || ''),
-          this._titleKey(item.title),
-          item.year ? parseInt(item.year, 10) : null,
-          item.rating === undefined || item.rating === null ? null : Number(item.rating),
-          item.addedAt ? Math.round(Number(item.addedAt)) : null,
-          item.file || null,
-          item.artFile || null,
-          item.dir || null,
-          this._genreText(item),
-          storedPayload(item),
-          item.key || null,
-        );
-      }
-      this.db.exec('COMMIT');
-      this._genreCache.delete(libId);
-      this._facetCache.delete(libId);
-      this._searchCache.delete(libId);
-      this.checkpoint();
-      return true;
+      return this._withIoRetry(() => {
+        if (!this.available || !this.db) return false;
+        let inTx = false;
+        try {
+          const insert = this.db.prepare(`
+          INSERT INTO library_items
+          (lib_id, idx, kind, show_idx, tmdb_id, season, episode, title, title_key, year, rating,
+           added_at, file, art_file, dir, genres, payload, item_key)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+          this.db.exec('BEGIN IMMEDIATE');
+          inTx = true;
+          this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
+          this.db.prepare('INSERT OR REPLACE INTO library_meta (lib_id, scanned_at) VALUES (?, ?)')
+            .run(libId, scannedAt);
+          for (const item of items) {
+            insert.run(
+              libId,
+              Number.isInteger(item.idx) ? item.idx : 0,
+              String(item.kind || 'movie'),
+              item.showIdx === undefined || item.showIdx === null ? null : parseInt(item.showIdx, 10),
+              item.tmdbId ? parseInt(item.tmdbId, 10) : null,
+              item.s !== undefined && item.s !== null && item.s !== '' ? parseInt(item.s, 10) : null,
+              item.e !== undefined && item.e !== null && item.e !== '' ? parseInt(item.e, 10) : null,
+              String(item.title || ''),
+              this._titleKey(item.title),
+              item.year ? parseInt(item.year, 10) : null,
+              item.rating === undefined || item.rating === null ? null : Number(item.rating),
+              item.addedAt ? Math.round(Number(item.addedAt)) : null,
+              item.file || null,
+              item.artFile || null,
+              item.dir || null,
+              this._genreText(item),
+              storedPayload(item),
+              item.key || null,
+            );
+          }
+          this.db.exec('COMMIT');
+          inTx = false;
+          this._genreCache.delete(libId);
+          this._facetCache.delete(libId);
+          this._searchCache.delete(libId);
+          this.checkpoint({ truncate: false });
+          return true;
+        } catch (e) {
+          if (inTx) { try { this.db.exec('ROLLBACK'); } catch {} }
+          throw e;
+        }
+      });
     } catch (e) {
-      try { this.db.exec('ROLLBACK'); } catch {}
       this.error = e;
       return false;
     }
@@ -258,17 +278,27 @@ class LibraryDb {
   deleteLibrary(libId) {
     if (!this.available || !this.db) return false;
     try {
-      this.db.exec('BEGIN IMMEDIATE');
-      this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
-      this.db.prepare('DELETE FROM library_meta WHERE lib_id = ?').run(libId);
-      this.db.exec('COMMIT');
-      this._genreCache.delete(libId);
-      this._facetCache.delete(libId);
-      this._searchCache.delete(libId);
-      this.checkpoint();
-      return true;
+      return this._withIoRetry(() => {
+        if (!this.available || !this.db) return false;
+        let inTx = false;
+        try {
+          this.db.exec('BEGIN IMMEDIATE');
+          inTx = true;
+          this.db.prepare('DELETE FROM library_items WHERE lib_id = ?').run(libId);
+          this.db.prepare('DELETE FROM library_meta WHERE lib_id = ?').run(libId);
+          this.db.exec('COMMIT');
+          inTx = false;
+          this._genreCache.delete(libId);
+          this._facetCache.delete(libId);
+          this._searchCache.delete(libId);
+          this.checkpoint({ truncate: false });
+          return true;
+        } catch (e) {
+          if (inTx) { try { this.db.exec('ROLLBACK'); } catch {} }
+          throw e;
+        }
+      });
     } catch (e) {
-      try { this.db.exec('ROLLBACK'); } catch {}
       this.error = e;
       return false;
     }
@@ -276,123 +306,148 @@ class LibraryDb {
 
   item(libId, idx) {
     if (!this.available || !this.db) return null;
-    if (!this._byIdxStmt) {
-      this._byIdxStmt = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? AND idx = ?');
-    }
-    const row = this._byIdxStmt.get(libId, parseInt(idx, 10));
-    return this._parsePayload(row);
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      if (!this._byIdxStmt) {
+        this._byIdxStmt = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? AND idx = ?');
+      }
+      const row = this._byIdxStmt.get(libId, parseInt(idx, 10));
+      return this._parsePayload(row);
+    });
   }
 
   // An item by its stable key (`local:<lib>:<id>` or `local:<lib>:<show id>:s<N>e<M>`).
   itemByKey(libId, key) {
     if (!this.available || !this.db || !key) return null;
-    if (!this._byKeyStmt) {
-      this._byKeyStmt = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? AND item_key = ? LIMIT 1');
-    }
-    return this._parsePayload(this._byKeyStmt.get(String(libId), String(key)));
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      if (!this._byKeyStmt) {
+        this._byKeyStmt = this.db.prepare('SELECT payload FROM library_items WHERE lib_id = ? AND item_key = ? LIMIT 1');
+      }
+      return this._parsePayload(this._byKeyStmt.get(String(libId), String(key)));
+    });
   }
 
   // How many stored items of a library have no stable key yet (null when the library is not stored).
   unkeyedCount(libId) {
     if (!this.available || !this.db) return null;
-    const meta = this.db.prepare('SELECT 1 AS hit FROM library_meta WHERE lib_id = ?').get(String(libId));
-    if (!meta) return null;
-    const row = this.db.prepare('SELECT COUNT(*) AS n FROM library_items WHERE lib_id = ? AND item_key IS NULL').get(String(libId));
-    return row ? row.n : 0;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      const meta = this.db.prepare('SELECT 1 AS hit FROM library_meta WHERE lib_id = ?').get(String(libId));
+      if (!meta) return null;
+      const row = this.db.prepare('SELECT COUNT(*) AS n FROM library_items WHERE lib_id = ? AND item_key IS NULL').get(String(libId));
+      return row ? row.n : 0;
+    });
   }
 
   // Every episode of one show, in season and episode order.
   showEpisodes(libId, showIdx) {
     if (!this.available || !this.db) return null;
-    return this.db.prepare(`
-      SELECT payload FROM library_items WHERE lib_id = ? AND kind = 'episode' AND show_idx = ?
-      ORDER BY season ASC, episode ASC, idx ASC
-    `).all(String(libId), parseInt(showIdx, 10)).map((r) => this._parsePayload(r)).filter(Boolean);
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      return this.db.prepare(`
+        SELECT payload FROM library_items WHERE lib_id = ? AND kind = 'episode' AND show_idx = ?
+        ORDER BY season ASC, episode ASC, idx ASC
+      `).all(String(libId), parseInt(showIdx, 10)).map((r) => this._parsePayload(r)).filter(Boolean);
+    });
   }
 
   // True when a show in one of `libIds` is stored with this TMDB id.
   hasShowTmdb(tmdbId, libIds = []) {
     if (!this.available || !this.db || !libIds.length) return false;
-    const marks = libIds.map(() => '?').join(',');
-    const row = this.db.prepare(`SELECT 1 AS hit FROM library_items WHERE tmdb_id = ? AND kind = 'show' AND lib_id IN (${marks}) LIMIT 1`)
-      .get(parseInt(tmdbId, 10), ...libIds.map(String));
-    return !!row;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return false;
+      const marks = libIds.map(() => '?').join(',');
+      const row = this.db.prepare(`SELECT 1 AS hit FROM library_items WHERE tmdb_id = ? AND kind = 'show' AND lib_id IN (${marks}) LIMIT 1`)
+        .get(parseInt(tmdbId, 10), ...libIds.map(String));
+      return !!row;
+    });
   }
 
   // Indexed lookup for a movie or specific episode in the user's allowed local libraries.
   findByTmdb(tmdbId, mediaType, libIds = [], season = 0, episode = 0) {
     if (!this.available || !this.db || !libIds.length) return null;
-    const id = parseInt(tmdbId, 10);
-    if (!Number.isFinite(id) || id <= 0) return null;
-    const marks = libIds.map(() => '?').join(',');
-    const ids = libIds.map(String);
-    if (mediaType === 'tv') {
-      const s = parseInt(season, 10);
-      const e = parseInt(episode, 10);
-      if (!(s > 0 && e > 0)) return null;
-      const shows = this.db.prepare(
-        `SELECT lib_id, idx FROM library_items WHERE tmdb_id = ? AND kind = 'show' AND lib_id IN (${marks}) LIMIT 5`
-      ).all(id, ...ids);
-      for (const show of shows) {
-        const ep = this.db.prepare(
-          `SELECT idx FROM library_items WHERE lib_id = ? AND kind = 'episode' AND show_idx = ? AND season = ? AND episode = ? AND file IS NOT NULL AND file != '' LIMIT 1`
-        ).get(show.lib_id, show.idx, s, e);
-        if (ep) return { libId: show.lib_id, idx: ep.idx };
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      const id = parseInt(tmdbId, 10);
+      if (!Number.isFinite(id) || id <= 0) return null;
+      const marks = libIds.map(() => '?').join(',');
+      const ids = libIds.map(String);
+      if (mediaType === 'tv') {
+        const s = parseInt(season, 10);
+        const e = parseInt(episode, 10);
+        if (!(s > 0 && e > 0)) return null;
+        const shows = this.db.prepare(
+          `SELECT lib_id, idx FROM library_items WHERE tmdb_id = ? AND kind = 'show' AND lib_id IN (${marks}) LIMIT 5`
+        ).all(id, ...ids);
+        for (const show of shows) {
+          const ep = this.db.prepare(
+            `SELECT idx FROM library_items WHERE lib_id = ? AND kind = 'episode' AND show_idx = ? AND season = ? AND episode = ? AND file IS NOT NULL AND file != '' LIMIT 1`
+          ).get(show.lib_id, show.idx, s, e);
+          if (ep) return { libId: show.lib_id, idx: ep.idx };
+        }
+        return null;
       }
-      return null;
-    }
-    const mov = this.db.prepare(
-      `SELECT lib_id, idx FROM library_items WHERE tmdb_id = ? AND kind = 'movie' AND lib_id IN (${marks}) AND file IS NOT NULL AND file != '' LIMIT 1`
-    ).get(id, ...ids);
-    return mov ? { libId: mov.lib_id, idx: mov.idx } : null;
+      const mov = this.db.prepare(
+        `SELECT lib_id, idx FROM library_items WHERE tmdb_id = ? AND kind = 'movie' AND lib_id IN (${marks}) AND file IS NOT NULL AND file != '' LIMIT 1`
+      ).get(id, ...ids);
+      return mov ? { libId: mov.lib_id, idx: mov.idx } : null;
+    });
   }
 
   // One episode file for a show cover. Never readLibrary() — a 20K catalog on every
   // poster used to stall the server while the grid kept asking for more pages.
   firstEpisodeFile(libId, showIdx) {
     if (!this.available || !this.db || !Number.isFinite(Number(showIdx))) return null;
-    const row = this.db.prepare(`
-      SELECT file FROM library_items
-      WHERE lib_id = ? AND kind = 'episode' AND show_idx = ?
-        AND file IS NOT NULL AND file != ''
-      ORDER BY season ASC, episode ASC
-      LIMIT 1
-    `).get(libId, parseInt(showIdx, 10));
-    return row && row.file ? row.file : null;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      const row = this.db.prepare(`
+        SELECT file FROM library_items
+        WHERE lib_id = ? AND kind = 'episode' AND show_idx = ?
+          AND file IS NOT NULL AND file != ''
+        ORDER BY season ASC, episode ASC
+        LIMIT 1
+      `).get(libId, parseInt(showIdx, 10));
+      return row && row.file ? row.file : null;
+    });
   }
 
   updateItem(libId, idx, item) {
     if (!this.available || !this.db || !item) return false;
     try {
-      this.db.prepare(`
+      return this._withIoRetry(() => {
+        if (!this.available || !this.db) return false;
+        const info = this.db.prepare(`
         UPDATE library_items
         SET kind = ?, show_idx = ?, tmdb_id = ?, season = ?, episode = ?, title = ?, title_key = ?,
             year = ?, rating = ?, added_at = ?, file = ?, art_file = ?, dir = ?, genres = ?, payload = ?, item_key = ?
         WHERE lib_id = ? AND idx = ?
       `).run(
-        String(item.kind || 'movie'),
-        item.showIdx === undefined || item.showIdx === null ? null : parseInt(item.showIdx, 10),
-        item.tmdbId ? parseInt(item.tmdbId, 10) : null,
-        item.s ? parseInt(item.s, 10) : null,
-        item.e ? parseInt(item.e, 10) : null,
-        String(item.title || ''),
-        this._titleKey(item.title),
-        item.year ? parseInt(item.year, 10) : null,
-        item.rating === undefined || item.rating === null ? null : Number(item.rating),
-        item.addedAt ? Math.round(Number(item.addedAt)) : null,
-        item.file || null,
-        item.artFile || null,
-        item.dir || null,
-        this._genreText(item),
-        storedPayload(item),
-        item.key || null,
-        libId,
-        parseInt(idx, 10),
-      );
-      this._genreCache.delete(libId); // a match-override can change genres without a rescan
-      this._facetCache.delete(libId);
-      this._searchCache.delete(libId); // matchTitle/title override updates search index
-      return true;
+          String(item.kind || 'movie'),
+          item.showIdx === undefined || item.showIdx === null ? null : parseInt(item.showIdx, 10),
+          item.tmdbId ? parseInt(item.tmdbId, 10) : null,
+          item.s !== undefined && item.s !== null && item.s !== '' ? parseInt(item.s, 10) : null,
+          item.e !== undefined && item.e !== null && item.e !== '' ? parseInt(item.e, 10) : null,
+          String(item.title || ''),
+          this._titleKey(item.title),
+          item.year ? parseInt(item.year, 10) : null,
+          item.rating === undefined || item.rating === null ? null : Number(item.rating),
+          item.addedAt ? Math.round(Number(item.addedAt)) : null,
+          item.file || null,
+          item.artFile || null,
+          item.dir || null,
+          this._genreText(item),
+          storedPayload(item),
+          item.key || null,
+          libId,
+          parseInt(idx, 10),
+        );
+        if (!(info && info.changes > 0)) return false;
+        this._genreCache.delete(libId); // a match-override can change genres without a rescan
+        this._facetCache.delete(libId);
+        this._searchCache.delete(libId); // matchTitle/title override updates search index
+        return true;
+      });
     } catch (e) { this.error = e; return false; }
   }
 
@@ -409,18 +464,21 @@ class LibraryDb {
 
   genres(libId) {
     if (!this.available || !this.db) return [];
-    const rows = this.db.prepare(`
-      SELECT genres FROM library_items
-      WHERE lib_id = ? AND kind != 'episode' AND genres IS NOT NULL
-    `).all(libId);
-    const ids = new Set();
-    for (const row of rows) {
-      for (const part of String(row.genres || '').split('|')) {
-        const id = parseInt(part, 10) || 0;
-        if (id) ids.add(id);
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return [];
+      const rows = this.db.prepare(`
+        SELECT genres FROM library_items
+        WHERE lib_id = ? AND kind != 'episode' AND genres IS NOT NULL
+      `).all(libId);
+      const ids = new Set();
+      for (const row of rows) {
+        for (const part of String(row.genres || '').split('|')) {
+          const id = parseInt(part, 10) || 0;
+          if (id) ids.add(id);
+        }
       }
-    }
-    return [...ids].sort((a, b) => a - b);
+      return [...ids].sort((a, b) => a - b);
+    });
   }
 
   // genres() full-scans every non-episode row. The set only changes on a (re)scan, so cache it per
@@ -591,8 +649,11 @@ class LibraryDb {
 
   hasLibrary(libId) {
     if (!this.available || !this.db) return false;
-    const row = this.db.prepare('SELECT 1 FROM library_meta WHERE lib_id = ?').get(String(libId));
-    return !!row;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return false;
+      const row = this.db.prepare('SELECT 1 FROM library_meta WHERE lib_id = ?').get(String(libId));
+      return !!row;
+    });
   }
 
   // Top-level (non-episode) search index cached per (libId, scannedAt). A large library can hold
@@ -645,80 +706,89 @@ class LibraryDb {
 
   searchByMatcher(allowedLibIds = [], matcher, limit = 24) {
     if (!this.available || !this.db || !allowedLibIds.length || typeof matcher !== 'function') return [];
-    const cap = Math.max(1, Math.min(40, parseInt(limit, 10) || 24));
-    const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
-    const out = [];
-    const seen = new Set();
-    for (const libId of libs) {
-      const rows = this._searchIndexFor(libId);
-      if (!rows || !rows.length) continue;
-      for (const entry of rows) {
-        if (!matcher(entry)) continue;
-        const key = `${libId}:${entry.idx}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const full = this.item(libId, entry.idx);
-        if (full) out.push({ libId, item: full });
-        if (out.length >= cap) return out;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return [];
+      const cap = Math.max(1, Math.min(40, parseInt(limit, 10) || 24));
+      const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
+      const out = [];
+      const seen = new Set();
+      for (const libId of libs) {
+        const rows = this._searchIndexFor(libId);
+        if (!rows || !rows.length) continue;
+        for (const entry of rows) {
+          if (!matcher(entry)) continue;
+          const key = `${libId}:${entry.idx}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const full = this.item(libId, entry.idx);
+          if (full) out.push({ libId, item: full });
+          if (out.length >= cap) return out;
+        }
       }
-    }
-    return out;
+      return out;
+    });
   }
 
   topTitles(allowedLibIds = [], max = 4000) {
     if (!this.available || !this.db || !allowedLibIds.length) return [];
-    const cap = Math.max(1, parseInt(max, 10) || 4000);
-    const out = [];
-    const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
-    for (const libId of libs) {
-      const rows = this._searchIndexFor(libId);
-      if (!rows || !rows.length) continue;
-      for (const entry of rows) {
-        if (entry.title) out.push(entry.title);
-        if (entry.originalTitle && entry.originalTitle !== entry.title) out.push(entry.originalTitle);
-        if (out.length >= cap) return out;
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return [];
+      const cap = Math.max(1, parseInt(max, 10) || 4000);
+      const out = [];
+      const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
+      for (const libId of libs) {
+        const rows = this._searchIndexFor(libId);
+        if (!rows || !rows.length) continue;
+        for (const entry of rows) {
+          if (entry.title) out.push(entry.title);
+          if (entry.originalTitle && entry.originalTitle !== entry.title) out.push(entry.originalTitle);
+          if (out.length >= cap) return out;
+        }
       }
-    }
-    return out;
+      return out;
+    });
   }
 
   search(query, allowedLibIds = [], limit = 24) {
     if (!this.available || !this.db || !allowedLibIds.length) return [];
-    const raw = String(query || '').trim();
-    if (raw.length < 2) return [];
-    const cap = Math.max(1, Math.min(40, parseInt(limit, 10) || 24));
-    if (ARABIC_SCRIPT_RE.test(raw)) {
-      const q = squashPersian(raw);
-      if (q.length < 2) return [];
-      return this.searchByMatcher(allowedLibIds, (entry) => (
-        Array.isArray(entry._persianSquashed) && entry._persianSquashed.some((s) => s.includes(q))
-      ), cap);
-    }
-    const needles = this._contentWords(raw)
-      .map((w) => w.replace(/[%_]/g, ''))
-      .filter((w) => w.length >= 2)
-      .slice(0, 6);
-    if (!needles.length) return [];
-    const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
-    const placeholders = libs.map(() => '?').join(',');
-    const clause = needles.map(() => '(title_key LIKE ? OR lower(title) LIKE ?)').join(' AND ');
-    const likeArgs = [];
-    for (const w of needles) {
-      const like = `%${w}%`;
-      likeArgs.push(like, like);
-    }
-    const rows = this.db.prepare(`
-      SELECT lib_id, payload FROM library_items
-      WHERE lib_id IN (${placeholders})
-        AND kind != 'episode'
-        AND (${clause})
-      ORDER BY added_at DESC
-      LIMIT ?
-    `).all(...libs, ...likeArgs, cap);
-    return rows.map((row) => {
-      const item = this._parsePayload(row);
-      return item && this._titleMatches(raw, item.title) ? { libId: row.lib_id, item } : null;
-    }).filter(Boolean);
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return [];
+      const raw = String(query || '').trim();
+      if (raw.length < 2) return [];
+      const cap = Math.max(1, Math.min(40, parseInt(limit, 10) || 24));
+      if (ARABIC_SCRIPT_RE.test(raw)) {
+        const q = squashPersian(raw);
+        if (q.length < 2) return [];
+        return this.searchByMatcher(allowedLibIds, (entry) => (
+          Array.isArray(entry._persianSquashed) && entry._persianSquashed.some((s) => s.includes(q))
+        ), cap);
+      }
+      const needles = this._contentWords(raw)
+        .map((w) => w.replace(/[%_]/g, ''))
+        .filter((w) => w.length >= 2)
+        .slice(0, 6);
+      if (!needles.length) return [];
+      const libs = [...new Set(allowedLibIds.map(String))].slice(0, 40);
+      const placeholders = libs.map(() => '?').join(',');
+      const clause = needles.map(() => '(title_key LIKE ? OR lower(title) LIKE ?)').join(' AND ');
+      const likeArgs = [];
+      for (const w of needles) {
+        const like = `%${w}%`;
+        likeArgs.push(like, like);
+      }
+      const rows = this.db.prepare(`
+        SELECT lib_id, payload FROM library_items
+        WHERE lib_id IN (${placeholders})
+          AND kind != 'episode'
+          AND (${clause})
+        ORDER BY added_at DESC
+        LIMIT ?
+      `).all(...libs, ...likeArgs, cap);
+      return rows.map((row) => {
+        const item = this._parsePayload(row);
+        return item && this._titleMatches(raw, item.title) ? { libId: row.lib_id, item } : null;
+      }).filter(Boolean);
+    });
   }
 
   // New episodes of a show, for the "S01E05 new" / "3 new episodes" line on library cards: the
@@ -728,16 +798,19 @@ class LibraryDb {
     if (!this.available || !this.db || !show || show.kind !== 'show') return null;
     const newest = Number(show.addedAt) || 0;
     if (!newest || now - newest > recentMs) return null;
-    if (!this._newEpisodesStmt) {
-      this._newEpisodesStmt = this.db.prepare(`
-        SELECT season, episode FROM library_items
-        WHERE lib_id = ? AND kind = 'episode' AND show_idx = ? AND added_at >= ?
-        ORDER BY added_at DESC, season DESC, episode DESC
-      `);
-    }
-    const eps = this._newEpisodesStmt.all(libId, parseInt(show.idx, 10), newest - batchMs);
-    if (!eps.length) return null;
-    return { newEpisodes: eps.length, latestEpisode: { s: eps[0].season, e: eps[0].episode } };
+    return this._withIoRetry(() => {
+      if (!this.available || !this.db) return null;
+      if (!this._newEpisodesStmt) {
+        this._newEpisodesStmt = this.db.prepare(`
+          SELECT season, episode FROM library_items
+          WHERE lib_id = ? AND kind = 'episode' AND show_idx = ? AND added_at >= ?
+          ORDER BY added_at DESC, season DESC, episode DESC
+        `);
+      }
+      const eps = this._newEpisodesStmt.all(libId, parseInt(show.idx, 10), newest - batchMs);
+      if (!eps.length) return null;
+      return { newEpisodes: eps.length, latestEpisode: { s: eps[0].season, e: eps[0].episode } };
+    });
   }
 
   newEpisodeInfoBatch(libId, shows = [], { batchMs = 3 * 24 * 60 * 60 * 1000, recentMs = 30 * 24 * 60 * 60 * 1000, now = Date.now() } = {}) {

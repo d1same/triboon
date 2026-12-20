@@ -45,10 +45,12 @@ Always follow the owner's method:
 - Per-user quality caps are enforced at source selection first, transcoder
   second.
 - Clients: one web UI in `web/index.html` for browser/TV spatial navigation,
-  Android TV as a Java WebView shell plus native Media3/ExoPlayer handoff, and
-  Windows as a Tauri/WebView2 shell plus native libmpv handoff. Native clients
-  mirror the same tokened playback callbacks; web state owns watch/next/source
-  decisions and exactly one native clock reports progress.
+  Android / Android TV / Fire TV (`android/`, Java WebView + native Media3/ExoPlayer),
+  Windows (`clients/windows-px8/`, Tauri/WebView2 + native libmpv), Apple iOS/iPadOS &
+  tvOS (`clients/apple/`, SwiftUI + native AVPlayer), Roku (`clients/roku/`, native
+  BrightScript/SceneGraph), and Samsung Tizen / LG webOS thin shells (`clients/tizen/`,
+  `clients/webos/`). Native clients mirror the same tokened playback callbacks; web state
+  owns watch/next/source decisions and exactly one native clock reports progress.
 - Product model: admin configures usenet, indexers, TMDB, subtitles, Trakt,
   Live TV, and libraries; users never see credentials.
 - Health: bounded upfront gate plus background triage and auto-advance with
@@ -135,11 +137,16 @@ in production; otherwise the app generates a secret into `./data`.
   TV source manager, local libraries, static UI.
 - `web/index.html` - entire UI, including player, settings, Live TV, D-pad
   navigation, screensaver, music mini-player.
-- `android/` - Android TV shell, native Media3/ExoPlayer, D-pad/back bridge,
-  PiP guide recovery, APK build.
+- `android/` - Android TV / phone / Fire TV shell, native Media3/ExoPlayer,
+  D-pad/back bridge, PiP guide recovery, APK/AAB build.
+- `clients/windows-px8/` - Windows Tauri/WebView2 shell, native libmpv player,
+  guarded bridge, NSIS installer and Microsoft Store MSIX packaging.
+- `clients/apple/` - iOS/iPadOS WebView+AVPlayer shell, native tvOS SwiftUI app,
+  `TriboonCore` package, and App Store Connect submission script.
 - `clients/roku/` - native BrightScript/SceneGraph Roku TV channel, local
   packager (`scripts/package-roku.js`), and Channel Store runbook
   (`ROKU_STORE_LISTING.md`).
+- `clients/tizen/`, `clients/webos/` - Samsung Tizen and LG webOS Smart TV shells.
 - `test/` - mock NNTP server, archive fixtures, phase tests, security tests,
   IPTV cache/source tests.
 - `bench/` - provider/debug scripts and Android TV smoke/stress helpers.
@@ -199,6 +206,11 @@ Important current VOD performance decision:
   `bench/verify-live.js --concurrent` (FROM 1080p + Mario 4K, first-byte 4ms/10ms).
   Two or three overlapping Plays now share indexer fan-out and startup mount slots
   so one title's source race cannot stall the others.
+- Detail pages use cheap `/api/search` warming plus `/api/prepare` for the
+  stable Play target. Prepare creates no play session and exposes no playback
+  stream URL except an optional bounded `prefetch: { id, streamUrl, size, budgetMb }`
+  target (`priority=read-ahead` for direct-play on-device pre-caching when
+  `devicePreloadMb > 0` and maturity permits). Play joins that prepared/in-flight mount.
 - Future buffering changes must preserve the same capacity contract and update
   `docs-streaming-performance.md` plus player regression contract `P14`.
 
@@ -209,7 +221,6 @@ Still open:
 - Windows ARM64 and the broader physical GPU/HDR/receiver QA matrix for the
   native Windows client (Chromecast/Android TV do not cover this).
 - MDBList and richer catalog rows.
-- Intro/credit skip.
 - Release automation polish.
 
 Parked (do not re-open unless the owner asks):

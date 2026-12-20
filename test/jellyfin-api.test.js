@@ -2078,6 +2078,40 @@ test('Safari HLS transcode, AirPlay availability across Live TV/VOD, and AirPlay
   assert.strictEqual(rendered, 1, 'inline captions re-rendered on AirPlay exit');
 });
 
+test('jellyfin PersonIds orders mixed credits newest first before de-duplication, filtering and paging', async () => {
+  const credits = {
+    cast: [
+      { id: 1, media_type: 'movie', title: 'Older', release_date: '1999-12-31', first_air_date: '2999-10-10', popularity: 700 },
+      { id: 2, media_type: 'movie', title: 'Missing', popularity: 900 },
+      { id: 3, media_type: 'tv', name: 'Invalid day', first_air_date: '2999-02-29', popularity: 800 },
+      { id: 4, media_type: 'movie', title: 'Year only', release_date: '2024', popularity: 600 },
+      { id: 5, media_type: 'tv', name: 'Month only', first_air_date: '2024-02', popularity: 500, vote_average: 8.5 },
+      { id: 6, media_type: 'movie', title: 'Leap day', release_date: '2024-02-29', popularity: 2 },
+      { id: 7, media_type: 'movie', title: 'Incomplete duplicate', popularity: 100 },
+      { id: 8, media_type: 'movie', title: 'Invalid month', release_date: '2999-13', popularity: 300 },
+      { id: 9, media_type: 'person', name: 'Ignore', popularity: 999 },
+    ],
+    crew: [
+      { id: 1, media_type: 'tv', name: 'Upcoming', first_air_date: '2999-01-02', release_date: '1980-02-02', popularity: 1 },
+      { id: 7, media_type: 'movie', title: 'Dated duplicate', release_date: '2024-02-29', popularity: 4 },
+    ],
+  };
+  const door = fakeDoor({ deps: { tmdb: { get: async (p) => p === '/person/64/combined_credits' ? credits : null } } });
+  const page = async (query) => {
+    const res = await door.call('shelf', 'GET', '/Items?PersonIds=p64&' + query);
+    assert.strictEqual(res.status, 200);
+    return [res.body.TotalRecordCount, res.body.Items.map((item) => item.Name)];
+  };
+  assert.deepStrictEqual(await page(''), [9, ['Upcoming', 'Dated duplicate', 'Leap day', 'Month only', 'Year only', 'Older', 'Missing', 'Invalid day', 'Invalid month']]);
+  assert.deepStrictEqual(await page('StartIndex=1&Limit=2'), [9, ['Dated duplicate', 'Leap day']]);
+  assert.deepStrictEqual(await page('IncludeItemTypes=Movie&StartIndex=2&Limit=2'), [6, ['Year only', 'Older']]);
+  assert.deepStrictEqual(await page('IncludeItemTypes=Series&SortBy=PremiereDate,SortName&SortOrder=Ascending'), [3, ['Month only', 'Upcoming', 'Invalid day']]);
+  assert.deepStrictEqual(await page('IncludeItemTypes=Series&SortBy=PremiereDate,SortName&SortOrder=Descending,Ascending'), [3, ['Upcoming', 'Month only', 'Invalid day']]);
+  assert.deepStrictEqual(await page('IncludeItemTypes=Series&SortBy=SortName&SortOrder=Descending'), [3, ['Upcoming', 'Month only', 'Invalid day']]);
+  assert.deepStrictEqual(await page('SortBy=CommunityRating&SortOrder=Descending&Limit=1'), [9, ['Month only']]);
+  assert.deepStrictEqual(await page('SortBy=Popularity&SortOrder=Ascending&Limit=2'), [9, ['Upcoming', 'Leap day']]);
+});
+
 test('jellyfin iOS/Swiftfin fixes: scoped NextUp, LibrarySeriesId LiveTv, local SeasonName, Person/Genre pages, and /web/ iOS shell', async () => {
   // 1. Scoped NextUp, LibrarySeriesId LiveTV guard, Local SeasonName, Person & Genre details/filmography
   let lastMovieGenreUrl = '';
@@ -2766,4 +2800,274 @@ test('jellyfin Roku hardware QA polish: UnplayedItemCount leaf/container, local 
   assert.deepStrictEqual(noMovies.body.Items.map((i) => i.Type), ['Episode']);
   const noEpisodes = await door.call('resume', 'GET', '/UserItems/Resume?excludeitemtypes=Episode');
   assert.deepStrictEqual(noEpisodes.body.Items.map((i) => i.Type), ['Movie']);
+});
+
+test('jellyfin (NEW-11 & NEW-23): zero-based TS/remux resume never snaps backward at origin, and PIN-locked adult profile is excluded when unlocked profile exists', async () => {
+  // 1) NEW-11: zero-based stream resumed at 600s reporting 590s elapsed must save 1190s (never snap backward to 590s)
+  rememberResumeOrigin('u-zb', 'm603', 600, { zeroBased: true });
+  assert.strictEqual(progressSeconds('u-zb', 'm603', 30), 630);
+  assert.strictEqual(progressSeconds('u-zb', 'm603', 590), 1190, 'zero-based TS/remux clock must NOT flip to absolute at pos+15>=origin');
+  assert.strictEqual(progressSeconds('u-zb', 'm603', 1200), 1800);
+
+  // 2) NEW-23: PIN-locked adult profile is excluded from Jellyfin watch shelves when an unlocked adult profile exists
+  const srvSrc = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+  const start = srvSrc.indexOf('function jellyfinWatchProfileIds(');
+  const end = srvSrc.indexOf('\nfunction watchRowsForProfilesFromAll(', start);
+  assert.ok(start > 0 && end > start);
+  const jellyfinWatchProfileIds = new Function(`${srvSrc.slice(start, end)}; return jellyfinWatchProfileIds;`)();
+
+  const mixedIds = jellyfinWatchProfileIds({
+    profiles: [
+      { id: 'p-open', level: 4 },
+      { id: 'p-pin', level: 4, pinHash: 'deadbeef' },
+      { id: 'p-kid', level: 0 },
+    ],
+  });
+  assert.ok(mixedIds.includes('p-open'), 'unlocked adult profile stays visible in Jellyfin');
+  assert.ok(!mixedIds.includes('p-pin'), 'PIN-locked adult profile must be excluded from Jellyfin when unlocked adult exists');
+  assert.ok(!mixedIds.includes('p-kid'), 'restricted kid profile excluded');
+
+  // If ALL adult profiles are PIN-locked, fall back so single-profile PIN users aren't left with an empty shelf
+  const allLockedIds = jellyfinWatchProfileIds({
+    profiles: [{ id: 'p-only', level: 4, pinHash: 'deadbeef' }],
+  });
+  assert.ok(allLockedIds.includes('p-only'), 'fallback keeps adult profile when every adult profile is PIN-locked');
+});
+
+async function watchSyncFixture(t) {
+  const app = await bootServer();
+  t.after(() => app.shutdown());
+  const token = await setupAdmin(app.port);
+  const uid = app.store.read('users').list[0].id;
+  const api = (route, body) => httpJson(app.port, body ? 'POST' : 'GET', '/api/' + route, body, token);
+  const jf = (method, route) => httpSend(app.port, method, '/Users/' + uid + '/' + route, {
+    headers: { 'X-Emby-Authorization': 'MediaBrowser Client="Test", Device="Dev", DeviceId="d1", Version="1", Token="' + token + '"' },
+  });
+  app.settings.update((s) => ({ ...s, jellyfinApps: true }));
+  const link = (handler) => {
+    const { Trakt } = require('../server/trakt');
+    t.mock.method(Trakt.prototype, 'api', async (_uid, route, method = 'GET', body) =>
+      (await handler(route, method, body)) || { status: 200, json: method === 'GET' ? [] : {} });
+    app.settings.update((s) => ({
+      ...s, traktClientId: 'test', traktClientSecret: 'test',
+      traktTokens: { [uid]: { username: 'local', access_token: 'test', expires_at: Date.now() + 3600000 } },
+    }));
+  };
+  return { ...app, uid, api, jf, link };
+}
+
+test('watch sync: delayed Jellyfin favorite merges into the latest progress, duration and metadata', async (t) => {
+  const { uid, api, jf, store } = await watchSyncFixture(t);
+  const key = 'tmdb:movie:8172';
+  const { TmdbProxy } = require('../server/tmdb');
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  t.mock.method(TmdbProxy.prototype, 'get', async () => {
+    started.resolve();
+    await release.promise;
+    return { id: 8172, title: 'Lookup', runtime: 90 };
+  });
+  await api('watch', { key, position: 210, duration: 0, meta: { title: 'Earlier' } });
+  const pending = jf('POST', 'FavoriteItems/m8172');
+  try {
+    await Promise.race([started.promise, pending.then(() => assert.fail('expected pending metadata lookup'))]);
+    assert.strictEqual((await api('watch', { key, position: 612, duration: 7300, meta: { title: 'Current' } })).status, 200);
+  } finally { release.resolve(); }
+  const result = await pending;
+  assert.strictEqual(result.status, 200);
+  assert.strictEqual(result.json.PlaybackPositionTicks, 612 * 10000000);
+  store.flush();
+  store.cache.delete('watch');
+  const row = store.read('watch')[uid + ':default:' + key];
+  assert.deepStrictEqual([row.favorite, row.position, row.duration, row.meta.title], [true, 612, 7300, 'Current']);
+});
+
+test('watch sync: a single failed read rejects a favorite without resetting progress', async (t) => {
+  const { api, jf, store } = await watchSyncFixture(t);
+  await api('watch', { key: 'tmdb:movie:8173', position: 375, duration: 7200, meta: { title: 'Favorite' } });
+  store.flush();
+  store.cache.delete('watch');
+  const read = fs.readFileSync;
+  let failed = false;
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    if (!failed && String(file) === path.join(process.env.TRIBOON_DATA, 'watch.json')) {
+      failed = true;
+      throw Object.assign(new Error('single read failure'), { code: 'EIO' });
+    }
+    return read.call(this, file, ...args);
+  });
+  assert.strictEqual((await jf('POST', 'FavoriteItems/m8173')).status, 503);
+  assert.ok(failed);
+  const retried = await jf('POST', 'FavoriteItems/m8173');
+  assert.strictEqual(retried.status, 200);
+  assert.strictEqual(retried.json.PlaybackPositionTicks, 375 * 10000000);
+  assert.strictEqual(retried.json.IsFavorite, true);
+});
+
+test('watch sync: clearing history retains favorite on the Jellyfin shelf without a progress row', async (t) => {
+  const { api, jf } = await watchSyncFixture(t);
+  const key = 'tmdb:movie:8174';
+  for (const [route, body] of [
+    ['watch', { key, watched: false, unwatch: true }],
+    ['watch/bulk', { items: [{ key }], watched: false }],
+    ['watch', { key, remove: true }],
+  ]) {
+    await api('watch', { key, watched: true, duration: 7200, meta: { title: 'Favorite' } });
+    assert.ok((await jf('POST', 'FavoriteItems/m8174')).json.IsFavorite);
+    assert.strictEqual((await api(route, body)).status, 200);
+    const data = (await jf('GET', 'Items/m8174/UserData')).json;
+    assert.deepStrictEqual([data.IsFavorite, data.Played, data.PlaybackPositionTicks], [true, false, 0]);
+    assert.strictEqual((await jf('GET', 'Items?Filters=IsFavorite&IncludeItemTypes=Movie&Recursive=true')).json.TotalRecordCount, 1);
+    assert.ok(!(await api('watch')).json.some((row) => row.key === key));
+  }
+});
+
+test('watch sync: unwatching a favorite episode makes it eligible for Up Next again', async (t) => {
+  const { api, jf, settings } = await watchSyncFixture(t);
+  const { TmdbProxy } = require('../server/tmdb');
+  t.mock.method(TmdbProxy.prototype, 'get', async (resource) => resource.includes('/season/')
+    ? { episodes: [1, 2, 3].map((episode_number) => ({ episode_number, air_date: '2020-01-01' })) }
+    : { name: 'Example', status: 'Ended', seasons: [{ season_number: 1, episode_count: 3 }] });
+  settings.update((s) => ({ ...s, tmdbKey: 'test' }));
+  const second = 'tmdb:tv:8199:s1e2';
+  const items = ['tmdb:tv:8199:s1e1', second].map((key) => ({ key, duration: 1800, meta: { title: 'Example' } }));
+  await api('watch/bulk', { watched: true, items });
+  await jf('POST', 'FavoriteItems/e8199s1e2');
+  assert.strictEqual((await jf('DELETE', 'PlayedItems/e8199s1e2')).json.IsFavorite, true);
+  assert.strictEqual((await api('watch/next')).json[0].key, second);
+  await api('watch/bulk', { watched: true, items });
+  await api('watch/bulk', { watched: false, items: [items[1]] });
+  assert.strictEqual((await api('watch/next')).json[0].key, second);
+});
+
+test('watch sync: bulk unwatch scans the table a bounded number of times and keeps another profile’s finish', async (t) => {
+  const { uid, api, store } = await watchSyncFixture(t);
+  const items = Array.from({ length: 500 }, (_, i) => ({ key: 'tmdb:tv:8175:s1e' + (i + 1) }));
+  await api('watch/bulk', { items: items.slice(0, 2), watched: true });
+  const rows = store.read('watch');
+  rows[uid + ':other:' + items[0].key] = { watched: true, updatedAt: 1 };
+  rows[uid + ':other:' + items[1].key] = { watched: true, hidden: true, updatedAt: 1 };
+  for (const it of items.slice(2)) rows[uid + ':default:' + it.key] = { watched: true, updatedAt: 1 };
+  let scans = 0;
+  store.write('watch', new Proxy(rows, { ownKeys(obj) { scans++; return Reflect.ownKeys(obj); } }));
+  const result = await api('watch/bulk', { items, watched: false });
+  assert.strictEqual(result.json.count, 500);
+  assert.ok(scans < 8, 'watch table scans for 500 removals: ' + scans);
+  const stats = (await api('watch-stats?range=week')).json;
+  assert.deepStrictEqual(stats.recent.map((it) => it.key), [items[0].key]);
+});
+
+test('watch sync: progress on an existing title skips pruning, growth evicts only this account’s oldest row', async (t) => {
+  const { uid, api, store } = await watchSyncFixture(t);
+  const prefix = uid + ':default:tmdb:movie:';
+  const rows = { 'other:default:tmdb:movie:1': { updatedAt: 0 } };
+  for (let i = 1; i <= 15000; i++) rows[prefix + i] = { updatedAt: i, position: i };
+  store.write('watch', rows);
+  let scans = 0;
+  const update = store.update;
+  t.mock.method(store, 'update', function (table, fallback, mutate) {
+    if (table !== 'watch') return update.call(this, table, fallback, mutate);
+    return update.call(this, table, fallback, (all) => {
+      const proxy = new Proxy(all, { ownKeys(obj) { scans++; return Reflect.ownKeys(obj); } });
+      const next = mutate(proxy);
+      return next === proxy ? all : next;
+    });
+  });
+  assert.strictEqual((await api('watch', { key: 'tmdb:movie:1', position: 612 })).status, 200);
+  assert.strictEqual(scans, 0, 'a progress checkpoint must not scan every profile');
+  assert.strictEqual((await api('watch', { key: 'tmdb:movie:15001', position: 120 })).status, 200);
+  const saved = store.read('watch');
+  assert.strictEqual(Object.keys(saved).length, 15001);
+  assert.ok(saved['other:default:tmdb:movie:1']);
+  assert.strictEqual(saved[prefix + '1'].position, 612);
+  assert.ok(!saved[prefix + '2']);
+  assert.strictEqual(saved[prefix + '15001'].position, 120);
+});
+
+test('watch sync: a stale Trakt list cannot undo a local removal during drain or import after unlink', async (t) => {
+  const { api, link, store, uid } = await watchSyncFixture(t);
+  const { Trakt } = require('../server/trakt');
+  const key = 'tmdb:movie:8176';
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const fetched = Promise.withResolvers(), resume = Promise.withResolvers();
+  const original = Trakt.prototype.drainPendingOps;
+  t.mock.method(Trakt.prototype, 'drainPendingOps', async function (id) {
+    started.resolve();
+    await release.promise;
+    return original.call(this, id);
+  });
+  await api('watchlist', { key, on: true });
+  let loads = 0;
+  link(async (route, method) => {
+    if (method === 'GET' && route === '/sync/watchlist') {
+      if (++loads === 2) { fetched.resolve(); await resume.promise; }
+      return { status: 200, json: [{ type: 'movie', movie: { title: 'Removed', ids: { tmdb: 8176 } } }] };
+    }
+  });
+  const pull = api('trakt/pull', {});
+  try {
+    await Promise.race([started.promise, pull.then(() => assert.fail('expected drain'))]);
+    await api('watchlist', { key, on: false });
+  } finally { release.resolve(); }
+  const first = await pull;
+  assert.strictEqual(first.json.imported, 0);
+  const next = api('trakt/pull', {});
+  try {
+    await Promise.race([fetched.promise, next.then(() => assert.fail('expected remote list'))]);
+    assert.strictEqual((await api('trakt/unlink', {})).status, 200);
+  } finally { resume.resolve(); }
+  assert.strictEqual((await next).status, 409);
+  assert.ok(!store.read('watchlist')[uid + ':' + key]);
+});
+
+test('watch sync: Jellyfin unwatch removes Trakt history and survives stale watched snapshots', async (t) => {
+  const { api, jf, link } = await watchSyncFixture(t);
+  const key = 'tmdb:movie:8177';
+  await api('watch', { key, watched: true, duration: 7200, meta: { title: 'Unwatched' } });
+  for (const k of ['tmdb:tv:8377', 'tmdb:tv:8277:s2e3']) {
+    await api('watch', { key: k, watched: true, duration: 1800, meta: { title: 'Series' } });
+  }
+  const removals = [];
+  link((route, method, body) => {
+    if (route === '/sync/history/remove') removals.push(body);
+    if (route === '/sync/watched/movies') return { status: 200, json: [{ movie: { title: 'Unwatched', ids: { tmdb: 8177 } } }] };
+  });
+  assert.strictEqual((await jf('DELETE', 'PlayedItems/m8177')).json.Played, false);
+  const sync = await api('trakt/sync', {});
+  assert.strictEqual(sync.status, 200);
+  assert.strictEqual(sync.json.totalWatched, 1);
+  assert.strictEqual(removals.length, 1);
+  assert.strictEqual(removals[0].movies[0].ids.tmdb, 8177);
+  assert.strictEqual((await jf('GET', 'Items/m8177/UserData')).json.Played, false);
+  assert.strictEqual((await jf('DELETE', 'PlayedItems/t8377')).json.Played, false);
+  assert.strictEqual((await jf('DELETE', 'PlayedItems/e8277s2e3')).json.Played, false);
+  assert.strictEqual((await api('trakt/sync', {})).status, 200);
+  assert.strictEqual(removals.length, 2, 'never expand a Jellyfin series flag into removal of every episode');
+  assert.deepStrictEqual(removals[1].shows, [{ ids: { tmdb: 8277 }, seasons: [{ number: 2, episodes: [{ number: 3 }] }] }]);
+});
+
+test('watch sync: Trakt reports refused imports and recovers on retry', async (t) => {
+  const { api, link, store } = await watchSyncFixture(t);
+  link((route) => {
+    if (route === '/sync/watched/movies') return { status: 200, json: [{ movie: { title: 'Imported', ids: { tmdb: 8178 } } }] };
+    if (route === '/sync/watchlist') return { status: 200, json: [{ type: 'movie', movie: { title: 'Watchlist', ids: { tmdb: 8178 } } }] };
+  });
+  store.write('watch', {});
+  store.write('watchlist', {});
+  store.flush();
+  const read = fs.readFileSync;
+  let unavailable = 'watch';
+  t.mock.method(fs, 'readFileSync', function (file, ...args) {
+    if (unavailable && String(file) === path.join(process.env.TRIBOON_DATA, unavailable + '.json')) {
+      throw Object.assign(new Error('read unavailable'), { code: 'EIO' });
+    }
+    return read.call(this, file, ...args);
+  });
+  store.cache.delete('watch');
+  assert.strictEqual((await api('trakt/sync', {})).status, 503);
+  unavailable = 'watchlist';
+  store.cache.delete('watchlist');
+  assert.strictEqual((await api('trakt/pull', {})).status, 503);
+  unavailable = null;
+  assert.strictEqual((await api('trakt/sync', {})).json.watched, 1);
+  assert.strictEqual((await api('trakt/pull', {})).status, 200);
 });

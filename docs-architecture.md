@@ -16,7 +16,7 @@ canonical reference.
 
 - Server: Node 24 LTS, stdlib runtime, no runtime npm dependencies in `server/`.
 - UI: `web/index.html`, one web app with TV D-pad navigation and browser support.
-- Android TV: Java WebView shell with native Media3/ExoPlayer for video and Live TV.
+- Native clients: Android / Android TV / Fire TV (`android/` Java WebView + Media3/ExoPlayer), Windows (`clients/windows-px8/` Tauri/WebView2 + libmpv), Apple iOS/iPadOS & tvOS (`clients/apple/` SwiftUI + AVPlayer), Roku (`clients/roku/` BrightScript/SceneGraph), and Samsung Tizen / LG webOS thin shells (`clients/tizen/`, `clients/webos/`).
 - Jellyfin apps: optional door in `server/jellyfin-api.js`, off until Settings
   → Jellyfin apps. Same Triboon accounts. Catalog, disk libraries, and optional
   Live TV + XMLTV guide (`jellyfinLiveTv`, off by default). Direct play runs
@@ -53,7 +53,11 @@ canonical reference.
 flowchart LR
   subgraph Clients
     Web["Web app\nweb/index.html"]
-    Android["Android TV shell\nMainActivity.java + ExoPlayer"]
+    Android["Android / Fire TV\nMainActivity.java + ExoPlayer"]
+    Windows["Windows client\nTauri + libmpv"]
+    Apple["Apple iOS & tvOS\nSwiftUI + AVPlayer"]
+    Roku["Roku TV\nBrightScript + SceneGraph"]
+    SmartTV["Tizen / webOS\nSmart TV shells"]
     VLC["External player\nsigned stream URL"]
   end
 
@@ -147,8 +151,11 @@ Rules that must not drift:
 - Detail-page source warmup is a startup-speed feature. Title-only warmup
   results can feed the later exact-id Play request. When the Play target is
   stable, `/api/prepare` may mount the first viable source from a small capped
-  slice of the ranked list in the background without creating a play session or
-  stream URL. Play must reuse or join that prepared/in-flight mount and
+  slice of the ranked list in the background without creating a play session.
+  When direct play is safe, `devicePreloadMb > 0`, and profile maturity permits,
+  it may return an optional `prefetch: { id, streamUrl, size, budgetMb }` target
+  carrying `priority=read-ahead` for on-device pre-caching; otherwise no stream
+  URL is returned. Play must reuse or join that prepared/in-flight mount and
   in-flight NZB prefetch instead of repeating source finding, first-article
   probe, mount, or health-gate work. Smash Play while prepare is still running
   joins that title-level job with a narrow race instead of a second full-width
@@ -865,8 +872,9 @@ pass counts belong in dated `VERIFY.md` evidence:
 - Phase 3: auth, invites, Quick Connect, encrypted settings, TMDB proxy, watch state.
 - Phase 4: profiles, source caps, remux/transcode ladder, web player, D-pad UI.
 - Phase 5 core: Android TV shell, native Media3/ExoPlayer handoff, native Live TV,
-  subtitles, Trakt sync, local-library performance work, screensaver, PiP guide,
-  source-scoped IPTV playlists, and owner-tunable multi-user streaming capacity.
+  subtitles, Skip Recap/Intro/Credits, Trakt sync, local-library performance work,
+  screensaver, PiP guide, source-scoped IPTV playlists, and owner-tunable
+  multi-user streaming capacity.
 - Release foundation: pinned GitHub Actions, Android lint/native unit gates,
   normal MSVC Windows-client compile/package gates, immutable APK and both
   Windows installer pairs, content-locked container/installer/client downloads,
@@ -880,7 +888,6 @@ Still open / future hardening:
   HDMI/ARC/eARC receivers, and low-power machines. CI cannot prove physical GPU
   decode or every home-theater chain. Chromecast/Android TV do not cover this.
 - MDBList and richer catalog rows.
-- Intro/credit skip after the playback foundation stays stable.
 
 Parked (do not re-open unless the owner asks):
 
@@ -914,10 +921,12 @@ Run the narrow test for the area touched, then the full gate before a release:
   `bench/android-tv-stress.ps1`, and inspect logs for fatal/provider errors.
 - Release packaging: run `node --test test/release-contract.test.js` and confirm
   the workflow publishes one complete release from the current `origin/main`
-  commit with exactly `triboon-vX.Y.Z.apk`, `triboon.apk`,
+  commit with `triboon-vX.Y.Z.apk`, `triboon.apk`, `triboon-vX.Y.Z.aab`,
   `Triboon-Windows-Server-vX.Y.Z.exe`, `Triboon-Windows-Server.exe`,
   `Triboon-Windows-Client-vX.Y.Z.exe`, `Triboon-Windows-Client.exe`, and
-  `SHA256SUMS.txt`. The stable/versioned pairs must be byte-identical, the APK
+  `SHA256SUMS.txt` (with Amazon Fire TV APK, Microsoft Store MSIX, and Apple
+  TestFlight/App Store built and submitted via their dedicated workflows). The
+  stable/versioned pairs must be byte-identical, the APK
   must have the expected package id/signing certificate/higher versionCode, the
   Windows dependency lock must be honored, and the matching Docker semver image
   must be anonymously pullable before the release is complete. Verify both

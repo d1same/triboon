@@ -155,8 +155,9 @@ function byteCheckVerdict({ served, fresh, pieces, mkv, edges, unread = [] }) {
   if (failed.length) return { fault: 'unknown', text: `could not re-read ${failed.length} of ${pieces.length} pieces (${failed[0].error})` };
   // A whole article that fails its own checksum is the file's; a copy that came back cut (no end
   // line) says nothing about the file, and the part of its slot it lacks was not re-read.
-  const corrupt = pieces.filter((p) => !p.crcOk && p.intact);
-  const cut = pieces.filter((p) => !p.intact);
+  const isComplete = (p) => (p.complete !== undefined ? p.complete : p.intact);
+  const corrupt = pieces.filter((p) => !p.crcOk && isComplete(p));
+  const cut = pieces.filter((p) => !isComplete(p));
   const diff = firstDifferenceOutside(served, fresh, unread);
   if (diff >= 0) {
     const off = pieces.filter((p) => p.offGrid);

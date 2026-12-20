@@ -94,4 +94,9 @@ test('LG webOS Round 2: cancelable auto-connect splash and Triboon brand ink the
   assert.match(html, /id="cancelBtn"/);
   assert.match(js, /function cancelConnect\(\)/);
   assert.match(js, /if \(cancelConnect\(\)\) return;/);
+  // NEW-P0-5 / Native #14 / Native #23: ES2017 catch(_e) syntax, PNG fallback logo, and unconditional bfcache reset
+  assert.doesNotMatch(js, /\bcatch\s*\{/, 'webOS connect.js must not use ES2019 optional catch binding (crashes older webOS WebKit/Chromium)');
+  assert.doesNotMatch(read('clients/webos/server-url.js'), /\bcatch\s*\{/, 'webOS server-url.js must not use ES2019 optional catch binding');
+  assert.match(js, /\/T-Logo\.png\?t=/, 'webOS CORS fallback must probe /T-Logo.png (present on server), not missing /T-Logo.svg');
+  assert.match(js, /if \(e && e\.persisted\)\s*\{[\s\S]{0,160}cancelConnect\(\);[\s\S]{0,60}setBusy\(false\);/);
 });

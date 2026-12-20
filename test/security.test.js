@@ -553,6 +553,12 @@ test('watchlist: per-user toggle add/remove, isolation', async () => {
   assert.strictEqual(add.status, 200); assert.strictEqual(add.json.on, true);
   let list = await httpJson(srv.port, 'GET', '/api/watchlist', null, admin);
   assert.ok(list.json.some((w) => w.key === 'tmdb:tv:1399' && w.meta.title === 'GoT'));
+  const firstAdded = list.json.find(w => w.key === 'tmdb:tv:1399').addedAt;
+  assert.ok(firstAdded > 0);
+  await httpJson(srv.port, 'POST', '/api/watchlist', { key: 'tmdb:tv:1399', on: true, meta: { title: 'Updated title' } }, admin);
+  const refreshed = (await httpJson(srv.port, 'GET', '/api/watchlist', null, admin)).json.find(w => w.key === 'tmdb:tv:1399');
+  assert.strictEqual(refreshed.meta.title, 'Updated title');
+  assert.strictEqual(refreshed.addedAt, firstAdded, 'repairing metadata must not reorder the watchlist');
   // toggle off
   const off = await httpJson(srv.port, 'POST', '/api/watchlist', { key: 'tmdb:tv:1399' }, admin);
   assert.strictEqual(off.json.on, false);
@@ -4299,6 +4305,120 @@ test('music: playlist endpoint pages tracks and stream proxy forwards yt-dlp hea
   }
 });
 
+// Model an audio CDN that accepts only closed byte ranges of at most 1 MiB.
+// Serve each window independently so dropped, repeated or reordered bytes are observable.
+const MUSIC_WINDOW = 1024 * 1024;
+const MUSIC_SIZE = 2 * MUSIC_WINDOW + 79919;
+async function limitedMusicUpstream(t, serve) {
+  const ytmusic = require('../server/ytmusic');
+  const oldDetect = ytmusic.detectYtdlp;
+  const oldResolve = ytmusic.resolveStream;
+  const requests = [];
+  const upstream = http.createServer((req, res) => {
+    const range = req.headers.range || '';
+    requests.push(range);
+    const match = /^bytes=(\d+)-(\d+)$/.exec(range);
+    if (!match || +match[1] > +match[2] || +match[1] >= MUSIC_SIZE || +match[2] - +match[1] >= MUSIC_WINDOW) {
+      res.writeHead(416, { 'content-range': `bytes */${MUSIC_SIZE}` });
+      res.end();
+      return;
+    }
+    serve(res, +match[1], Math.min(+match[2], MUSIC_SIZE - 1));
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    ytmusic.detectYtdlp = oldDetect;
+    ytmusic.resolveStream = oldResolve;
+    upstream.close();
+    upstream.closeAllConnections();
+  });
+  ytmusic.detectYtdlp = () => ({ cmd: ['mock-ytdlp'], version: 'test' });
+  ytmusic.resolveStream = async () => ({
+    url: `http://127.0.0.1:${upstream.address().port}/audio`, mime: 'audio/mp4', headers: {},
+  });
+  const tok = srv.auth.streamToken(srv.auth._users().list[0].id, 'music:AAAAAAAAAAA');
+  return { route: `/api/music/stream/AAAAAAAAAAA?t=${tok}`, requests };
+}
+
+function musicRangeHeaders(start, end) {
+  return {
+    'content-type': 'audio/mp4',
+    'content-range': `bytes ${start}-${end}/${MUSIC_SIZE}`,
+    'content-length': end - start + 1,
+  };
+}
+
+for (const [label, range, start, end] of [
+  ['unranged GET', undefined, 0, MUSIC_SIZE - 1],
+  ['open-ended GET', 'bytes=0-', 0, MUSIC_SIZE - 1],
+  ['seek to a nonzero offset', 'bytes=31337-', 31337, MUSIC_SIZE - 1],
+  ['large explicit end', `bytes=111-${MUSIC_SIZE - 9000}`, 111, MUSIC_SIZE - 9000],
+  ['two-byte prefetch', 'bytes=0-1', 0, 1],
+]) {
+  test(`music: stream proxy preserves ${label} across bounded upstream ranges`, { timeout: 10000 }, async (t) => {
+    const bytes = crypto.randomBytes(MUSIC_SIZE);
+    const { route, requests } = await limitedMusicUpstream(t, (res, first, last) => {
+      res.writeHead(206, musicRangeHeaders(first, last));
+      res.end(bytes.subarray(first, last + 1));
+    });
+    const audio = await httpRaw(srv.port, route, { range });
+    assert.strictEqual(audio.status, range ? 206 : 200);
+    assert.strictEqual(audio.headers['content-type'], 'audio/mp4');
+    assert.strictEqual(audio.headers['content-length'], String(end - start + 1));
+    assert.strictEqual(audio.headers['content-range'], range ? `bytes ${start}-${end}/${MUSIC_SIZE}` : undefined);
+    assert.ok(audio.body.equals(bytes.subarray(start, end + 1)), 'the entire requested span must match byte for byte');
+    if (range === 'bytes=0-1') assert.deepStrictEqual(requests, [range], 'prefetch must stay tiny');
+    else assert.ok(requests.length >= 3, 'the response must span more than two CDN windows');
+  });
+}
+
+test('music: stream proxy rejects a mismatched first Content-Range before sending audio headers', async (t) => {
+  const { route, requests } = await limitedMusicUpstream(t, (res, first, last) => {
+    res.writeHead(206, musicRangeHeaders(first + 1, last + 1));
+    res.end(Buffer.alloc(last - first + 1, 0x41));
+  });
+  const audio = await httpRaw(srv.port, route, { range: 'bytes=19-45' });
+  assert.strictEqual(requests[0], 'bytes=19-45');
+  assert.strictEqual(audio.status, 502);
+  assert.strictEqual(audio.headers['content-range'], undefined);
+  assert.notStrictEqual(audio.headers['content-type'], 'audio/mp4');
+});
+
+test('music: stream proxy streams before EOF and cancels an unfinished upstream when the player disconnects', async (t) => {
+  const streaming = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const { route, requests } = await limitedMusicUpstream(t, (res, first, last) => {
+    res.writeHead(206, musicRangeHeaders(first, last));
+    if (first === 0) return res.end(Buffer.alloc(last + 1, 0x41));
+    // Hold the second response open indefinitely. The client must already have
+    // some audio and disconnecting it must release this socket without a third GET.
+    res.once('close', () => closed.resolve(!res.writableEnded));
+    res.write(Buffer.alloc(128, 0x42));
+    streaming.resolve();
+  });
+  const received = Promise.withResolvers();
+  const client = http.get({ host: '127.0.0.1', port: srv.port, path: route }, (res) => {
+    if (res.statusCode !== 200) return received.reject(new Error(`unexpected status ${res.statusCode}`));
+    res.once('data', (chunk) => received.resolve(chunk[0]));
+    res.on('error', received.reject);
+  });
+  client.on('error', received.reject);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('music did not stream or release the pending upstream')), 5000);
+  });
+  try {
+    const [firstByte] = await Promise.race([Promise.all([received.promise, streaming.promise]), timeout]);
+    assert.strictEqual(firstByte, 0x41);
+    client.destroy();
+    assert.strictEqual(await Promise.race([closed.promise, timeout]), true);
+    assert.strictEqual(requests.length, 2);
+  } finally {
+    clearTimeout(timer);
+    client.destroy();
+  }
+});
+
 test('music: stream proxy recovers from a stale (403) googlevideo URL by re-resolving', async () => {
   const ytmusic = require('../server/ytmusic');
   const oldDetect = ytmusic.detectYtdlp;
@@ -6585,14 +6705,14 @@ test('security audit run-1 remediations: SVG logo block, personal IPTV SSRF scop
     });
     assert.strictEqual(svgLogo.status, 404, 'SVG channel logo must be blocked to prevent stored XSS');
 
-    // prefsSet must reject unknown profiles and cap cumulative keys at 120
+    // prefsSet must reject unknown profiles and explicitly refuse cumulative keys past 120 (7th Audit #6D)
     const badProf = await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'forged-profile', prefs: { a: '1' } }, bob);
     assert.strictEqual(badProf.status, 400, 'prefsSet must reject unknown profile ids');
     const batch1 = {};
     const batch2 = {};
     for (let i = 0; i < 100; i++) { batch1[`k1_${i}`] = 'v'; batch2[`k2_${i}`] = 'v'; }
     assert.strictEqual((await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'default', prefs: batch1 }, bob)).status, 200);
-    assert.strictEqual((await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'default', prefs: batch2 }, bob)).status, 200);
+    assert.strictEqual((await httpJson(s.port, 'POST', '/api/me/prefs', { profile: 'default', prefs: batch2 }, bob)).status, 400);
     const gotPrefs = await httpJson(s.port, 'GET', '/api/me/prefs?profile=default', null, bob);
     assert.ok(Object.keys(gotPrefs.json.prefs || {}).length <= 120, 'prefsSet must cap cumulative key count at 120');
 

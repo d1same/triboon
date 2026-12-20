@@ -27,6 +27,25 @@ server from the desktop viewing client; both direct `.exe` installers are
 currently unsigned (use the Microsoft Store listing for a store-signed Windows
 desktop client).
 
+The in-place server updater checks for active viewing before downloading and
+again before replacing the installed files. While a stream or recent player
+heartbeat is active, the apply request returns HTTP 409 with `PLAYBACK_ACTIVE`
+and a 60-second retry hint. Wait until viewing ends, then choose Update again.
+No restart is queued. Update checks remain available. For manual Windows
+service restarts and Docker replacements, check active sessions separately.
+A fully buffered player without a heartbeat or an open stream can be invisible.
+
+The Amazon Appstore client advertises audiobook playback from 3.8.0. Update
+both the server and the client to display Audiobooks. The server administrator's
+access rules and each profile's menu visibility still apply. An older Amazon
+client keeps the section hidden when it loads newer server HTML.
+
+Apple tag builds leave an existing draft or pending review in place. Check the
+submission step for each platform after upload. A successful TestFlight upload
+does not establish App Store approval. Replacing a waiting review or reusing
+an editable version requires its exact identifier and an explicit operator
+choice in the submission script.
+
 ## Release Asset Names
 
 Every GitHub release must include this exact asset set plus its checksum
@@ -70,7 +89,9 @@ when all of these conditions hold:
   packages `libmpv-2.dll`, Triboon's license, notices, the verbatim LGPL
   license, source/rebuild instructions, and a generated inventory of the locked
   Rust dependency licenses;
-- the semver Docker image waits for all three native release artifacts;
+- the semver Docker image waits for all four release artifact jobs (Android APK,
+  Windows server installer, executable-free app update bundle, and Windows client
+  installer);
 - one final job downloads the immutable artifacts, checks the exact whitelist
   and byte-identical aliases, writes `SHA256SUMS.txt`, creates a draft, and
   publishes it once. Release jobs never use `--clobber` and never expose a
@@ -78,8 +99,8 @@ when all of these conditions hold:
 
 Main-branch pushes publish container `latest` and commit-SHA tags after Node,
 Android, and Windows-client compile gates. Pull requests also compile the native
-Windows client. Release tags publish the semver container only after APK,
-Windows server, and Windows client artifacts pass.
+Windows client. Release tags publish the semver (and matching `latest`) container only after APK,
+Windows server, app update bundle, and Windows client artifacts pass.
 
 At the instant a release is published, `latest`, the immutable semver image,
 the native assets, and the Git tag all resolve to that release commit. Later

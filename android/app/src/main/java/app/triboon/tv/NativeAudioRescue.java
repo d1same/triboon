@@ -19,6 +19,16 @@ import java.util.LinkedHashSet;
 final class NativeAudioRescue {
     private NativeAudioRescue() {}
 
+    // A fresh passthrough AudioTrack can repeatedly underrun on Shield even while the
+    // player is READY with seconds of video in memory. Only advance the first reset
+    // when the output really is E-AC3, the clock never moved, and data is plentiful.
+    static boolean earlyPassthroughReset(int encoding, boolean waitingForFirstAdvance,
+                                         long stuckMs, long bufferedMs, long sinceResetMs) {
+        return waitingForFirstAdvance
+                && (encoding == C.ENCODING_E_AC3 || encoding == C.ENCODING_E_AC3_JOC)
+                && stuckMs >= 1000L && bufferedMs >= 5000L && sinceResetMs >= 10000L;
+    }
+
     /**
      * The stream has audio and no track of it can play. Audio turned off by the viewer still counts
      * as playable, and a video with no audio at all is not a problem.

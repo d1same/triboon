@@ -223,3 +223,190 @@ test('Backup & Restore UI panel lives cleanly under Settings -> Status with Expo
     assert.match(ui, new RegExp(`id="${id}"`), `Backup checkbox #${id} exists`);
   }
 });
+
+test('Backup & Restore (F02): fails closed and rolls back RAM on flush failure, counts flat watchlist as 1, preserves watchOrphans, supports short secret', () => {
+  const os = require('node:os');
+  const { Store } = require('../server/store');
+  const { Auth, SecureSettings } = require('../server/auth');
+  const backup = require('../server/backup');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-bk-f02-'));
+  try {
+    const store = new Store(dir);
+    // Short secret (<8 chars) must still produce a valid safety snapshot via SHA-256 derived passphrase
+    const auth = new Auth(store, 'tiny');
+    const settings = new SecureSettings(store, auth.secret);
+    settings.set({ tmdbKey: 'orig-tmdb', providers: [{ host: 'news.orig.example' }] });
+    store.write('watch', { 'u1:default:tmdb:movie:1': { position: 450, duration: 3600, updatedAt: 1000 } });
+    store.write('watchOrphans', { 'u1:default:orphan1': { position: 99 } });
+    store.write('watchlist', { 'u1:tmdb:movie:1': { meta: { title: 'One' }, addedAt: 100 } });
+    store.flush();
+
+    // 1) summarizeData counts flat { meta, addedAt } watchlist record as 1 (not 2)
+    const exp = backup.createBackup({
+      store, auth, settings,
+      passphrase: 'backup-passphrase-123',
+      scopes: { settings: true, users: true, watch: true, libraries: false },
+    });
+    const inspected = backup.inspectBackup(exp.backup, 'backup-passphrase-123');
+    const decrypted = backup.decryptPayload(exp.backup, 'backup-passphrase-123');
+    assert.strictEqual(inspected.summary.watchlistEntries, 1, 'single flat watchlist record must count as 1, not 2');
+    assert.ok(decrypted.data.watchOrphans && decrypted.data.watchOrphans['u1:default:orphan1'], 'watchOrphans must be included in backup export');
+
+    // Prepare a second encrypted backup with watch position=200 to restore
+    const restorePayload = JSON.parse(JSON.stringify(decrypted));
+    restorePayload.data.watch = { 'u1:default:tmdb:movie:1': { position: 200, duration: 3600, updatedAt: 2000 } };
+    const restoreEnvelope = backup.encryptPayload(restorePayload, 'backup-passphrase-123');
+
+    // 2) Inject disk flush failure on 'watch' table during applyBackup
+    const origWriteSync = store._writeTableSync.bind(store);
+    let failWatch = true;
+    store._writeTableSync = function injectedWrite(name, doc) {
+      if (failWatch && name === 'watch') return false;
+      return origWriteSync(name, doc);
+    };
+
+    assert.throws(
+      () => backup.applyBackup({
+        store, auth, settings,
+        rawBackup: restoreEnvelope,
+        passphrase: 'backup-passphrase-123',
+        scopes: { settings: false, users: false, watch: true, libraries: false },
+        dataDir: dir,
+      }),
+      /failed to persist|flush|rolled back/i
+    );
+    // In-memory state must be rolled back to 450 (not left mutated at 200!)
+    assert.strictEqual(store.read('watch', {})['u1:default:tmdb:movie:1'].position, 450, 'failed restore must roll back in-memory watch state to 450');
+
+    // 3) Safety snapshot succeeded despite short secret ('tiny')
+    const snaps = fs.existsSync(path.join(dir, 'backups')) ? fs.readdirSync(path.join(dir, 'backups')) : [];
+    assert.ok(snaps.length >= 1, 'safety snapshot must succeed even with a short auth.secret');
+
+    // 4) Once disk is healthy again, restore succeeds and restores watchOrphans
+    failWatch = false;
+    store.write('watchOrphans', {});
+    const okRes = backup.applyBackup({
+      store, auth, settings,
+      rawBackup: restoreEnvelope,
+      passphrase: 'backup-passphrase-123',
+      scopes: { settings: false, users: false, watch: true, libraries: false },
+      dataDir: dir,
+    });
+    assert.strictEqual(okRes.ok, true);
+    assert.strictEqual(store.read('watch', {})['u1:default:tmdb:movie:1'].position, 200);
+    assert.strictEqual(store.read('watchOrphans', {})['u1:default:orphan1'].position, 99);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Backup & Restore (Issues 01 & 02): rejects malformed tables before mutation (HTTP 400) and commits atomically via staged writes with disk consistency check', () => {
+  const { Store } = require('../server/store');
+  const { Auth, SecureSettings } = require('../server/auth');
+  const backup = require('../server/backup');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-bk-i0102-'));
+  try {
+    const store = new Store(dir);
+    const auth = new Auth(store, 'backup-atomic-secret-123456');
+    const settings = new SecureSettings(store, auth.secret);
+    settings.set({ tmdbKey: 'keep-tmdb', providers: [{ host: 'news.keep.example' }], indexers: [], debridProviders: [], iptvSources: [] });
+    auth.createUser({ name: 'owner', password: 'owner-pass-1', role: 'admin' });
+    store.write('watch', { 'u1:default:tmdb:movie:1': { position: 450, duration: 3600, updatedAt: 1000 } });
+    store.write('watchlist', { 'u1:tmdb:movie:1': { meta: { title: 'Keep' }, addedAt: 100 } });
+    store.write('prefs', { u1: { theme: 'dark' } });
+    store.write('watchStats', { users: { u1: { totalSec: 450 } } });
+    store.flush();
+
+    const base = backup.decryptPayload(
+      backup.createBackup({
+        store, auth, settings,
+        passphrase: 'passphrase-strong-1',
+        scopes: { settings: true, users: true, watch: true, libraries: false },
+      }).backup,
+      'passphrase-strong-1'
+    );
+
+    // 1) Issue 01: malformed watch/watchStats/prefs/users tables are rejected with status=400 BEFORE snapshot or mutation
+    const badCases = [
+      ['watch array', (d) => { d.watch = []; }, { settings: false, users: false, watch: true, libraries: false }],
+      ['watchStats bad users', (d) => { d.watchStats = { users: 'bad' }; }, { settings: false, users: false, watch: true, libraries: false }],
+      ['prefs array', (d) => { d.prefs = []; }, { settings: false, users: true, watch: false, libraries: false }],
+      ['users profiles not array', (d) => { d.users.list[0].profiles = {}; }, { settings: false, users: true, watch: false, libraries: false }],
+    ];
+    for (const [label, mutate, scopes] of badCases) {
+      const bad = JSON.parse(JSON.stringify(base));
+      mutate(bad.data);
+      const env = backup.encryptPayload(bad, 'passphrase-strong-1');
+      assert.throws(
+        () => backup.applyBackup({ store, auth, settings, rawBackup: env, passphrase: 'passphrase-strong-1', scopes, dataDir: dir }),
+        (err) => err && err.status === 400,
+        `${label} must throw HTTP 400 before mutating`
+      );
+      assert.strictEqual(store.read('watch', {})['u1:default:tmdb:movie:1'].position, 450, `${label} must not touch watch history`);
+    }
+    assert.strictEqual(fs.existsSync(path.join(dir, 'backups')), false, 'pre-validation failure must not even create safety snapshots');
+
+    // 2) Issue 02: staging failure on 2nd table leaves ZERO disk writes across ALL tables (no memory/disk split!)
+    const nextDoc = JSON.parse(JSON.stringify(base));
+    nextDoc.data.watch = { 'u1:default:tmdb:movie:1': { position: 200, duration: 3600, updatedAt: 2000 } };
+    nextDoc.data.watchlist = { 'u1:tmdb:movie:2': { meta: { title: 'New' }, addedAt: 200 } };
+    const nextEnv = backup.encryptPayload(nextDoc, 'passphrase-strong-1');
+
+    const origStage = store._stageTableSync.bind(store);
+    let stageCalls = 0;
+    store._stageTableSync = function failSecondStage(table, doc) {
+      stageCalls++;
+      if (stageCalls === 2) return null;
+      return origStage(table, doc);
+    };
+    assert.throws(
+      () => backup.applyBackup({
+        store, auth, settings,
+        rawBackup: nextEnv,
+        passphrase: 'passphrase-strong-1',
+        scopes: { settings: false, users: false, watch: true, libraries: false },
+        dataDir: dir,
+      }),
+      (err) => err && err.status === 500 && !err.rollbackFailed
+    );
+    store._stageTableSync = origStage;
+    // Reopen fresh Store from disk: watch.json MUST still have 450s and store must have 0 dirty tables
+    const freshAfterStageFail = new Store(dir);
+    assert.strictEqual(freshAfterStageFail.read('watch', {})['u1:default:tmdb:movie:1'].position, 450, 'disk watch.json must remain 450s after staging failure');
+    assert.strictEqual(store.dirty.size, 0, 'no dirty tables left after clean staging abort');
+
+    // 3) Issue 02: sustained disk-full during commit AND rollback surfaces rollbackFailed=true and dirtyTables
+    const origCommit = store._commitStagedSync.bind(store);
+    const origWrite = store._writeTableSync.bind(store);
+    let commitCalls = 0;
+    let failWrites = false;
+    store._commitStagedSync = function failSecondCommit(staged) {
+      commitCalls++;
+      if (commitCalls === 2) {
+        failWrites = true;
+        return false;
+      }
+      return origCommit(staged);
+    };
+    store._writeTableSync = function failRollbackWrite(name, doc) {
+      if (failWrites) return false;
+      return origWrite(name, doc);
+    };
+    assert.throws(
+      () => backup.applyBackup({
+        store, auth, settings,
+        rawBackup: nextEnv,
+        passphrase: 'passphrase-strong-1',
+        scopes: { settings: false, users: false, watch: true, libraries: false },
+        dataDir: dir,
+      }),
+      (err) => err && err.status === 500 && err.rollbackFailed === true && Array.isArray(err.dirtyTables) && err.dirtyTables.length > 0 && !!err.safetySnapshot
+    );
+    store._commitStagedSync = origCommit;
+    store._writeTableSync = origWrite;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

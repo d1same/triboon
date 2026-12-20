@@ -7,6 +7,14 @@ on:
         description: 'Build signed Amazon Appstore APK (requires release environment signing secrets)'
         type: boolean
         default: false
+      publish_to_amazon:
+        description: 'Submit built Amazon APK to Amazon Appstore (requires LWA secrets)'
+        type: boolean
+        default: false
+      reuse_draft:
+        description: 'Reuse and submit an existing Amazon Appstore DRAFT/IN_PROGRESS edit'
+        type: boolean
+        default: false
   push:
     tags: ['v*']
   pull_request:
@@ -80,7 +88,7 @@ jobs:
   amazon-signed-apk:
     name: Build signed Amazon Appstore APK
     needs: [amazon-policy-check]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_signed)
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.build_signed)
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -143,7 +151,7 @@ jobs:
   publish-amazon:
     name: Submit APK to Amazon Appstore
     needs: [amazon-signed-apk]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_signed)
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.build_signed && inputs.publish_to_amazon)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release
@@ -164,13 +172,27 @@ jobs:
           AMAZON_CLIENT_ID: ${{ secrets.AMAZON_CLIENT_ID }}
           AMAZON_CLIENT_SECRET: ${{ secrets.AMAZON_CLIENT_SECRET }}
           AMAZON_APP_ID: ${{ secrets.AMAZON_APP_ID || 'amzn1.devportal.mobileapp.bfff1a187f474c7a852a725d7f51f6af' }}
+          REPO_NAME: ${{ github.repository }}
+          RELEASE_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_to_amazon }}
+          REUSE_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.reuse_draft }}
         run: |
           if [ -z "$AMAZON_CLIENT_ID" ] || [ -z "$AMAZON_CLIENT_SECRET" ]; then
+            if [ "$PUBLISH_REQUESTED" = "true" ] || { [ "$EVENT_NAME" = "push" ] && [ "$REPO_NAME" = "d1same/triboon" ] && [[ "$RELEASE_REF" == refs/tags/v* ]]; }; then
+              echo "::error::AMAZON_CLIENT_ID / AMAZON_CLIENT_SECRET missing for Amazon Appstore publish on $RELEASE_REF"
+              exit 1
+            fi
             echo "::notice::AMAZON_CLIENT_ID / AMAZON_CLIENT_SECRET not configured; skipping automatic Amazon Appstore submission. Add LWA Security Profile secrets to enable automatic submissions."
             exit 0
           fi
           ver=$(node -p "require('./package.json').version")
+          extra_args=()
+          if [ "$REUSE_DRAFT" = "true" ]; then
+            extra_args+=(--reuse-draft)
+          fi
           node android/amazon-store/upload-amazon.js \
             --app-id "$AMAZON_APP_ID" \
             --apk "dist/triboon-amazon-v${ver}.apk" \
-            --release-notes "Triboon v${ver} for Amazon Fire TV and Fire Tablets."
+            --release-notes "Triboon v${ver} for Amazon Fire TV and Fire Tablets." \
+            "${extra_args[@]}"

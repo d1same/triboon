@@ -8,6 +8,215 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
+test('Roku shared episode files use a nearby chapter only, never a guessed midpoint or an override of resume', () => {
+  const { episodePartOf } = require('../server/episode-order');
+  const file = 'The.Office.S05E14E15.1080p.mkv';
+  assert.equal(episodePartOf(file, 5, 14), null);
+  assert.deepStrictEqual(episodePartOf(file, 5, 15), { index: 2, of: 2 });
+  const scene = read('clients/roku/components/MainScene.brs');
+  const lookup = scene.slice(scene.indexOf('sub requestEpisodePartChapters('), scene.indexOf('sub handleIptvEpg('));
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  assert.match(utils, /function TriboonUrlEncode\(value as String\) as String\s+return value\.EncodeUriComponent\(\)\s+end function/,
+    'Roku requires the HLS session/keyframe query encoder at runtime, including chapter restarts');
+  assert.match(scene, /kfPath = [^\n]*TriboonUrlEncode\(m\.playContext\.streamToken\)/);
+  assert.match(scene, /m\.playContext\.episodePart = res\.data\.episodePart/);
+  assert.match(lookup, /p\.startSec > 0[\s\S]*p\.startFraction > 0[\s\S]*p\.partRequested = true[\s\S]*"\/api\/audiobook\/chapters\/"/);
+  assert.match(lookup, /tag <> \("part_chapters_" \+ m\.activePlaySeq\.ToStr\(\)\)/);
+  assert.match(lookup, /want = duration \* \(partIndex - 1\) \/ partCount/);
+  assert.match(lookup, /startMs\.ToStr\(\)\) \/ 1000\.0[\s\S]*Abs\(sec - want\)[\s\S]*gap <= duration \* 0\.15/);
+  assert.match(lookup, /if targetSec <= 0[\s\S]*starts later[\s\S]*return[\s\S]*rewriteRokuUrlParam[\s\S]*m\.videoPlayer\.seek = targetSec/);
+  assert.match(scene, /sub seekPlayerRelative\([\s\S]*?m\.playContext\.episodePart = invalid/);
+});
+
+test('Roku remote routes rewind and replay to VOD seek but preserves Live TV recall', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  // Exercise the ordered key bindings from onKeyEvent. Physical Roku 4 reports
+  // "rewind" for ECP Rev and "replay" for InstantReplay, including during VOD.
+  const player = scene.slice(scene.indexOf('isLiveNow =', scene.indexOf('function onKeyEvent(')));
+  const bindings = [...player.matchAll(/else if ([^\r\n]+)\s+(recallLastLiveChannel\(\)|seekPlayerRelative\(-?\d+\))\s+return true/g)];
+  function action(key, live) {
+    const rule = bindings.find(([, when]) => (live || !when.includes('and isLiveNow'))
+      && [...when.matchAll(/key = "([^"]+)"/g)].some(([, name]) => name === key));
+    return rule && rule[2];
+  }
+  for (const key of ['rewind', 'rev', 'replay', 'instantreplay']) {
+    assert.strictEqual(action(key, false), 'seekPlayerRelative(-10)', key);
+  }
+  for (const key of ['replay', 'instantreplay']) assert.strictEqual(action(key, true), 'recallLastLiveChannel()');
+  assert.strictEqual(action('rewind', true), 'seekPlayerRelative(-10)');
+  assert.strictEqual(action('fastforward', false), 'seekPlayerRelative(10)');
+});
+
+test('Roku cast opens profile-filtered Known For in stable newest-first order and restores focus', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const view = read('clients/roku/components/MainScene.xml');
+  const works = scene.slice(scene.indexOf('function personWorkDate('), scene.indexOf('sub toggleDetailWatchlist('));
+  assert.match(view, /<MarkupGrid id="personGrid"[^>]*itemComponentName="PosterItem"/);
+  assert.match(scene, /itemKind: "cast",\s+personId: personId/);
+  assert.match(scene, /it\.personId > 0 then openPerson\(it, sel\)/);
+  assert.match(works, /apiRequest\("tmdb_person", "GET", "\/api\/tmdb\/person\/" \+ actor\.personId\.ToStr\(\) \+ "\?append_to_response=combined_credits", invalid, true/);
+  assert.match(scene, /tag = "tmdb_person".*\s+if not m\.pendingTasks\.DoesExist\(tag\)[\s\S]{0,110}isSameNode\(srcNode\)/);
+  assert.match(works, /cancelApiTask\("tmdb_person"\)/);
+  assert.match(works, /res\.data\.id <> m\.person\.id/);
+  assert.match(works, /work\.adult = true then continue for/);
+  assert.match(works, /dt = work\.release_date\s+if work\.media_type = "tv" then dt = work\.first_air_date/);
+  assert.match(works, /unknown = "0000-00-00"[\s\S]*return stamp \+ "-00-00"[\s\S]*return stamp \+ "-00"/);
+  assert.match(works, /yr mod 4 = 0 and \(yr mod 100 <> 0 or yr mod 400 = 0\) then days\[2\] = 29/);
+  assert.match(works, /stamp = personWorkDate\(dt, iso\)[\s\S]*buckets\[stamp\]\.Push\(work\)[\s\S]*dates\.Sort\(\)[\s\S]*for i = dates\.Count\(\) - 1 to 0 step -1\s+works\.Append\(buckets\[dates\[i\]\]\)/);
+  assert.doesNotMatch(works, /popularity|FromISO8601String|GetYear/);
+  assert.match(works, /personWorksNewestFirst\(res\.data\.combined_credits\.cast\)[\s\S]*appendPersonBatch\(grid\)[\s\S]*appendTmdbItemToParent\(grid, work, "", "all", m\.person\.seen\)/);
+  assert.match(scene, /dk = mType \+ ":" \+ tidNum\.ToStr\(\)\s+if seenMap\.DoesExist\(dk\) then return false/);
+  assert.match(works, /openTmdbDetail\(work, work\.rawTitle\)/);
+  assert.match(works, /m\.personGrid\.jumpToItem = saved\.workIndex\s+m\.personGrid\.setFocus\(true\)/);
+  assert.match(works, /m\.detailExtraRows\.jumpToRowItem = selection\s+m\.detailExtraRows\.setFocus\(true\)/);
+});
+
+test('Roku Watchlist keeps the server date order and keys intact while filtering locally', async () => {
+  const { bootServer, setupAdmin, httpJson } = require('./helpers');
+  const brs = read('clients/roku/components/MainScene.brs');
+  const view = brs.slice(brs.indexOf('function watchlistProjection('), brs.indexOf('sub addWatchlistRow('));
+  assert.match(view, /showType = "Movies" and media <> "movie"/);
+  assert.match(view, /showType = "TV Shows" and media <> "tv"/);
+  assert.match(view, /view\.SortBy\("title", "i"\)/);
+  assert.match(view, /order = "Oldest" or order = "Z–A"[\s\S]+view\.Append\(undated\)/);
+  assert.doesNotMatch(view, /apiRequest\(|\brows\.(?:sort|delete|push|append)|m\.watchlistMap\s*=/i);
+  assert.match(brs, /if tag = "tab_watchlist" or tag = "search_multi"[\s\S]{0,500}isSameNode\(srcNode\)/);
+  // The date choices depend on the API order, including a re-add of an older title.
+  const srv = await bootServer();
+  try {
+    const token = await setupAdmin(srv.port);
+    const request = async (method, data = null) => {
+      const result = await httpJson(srv.port, method, '/api/watchlist', data, token);
+      assert.strictEqual(result.status, 200);
+      return result.json;
+    };
+    const show = { key: 'tmdb:tv:2316', on: true, meta: { title: 'The Office', type: 'tv', tmdbId: 2316 } };
+    const movie = { key: 'tmdb:movie:42', on: true, meta: { title: 'The Office', type: 'movie', tmdbId: 42 } };
+    await request('POST', show);
+    await request('POST', movie);
+    const rows = await request('GET');
+    assert.deepStrictEqual(rows.map(row => row.key), [movie.key, show.key]);
+    assert.ok(rows[0].addedAt > rows[1].addedAt);
+    assert.deepStrictEqual(rows.map(row => row.meta.type), ['movie', 'tv']);
+    await request('POST', { key: show.key, on: false });
+    await request('POST', show);
+    assert.deepStrictEqual((await request('GET')).map(row => row.key), [show.key, movie.key]);
+  } finally {
+    await srv.shutdown();
+  }
+});
+
+test('Roku Watchlist routes empty focus to Type, exposes Reset and appends without jumping to item zero', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+  assert.match(brs, /m\.browseFilterBar\.visible = isGridTab/);
+  assert.match(brs, /m\.activeTab = "watchlist" and m\.watchlistRows <> invalid and not m\.browseHasRows\s+m\.browseFilterBar\.setFocus\(true\)/);
+  assert.match(brs, /openWatchlistPicker\("type"\)[\s\S]{0,110}openWatchlistPicker\("sort"\)[\s\S]{0,100}resetWatchlistFilters\(\)/);
+  assert.match(brs, /m\.filterLbls\[2\]\.text = "Reset"/);
+  assert.match(brs, /m\.watchlistCursor < m\.watchlistView\.Count\(\)\s+appendWatchlistBatch\(m\.browseGrid\.content\)/);
+  const batch = brs.slice(brs.indexOf('sub appendWatchlistBatch('), brs.indexOf('sub renderWatchlistGrid('));
+  assert.match(batch, /added < 56/);
+  assert.doesNotMatch(batch, /jumpToItem|\.content\s*=/);
+  assert.match(brs, /sub clearUserSessionCaches\(\)[\s\S]{0,150}resetWatchlistFilters\(\)\s+m\.watchlistRows = invalid\s+m\.watchlistView = \[\]/);
+});
+
+test('Roku search and Sources keep the active title, season and focused episode across the modal', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+  const picker = brs.slice(brs.indexOf('sub openSourcesPicker('), brs.indexOf('sub handleSourcesSearch('));
+  const response = brs.slice(brs.indexOf('sub onApiResponse(')).split('end sub')[0];
+  assert.match(response, /tag = "search_multi".*tag = "search_local".*tag = "iptv_channels_search".*tag = "tmdb_season".*tag = "sources_search".*tag = "local_show_eps".*tag = "watch_local_lookup"\s+if not m\.pendingTasks\.DoesExist\(tag\) then return\s+if srcNode = invalid or not m\.pendingTasks\[tag\]\.isSameNode\(srcNode\) then return/);
+  assert.match(brs, /m\.searchReqQuery <> m\.searchDraft\.Trim\(\) then return/);
+  assert.match(brs, /sub openBrowseItem\([^\n]*[\s\S]{0,160}cancelApiTask\("watch_local_lookup"\)/);
+  assert.match(brs, /if prevView = "detail" and name <> "player" and name <> "detail"\s+clearDetailRequests\(\)\s+m\.detailContext = invalid/);
+  assert.match(brs, /sub openTmdbDetail\([^\n]*\s+clearDetailRequests\(\)/);
+  assert.match(brs, /cancelApiTask\("sources_search"\)\s+m\.sourcePickCtx = invalid\s+m\.episodeRows\.content = invalid[\s\S]{0,220}apiRequest\("tmdb_season"/);
+  assert.match(brs, /res\.data\.season_number\.ToStr\(\)\)\) <> seaNum then return/);
+  assert.match(brs, /sourceEpisodeIndex = m\.episodeRows\.rowItemFocused\[1\]/);
+  assert.match(brs, /act: "pick_source", episodeIndex: sourceEpisodeIndex/);
+  assert.match(brs, /openSourcesPicker\(item\.episodeIndex\)/);
+  assert.doesNotMatch(picker, /isInFocusChain/);
+  assert.match(picker, /epNd = epRow\.getChild\(episodeIndex\)[\s\S]*epNd\.seasonNum <> seaNum then return[\s\S]*epNum = Int\(Val\(epNd\.episodeNum\.ToStr\(\)\)\)/);
+  assert.match(picker, /"&tmdbId="[\s\S]*"&year="[\s\S]*"&season=" \+ seaNum\.ToStr\(\) \+ "&ep=" \+ epNum\.ToStr\(\)/);
+  assert.match(brs, /episodeTitle: ep\.epTitle,\s+type: "tv",\s+tmdbId: m\.detailContext\.tmdbId,\s+year: m\.detailContext\.year,\s+season: seaNum,\s+episode: epNum/);
+  assert.match(brs, /startCatalogPlayback\(sc\.title, sc\.mediaType, sc\.year, sc\.tmdbId, sc\.season, sc\.ep, sc\.watchKey, 0, sc\.meta, sc\.dispTitle, item\.pickKey\)[\s\S]{0,210}m\.playContext\.episodeIndex = sc\.episodeIndex/);
+});
+
+test('Roku Coming Soon applies only to a confirmed empty result for the same catalog watch key', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+  const search = brs.slice(brs.indexOf('sub handleSourcesSearch(')).split('end sub')[0];
+  const play = brs.slice(brs.indexOf('sub startCatalogPlayback(')).split('end sub')[0];
+  const local = brs.slice(brs.indexOf('sub startLocalPlayback(')).split('end sub')[0];
+  assert.match(search, /sc\.tmdbId <> m\.detailContext\.tmdbId[\s\S]*sc\.season <> m\.detailContext\.activeSeason then return/);
+  assert.match(search, /if res\.ok and res\.data <> invalid\s+if res\.data\.unreleased = true and \(res\.data\.candidates = invalid or res\.data\.candidates\.Count\(\) = 0\)\s+m\.detailContext\.unreleasedKeys\[sc\.watchKey\] = true[\s\S]*Coming Soon[\s\S]*unreleasedKeys\.Delete\(sc\.watchKey\)/);
+  assert.match(play, /detailIsUnreleased\(watchKey\)[\s\S]*Coming Soon[\s\S]*return[\s\S]*"\/api\/play"/);
+  assert.match(brs, /detailIsUnreleased\(nxt\.watchKey\) then return invalid/);
+  assert.doesNotMatch(local, /detailIsUnreleased/);
+});
+
+test('Roku local search can distinguish remakes and reach the final file beyond the first episode page', async () => {
+  const { bootServer, setupAdmin, httpJson, httpRaw } = require('./helpers');
+  const os = require('node:os');
+  const brs = read('clients/roku/components/MainScene.brs');
+  assert.match(brs, /dk = "local:" \+ nd\.libId\.ToStr\(\) \+ ":" \+ nd\.localIdx\.ToStr\(\)/);
+  assert.match(brs, /dk = "live:" \+ ch\.id\.ToStr\(\)/);
+  assert.match(brs, /m\.detailContext\.episodeItems\.Append\(res\.data\.items\)[\s\S]*res\.data\.hasMore = true[\s\S]*episodeOffset = pageStart \+ pageWidth\s+requestLocalEpisodePage\(\)[\s\S]*items = m\.detailContext\.episodeItems\s+m\.detailContext\.episodeItems = invalid/);
+  const limit = Number(brs.match(/apiRequest\("local_show_eps", "GET", path \+ "&limit=(\d+)&offset="/)[1]);
+  assert.strictEqual(limit, 200);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-roku-local-'));
+  const srv = await bootServer({ TMDB_BASE: null });
+  try {
+    const token = await setupAdmin(srv.port);
+    const request = (method, url, data = null) => httpJson(srv.port, method, url, data, token);
+    // Two real search identities. The episode counts are synthetic pagination fixtures.
+    for (const year of [2001, 2005]) {
+      const show = path.join(base, 'The Office (' + year + ')');
+      fs.mkdirSync(show);
+      fs.writeFileSync(path.join(show, 'tvshow.nfo'), '<tvshow><title>The Office</title><year>' + year + '</year></tvshow>');
+      for (let n = 0; n < (year === 2001 ? 2 : limit + 1); n++) {
+        const season = String(1 + Math.floor(n / 20)).padStart(2, '0');
+        const episode = String(1 + n % 20).padStart(2, '0');
+        const tag = 'S' + season + 'E' + episode;
+        const folder = path.join(show, 'Season ' + season);
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, 'The Office - ' + tag + '.mp4'), year + '-' + tag);
+      }
+    }
+    const lib = await request('POST', '/api/libraries', { name: 'Sitcoms', kind: 'tv', path: base, tmdbMatch: 'local' });
+    assert.strictEqual(lib.status, 200);
+    const prefix = '/api/libraries/' + lib.json.id;
+    assert.strictEqual((await request('POST', prefix + '/scan', {})).status, 202);
+    for (let i = 0; i < 200; i++) {
+      if (!(await request('GET', prefix + '/scanstatus')).json.running) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const shows = (await request('GET', '/api/libraries/search?q=The%20Office')).json.items;
+    assert.strictEqual(shows.length, 2);
+    assert.strictEqual(new Set(shows.map((s) => s.title)).size, 1);
+    assert.strictEqual(new Set(shows.map((s) => s.libraryId + ':' + s.idx)).size, 2);
+    const selected = shows.find((s) => Number(s.year) === 2005);
+    assert.ok(selected);
+    const page = async (offset) => (await request('GET', prefix + '/items?showIdx=' + selected.idx + '&limit=' + limit + '&offset=' + offset)).json;
+    const first = await page(0);
+    assert.strictEqual(first.hasMore, true);
+    assert.strictEqual(first.items.length, limit);
+    const last = await page(first.offset + first.limit);
+    assert.strictEqual(last.hasMore, false);
+    assert.strictEqual(last.items.length, 1);
+    assert.strictEqual((await httpRaw(srv.port, last.items[0].streamUrl, { token })).body.toString(), '2005-S11E01');
+  } finally {
+    await srv.shutdown();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Roku fresh EVENT HLS does not use the growing window as the title runtime on Back or timer', () => {
+  const brs = read('clients/roku/components/MainScene.brs');
+  const start = brs.slice(brs.indexOf('sub startNativeVideo('), brs.indexOf('function formatClockSec('));
+  const save = brs.slice(brs.indexOf('sub saveWatchProgress('), brs.indexOf('sub stopPlayerAndReturn('));
+  assert.match(start, /serverHlsVod = \(not isLive and Instr\(1, url, "\/api\/hls\/"\) > 0\)/);
+  assert.match(save, /if m\.playContext\.serverHlsVod = true[\s\S]*playDur = m\.playContext\.durationSec[\s\S]*else if not finished[\s\S]*durReliable = false\s+playDur = 0[\s\S]*if durReliable and playDur > 60/);
+  assert.match(save, /position: playPos,\s+duration: playDur,\s+watched: isWatched/);
+});
+
 function pngSize(rel) {
   const buf = fs.readFileSync(path.join(root, rel));
   assert.strictEqual(buf.slice(1, 4).toString('ascii'), 'PNG', `${rel} should be a valid PNG`);

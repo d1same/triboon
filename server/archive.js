@@ -7,7 +7,7 @@
 const crypto = require('crypto');
 const {
   parseNzb, fileNameFromSubject, pickPrimaryFile, nzbPassword,
-  episodeInName, episodeLikeName, episodeSelectionError,
+  episodeInfo, episodeInName, episodeLikeName, episodeSidecarMatches, episodeSelectionError,
   releaseNamesExactEpisode, looksLikeSplitParts,
 } = require('./nzb');
 const { NzbFileStream, SharedCacheBudget, statSample, healthFromSamples, blockedLine } = require('./vfs');
@@ -243,9 +243,9 @@ function pickInner(files, wantedEpisode = null, releaseName = '') {
     // A single opaque payload member is a common obfuscation pattern and remains safe: there is no
     // competing payload to confuse it with. A named different episode or multiple opaque members
     // are not safe guesses and must make the pipeline advance to another release.
-    if (payloads.length === 1 && !episodeLikeName(payloads[0].f.name)) return payloads[0].f;
+    if (payloads.length === 1 && !episodeLikeName(payloads[0].f.name, wantedEpisode.s)) return payloads[0].f;
     if (releaseNamesExactEpisode(releaseName, wantedEpisode.s, wantedEpisode.e)) {
-      const usable = payloads.filter(({ f }) => !episodeLikeName(f.name)
+      const usable = payloads.filter(({ f }) => !episodeLikeName(f.name, wantedEpisode.s)
         || episodeInName(f.name, wantedEpisode.s, wantedEpisode.e));
       if (usable.length === 1) return usable[0].f;
       // A single-episode release (Lioness.S01E01) whose inner names omit SxxEyy: pick the largest
@@ -345,27 +345,12 @@ function publicReleaseSub(sub, idx, videoName) {
   };
 }
 
-function releaseEpisodeKey(name) {
-  const x = String(name || '').toLowerCase();
-  const se = /\bs(\d{1,2})\s?e(\d{1,3})\b/i.exec(x);
-  if (se) return `s${String(+se[1]).padStart(2, '0')}e${String(+se[2]).padStart(2, '0')}`;
-  const xe = /\b(\d{1,2})x(\d{1,3})\b/i.exec(x);
-  if (xe) return `s${String(+xe[1]).padStart(2, '0')}e${String(+xe[2]).padStart(2, '0')}`;
-  return '';
-}
-
-function releaseSubCandidates(files, videoName = '') {
-  const videoEpisode = releaseEpisodeKey(videoName);
+function releaseSubCandidates(files, videoName = '', wantedEpisode = null) {
+  const videoEpisode = wantedEpisode || episodeInfo(videoName).first;
   return (files || [])
     .filter((f) => f && TEXT_SUB_EXT.test(f.name || '') && String(f.name || '') !== String(videoName || ''))
     .filter((f) => !f.method || (f.method === 'store' && !f.encrypted))
-    // A season pack can carry every episode's sidecar. Episode 10 must not
-    // auto-play episode 1's words. A file with no episode tag can still be this one.
-    .filter((f) => {
-      if (!videoEpisode) return true;
-      const subEpisode = releaseEpisodeKey(f.name);
-      return !subEpisode || subEpisode === videoEpisode;
-    })
+    .filter((f) => episodeSidecarMatches(f.name, videoEpisode))
     .map((f, idx) => ({ ...publicReleaseSub(f, idx, videoName), _source: f }))
     .sort((a, b) => b.score - a.score || String(a.name).localeCompare(String(b.name)));
 }
@@ -409,6 +394,8 @@ class ArchiveVirtualFile {
   }
 
   close() {
+    this._closed = true;
+    this._activeVol = null;
     for (const v of this.vols) {
       if (v && typeof v.close === 'function') v.close();
       else if (v && typeof v.cancelReadAhead === 'function') v.cancelReadAhead();
@@ -423,6 +410,8 @@ class ArchiveVirtualFile {
 
   async *read(start, end, opts = {}) {
     if (!this.streamable) throw new Error(`mount is not streamable (${this.tags.join(', ')})`);
+    const signal = opts && opts.signal ? opts.signal : null;
+    if (this._closed || (signal && signal.aborted)) return;
     end = Math.min(end, this.size);
     // Binary search the first extent containing `start`.
     let lo = 0, hi = this.extents.length - 1, idx = this.extents.length;
@@ -435,39 +424,143 @@ class ArchiveVirtualFile {
     }
     let offset = start;
     const priority = opts.priority || 'playback';
+    const isPlayerLane = priority === 'playback' || priority === 'startup' || priority === 'seek';
+    const isTailPeek = this.size > 32 * 1024 * 1024 && start > this.size * 0.85 && (end - start) < 16 * 1024 * 1024;
     const allowSeamWarm = priority !== 'background' && priority !== 'health';
-    while (offset < end && idx < this.extents.length) {
-      const e = this.extents[idx];
-      const from = e.offset + (offset - e.innerStart);
-      const take = Math.min(e.innerStart + e.length, end) - offset;
-      const vol = this.vols[e.vol];
-      const volOpts = vol.partSize ? { ...opts, aheadEnd: vol._segForOffset(e.offset + e.length - 1) + 1 } : opts;
-      // Pre-warm the next volume's leading segment when approaching a RAR boundary so sequential 4K
-      // streaming never stalls on a cold NNTP RTT at every 50 MB volume seam.
-      const nextExtent = allowSeamWarm && idx + 1 < this.extents.length ? this.extents[idx + 1] : null;
-      const seamRemain = (e.innerStart + e.length) - (offset + take);
-      if (nextExtent && seamRemain <= 4 * 1024 * 1024 && nextExtent.vol !== e.vol) {
-        const nextVol = this.vols[nextExtent.vol];
-        if (nextVol && typeof nextVol._fetchSegment === 'function' && nextVol.segments && nextVol.segments.length) {
-          const nextSeg = nextVol.partSize ? nextVol._segForOffset(nextExtent.offset) : 0;
-          if (!nextVol.cache.has(nextSeg) && !nextVol.inflight.has(nextSeg)) {
-            nextVol._fetchSegment(nextSeg, 'readAhead').catch(() => {});
+    const touchedTailVols = isTailPeek ? new Set() : null;
+    try {
+      while (offset < end && idx < this.extents.length) {
+        if (this._closed || (signal && signal.aborted)) return;
+        const e = this.extents[idx];
+        const from = e.offset + (offset - e.innerStart);
+        const take = Math.min(e.innerStart + e.length, end) - offset;
+        const vol = this.vols[e.vol];
+        // Track a single active playback volume so mid-volume seeks or volume switches release
+        // the previous volume's playhead pin and SharedCacheBudget can reclaim its RAM immediately.
+        if (isPlayerLane && !isTailPeek && vol) {
+          if (this._activeVol && this._activeVol !== vol) {
+            this._activeVol.lastPlaybackOffset = null;
           }
+          this._activeVol = vol;
+        } else if (touchedTailVols && vol && vol !== this._activeVol) {
+          touchedTailVols.add(vol);
+        }
+        const volOpts = vol.partSize ? { ...opts, aheadEnd: vol._segForOffset(e.offset + e.length - 1) + 1 } : opts;
+        const nextExtent = allowSeamWarm && idx + 1 < this.extents.length ? this.extents[idx + 1] : null;
+        const rawAhead = vol && Number.isFinite(Number(vol.readAhead)) ? Number(vol.readAhead) : 2;
+        const aheadSegs = Math.max(0, Math.min(8, rawAhead));
+        const seamWindow = aheadSegs > 0
+          ? Math.max(4 * 1024 * 1024, (Number(vol && vol.partSize) || 750000) * aheadSegs)
+          : 0;
+        let seamWarmed = false;
+        const maybeWarmSeam = (curOffset) => {
+          if (seamWarmed || !aheadSegs || !nextExtent || nextExtent.vol === e.vol) return;
+          if (this._closed || (signal && signal.aborted)) return;
+          const remain = (e.innerStart + e.length) - curOffset;
+          if (remain > seamWindow) return;
+          // Only warm the next volume if this read will actually cross (or end right at) the seam.
+          if (end <= e.innerStart + e.length - seamWindow) return;
+          seamWarmed = true;
+          const nextVol = this.vols[nextExtent.vol];
+          if (!nextVol || nextVol._closed || typeof nextVol._fetchSegment !== 'function' || !nextVol.segments || !nextVol.segments.length) return;
+          const nextSeg = nextVol.partSize ? nextVol._segForOffset(nextExtent.offset) : 0;
+          const nextEnd = nextVol.partSize
+            ? Math.min(nextVol.segments.length, nextVol._segForOffset(nextExtent.offset + nextExtent.length - 1) + 1)
+            : nextVol.segments.length;
+          const warmCount = Math.max(1, Math.min(aheadSegs, nextEnd - nextSeg));
+          for (let s = nextSeg; s < Math.min(nextEnd, nextSeg + warmCount); s++) {
+            if (!nextVol.cache.has(s) && !nextVol.inflight.has(s)) {
+              nextVol._fetchSegment(s, 'readAhead', signal ? { signal } : {}).catch(() => {});
+            }
+          }
+        };
+        // If this read already starts within `seamWindow` of the boundary, pre-warm immediately.
+        maybeWarmSeam(offset);
+        let curOffset = offset;
+        if (isPlayerLane && !isTailPeek) this.lastPlaybackOffset = curOffset;
+        try {
+          for await (const chunk of vol.read(from, from + take, volOpts)) {
+            if (this._closed || (signal && signal.aborted)) return;
+            curOffset += chunk.length;
+            if (isPlayerLane && !isTailPeek) this.lastPlaybackOffset = curOffset;
+            maybeWarmSeam(curOffset);
+            yield chunk;
+            if (this._closed || (signal && signal.aborted)) return;
+          }
+        } catch (err) {
+          this._flagDeadPieces();
+          throw err;
+        }
+        // NzbFileStream.read() returns normally without throwing when signal aborts; never advance
+        // to the remaining volumes after cancellation (Issue 01).
+        if (this._closed || (signal && signal.aborted)) return;
+        offset += take;
+        if (offset >= e.innerStart + e.length && vol && nextExtent && nextExtent.vol !== e.vol) {
+          // Release played-through volume's playhead pin so SharedCacheBudget can recycle its RAM (NEW-P0-3).
+          vol.lastPlaybackOffset = null;
+          if (this._activeVol === vol) this._activeVol = null;
+        }
+        idx++;
+      }
+    } finally {
+      if (touchedTailVols) {
+        for (const v of touchedTailVols) {
+          if (v && v !== this._activeVol) v.lastPlaybackOffset = null;
         }
       }
-      try {
-        yield* vol.read(from, from + take, volOpts);
-      } catch (err) {
-        this._flagDeadPieces();
-        throw err;
+    }
+  }
+
+  _extentFor(pos) {
+    let lo = 0;
+    let hi = this.extents.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const e = this.extents[mid];
+      if (pos < e.innerStart) hi = mid - 1;
+      else if (pos >= e.innerStart + e.length) lo = mid + 1;
+      else return mid;
+    }
+    return -1;
+  }
+
+  // Contiguous cached bytes ahead of the current playback offset across archive volumes (NEW-4B).
+  // Walking extents forward stops 4K multi-volume RARs from capping ahead-cache at a single ~50MB
+  // volume (which permanently triggered <8s starvation rebalancing and 400ms seam hedges).
+  aheadCacheBytes() {
+    if (!this.extents || !this.extents.length) return null;
+    let pos = Number.isFinite(this.lastPlaybackOffset) ? Math.max(0, this.lastPlaybackOffset) : null;
+    if (pos == null && this._activeVol && Number.isFinite(this._activeVol.lastPlaybackOffset)) {
+      const avIdx = this.vols.indexOf(this._activeVol);
+      const ext = avIdx >= 0 ? this.extents.find((e) => e.vol === avIdx) : null;
+      if (ext) pos = ext.innerStart + Math.max(0, this._activeVol.lastPlaybackOffset - ext.offset);
+    }
+    if (pos == null) return null;
+    let idx = this._extentFor(pos);
+    if (idx < 0) return 0;
+    let total = 0;
+    let cur = pos;
+    while (idx < this.extents.length) {
+      const e = this.extents[idx];
+      const vol = this.vols[e.vol];
+      if (!vol || !vol.cache || !(vol.partSize > 0) || !vol.segments || !vol.segments.length) break;
+      const volStart = e.offset + Math.max(0, cur - e.innerStart);
+      const volEnd = e.offset + e.length;
+      let seg = vol._segForOffset(volStart);
+      const lastSeg = Math.min(vol.segments.length - 1, vol._segForOffset(Math.max(volStart, volEnd - 1)));
+      let contiguous = true;
+      for (; seg <= lastSeg; seg++) {
+        if (!vol.cache.has(seg)) { contiguous = false; break; }
+        const segStart = seg * vol.partSize;
+        const segEnd = Math.min(volEnd, segStart + (vol.cache.get(seg) ? vol.cache.get(seg).length : vol.partSize));
+        const takeFrom = Math.max(volStart, segStart);
+        if (segEnd > takeFrom) total += (segEnd - takeFrom);
       }
-      offset += take;
-      if (offset >= e.innerStart + e.length && vol && nextExtent && nextExtent.vol !== e.vol) {
-        // Release played-through volume's playhead pin so SharedCacheBudget can recycle its RAM.
-        vol.lastPlaybackOffset = 0;
-      }
+      if (!contiguous) break;
+      cur = e.innerStart + e.length;
       idx++;
     }
+    return total;
   }
 
   // The byte check's view of the same range: fresh articles through the same extent map, plus the
@@ -655,7 +748,9 @@ function rememberArchiveMap(nzbXml, vf, opts = {}, mapKey = '') {
 async function mountFromSavedMap(pool, nzbXml, candidates, opts, password, mapKey = '') {
   const store = getMountMap();
   if (!store) return null;
-  const saved = store.get(mapKey || scopedMapKey(nzbXml, opts));
+  const saved = typeof store.getAsync === 'function'
+    ? await store.getAsync(mapKey || scopedMapKey(nzbXml, opts))
+    : store.get(mapKey || scopedMapKey(nzbXml, opts));
   if (!saved || saved.v !== 1 || !Array.isArray(saved.volumes) || !saved.volumes.length) return null;
   // Second guard: the record must have been saved for this exact selection. Old records carry no
   // scope and only ever match a plain (movie) request, which is what they were saved for.
@@ -831,7 +926,7 @@ async function mountNzb(pool, nzbXml, opts = {}) {
   const audioInner = audioInnerCandidates(pickFiles);
   return doneArchive(new ArchiveVirtualFile({
     vols, inner, container: (nested && nested.container) || container, method: inner.method, streamable, tags, password,
-    releaseSubs: releaseSubCandidates(pickFiles, inner.name),
+    releaseSubs: releaseSubCandidates(pickFiles, inner.name, opts.wantedEpisode),
     audioFiles: audioInner.length > 1 ? audioInner : null,
   }));
 }
@@ -943,7 +1038,7 @@ function mountFlat(pool, nzb, opts) {
       return s;
     };
   }
-  vf.releaseSubs = releaseSubCandidates(files, fileNameFromSubject(primary.subject));
+  vf.releaseSubs = releaseSubCandidates(files, fileNameFromSubject(primary.subject), opts.wantedEpisode);
   vf.readReleaseSub = async (id, maxBytes = 5 * 1024 * 1024) => {
     const sub = (vf.releaseSubs || []).find((s) => String(s.id) === String(id));
     if (!sub || !sub._source) throw new Error('release subtitle not found');

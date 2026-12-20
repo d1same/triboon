@@ -169,7 +169,7 @@ const mark = (ms, budget) => (ms == null ? '?' : ms <= budget ? 'OK' : 'SLOW');
 function playBody(t, args) {
   const body = { q: t.q };
   if (t.imdbid) body.imdbid = t.imdbid;
-  if (t.season) body.season = t.season;
+  if (Number.isInteger(t.season) && t.season >= 0) body.season = t.season;
   if (t.ep) body.ep = t.ep;
   const qRank = t.qualityRank || args.qualityRank;
   if (qRank) {
@@ -249,11 +249,23 @@ function streamTokenFromMount(m) {
   }
 }
 
+// The subtitle route gets the catalog id and episode from the player, not the mount.
+function ccProbePath(m, body = {}) {
+  const params = new URLSearchParams({ list: '1' });
+  const token = streamTokenFromMount(m);
+  if (token) params.set('t', token);
+  if (body.imdbid) params.set('imdb', body.imdbid);
+  if (Number.isInteger(body.season) && body.season >= 0 && Number.isInteger(body.ep) && body.ep > 0) {
+    params.set('season', body.season);
+    params.set('episode', body.ep);
+  }
+  return `/api/ossubs/${encodeURIComponent(m.id)}?${params}`;
+}
+
 async function probeCc(base, authH, job) {
   const m = job.mount;
   if (!m || !m.id) return;
-  const t = streamTokenFromMount(m);
-  const url = `${base}/api/ossubs/${encodeURIComponent(m.id)}?list=1${t ? `&t=${encodeURIComponent(t)}` : ''}`;
+  const url = base + ccProbePath(m, job.body);
   try {
     const r = await request('GET', url, { headers: authH, timeoutMs: 15000 });
     job.row.cc = r.status;
@@ -438,4 +450,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(e); process.exit(2); });
 }
 
-module.exports = { parseArgs, parseTitle, parseQuality };
+module.exports = { parseArgs, parseTitle, parseQuality, playBody, ccProbePath };

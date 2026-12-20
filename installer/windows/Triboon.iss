@@ -177,10 +177,21 @@ end;
 // code dirs — the data dir lives in ProgramData and is never referenced here, and {app}\logs +
 // any legacy stray data ({app}\data / {app}\%ProgramData%) are left for MigrateStrayData to recover.
 procedure CleanAppPayload();
+var fr: TFindRec;
 begin
   DelTree(ExpandConstant('{app}\server'), True, True, True);
   DelTree(ExpandConstant('{app}\web'), True, True, True);
   DelTree(ExpandConstant('{app}\bin'), True, True, True);
+  if FindFirst(ExpandConstant('{app}\.update-*'), fr) then begin
+    try
+      repeat
+        if (fr.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          DelTree(ExpandConstant('{app}\') + fr.Name, True, True, True);
+      until not FindNext(fr);
+    finally
+      FindClose(fr);
+    end;
+  end;
 end;
 
 // Belt-and-suspenders for the data path: rewrite the INSTALLED service config so TRIBOON_DATA is a

@@ -112,7 +112,16 @@ final class TVAppState: ObservableObject {
     @Published var isLoadingIPTVChannels: Bool = false
 
     private var serverProfilePrefs: [String: String] = [:]
-    private var menuSyncTask: Task<Void, Never>?
+    private var pendingPrefPatch: [String: String] = [:]
+    private var pendingPrefProfileId: String?
+    private var prefsSyncTask: Task<Void, Never>?
+    private var inFlightPrefFlushTasks: [String: Task<Void, Never>] = [:]
+    private var prefWriteSeqByProfile: [String: Int] = [:]
+    private var prefKeyWriteSeq: [String: Int] = [:]
+    private var failedPrefSyncProfiles: Set<String> = []
+    private let prefWriterId: String = "tvos_\(UUID().uuidString.prefix(12))"
+    private var watchWriteSeqByProfile: [String: Int] = [:]
+    private let watchWriterId: String = "tvos_w_\(UUID().uuidString.prefix(12))"
     private var iptvLoadTask: Task<Void, Never>?
     private var iptvGuideTask: Task<Void, Never>?
 
@@ -121,6 +130,7 @@ final class TVAppState: ObservableObject {
     private var iptvHiddenGroups: Set<String> = []
     private var iptvFavoriteChannels: [IPTVChannel] = []
     private var iptvIndexByIdx: [Int: Int] = [:]
+    private var iptvIndexById: [String: Int] = [:]
     private var iptvGuideFetchedAt: [Int: Date] = [:]
     private var iptvGuideInFlight: Set<Int> = []
     private var iptvFullLoadedForEpoch: Int = -1
@@ -293,9 +303,12 @@ final class TVAppState: ObservableObject {
             self.deviceId = fresh
         }
         self.recentSearches = []
-        audioPlayer.onSaveAudiobookProgress = { [weak self] key, pos, dur, meta in
+        audioPlayer.audiobookProgress = { [weak self] key in self?.watchRow(forKey: key) }
+        audioPlayer.onSaveAudiobookProgress = { [weak self] row in
             guard let self else { return }
-            self.saveWatchProgress(key: key, profileId: self.activeProfileId, pos: pos, dur: dur, watched: false, meta: meta, refresh: false)
+            self.watchRowsByKey[row.key] = row
+            self.saveWatchProgress(key: row.key, profileId: self.activeProfileId, pos: row.position,
+                                   dur: row.duration, watched: row.watched == true, meta: row.meta, refresh: false)
         }
         wirePlaybackCallbacks()
         if serverOrigin != nil && token != nil {
@@ -341,10 +354,11 @@ final class TVAppState: ObservableObject {
         await sessionTask?.value
     }
 
-    /// Always clears profile proof, stops playback cleanly, and resets profile-scoped state before showing "Who's watching?".
+    /// Always stops playback cleanly (committing Live TV dwell and detaching watch save), flushes pending profile preferences under the outgoing profile proof, clears profile proof, and resets profile-scoped state before showing "Who's watching?".
     func openProfilePicker() {
         stopPlayback(saveProgress: true)
         cancelPendingPlayback()
+        flushPendingProfilePrefs()
         profileProof = nil
         pinPromptProfile = nil
         pinError = nil
@@ -359,8 +373,7 @@ final class TVAppState: ObservableObject {
             pinPromptProfile = profile
             return
         }
-        profileProof = nil
-        finishSelectProfile(id)
+        finishSelectProfile(id, newProof: nil)
     }
 
     func setPreferredQualityRank(_ rank: Int) {
@@ -404,13 +417,18 @@ final class TVAppState: ObservableObject {
         let me = try await api.fetchMe()
         self.user = me
         if activeProfileId == id {
+            if pendingPrefProfileId == id {
+                pendingPrefPatch = [:]
+                pendingPrefProfileId = nil
+            }
+            failedPrefSyncProfiles.remove(id)
             profileProof = nil
             if let first = me.profiles?.first {
                 if first.isLocked {
                     openProfilePicker()
                     pinPromptProfile = first
                 } else {
-                    finishSelectProfile(first.id)
+                    finishSelectProfile(first.id, newProof: nil)
                 }
             } else {
                 openProfilePicker()
@@ -576,8 +594,7 @@ final class TVAppState: ObservableObject {
         deepLinkTitle = nil
         watchRefreshTask?.cancel()
         watchRefreshTask = nil
-        menuSyncTask?.cancel()
-        menuSyncTask = nil
+        flushPendingProfilePrefs()
         iptvLoadTask?.cancel()
         iptvLoadTask = nil
         iptvGuideTask?.cancel()
@@ -588,6 +605,9 @@ final class TVAppState: ObservableObject {
         liveZapToastTask = nil
         liveZapToast = nil
         activeLiveChannelIdx = nil
+        recentLiveChannels = []
+        recentLiveChannelIdxs = []
+        liveReminders = []
 
         continueWatching = []
         watchRowsByKey = [:]
@@ -613,6 +633,7 @@ final class TVAppState: ObservableObject {
         iptvChannelsByCategory = [:]
         iptvFavoriteChannels = []
         iptvIndexByIdx = [:]
+        iptvIndexById = [:]
         activeLiveZapCategory = "__all__"
         iptvGuideByIdx = [:]
         iptvGuideFetchedAt = [:]
@@ -625,11 +646,14 @@ final class TVAppState: ObservableObject {
         recentSearches = []
     }
 
-    private func finishSelectProfile(_ id: String) {
-        // Stop any active playback from the previous profile WITHOUT attributing it to the new profile.
+    private func finishSelectProfile(_ id: String, newProof: String? = nil) {
+        // Stop outgoing playback (committing Live TV dwell / detaching watch save) and flush ALL outgoing
+        // profile preferences while the outgoing profile's proof is still active (7th Audit §14).
         stopPlayback(saveProgress: true)
         cancelPendingPlayback()
+        flushPendingProfilePrefs()
         resetProfileScopedState()
+        profileProof = newProof
         activeProfileId = id
         pickedThisSession = true
         needsProfilePick = false
@@ -654,8 +678,7 @@ final class TVAppState: ObservableObject {
         do {
             let res = try await api.verifyProfilePin(profileId: locked.id, pin: pin)
             if res.ok {
-                profileProof = res.proof
-                finishSelectProfile(locked.id)
+                finishSelectProfile(locked.id, newProof: res.proof)
                 return true
             }
             pinError = "Incorrect PIN. Try again."
@@ -690,7 +713,7 @@ final class TVAppState: ObservableObject {
     var allOrderedMenuKeys: [String] {
         let localOnly = !serverTmdbEnabled && !libraries.isEmpty
         let tmdbOnlyKeys: Set<String> = ["discover", "calendar", "movies", "tv", "kids"]
-        return menuPrefs.resolvedOrder(libraryIds: libraries.map(\.id))
+        return menuPrefs.resolvedOrder(libraryIds: libraries.map(\.id), audiobooksAllowed: user?.audiobooksAllowed)
             .filter { key in
                 if localOnly && tmdbOnlyKeys.contains(key) { return false }
                 if key == "livetv" { return iptvHasAnyChannels || !iptvChannels.isEmpty }
@@ -765,16 +788,7 @@ final class TVAppState: ObservableObject {
         if let data = try? JSONEncoder().encode(next),
            let json = String(data: data, encoding: .utf8) {
             UserDefaults.standard.set(json, forKey: localMenuPrefsKey())
-            serverProfilePrefs["menu"] = json
-            let snapshot = serverProfilePrefs
-            let pid = activeProfileId
-            let client = api
-            menuSyncTask?.cancel()
-            menuSyncTask = Task {
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                guard !Task.isCancelled, let client else { return }
-                try? await client.saveProfilePrefs(profileId: pid, prefs: snapshot)
-            }
+            queueProfilePrefSync(key: "menu", value: json, debounceNs: 450_000_000)
         }
     }
 
@@ -841,13 +855,14 @@ final class TVAppState: ObservableObject {
         errorBanner = nil
         presenceTask?.cancel()
         presenceTask = nil
+        cancelPendingPlayback()
+        stopPlayback(saveProgress: false)
+        flushPendingProfilePrefs()
         if let api, !deviceId.isEmpty {
             let devId = deviceId
             let prof = activeProfile?.name ?? activeProfileId
             Task { await api.reportPresence(deviceId: devId, deviceName: "Apple TV", profile: prof, state: "offline", isTv: true, stop: true) }
         }
-        cancelPendingPlayback()
-        stopPlayback(saveProgress: false)
         audioPlayer.stop(saveProgress: false)
         TriboonTopShelfStore.clear()
         // Clear per-profile recent search history for known profiles on sign-out.
@@ -941,10 +956,16 @@ final class TVAppState: ObservableObject {
 
         loadLocalMenuPrefsFallback()
 
+        let pid = activeProfileId
+        if let pendingFlush = inFlightPrefFlushTasks[pid] {
+            await pendingFlush.value
+            guard epoch == profileEpoch, !Task.isCancelled else { return }
+        }
+
         async let serverInfoTask = try? api.verifyServer()
-        async let watchTask = try? api.fetchWatchRows(profileId: activeProfileId)
+        async let watchTask = try? api.fetchWatchRows(profileId: pid)
         async let watchlistTask = try? api.fetchWatchlist()
-        async let prefsTask = try? api.fetchProfilePrefs(profileId: activeProfileId)
+        async let prefsTask = try? api.fetchProfilePrefs(profileId: pid)
         async let tMoviesTask = try? api.fetchTMDB("trending/movie/day")
         async let tShowsTask = try? api.fetchTMDB("trending/tv/day")
         async let npMoviesTask = try? api.fetchTMDB("movie/now_playing")
@@ -981,27 +1002,45 @@ final class TVAppState: ObservableObject {
             watchlistKeys = Set(wl.map(\.key))
         }
         if let srvPrefs {
-            serverProfilePrefs = srvPrefs
-            if let menuRaw = srvPrefs["menu"],
+            let unsavedKeys: Set<String> = (pendingPrefProfileId == pid) ? Set(pendingPrefPatch.keys) : []
+            var mergedPrefs = srvPrefs
+            for k in unsavedKeys {
+                if let localVal = pendingPrefPatch[k] {
+                    mergedPrefs[k] = localVal
+                }
+            }
+            serverProfilePrefs = mergedPrefs
+            if !unsavedKeys.contains("menu"),
+               let menuRaw = srvPrefs["menu"],
                let data = menuRaw.data(using: .utf8),
                let decoded = try? JSONDecoder().decode(MenuPrefs.self, from: data) {
                 menuPrefs = decoded
                 UserDefaults.standard.set(menuRaw, forKey: localMenuPrefsKey())
             }
-            if let recentRaw = srvPrefs["liveRecent"],
+            if !unsavedKeys.contains("liveRecent"),
+               let recentRaw = srvPrefs["liveRecent"],
                let data = recentRaw.data(using: .utf8),
                let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
-                let idxs = arr.compactMap { ($0["idx"] as? Int) ?? (($0["idx"] as? String).flatMap(Int.init)) }
-                if !idxs.isEmpty {
-                    recentLiveChannelIdxs = Array(idxs.prefix(5))
-                    UserDefaults.standard.set(recentLiveChannelIdxs, forKey: Self.recentLiveKey)
+                let parsed: [RecentLiveChannel] = arr.compactMap { item in
+                    let idx = (item["idx"] as? Int) ?? ((item["idx"] as? String).flatMap(Int.init)) ?? -1
+                    let chid = (item["chid"] as? String) ?? ""
+                    guard idx >= 0 || !chid.isEmpty else { return nil }
+                    let name = (item["name"] as? String) ?? "Live TV"
+                    let group = (item["group"] as? String) ?? ""
+                    return RecentLiveChannel(idx: idx, chid: chid, name: name, group: group)
                 }
+                // Apply explicit empty arrays too so clearing recents on another device clears tvOS (6th Audit #14).
+                recentLiveChannels = Array(parsed.prefix(5))
+                recentLiveChannelIdxs = recentLiveChannels.map(\.idx).filter { $0 >= 0 }
+                persistLocalRecentLiveEntries(recentLiveChannels)
             }
-            if let asp = srvPrefs["playerAspect"], ["fit", "fill", "16:9", "4:3"].contains(asp) {
+            if !unsavedKeys.contains("playerAspect"),
+               let asp = srvPrefs["playerAspect"], ["fit", "fill", "16:9", "4:3"].contains(asp) {
                 playerAspectMode = asp
                 UserDefaults.standard.set(asp, forKey: Self.playerAspectKey)
             }
-            if let remRaw = srvPrefs["liveReminders"],
+            if !unsavedKeys.contains("liveReminders"),
+               let remRaw = srvPrefs["liveReminders"],
                let data = remRaw.data(using: .utf8),
                let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
                 let nowMs = Date().timeIntervalSince1970 * 1000
@@ -1010,9 +1049,10 @@ final class TVAppState: ObservableObject {
                           let start = (item["start"] as? Double) ?? (item["start"] as? Int).map(Double.init),
                           start > nowMs - 120_000 else { return nil }
                     let idx = (item["idx"] as? Int) ?? ((item["idx"] as? String).flatMap(Int.init)) ?? -1
+                    let chid = (item["chid"] as? String) ?? ""
                     let name = (item["name"] as? String) ?? "Live TV"
                     let stop = (item["stop"] as? Double) ?? (start + 3_600_000)
-                    return LiveShowReminder(idx: idx, channelName: name, title: title, start: start, stop: stop)
+                    return LiveShowReminder(idx: idx, chid: chid, channelName: name, title: title, start: start, stop: stop)
                 }
             }
         }
@@ -1052,6 +1092,7 @@ final class TVAppState: ObservableObject {
                 iptvChannelsByCategory = [:]
                 iptvFavoriteChannels = []
                 iptvIndexByIdx = [:]
+                iptvIndexById = [:]
             }
         }
         syncTopShelfItems()
@@ -1220,10 +1261,13 @@ final class TVAppState: ObservableObject {
         var visible: [IPTVChannel] = []
         var favs: [IPTVChannel] = []
         var indexByIdx: [Int: Int] = [:]
+        var indexById: [String: Int] = [:]
         indexByIdx.reserveCapacity(iptvChannels.count)
+        indexById.reserveCapacity(iptvChannels.count)
 
         for (arrayIdx, ch) in iptvChannels.enumerated() {
             indexByIdx[ch.idx] = arrayIdx
+            if !ch.id.isEmpty { indexById[ch.id] = arrayIdx }
             let groupName = (ch.group?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Other"
             let isHiddenGroup = !iptvHiddenGroups.isEmpty && iptvHiddenGroups.contains(groupName.lowercased())
             if ch.fav == true { favs.append(ch) }
@@ -1235,6 +1279,7 @@ final class TVAppState: ObservableObject {
             grouped[groupName, default: []].append(ch)
         }
         iptvIndexByIdx = indexByIdx
+        iptvIndexById = indexById
         iptvVisibleChannels = visible
         iptvFavoriteChannels = favs
         iptvChannelsByCategory = grouped
@@ -1244,6 +1289,19 @@ final class TVAppState: ObservableObject {
     func channel(forIdx idx: Int?) -> IPTVChannel? {
         guard let idx, let pos = iptvIndexByIdx[idx], pos < iptvChannels.count else { return nil }
         return iptvChannels[pos]
+    }
+
+    func channel(forId id: String?) -> IPTVChannel? {
+        guard let id, !id.isEmpty, let pos = iptvIndexById[id], pos < iptvChannels.count else { return nil }
+        return iptvChannels[pos]
+    }
+
+    func resolveIPTVChannel(chid: String, idx: Int) -> IPTVChannel? {
+        if !chid.isEmpty {
+            if let byId = channel(forId: chid) { return byId }
+            if !iptvChannels.isEmpty { return nil }
+        }
+        return channel(forIdx: idx)
     }
 
     func channels(inCategory category: String) -> [IPTVChannel] {
@@ -1427,6 +1485,7 @@ final class TVAppState: ObservableObject {
             backdrop: item.backdropPath
         )
         let dur = Double((item.runtime ?? 90) * 60)
+        let seq = nextWatchWriteSeq(for: activeProfileId)
         do {
             try await api.saveWatch(
                 key: key,
@@ -1435,7 +1494,9 @@ final class TVAppState: ObservableObject {
                 duration: dur,
                 watched: wantWatched,
                 unwatch: wantWatched ? nil : true,
-                meta: meta
+                meta: meta,
+                writerId: watchWriterId,
+                seq: seq
             )
             if wantWatched {
                 watchedKeys.insert(key)
@@ -1465,6 +1526,7 @@ final class TVAppState: ObservableObject {
             backdrop: show.backdropPath ?? episode.stillPath
         )
         let dur = Double((episode.runtime ?? 45) * 60)
+        let seq = nextWatchWriteSeq(for: activeProfileId)
         do {
             try await api.saveWatch(
                 key: key,
@@ -1473,7 +1535,9 @@ final class TVAppState: ObservableObject {
                 duration: dur,
                 watched: wantWatched,
                 unwatch: wantWatched ? nil : true,
-                meta: meta
+                meta: meta,
+                writerId: watchWriterId,
+                seq: seq
             )
             if wantWatched {
                 watchedKeys.insert(key)
@@ -1504,8 +1568,9 @@ final class TVAppState: ObservableObject {
             )
             return WatchBulkItem(key: key, duration: Double((ep.runtime ?? 45) * 60), meta: meta)
         }
+        let seq = nextWatchWriteSeq(for: activeProfileId)
         do {
-            try await api.saveWatchBulk(profileId: activeProfileId, watched: watched, items: items)
+            try await api.saveWatchBulk(profileId: activeProfileId, watched: watched, items: items, writerId: watchWriterId, seq: seq)
             for it in items {
                 if watched {
                     watchedKeys.insert(it.key)
@@ -1553,6 +1618,7 @@ final class TVAppState: ObservableObject {
     func playCatalogMovie(
         _ item: TMDBTitle,
         resumeAt: Double = 0,
+        startFraction: Double = 0,
         preferResolutionRank: Int? = nil,
         pickKey: String? = nil
     ) async {
@@ -1573,7 +1639,10 @@ final class TVAppState: ObservableObject {
         let maxRank: Int? = pickKey == nil ? (rank == 4 && (user?.canPlay4K ?? true) ? 4 : 3) : nil
         let pid = activeProfileId
         let estDur = Double((item.runtime ?? 0) * 60)
-        let resumeFrac = (estDur > 30 && resumeAt > 5) ? min(0.96, resumeAt / estDur) : 0
+        let effResumeAt = (resumeAt <= 1 && startFraction > 0 && estDur > 30) ? (startFraction * estDur) : resumeAt
+        let resumeFrac = (estDur > 30 && effResumeAt > 5)
+            ? min(0.96, effResumeAt / estDur)
+            : (startFraction > 0 ? min(0.96, startFraction) : 0)
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1595,12 +1664,21 @@ final class TVAppState: ObservableObject {
                     maxResolutionRank: maxRank,
                     pickKey: pickKey
                 )
-                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else { return }
-                guard let url = resp.preferredAppleURL(baseOrigin: origin, startSeconds: resumeAt) else {
+                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else {
+                    if let sid = resp.sessionId, !sid.isEmpty {
+                        Task { await api.stopPlaySession(sessionId: sid, keepPrepared: false) }
+                    }
+                    return
+                }
+                let resolvedResume = (effResumeAt <= 1 && startFraction > 0 && (resp.duration ?? 0) > 30)
+                    ? (startFraction * (resp.duration ?? 0))
+                    : effResumeAt
+                let urls = resp.appleCandidateURLs(baseOrigin: origin, startSeconds: resolvedResume)
+                guard let firstURL = urls.first else {
                     self.showError("This title isn't playable right now.")
                     return
                 }
-                let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+                let isHLS = TriboonPlaybackCoordinator.isHLSURL(firstURL)
                 let meta = WatchRowMeta(
                     title: item.displayTitle,
                     type: "movie",
@@ -1612,9 +1690,10 @@ final class TVAppState: ObservableObject {
                 let req = TriboonPlaybackRequest(
                     title: item.displayTitle,
                     subtitle: item.year.map(String.init) ?? "",
-                    candidateURLs: [url],
-                    startSeconds: isHLS ? 0 : resumeAt,
-                    startOffset: isHLS ? resumeAt : 0,
+                    candidateURLs: urls,
+                    startSeconds: isHLS ? 0 : resolvedResume,
+                    startFraction: resolvedResume > 1 ? 0 : startFraction,
+                    startOffset: isHLS ? resolvedResume : 0,
                     expectedDuration: resp.duration ?? estDur,
                     isLive: false,
                     watchKey: "tmdb:movie:\(item.id)",
@@ -1656,6 +1735,7 @@ final class TVAppState: ObservableObject {
         episode: TMDBEpisode,
         seasonEpisodes: [TMDBEpisode] = [],
         resumeAt: Double = 0,
+        startFraction: Double = 0,
         preferResolutionRank: Int? = nil,
         pickKey: String? = nil
     ) async {
@@ -1676,7 +1756,10 @@ final class TVAppState: ObservableObject {
         let maxRank: Int? = pickKey == nil ? (rank == 4 && (user?.canPlay4K ?? true) ? 4 : 3) : nil
         let pid = activeProfileId
         let estDur = Double((episode.runtime ?? 0) * 60)
-        let resumeFrac = (estDur > 30 && resumeAt > 5) ? min(0.96, resumeAt / estDur) : 0
+        let effResumeAt = (resumeAt <= 1 && startFraction > 0 && estDur > 30) ? (startFraction * estDur) : resumeAt
+        let resumeFrac = (estDur > 30 && effResumeAt > 5)
+            ? min(0.96, effResumeAt / estDur)
+            : (startFraction > 0 ? min(0.96, startFraction) : 0)
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1700,12 +1783,21 @@ final class TVAppState: ObservableObject {
                     maxResolutionRank: maxRank,
                     pickKey: pickKey
                 )
-                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else { return }
-                guard let url = resp.preferredAppleURL(baseOrigin: origin, startSeconds: resumeAt) else {
+                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else {
+                    if let sid = resp.sessionId, !sid.isEmpty {
+                        Task { await api.stopPlaySession(sessionId: sid, keepPrepared: false) }
+                    }
+                    return
+                }
+                let resolvedResume = (effResumeAt <= 1 && startFraction > 0 && (resp.duration ?? 0) > 30)
+                    ? (startFraction * (resp.duration ?? 0))
+                    : effResumeAt
+                let urls = resp.appleCandidateURLs(baseOrigin: origin, startSeconds: resolvedResume)
+                guard let firstURL = urls.first else {
                     self.showError("This episode isn't playable right now.")
                     return
                 }
-                let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+                let isHLS = TriboonPlaybackCoordinator.isHLSURL(firstURL)
                 let meta = WatchRowMeta(
                     title: show.displayTitle,
                     episodeTitle: episode.displayName,
@@ -1720,9 +1812,10 @@ final class TVAppState: ObservableObject {
                 let req = TriboonPlaybackRequest(
                     title: show.displayTitle,
                     subtitle: "S\(season)E\(episode.episodeNumber) · \(episode.displayName)",
-                    candidateURLs: [url],
-                    startSeconds: isHLS ? 0 : resumeAt,
-                    startOffset: isHLS ? resumeAt : 0,
+                    candidateURLs: urls,
+                    startSeconds: isHLS ? 0 : resolvedResume,
+                    startFraction: resolvedResume > 1 ? 0 : startFraction,
+                    startOffset: isHLS ? resolvedResume : 0,
                     expectedDuration: resp.duration ?? estDur,
                     isLive: false,
                     watchKey: "tmdb:tv:\(show.id):s\(season)e\(episode.episodeNumber)",
@@ -1730,10 +1823,6 @@ final class TVAppState: ObservableObject {
                     backdropURL: loaderBG,
                     sessionId: resp.sessionId
                 )
-                var resolvedEps = seasonEpisodes
-                if resolvedEps.isEmpty, let loaded = try? await api.fetchTMDBSeason(tmdbId: show.id, season: season) {
-                    resolvedEps = loaded.episodes
-                }
                 let ctx = TVActivePlaybackContext(
                     mountId: resp.id,
                     streamToken: resp.streamToken,
@@ -1745,7 +1834,7 @@ final class TVAppState: ObservableObject {
                     season: season,
                     episode: episode.episodeNumber,
                     show: show,
-                    seasonEpisodes: resolvedEps,
+                    seasonEpisodes: seasonEpisodes,
                     sourceKind: resp.sourceKind ?? resp.candidate?.sourceKind,
                     sourceLabel: resp.sourceLabel,
                     fileName: resp.name ?? resp.candidate?.name,
@@ -1754,6 +1843,38 @@ final class TVAppState: ObservableObject {
                     pickKey: resp.candidate?.pickKey ?? pickKey
                 )
                 self.beginActiveVODPlayback(req: req, context: ctx, resetAutoAdvance: true)
+                if let part = resp.episodePart,
+                   part.needsChapter(resumeSeconds: resolvedResume, resumeFraction: startFraction) {
+                    self.startEpisodePart(part, requestID: req.id, mountID: resp.id, duration: resp.duration)
+                }
+                // Fetch season episode metadata in the background so Up Next populates without delaying first frame.
+                if seasonEpisodes.isEmpty {
+                    let reqId = req.id
+                    Task { @MainActor [weak self] in
+                        guard let loaded = try? await api.fetchTMDBSeason(tmdbId: show.id, season: season),
+                              let self, self.activePlayback?.id == reqId,
+                              let cur = self.activePlaybackContext else { return }
+                        self.activePlaybackContext = TVActivePlaybackContext(
+                            mountId: cur.mountId,
+                            streamToken: cur.streamToken,
+                            sessionId: cur.sessionId,
+                            mediaType: cur.mediaType,
+                            tmdbId: cur.tmdbId,
+                            title: cur.title,
+                            year: cur.year,
+                            season: cur.season,
+                            episode: cur.episode,
+                            show: cur.show,
+                            seasonEpisodes: loaded.episodes,
+                            sourceKind: cur.sourceKind,
+                            sourceLabel: cur.sourceLabel,
+                            fileName: cur.fileName,
+                            size: cur.size,
+                            poster: cur.poster,
+                            pickKey: cur.pickKey
+                        )
+                    }
+                }
             } catch {
                 if !Task.isCancelled { self.showError(for: error) }
             }
@@ -1762,7 +1883,7 @@ final class TVAppState: ObservableObject {
         await task.value
     }
 
-    func playLocalItem(libId: String, item: LocalItem, resumeAt: Double = 0) async {
+    func playLocalItem(libId: String, item: LocalItem, resumeAt: Double = 0, startFraction: Double = 0) async {
         guard let api, let origin = serverOrigin else { return }
         playbackStartTask?.cancel()
         isStartingPlayback = true
@@ -1793,12 +1914,20 @@ final class TVAppState: ObservableObject {
             }
             do {
                 let resp = try await api.playLocal(libId: libId, idx: item.idx, profileId: pid)
-                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else { return }
-                guard let url = resp.preferredAppleURL(baseOrigin: origin, startSeconds: resumeAt) else {
+                guard !Task.isCancelled, self.pendingPlayback?.id == pending.id else {
+                    if let sid = resp.sessionId, !sid.isEmpty {
+                        Task { await api.stopPlaySession(sessionId: sid, keepPrepared: false) }
+                    }
+                    return
+                }
+                let estDur = resp.duration ?? ((item.runtime ?? 0) * 60)
+                let resolvedResume = (resumeAt <= 1 && startFraction > 0 && estDur > 30) ? (startFraction * estDur) : resumeAt
+                let urls = resp.appleCandidateURLs(baseOrigin: origin, startSeconds: resolvedResume)
+                guard let firstURL = urls.first else {
                     self.showError("This library file isn't playable right now.")
                     return
                 }
-                let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+                let isHLS = TriboonPlaybackCoordinator.isHLSURL(firstURL)
                 let meta = WatchRowMeta(
                     title: item.title,
                     episodeTitle: item.epTitle,
@@ -1813,10 +1942,11 @@ final class TVAppState: ObservableObject {
                 let req = TriboonPlaybackRequest(
                     title: item.title,
                     subtitle: item.epTitle ?? "",
-                    candidateURLs: [url],
-                    startSeconds: isHLS ? 0 : resumeAt,
-                    startOffset: isHLS ? resumeAt : 0,
-                    expectedDuration: resp.duration ?? (item.runtime ?? 0) * 60,
+                    candidateURLs: urls,
+                    startSeconds: isHLS ? 0 : resolvedResume,
+                    startFraction: resolvedResume > 1 ? 0 : startFraction,
+                    startOffset: isHLS ? resolvedResume : 0,
+                    expectedDuration: estDur,
                     isLive: false,
                     watchKey: "local:\(libId):\(item.idx)",
                     watchMeta: meta,
@@ -1887,6 +2017,8 @@ final class TVAppState: ObservableObject {
     }
 
     private func clearPlaybackSideTasks() {
+        episodePartTask?.cancel()
+        episodePartTask = nil
         trackProbeTask?.cancel()
         trackProbeTask = nil
         onlineSubListTask?.cancel()
@@ -1951,6 +2083,28 @@ final class TVAppState: ObservableObject {
         }
         playbackStartTask = task
         await task.value
+    }
+
+    private var episodePartTask: Task<Void, Never>?
+
+    private func startEpisodePart(_ part: EpisodePart, requestID: UUID, mountID: String?, duration: Double?) {
+        let notice = "Part \(part.index) of \(part.of) starts later in this file. No matching chapter was found."
+        guard let api, let mountID, !mountID.isEmpty else {
+            showPlaybackToast(notice)
+            return
+        }
+        episodePartTask = Task { @MainActor [weak self] in
+            let chapters = try? await api.fetchEmbeddedChapters(mountId: mountID)
+            guard let self, !Task.isCancelled, self.playback.currentRequest?.id == requestID,
+                  !self.playback.hasSeeked, !self.playback.hasReachedEnd else { return }
+            guard let chapters,
+                  let start = part.chapterStart(in: chapters, fileDuration: self.activeTracks?.duration ?? duration) else {
+                self.showPlaybackToast(notice)
+                return
+            }
+            self.playback.seek(toTitleSeconds: start)
+            self.showPlaybackToast("Started part \(part.index) of \(part.of) at its chapter.")
+        }
     }
 
     private func startTrackProbe(for context: TVActivePlaybackContext) {
@@ -2177,22 +2331,23 @@ final class TVAppState: ObservableObject {
     func switchActiveVersion(pickKey: String) async {
         guard let api, let origin = serverOrigin, let ctx = activePlaybackContext, let req = activePlayback else { return }
         let atSec = max(0, playback.currentTitleSeconds())
-        let dur = max(1, playback.currentDurationSeconds())
-        let resumeFrac = atSec > 5 ? min(0.96, atSec / dur) : 0
+        let dur = playback.currentDurationSeconds()
+        let resumeFrac = dur > 30 && atSec > 5 ? min(0.96, atSec / dur) : 0
 
         if let sid = ctx.sessionId, !sid.isEmpty {
             showPlaybackToast("Switching version…")
             do {
                 let resp = try await api.advanceSession(sessionId: sid, resumeFrac: resumeFrac, pickKey: pickKey)
-                guard let url = resp.preferredAppleURL(baseOrigin: origin, startSeconds: atSec) else {
+                let urls = resp.appleCandidateURLs(baseOrigin: origin, startSeconds: atSec)
+                guard let firstURL = urls.first else {
                     showError("Selected version isn't playable.")
                     return
                 }
-                let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+                let isHLS = TriboonPlaybackCoordinator.isHLSURL(firstURL)
                 let nextReq = TriboonPlaybackRequest(
                     title: req.title,
                     subtitle: req.subtitle,
-                    candidateURLs: [url],
+                    candidateURLs: urls,
                     startSeconds: isHLS ? 0 : atSec,
                     startOffset: isHLS ? atSec : 0,
                     expectedDuration: resp.duration ?? req.expectedDuration,
@@ -2386,7 +2541,7 @@ final class TVAppState: ObservableObject {
                 let ctx = self.activePlaybackContext
                 let pos = self.playback.currentTitleSeconds()
                 let dur = self.playback.currentDurationSeconds()
-                let isHLS = req.candidateURLs.first?.absoluteString.lowercased().contains(".m3u8") == true
+                let isHLS = req.candidateURLs.first.map(TriboonPlaybackCoordinator.isHLSURL) == true
                 await api.reportActivity(
                     sessionId: actId,
                     profile: self.activeProfile?.name ?? self.activeProfileId,
@@ -2424,12 +2579,41 @@ final class TVAppState: ObservableObject {
         }
     }
 
+    struct RecentLiveChannel: Codable, Equatable {
+        let idx: Int
+        let chid: String
+        let name: String
+        let group: String
+    }
+
     @Published var activeLiveChannelIdx: Int?
     @Published var liveZapToast: String?
     @Published var liveBannerVisible: Bool = false
+    @Published var recentLiveChannels: [RecentLiveChannel] = []
     @Published var recentLiveChannelIdxs: [Int] = []
     @Published var playerAspectMode: String = UserDefaults.standard.string(forKey: "triboon.tv.playerAspect") ?? "fit"
-    private static let recentLiveKey = "triboon.tv.recentLiveChannels"
+    private func localRecentLiveKey() -> String {
+        "triboon.tv.recentLiveChannels.\(activeProfileId)"
+    }
+    private func localRecentLiveEntriesKey() -> String {
+        "triboon.tv.recentLiveEntries.\(activeProfileId)"
+    }
+    private func loadLocalRecentLiveEntries() -> [RecentLiveChannel] {
+        if let data = UserDefaults.standard.data(forKey: localRecentLiveEntriesKey()),
+           let decoded = try? JSONDecoder().decode([RecentLiveChannel].self, from: data) {
+            return Array(decoded.prefix(5))
+        }
+        if let saved = UserDefaults.standard.array(forKey: localRecentLiveKey()) as? [Int] {
+            return Array(saved.prefix(5)).map { RecentLiveChannel(idx: $0, chid: "", name: "Live TV", group: "") }
+        }
+        return []
+    }
+    private func persistLocalRecentLiveEntries(_ entries: [RecentLiveChannel]) {
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: localRecentLiveEntriesKey())
+        }
+        UserDefaults.standard.set(entries.map(\.idx).filter { $0 >= 0 }, forKey: localRecentLiveKey())
+    }
     private static let playerAspectKey = "triboon.tv.playerAspect"
     private var liveDwellChannelIdx: Int?
     private var liveDwellStartedAt: Date?
@@ -2437,8 +2621,8 @@ final class TVAppState: ObservableObject {
     private var liveDwellTask: Task<Void, Never>?
     private var liveZapToastTask: Task<Void, Never>?
     private var liveBannerTask: Task<Void, Never>?
-    private var livePrefsSyncTask: Task<Void, Never>?
     private var liveZapTask: Task<Void, Never>?
+    private var liveFailoverTask: Task<Void, Never>?
     private var errorBannerTask: Task<Void, Never>?
 
     func dismissErrorBanner() {
@@ -2473,28 +2657,46 @@ final class TVAppState: ObservableObject {
 
     var recentOtherIPTVChannels: [IPTVChannel] {
         let cur = activeLiveChannelIdx
-        if recentLiveChannelIdxs.isEmpty, let saved = UserDefaults.standard.array(forKey: Self.recentLiveKey) as? [Int], !saved.isEmpty {
-            return saved.filter { $0 != cur }.compactMap { channel(forIdx: $0) }.prefix(4).map { $0 }
-        }
-        return recentLiveChannelIdxs
-            .filter { $0 != cur }
-            .compactMap { channel(forIdx: $0) }
+        let curChid = channel(forIdx: cur)?.id ?? ""
+        let entries = recentLiveChannels.isEmpty ? loadLocalRecentLiveEntries() : recentLiveChannels
+        return entries
+            .filter { entry in
+                if !curChid.isEmpty && !entry.chid.isEmpty { return entry.chid != curChid }
+                return entry.idx != cur
+            }
+            .compactMap { resolveIPTVChannel(chid: $0.chid, idx: $0.idx) }
             .prefix(4)
             .map { $0 }
     }
 
     private func recordRecentLiveChannelIdx(_ idx: Int) {
-        if recentLiveChannelIdxs.isEmpty, let saved = UserDefaults.standard.array(forKey: Self.recentLiveKey) as? [Int] {
-            recentLiveChannelIdxs = Array(saved.prefix(5))
+        if recentLiveChannels.isEmpty {
+            recentLiveChannels = loadLocalRecentLiveEntries()
         }
-        var next = recentLiveChannelIdxs.filter { $0 != idx }
-        next.insert(idx, at: 0)
+        let ch = channel(forIdx: idx)
+        let entry = RecentLiveChannel(
+            idx: ch?.idx ?? idx,
+            chid: ch?.id ?? "",
+            name: ch?.name ?? "Live TV",
+            group: ch?.group ?? ""
+        )
+        var next = recentLiveChannels.filter { existing in
+            if !entry.chid.isEmpty && !existing.chid.isEmpty { return existing.chid != entry.chid }
+            return existing.idx != entry.idx
+        }
+        next.insert(entry, at: 0)
         if next.count > 5 { next = Array(next.prefix(5)) }
-        recentLiveChannelIdxs = next
-        UserDefaults.standard.set(next, forKey: Self.recentLiveKey)
-        let compact: [[String: Any]] = next.compactMap { cid in
-            guard let ch = channel(forIdx: cid) else { return ["idx": cid, "name": "Live TV"] }
-            return ["idx": ch.idx, "chid": ch.id, "name": ch.name, "group": ch.group ?? ""]
+        recentLiveChannels = next
+        recentLiveChannelIdxs = next.map(\.idx).filter { $0 >= 0 }
+        persistLocalRecentLiveEntries(next)
+        let compact: [[String: Any]] = next.map { item in
+            let resolved = resolveIPTVChannel(chid: item.chid, idx: item.idx)
+            return [
+                "idx": resolved?.idx ?? item.idx,
+                "chid": !item.chid.isEmpty ? item.chid : (resolved?.id ?? ""),
+                "name": resolved?.name ?? item.name,
+                "group": resolved?.group ?? item.group,
+            ]
         }
         if let data = try? JSONSerialization.data(withJSONObject: compact),
            let json = String(data: data, encoding: .utf8) {
@@ -2502,17 +2704,76 @@ final class TVAppState: ObservableObject {
         }
     }
 
-    private func syncServerProfilePref(key: String, value: String) {
-        serverProfilePrefs[key] = value
-        let snapshot = serverProfilePrefs
-        let pid = activeProfileId
-        let client = api
-        livePrefsSyncTask?.cancel()
-        livePrefsSyncTask = Task {
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled, let client else { return }
-            try? await client.saveProfilePrefs(profileId: pid, prefs: snapshot)
+    private func queueProfilePrefSync(key: String, value: String, debounceNs: UInt64 = 600_000_000) {
+        if let pendingPid = pendingPrefProfileId, pendingPid != activeProfileId, !pendingPrefPatch.isEmpty {
+            flushPendingProfilePrefs()
         }
+        serverProfilePrefs[key] = value
+        pendingPrefProfileId = activeProfileId
+        pendingPrefPatch[key] = value
+        prefsSyncTask?.cancel()
+        prefsSyncTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: debounceNs)
+            guard !Task.isCancelled else { return }
+            self?.flushPendingProfilePrefs()
+        }
+    }
+
+    private func flushPendingProfilePrefs() {
+        prefsSyncTask?.cancel()
+        prefsSyncTask = nil
+        let patch = pendingPrefPatch
+        let pid = pendingPrefProfileId ?? activeProfileId
+        pendingPrefPatch = [:]
+        pendingPrefProfileId = nil
+        guard !patch.isEmpty, let client = api else { return }
+        let seq = (prefWriteSeqByProfile[pid] ?? 0) + 1
+        prefWriteSeqByProfile[pid] = seq
+        for k in patch.keys {
+            prefKeyWriteSeq["\(pid)|\(k)"] = seq
+        }
+        let writerId = prefWriterId
+        let prev = inFlightPrefFlushTasks[pid]
+        let task = Task { @MainActor [weak self] in
+            _ = await prev?.value
+            do {
+                let res = try await client.saveProfilePrefs(profileId: pid, prefs: patch, writerId: writerId, seq: seq)
+                guard let self else { return }
+                if res.stale != true, (self.prefWriteSeqByProfile[pid] ?? 0) <= seq,
+                   self.pendingPrefProfileId != pid || self.pendingPrefPatch.isEmpty {
+                    self.failedPrefSyncProfiles.remove(pid)
+                }
+            } catch {
+                guard let self else { return }
+                self.failedPrefSyncProfiles.insert(pid)
+                // Re-queue ONLY keys that have NOT been superseded by a newer queued or flushed write
+                // (8th Audit: prevents a failed older aspect-ratio save from resurrecting over a newer save).
+                if self.activeProfileId == pid,
+                   self.pendingPrefProfileId == nil || self.pendingPrefProfileId == pid {
+                    var requeued = false
+                    for (k, v) in patch {
+                        let keyToken = "\(pid)|\(k)"
+                        if (self.prefKeyWriteSeq[keyToken] ?? 0) > seq { continue }
+                        if self.pendingPrefPatch[k] != nil { continue }
+                        self.pendingPrefProfileId = pid
+                        self.pendingPrefPatch[k] = v
+                        requeued = true
+                    }
+                    if requeued && self.prefsSyncTask == nil {
+                        self.prefsSyncTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                            guard !Task.isCancelled else { return }
+                            self?.flushPendingProfilePrefs()
+                        }
+                    }
+                }
+            }
+        }
+        inFlightPrefFlushTasks[pid] = task
+    }
+
+    private func syncServerProfilePref(key: String, value: String) {
+        queueProfilePrefSync(key: key, value: value, debounceNs: 600_000_000)
     }
 
     var playerAspectLabel: String {
@@ -2552,11 +2813,12 @@ final class TVAppState: ObservableObject {
 
     struct LiveShowReminder: Identifiable, Equatable {
         let idx: Int
+        let chid: String
         let channelName: String
         let title: String
         let start: Double
         let stop: Double
-        var id: String { "\(idx):\(Int(start))" }
+        var id: String { "\(chid.isEmpty ? String(idx) : chid):\(Int(start))" }
     }
 
     @Published var liveReminders: [LiveShowReminder] = []
@@ -2592,11 +2854,17 @@ final class TVAppState: ObservableObject {
         liveFailoverHops += 1
         liveFailoverTriedIdxs.insert(backup.idx)
         showLiveZapToast("Switched to backup · \(backup.name)")
-        Task { await playIPTVChannel(backup, fromZap: false, fromFailover: true) }
+        liveFailoverTask?.cancel()
+        liveFailoverTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.playIPTVChannel(backup, fromZap: false, fromFailover: true)
+        }
         return true
     }
 
     func resetLiveFailover() {
+        liveFailoverTask?.cancel()
+        liveFailoverTask = nil
         liveFailoverTriedIdxs.removeAll()
         liveFailoverHops = 0
     }
@@ -2604,18 +2872,21 @@ final class TVAppState: ObservableObject {
     func toggleLiveReminder(channel: IPTVChannel, programme: IPTVProgramme) {
         let nowMs = Date().timeIntervalSince1970 * 1000
         var next = liveReminders.filter { $0.start > nowMs - 120_000 }
-        if let existing = next.firstIndex(where: { $0.idx == channel.idx && abs($0.start - programme.start) < 60_000 }) {
+        if let existing = next.firstIndex(where: {
+            let sameChannel = (!$0.chid.isEmpty && !channel.id.isEmpty) ? ($0.chid == channel.id) : ($0.idx == channel.idx)
+            return sameChannel && abs($0.start - programme.start) < 60_000
+        }) {
             next.remove(at: existing)
             showLiveZapToast("Reminder removed · \(programme.title)")
         } else {
-            next.append(LiveShowReminder(idx: channel.idx, channelName: channel.name, title: programme.title, start: programme.start, stop: programme.stop))
+            next.append(LiveShowReminder(idx: channel.idx, chid: channel.id, channelName: channel.name, title: programme.title, start: programme.start, stop: programme.stop))
             next.sort { $0.start < $1.start }
             if next.count > 20 { next = Array(next.prefix(20)) }
             showLiveZapToast("Reminder set · \(programme.title)")
         }
         liveReminders = next
         let serialized: [[String: Any]] = next.map {
-            ["idx": $0.idx, "name": $0.channelName, "title": $0.title, "start": $0.start, "stop": $0.stop]
+            ["idx": $0.idx, "chid": $0.chid, "name": $0.channelName, "title": $0.title, "start": $0.start, "stop": $0.stop]
         }
         if let data = try? JSONSerialization.data(withJSONObject: serialized),
            let json = String(data: data, encoding: .utf8) {
@@ -2764,11 +3035,19 @@ final class TVAppState: ObservableObject {
 
     func zapIPTV(direction: Int) {
         let scoped = channels(inCategory: activeLiveZapCategory)
-        let list = scoped.count >= 2 ? scoped : channels(inCategory: "__all__")
+        let all = channels(inCategory: "__all__")
+        var list = scoped.count >= 2 ? scoped : all
+        var curIndex = list.firstIndex(where: { $0.idx == activeLiveChannelIdx })
+        if curIndex == nil && activeLiveZapCategory != "__all__" && all.count >= 2 {
+            if let allIdx = all.firstIndex(where: { $0.idx == activeLiveChannelIdx }) {
+                list = all
+                curIndex = allIdx
+                activeLiveZapCategory = "__all__"
+            }
+        }
         guard list.count >= 2 else { return }
-        let curIndex = list.firstIndex(where: { $0.idx == activeLiveChannelIdx }) ?? 0
         let step = direction >= 0 ? 1 : -1
-        let nextIndex = (curIndex + step + list.count) % list.count
+        let nextIndex = ((curIndex ?? 0) + step + list.count) % list.count
         let target = list[nextIndex]
         activeLiveChannelIdx = target.idx
         showLiveZapToast("\(nextIndex + 1)/\(list.count) · \(target.name)")
@@ -2781,8 +3060,14 @@ final class TVAppState: ObservableObject {
     func stopPlayback(saveProgress: Bool = true) {
         commitLiveDwell(force: false)
         hideLiveChannelBanner()
+        playbackStartTask?.cancel()
+        playbackStartTask = nil
         liveZapTask?.cancel()
         liveZapTask = nil
+        resetLiveFailover()
+        activeLiveChannelIdx = nil
+        pendingPlayback = nil
+        isStartingPlayback = false
         clearPlaybackSideTasks()
         stopActivityNow()
         isLivePiP = false
@@ -2791,6 +3076,9 @@ final class TVAppState: ObservableObject {
         let ctx = activePlaybackContext
         let pos = playback.currentTitleSeconds()
         let dur = playback.currentDurationSeconds()
+        // Up Next stops the previous request after onEnded has saved it. Do not
+        // replace that completion with a second, potentially durationless save.
+        let alreadyFinished = playback.hasReachedEnd && !(dur > 60 && pos < dur * 0.85)
         let playedDelta = drainPlayedSeconds()
         let pid = activeProfileId
         playback.stop(notify: false)
@@ -2807,7 +3095,7 @@ final class TVAppState: ObservableObject {
         if let sid = ctx?.sessionId, !sid.isEmpty, let api {
             Task { await api.stopPlaySession(sessionId: sid, keepPrepared: false) }
         }
-        if saveProgress, let req, !req.isLive, let key = req.watchKey, pos >= 5 {
+        if saveProgress, !alreadyFinished, let req, !req.isLive, let key = req.watchKey, pos >= 5 {
             saveWatchProgress(
                 key: key,
                 profileId: pid,
@@ -2823,6 +3111,12 @@ final class TVAppState: ObservableObject {
     }
 
     private func drainPlayedSeconds() -> Double {
+        if let last = lastPlayTickAt, playback.isPlaying {
+            let delta = Date().timeIntervalSince(last)
+            if delta > 0 && delta < 3600 {
+                accumulatedPlayedSeconds += delta
+            }
+        }
         let out = accumulatedPlayedSeconds.rounded()
         accumulatedPlayedSeconds = 0
         lastPlayTickAt = nil
@@ -2850,16 +3144,17 @@ final class TVAppState: ObservableObject {
             do {
                 let resp = try await api.advanceSession(sessionId: sid, resumeFrac: resumeFrac, reason: reason)
                 guard !Task.isCancelled, self.activePlayback?.id == req.id else { return }
-                guard let url = resp.preferredAppleURL(baseOrigin: origin, startSeconds: atPos) else {
+                let urls = resp.appleCandidateURLs(baseOrigin: origin, startSeconds: atPos)
+                guard let firstURL = urls.first else {
                     self.showError("No playable replacement source found.")
                     self.stopPlayback(saveProgress: true)
                     return
                 }
-                let isHLS = url.absoluteString.lowercased().contains(".m3u8")
+                let isHLS = TriboonPlaybackCoordinator.isHLSURL(firstURL)
                 let nextReq = TriboonPlaybackRequest(
                     title: req.title,
                     subtitle: req.subtitle,
-                    candidateURLs: [url],
+                    candidateURLs: urls,
                     startSeconds: isHLS ? 0 : atPos,
                     startOffset: isHLS ? atPos : 0,
                     expectedDuration: resp.duration ?? req.expectedDuration,
@@ -2930,6 +3225,11 @@ final class TVAppState: ObservableObject {
         }
         playback.onEnded = { [weak self] pos, dur, _ in
             guard let self, let req = self.activePlayback else { return }
+            let effDur = max(dur, req.expectedDuration)
+            if !req.isLive && effDur > 60 && pos < effDur * 0.85 {
+                self.tryAutoAdvanceOnError(reason: "Stream ended unexpectedly", atPos: pos, dur: effDur)
+                return
+            }
             let pid = self.activeProfileId
             let delta = self.drainPlayedSeconds()
             if !req.isLive, let key = req.watchKey {
@@ -2956,9 +3256,20 @@ final class TVAppState: ObservableObject {
                 self.tryAutoAdvanceOnError(reason: msg, atPos: pos, dur: dur)
                 return
             }
+            if let liveIdx = self.activeLiveChannelIdx,
+               let liveCh = self.iptvChannels.first(where: { $0.idx == liveIdx }),
+               self.tryLiveDuplicateFailover(for: liveCh) {
+                return
+            }
             self.showError(msg.isEmpty ? "Live channel failed to load — try another channel." : msg)
             self.stopPlayback(saveProgress: false)
         }
+    }
+
+    private func nextWatchWriteSeq(for profileId: String) -> Int {
+        let next = (watchWriteSeqByProfile[profileId] ?? 0) + 1
+        watchWriteSeqByProfile[profileId] = next
+        return next
     }
 
     private func saveWatchProgress(
@@ -2971,20 +3282,30 @@ final class TVAppState: ObservableObject {
         meta: WatchRowMeta?,
         refresh: Bool = false
     ) {
-        guard let api else { return }
+        guard let client = api else { return }
         let epoch = profileEpoch
-        watchRefreshTask?.cancel()
-        watchRefreshTask = Task { @MainActor [weak self] in
-            try? await api.saveWatch(
+        let watchSeq = nextWatchWriteSeq(for: profileId)
+        let writerId = watchWriterId
+        // Detach the save POST from watchRefreshTask so switching profiles or opening the picker
+        // cannot cancel an outgoing watch save under the previous profile's proof (7th Audit §14).
+        let saveTask = Task {
+            try? await client.saveWatch(
                 key: key,
                 profileId: profileId,
                 position: pos,
                 duration: dur,
                 watched: watched,
                 playedSeconds: playedSeconds > 0 ? playedSeconds : nil,
-                meta: meta
+                meta: meta,
+                writerId: writerId,
+                seq: watchSeq
             )
-            guard let self, refresh, !Task.isCancelled, self.profileEpoch == epoch else { return }
+        }
+        guard refresh else { return }
+        watchRefreshTask?.cancel()
+        watchRefreshTask = Task { @MainActor [weak self] in
+            await saveTask.value
+            guard let self, !Task.isCancelled, self.profileEpoch == epoch else { return }
             await self.refreshWatchRows()
         }
     }

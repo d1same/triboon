@@ -89,6 +89,35 @@ test('complete run guard: npm test fails when a test file ends before all of its
     const good = run([whole]);
     assert.equal(good.status, 0, `a complete run still passes\n${good.stdout}\n${good.stderr}`);
     assert.doesNotMatch(good.stderr, /incomplete test run/);
+
+    // Issue 24: an explicit test file that is missing on disk must fail non-zero, never silently exit 0.
+    const missing = path.join(dir, 'missing-from-checkout.test.js');
+    const badMissing = run([whole, missing]);
+    assert.equal(badMissing.status, 1, `a missing explicit test file must fail the run\n${badMissing.stdout}\n${badMissing.stderr}`);
+    assert.match(badMissing.stderr, /incomplete test run/);
+    assert.ok(badMissing.stderr.includes('missing-from-checkout.test.js'), 'the missing file is named');
+
+    // Issue 22: literal directories containing `{GUID}` or `[tag]` must NOT be misclassified as globs.
+    const braceDir = path.join(dir, '{A1B2-C3D4}');
+    fs.mkdirSync(braceDir, { recursive: true });
+    const missingInBrace = path.join(braceDir, 'missing-in-brace.test.js');
+    const badBrace = run([whole, missingInBrace]);
+    assert.equal(badBrace.status, 1, `missing file inside {brace} temp dir must still fail\n${badBrace.stdout}\n${badBrace.stderr}`);
+    assert.match(badBrace.stderr, /incomplete test run/);
+    assert.ok(badBrace.stderr.includes('missing-in-brace.test.js'), 'missing file inside {brace} dir is named');
+
+    const wholeInBrace = path.join(braceDir, 'ok.test.js');
+    fs.writeFileSync(wholeInBrace, "require('node:test').test('ok', () => {});\n");
+    const okBrace = run([wholeInBrace]);
+    assert.equal(okBrace.status, 0, `existing test file inside {brace} dir must pass\n${okBrace.stdout}\n${okBrace.stderr}`);
+
+    // Real glob patterns are still ignored as non-literal expected args.
+    const { isGlobArg } = require('./support/complete-run-reporter');
+    assert.equal(isGlobArg('test/*.test.js'), true);
+    assert.equal(isGlobArg('test/{a,b}.test.js'), true);
+    assert.equal(isGlobArg('test/{1..3}.test.js'), true);
+    assert.equal(isGlobArg(missingInBrace), false);
+    assert.equal(isGlobArg(wholeInBrace), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

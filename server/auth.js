@@ -345,44 +345,75 @@ class Auth {
   _users() { return this.store.read('users', { list: [] }); }
   _saveUsers(u) { this.store.write('users', u); }
 
+  // Transactional user-table mutation: works on a clone, flushes users.json synchronously, and
+  // rolls back RAM + throws 500 if disk persistence fails (prevents Issue 03 zombie accounts/tokens).
+  _commitUsers(mutator) {
+    if (this.store && this.store.freezeCriticalWrites) {
+      throw Object.assign(new Error('Server is in safe mode (secret unavailable); resolve storage before modifying accounts'), { status: 503 });
+    }
+    if (this.usersUnreadable()) throw Object.assign(new Error('user data could not be read'), { status: 503 });
+    const prev = structuredClone(this._users());
+    const next = structuredClone(prev);
+    const wasDirty = !!(this.store && this.store.dirty && this.store.dirty.has('users'));
+    const result = mutator(next);
+    this._saveUsers(next);
+    if (this.store && typeof this.store.flush === 'function') {
+      const fl = this.store.flush(['users']);
+      if (fl && fl.ok === false) {
+        this.store.cache.set('users', prev);
+        if (!wasDirty && this.store.dirty) this.store.dirty.delete('users');
+        throw Object.assign(
+          new Error(`Could not persist user changes to disk${fl.error ? ': ' + fl.error.message : ''}`),
+          { status: 500, flushError: fl.error }
+        );
+      }
+    }
+    return result;
+  }
+
+  commitUsers(mutator) { return this._commitUsers(mutator); }
+
   hasUsers() { return this._users().list.length > 0; }
   // A users file that is there but unreadable reads as an empty list. That must never look like a
   // fresh install: setup would make a new admin and overwrite the real accounts.
   usersUnreadable() { this._users(); return this.store.readFailed('users'); }
 
   createUser({ name, password, role = 'user', policy = {} }) {
-    if (this.usersUnreadable()) throw new Error('user data could not be read');
+    if (this.usersUnreadable()) throw Object.assign(new Error('user data could not be read'), { status: 503 });
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    if (!cleanName) throw new Error('name is required');
     if (String(password || '').length < MIN_PASSWORD_LENGTH) throw new Error(`password must be at least ${MIN_PASSWORD_LENGTH} characters`);
     // Every account-creation path comes through here (first-run setup and invite accept). A name
     // the sign-in routes would refuse must never become an account that can never sign in.
-    if (String(name ?? '').length > SIGN_IN_NAME_MAX) {
+    if (cleanName.length > SIGN_IN_NAME_MAX) {
       throw Object.assign(new Error(`name must be at most ${SIGN_IN_NAME_MAX} characters`), { code: 'NAME_TOO_LONG' });
     }
-    const users = this._users();
-    if (users.list.some((u) => u.name.toLowerCase() === name.toLowerCase())) {
-      throw new Error('user already exists');
-    }
-    const { salt, hash } = hashPassword(password);
-    const normPolicy = { maxResolutionRank: 4, allowTranscode: true, ...policy };
-    if (role === 'admin') {
-      normPolicy.maxMaturityLevel = 4;
-    } else if (normPolicy.maxMaturityLevel !== undefined && normPolicy.maxMaturityLevel !== null && normPolicy.maxMaturityLevel !== '') {
-      const m = parseInt(normPolicy.maxMaturityLevel, 10);
-      normPolicy.maxMaturityLevel = Number.isInteger(m) ? Math.max(0, Math.min(4, m)) : 4;
-    } else {
-      normPolicy.maxMaturityLevel = 4;
-    }
-    const initLevel = role === 'admin' ? 4 : normPolicy.maxMaturityLevel;
-    const user = {
-      id: crypto.randomBytes(6).toString('hex'), name, role, salt, hash,
-      sessionEpoch: 0,
-      policy: normPolicy,
-      profiles: [{ id: crypto.randomBytes(4).toString('hex'), name, level: initLevel, kid: initLevel === 0 }],
-      createdAt: new Date().toISOString(),
-    };
-    users.list.push(user);
-    this._saveUsers(users);
-    return this.publicUser(user);
+    name = cleanName;
+    return this._commitUsers((users) => {
+      if (users.list.some((u) => u.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('user already exists');
+      }
+      const { salt, hash } = hashPassword(password);
+      const normPolicy = { maxResolutionRank: 4, allowTranscode: true, ...policy };
+      if (role === 'admin') {
+        normPolicy.maxMaturityLevel = 4;
+      } else if (normPolicy.maxMaturityLevel !== undefined && normPolicy.maxMaturityLevel !== null && normPolicy.maxMaturityLevel !== '') {
+        const m = parseInt(normPolicy.maxMaturityLevel, 10);
+        normPolicy.maxMaturityLevel = Number.isInteger(m) ? Math.max(0, Math.min(4, m)) : 4;
+      } else {
+        normPolicy.maxMaturityLevel = 4;
+      }
+      const initLevel = role === 'admin' ? 4 : normPolicy.maxMaturityLevel;
+      const user = {
+        id: crypto.randomBytes(6).toString('hex'), name, role, salt, hash,
+        sessionEpoch: 0,
+        policy: normPolicy,
+        profiles: [{ id: crypto.randomBytes(4).toString('hex'), name, level: initLevel, kid: initLevel === 0 }],
+        createdAt: new Date().toISOString(),
+      };
+      users.list.push(user);
+      return this.publicUser(user);
+    });
   }
 
   publicUser(u) {
@@ -401,58 +432,60 @@ class Auth {
   // every 2nd+ profile defaults to adminAccess=false unless the owner explicitly grants it (No limit + account password).
   // Non-admin accounts are hard-capped at `policy.maxMaturityLevel` set by the server admin.
   addProfile(uid, { name, level = 4, pin, avatar, callerLevel, callerAllowsLiveTv = true, password, adminAccess, allowLiveTv } = {}) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u) throw new Error('unknown user');
-    if (!name || !String(name).trim()) throw new Error('profile name required');
-    if ((u.profiles || []).length >= 8) throw new Error('profile limit reached');
-    const lvl = Math.max(0, Math.min(4, parseInt(level, 10) || 0));
-    const cap = accountMaturityCap(u);
-    if (u.role !== 'admin' && cap < 4 && (u.profiles || []).length >= 1) {
-      throw new Error('only unrestricted accounts can add profiles');
-    }
-    if (u.role !== 'admin' && lvl > cap) {
-      throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
-    }
-    const isPrimary = (u.profiles || []).length === 0;
-    const wantsAdmin = u.role === 'admin' && !isPrimary && adminAccess === true;
-    const wantsLiveUpgrade = !isPrimary && callerAllowsLiveTv === false && allowLiveTv !== false;
-    const needsPw = (Number.isInteger(callerLevel) && lvl > callerLevel) || wantsAdmin || wantsLiveUpgrade;
-    if (needsPw) {
-      if (password === undefined || password === null || password === '') throw new Error('account password required');
-      if (!verifyPassword(String(password), u.salt, u.hash)) throw new Error('account password incorrect');
-    }
-    const profile = {
-      id: crypto.randomBytes(4).toString('hex'), name: String(name).trim().slice(0, 24),
-      level: lvl, kid: lvl === 0,
-    };
-    if (!isPrimary && allowLiveTv === false) profile.allowLiveTv = false;
-    if (u.role === 'admin') {
-      profile.adminAccess = isPrimary ? true : (lvl >= 4 && wantsAdmin);
-    }
-    if (validAvatarId(avatar)) profile.avatar = String(avatar);
-    if (pin && /^\d{4}$/.test(String(pin))) profile.pinHash = hashPassword(String(pin));
-    u.profiles = u.profiles || [];
-    u.profiles.push(profile);
-    this._saveUsers(users);
-    return this.publicProfile(profile, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u) throw new Error('unknown user');
+      if (!name || !String(name).trim()) throw new Error('profile name required');
+      if ((u.profiles || []).length >= 8) throw new Error('profile limit reached');
+      const lvl = Math.max(0, Math.min(4, parseInt(level, 10) || 0));
+      const cap = accountMaturityCap(u);
+      if (u.role !== 'admin' && cap < 4 && (u.profiles || []).length >= 1) {
+        throw new Error('only unrestricted accounts can add profiles');
+      }
+      if (u.role !== 'admin' && lvl > cap) {
+        throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
+      }
+      const isPrimary = (u.profiles || []).length === 0;
+      const wantsAdmin = u.role === 'admin' && !isPrimary && adminAccess === true;
+      const hasValidPw = password !== undefined && password !== null && password !== '' && verifyPassword(String(password), u.salt, u.hash);
+      const effectiveAllowLiveTv = allowLiveTv !== undefined ? !!allowLiveTv : (isPrimary || callerAllowsLiveTv !== false || hasValidPw);
+      const wantsLiveUpgrade = !isPrimary && callerAllowsLiveTv === false && effectiveAllowLiveTv === true;
+      const needsPw = (Number.isInteger(callerLevel) && lvl > callerLevel) || wantsAdmin || wantsLiveUpgrade;
+      if (needsPw) {
+        if (password === undefined || password === null || password === '') throw new Error('account password required');
+        if (!verifyPassword(String(password), u.salt, u.hash)) throw new Error('account password incorrect');
+      }
+      const profile = {
+        id: crypto.randomBytes(4).toString('hex'), name: String(name).trim().slice(0, 24),
+        level: lvl, kid: lvl === 0,
+      };
+      if (!isPrimary && effectiveAllowLiveTv === false) profile.allowLiveTv = false;
+      if (u.role === 'admin') {
+        profile.adminAccess = isPrimary ? true : (lvl >= 4 && wantsAdmin);
+      }
+      if (validAvatarId(avatar)) profile.avatar = String(avatar);
+      if (pin && /^\d{4}$/.test(String(pin))) profile.pinHash = hashPassword(String(pin));
+      u.profiles = u.profiles || [];
+      u.profiles.push(profile);
+      return this.publicProfile(profile, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
+    });
   }
 
   // Avatar is cosmetic — unlike name/level it needs NO account password (a kid picking a fox
   // face is fine; the trust model only guards maturity/identity changes). 'custom' is set by
   // the upload route after it has stored a sanitized image; null clears back to the initial.
   setProfileAvatar(uid, profileId, avatar) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u) throw new Error('unknown user');
-    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
-    if (idx < 0) throw new Error('unknown profile');
-    const p = u.profiles[idx];
-    if (avatar === null || avatar === '') delete p.avatar;
-    else if (validAvatarId(avatar) || avatar === 'custom') p.avatar = String(avatar);
-    else throw new Error('unknown avatar');
-    this._saveUsers(users);
-    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u) throw new Error('unknown user');
+      const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+      if (idx < 0) throw new Error('unknown profile');
+      const p = u.profiles[idx];
+      if (avatar === null || avatar === '') delete p.avatar;
+      else if (validAvatarId(avatar) || avatar === 'custom') p.avatar = String(avatar);
+      else throw new Error('unknown avatar');
+      return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
+    });
   }
 
   publicProfile(p, { isAdminUser = false, isPrimary = false, maxMaturityLevel = 4 } = {}) {
@@ -468,17 +501,17 @@ class Auth {
   // Set, change, or remove a profile's PIN. The ACCOUNT PASSWORD is required so a kid using
   // the session can't simply lift the parental lock.
   setProfilePin(uid, profileId, accountPassword, pin) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
-    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
-    if (idx < 0) throw new Error('unknown profile');
-    const p = u.profiles[idx];
-    if (pin === null || pin === '') delete p.pinHash;
-    else if (/^\d{4}$/.test(String(pin))) p.pinHash = hashPassword(String(pin));
-    else throw new Error('PIN must be 4 digits');
-    this._saveUsers(users);
-    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
+      const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+      if (idx < 0) throw new Error('unknown profile');
+      const p = u.profiles[idx];
+      if (pin === null || pin === '') delete p.pinHash;
+      else if (/^\d{4}$/.test(String(pin))) p.pinHash = hashPassword(String(pin));
+      else throw new Error('PIN must be 4 digits');
+      return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary: idx === 0, maxMaturityLevel: accountMaturityCap(u) });
+    });
   }
 
   // Signed proof that this session passed a profile's PIN. A new PIN or a new password ends it.
@@ -506,90 +539,99 @@ class Auth {
   // Rename / change level / toggle per-profile Server settings admin access — ACCOUNT PASSWORD
   // required so kids or secondary profiles cannot self-promote.
   editProfile(uid, profileId, accountPassword, { name, level, adminAccess, allowLiveTv } = {}) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
-    const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
-    if (idx < 0) throw new Error('unknown profile');
-    const p = u.profiles[idx];
-    const isPrimary = idx === 0;
-    const cap = accountMaturityCap(u);
-    if (level !== undefined && [0, 1, 2, 3, 4].includes(+level)) {
-      if (u.role !== 'admin' && +level > cap) {
-        throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
+      const idx = (u.profiles || []).findIndex((x) => x.id === profileId);
+      if (idx < 0) throw new Error('unknown profile');
+      const p = u.profiles[idx];
+      const isPrimary = idx === 0;
+      const cap = accountMaturityCap(u);
+      if (level !== undefined && [0, 1, 2, 3, 4].includes(+level)) {
+        if (u.role !== 'admin' && +level > cap) {
+          throw new Error(`rating cap is set to ${MATURITY_LEVEL_NAMES[cap]} by the server admin`);
+        }
+        if (!(u.role === 'admin' && isPrimary)) {
+          p.level = +level;
+          p.kid = +level === 0;
+        }
       }
-      if (!(u.role === 'admin' && isPrimary)) {
-        p.level = +level;
-        p.kid = +level === 0;
+      if (name !== undefined && String(name).trim()) p.name = String(name).trim().slice(0, 20);
+      if (!isPrimary && allowLiveTv !== undefined) {
+        if (allowLiveTv) delete p.allowLiveTv;
+        else p.allowLiveTv = false;
       }
-    }
-    if (name !== undefined && String(name).trim()) p.name = String(name).trim().slice(0, 20);
-    if (!isPrimary && allowLiveTv !== undefined) {
-      if (allowLiveTv) delete p.allowLiveTv;
-      else p.allowLiveTv = false;
-    }
-    if (u.role === 'admin') {
-      const effLevel = p.level ?? (p.kid ? 0 : 4);
-      if (isPrimary) { p.level = 4; p.kid = false; p.adminAccess = true; }
-      else if (effLevel < 4) p.adminAccess = false;
-      else if (adminAccess !== undefined) p.adminAccess = !!adminAccess;
-    }
-    this._saveUsers(users);
-    return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
+      if (u.role === 'admin') {
+        const effLevel = p.level ?? (p.kid ? 0 : 4);
+        if (isPrimary) { p.level = 4; p.kid = false; p.adminAccess = true; }
+        else if (effLevel < 4) p.adminAccess = false;
+        else if (adminAccess !== undefined) p.adminAccess = !!adminAccess;
+      }
+      return this.publicProfile(p, { isAdminUser: u.role === 'admin', isPrimary, maxMaturityLevel: cap });
+    });
   }
 
   deleteProfile(uid, profileId, accountPassword) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
-    const i = (u.profiles || []).findIndex((x) => x.id === profileId);
-    if (i < 0) throw new Error('unknown profile');
-    if (u.role === 'admin' && i === 0) throw new Error('the primary owner profile cannot be deleted');
-    if (u.role !== 'admin' && accountMaturityCap(u) < 4 && (u.profiles || []).length <= 1) {
-      throw new Error('the main profile cannot be deleted while an account rating cap is active');
-    }
-    u.profiles.splice(i, 1);
-    this._saveUsers(users);
-    return { ok: true };
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u || !verifyPassword(String(accountPassword || ''), u.salt, u.hash)) throw new Error('account password incorrect');
+      const i = (u.profiles || []).findIndex((x) => x.id === profileId);
+      if (i < 0) throw new Error('unknown profile');
+      if (u.role === 'admin' && i === 0) throw new Error('the primary owner profile cannot be deleted');
+      if (u.role !== 'admin' && accountMaturityCap(u) < 4 && (u.profiles || []).length <= 1) {
+        throw new Error('the main profile cannot be deleted while an account rating cap is active');
+      }
+      u.profiles.splice(i, 1);
+      return { ok: true };
+    });
   }
 
   // Admin resets a user's password (forgot-password path — no old password needed; the
   // route gating this is admin-only). Never allowed on admin accounts: an admin's password
   // changes only via their own changePassword (knows-the-current-one proof).
   adminSetPassword(targetUid, newPassword) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === targetUid);
-    if (!u) throw new Error('user not found');
-    if (u.role === 'admin') throw new Error('admin passwords can only be changed by the admin themselves');
-    if (String(newPassword || '').length < MIN_PASSWORD_LENGTH) throw new Error('new password too short');
-    const { salt, hash } = hashPassword(String(newPassword));
-    u.salt = salt; u.hash = hash;
-    u.sessionEpoch = (u.sessionEpoch || 0) + 1;
-    this._saveUsers(users);
-    return true;
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === targetUid);
+      if (!u) throw new Error('user not found');
+      if (u.role === 'admin') throw new Error('admin passwords can only be changed by the admin themselves');
+      if (String(newPassword || '').length < MIN_PASSWORD_LENGTH) throw new Error('new password too short');
+      const { salt, hash } = hashPassword(String(newPassword));
+      u.salt = salt; u.hash = hash;
+      u.sessionEpoch = (u.sessionEpoch || 0) + 1;
+      return true;
+    });
   }
 
   // Admin removes a user. Admin accounts are not deletable (there is exactly one owner).
   deleteUser(targetUid) {
-    const users = this._users();
-    const i = users.list.findIndex((x) => x.id === targetUid);
-    if (i < 0) throw new Error('user not found');
-    if (users.list[i].role === 'admin') throw new Error('the admin account cannot be deleted');
-    const removed = users.list.splice(i, 1)[0];
-    this._saveUsers(users);
-    return { ok: true, name: removed.name };
+    return this._commitUsers((users) => {
+      const i = users.list.findIndex((x) => x.id === targetUid);
+      if (i < 0) throw new Error('user not found');
+      if (users.list[i].role === 'admin') throw new Error('the admin account cannot be deleted');
+      const removed = users.list.splice(i, 1)[0];
+      return { ok: true, name: removed.name };
+    });
   }
 
   changePassword(uid, oldPassword, newPassword) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    if (!u || !verifyPassword(String(oldPassword), u.salt, u.hash)) throw new Error('current password incorrect');
-    if (String(newPassword).length < MIN_PASSWORD_LENGTH) throw new Error('new password too short');
-    const { salt, hash } = hashPassword(String(newPassword));
-    u.salt = salt; u.hash = hash;
-    u.sessionEpoch = (u.sessionEpoch || 0) + 1;
-    this._saveUsers(users);
-    return true;
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u || !verifyPassword(String(oldPassword), u.salt, u.hash)) throw new Error('current password incorrect');
+      if (String(newPassword).length < MIN_PASSWORD_LENGTH) throw new Error('new password too short');
+      const { salt, hash } = hashPassword(String(newPassword));
+      u.salt = salt; u.hash = hash;
+      u.sessionEpoch = (u.sessionEpoch || 0) + 1;
+      return true;
+    });
+  }
+
+  revokeAllSessions(uid) {
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      if (!u) throw new Error('user not found');
+      u.sessionEpoch = (u.sessionEpoch || 0) + 1;
+      return { ok: true, sessionEpoch: u.sessionEpoch };
+    });
   }
 
   // `sid` is a random per-login id: it lets the server tell two devices of one account apart
@@ -631,32 +673,59 @@ class Auth {
         try {
           u.totp = { ...u.totp, plainSecret: this._decryptTotpSecret(u.totp.secret) };
           delete u.totp.secret;
+          delete u.totp.pending;
+          delete u.totp.pendingAt;
         } catch {
           // If unreadable, drop TOTP cleanly rather than exporting an undecryptable server-bound blob.
           delete u.totp;
         }
+      } else if (u && u.totp) {
+        delete u.totp.pending;
+        delete u.totp.pendingAt;
       }
     }
     return doc;
   }
 
   validateUsersForBackup(doc) {
-    if (!doc || typeof doc !== 'object' || !Array.isArray(doc.list) || !doc.list.length) {
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.list) || !doc.list.length) {
       throw Object.assign(new Error('Backup contains no valid user accounts'), { status: 400 });
     }
-    const admins = doc.list.filter((u) => u && u.id && u.name && u.role === 'admin' && u.salt && u.hash);
-    if (!admins.length) {
-      throw Object.assign(new Error('Backup users list must include at least one valid admin account'), { status: 400 });
-    }
+    let adminCount = 0;
     for (const u of doc.list) {
-      if (!u || typeof u !== 'object' || !u.id || !u.name || !u.salt || !u.hash) {
+      if (!u || typeof u !== 'object' || Array.isArray(u)
+        || typeof u.id !== 'string' || !u.id.trim()
+        || typeof u.name !== 'string' || !u.name.trim()
+        || typeof u.salt !== 'string' || !u.salt
+        || typeof u.hash !== 'string' || !u.hash) {
         throw Object.assign(new Error('Backup contains an invalid user record'), { status: 400 });
       }
+      if (u.profiles !== undefined) {
+        if (!Array.isArray(u.profiles)) {
+          throw Object.assign(new Error('Backup contains an invalid user profiles list'), { status: 400 });
+        }
+        for (const p of u.profiles) {
+          if (!p || typeof p !== 'object' || Array.isArray(p) || typeof p.id !== 'string' || !p.id.trim() || typeof p.name !== 'string') {
+            throw Object.assign(new Error('Backup contains an invalid profile record'), { status: 400 });
+          }
+          if (p.pinHash !== undefined && p.pinHash !== null) {
+            if (typeof p.pinHash !== 'object' || Array.isArray(p.pinHash)
+              || typeof p.pinHash.salt !== 'string' || !p.pinHash.salt
+              || typeof p.pinHash.hash !== 'string' || !p.pinHash.hash) {
+              throw Object.assign(new Error('Backup contains an invalid profile PIN record'), { status: 400 });
+            }
+          }
+        }
+      }
+      if (u.role === 'admin') adminCount++;
+    }
+    if (!adminCount) {
+      throw Object.assign(new Error('Backup users list must include at least one valid admin account'), { status: 400 });
     }
     return true;
   }
 
-  importUsersFromBackup(doc) {
+  prepareUsersFromBackup(doc) {
     this.validateUsersForBackup(doc);
     const prevEpochs = new Map();
     for (const u of (this._users().list || [])) {
@@ -667,15 +736,25 @@ class Auth {
       if (u && u.totp && typeof u.totp.plainSecret === 'string' && u.totp.plainSecret) {
         u.totp = { ...u.totp, secret: this._encryptTotpSecret(u.totp.plainSecret) };
         delete u.totp.plainSecret;
-      } else if (u && u.totp && u.totp.secret) {
-        // Cannot verify a foreign server's encrypted blob; drop instead of locking admin out.
+        delete u.totp.pending;
+        delete u.totp.pendingAt;
+      } else if (u && u.totp) {
+        // Cannot verify a foreign server's encrypted blob or an enabled flag lacking a secret; drop instead of locking admin out.
         delete u.totp;
       }
       const prev = (u && u.id && prevEpochs.get(u.id)) || 0;
       u.sessionEpoch = Math.max(Number(u.sessionEpoch) || 0, prev) + 1;
     }
+    return next;
+  }
+
+  importUsersFromBackup(doc) {
+    const next = this.prepareUsersFromBackup(doc);
     this._saveUsers(next);
-    this.store.flush(['users']);
+    const fl = this.store.flush(['users']);
+    if (fl && fl.ok === false) {
+      throw Object.assign(new Error('Could not persist restored users to disk'), { status: 500, flushError: fl.error });
+    }
     this.quickConnect.clear();
     return next.list.length;
   }
@@ -710,66 +789,66 @@ class Auth {
   }
 
   startTotpSetup(uid, accountPassword) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    this._assertAdminWithPassword(u, accountPassword);
-    const secret = base32Encode(crypto.randomBytes(20));
-    const label = `${TOTP_ISSUER}:${u.name}`;
-    const otpauthUrl = `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}&issuer=${encodeURIComponent(TOTP_ISSUER)}&period=${TOTP_PERIOD_SEC}&digits=${TOTP_DIGITS}`;
-    u.totp = {
-      ...(u.totp || {}),
-      pending: this._encryptTotpSecret(secret),
-      pendingAt: new Date().toISOString(),
-    };
-    this._saveUsers(users);
-    return { secret, otpauthUrl, issuer: TOTP_ISSUER, account: u.name, period: TOTP_PERIOD_SEC, digits: TOTP_DIGITS };
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      this._assertAdminWithPassword(u, accountPassword);
+      const secret = base32Encode(crypto.randomBytes(20));
+      const label = `${TOTP_ISSUER}:${u.name}`;
+      const otpauthUrl = `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}&issuer=${encodeURIComponent(TOTP_ISSUER)}&period=${TOTP_PERIOD_SEC}&digits=${TOTP_DIGITS}`;
+      u.totp = {
+        ...(u.totp || {}),
+        pending: this._encryptTotpSecret(secret),
+        pendingAt: new Date().toISOString(),
+      };
+      return { secret, otpauthUrl, issuer: TOTP_ISSUER, account: u.name, period: TOTP_PERIOD_SEC, digits: TOTP_DIGITS };
+    });
   }
 
   enableTotp(uid, accountPassword, code) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    this._assertAdminWithPassword(u, accountPassword);
-    if (!u.totp || !u.totp.pending) throw new Error('start 2FA setup first');
-    const secret = this._decryptTotpSecret(u.totp.pending);
-    if (!verifyTotpCode(secret, code)) throw new Error('invalid 2FA code');
-    const recoveryCodes = Array.from({ length: 8 }, () => generateRecoveryCode());
-    u.totp = {
-      enabled: true,
-      secret: this._encryptTotpSecret(secret),
-      recovery: recoveryCodes.map((c) => hashPassword(normalizeRecoveryCode(c))),
-      enabledAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    u.sessionEpoch = (u.sessionEpoch || 0) + 1;
-    this._saveUsers(users);
-    return { ok: true, user: this.publicUser(u), token: this.sessionForUser(u), recoveryCodes };
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      this._assertAdminWithPassword(u, accountPassword);
+      if (!u.totp || !u.totp.pending) throw new Error('start 2FA setup first');
+      const secret = this._decryptTotpSecret(u.totp.pending);
+      if (!verifyTotpCode(secret, code)) throw new Error('invalid 2FA code');
+      const recoveryCodes = Array.from({ length: 8 }, () => generateRecoveryCode());
+      u.totp = {
+        enabled: true,
+        secret: this._encryptTotpSecret(secret),
+        recovery: recoveryCodes.map((c) => hashPassword(normalizeRecoveryCode(c))),
+        enabledAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      u.sessionEpoch = (u.sessionEpoch || 0) + 1;
+      return { ok: true, user: this.publicUser(u), token: this.sessionForUser(u), recoveryCodes };
+    });
   }
 
   disableTotp(uid, accountPassword, code) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    this._assertAdminWithPassword(u, accountPassword);
-    if (u.totp && u.totp.enabled) {
-      const verdict = this._verifyTotpOrRecovery(u, code);
-      if (!verdict.ok) throw new Error('invalid 2FA code');
-    }
-    delete u.totp;
-    u.sessionEpoch = (u.sessionEpoch || 0) + 1;
-    this._saveUsers(users);
-    return { ok: true, user: this.publicUser(u), token: this.sessionForUser(u) };
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      this._assertAdminWithPassword(u, accountPassword);
+      if (u.totp && u.totp.enabled) {
+        const verdict = this._verifyTotpOrRecovery(u, code);
+        if (!verdict.ok) throw new Error('invalid 2FA code');
+      }
+      delete u.totp;
+      u.sessionEpoch = (u.sessionEpoch || 0) + 1;
+      return { ok: true, user: this.publicUser(u), token: this.sessionForUser(u) };
+    });
   }
 
   regenerateTotpRecovery(uid, accountPassword, code) {
-    const users = this._users();
-    const u = users.list.find((x) => x.id === uid);
-    this._assertAdminWithPassword(u, accountPassword);
-    const verdict = this._verifyTotpOrRecovery(u, code);
-    if (!verdict.ok) throw new Error('invalid 2FA code');
-    const recoveryCodes = Array.from({ length: 8 }, () => generateRecoveryCode());
-    u.totp.recovery = recoveryCodes.map((c) => hashPassword(normalizeRecoveryCode(c)));
-    u.totp.updatedAt = new Date().toISOString();
-    this._saveUsers(users);
-    return { ok: true, recoveryCodes, recoveryCodesRemaining: u.totp.recovery.length };
+    return this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === uid);
+      this._assertAdminWithPassword(u, accountPassword);
+      const verdict = this._verifyTotpOrRecovery(u, code);
+      if (!verdict.ok) throw new Error('invalid 2FA code');
+      const recoveryCodes = Array.from({ length: 8 }, () => generateRecoveryCode());
+      u.totp.recovery = recoveryCodes.map((c) => hashPassword(normalizeRecoveryCode(c)));
+      u.totp.updatedAt = new Date().toISOString();
+      return { ok: true, recoveryCodes, recoveryCodesRemaining: u.totp.recovery.length };
+    });
   }
 
   login(name, password) {
@@ -789,13 +868,23 @@ class Auth {
   completeTotpLogin(challenge, code) {
     const claims = this.verifyToken(challenge, 'totp');
     if (!claims) throw new Error('2FA challenge expired');
-    const users = this._users();
-    const u = users.list.find((x) => x.id === claims.uid);
-    if (!u || !this.claimsValidForUser(claims, u)) throw new Error('2FA challenge expired');
-    const verdict = this._verifyTotpOrRecovery(u, code);
-    if (!verdict.ok) throw new Error('invalid 2FA code');
-    if (verdict.recoveryUsed) this._saveUsers(users);
-    return { token: this.sessionForUser(u), user: this.publicUser(u), recoveryUsed: verdict.recoveryUsed };
+    const u0 = this._users().list.find((x) => x.id === claims.uid);
+    if (!u0 || !this.claimsValidForUser(claims, u0)) throw new Error('2FA challenge expired');
+    if (!u0.totp || !u0.totp.enabled) throw new Error('2FA is not enabled');
+    const secret = this._decryptTotpSecret(u0.totp.secret);
+    if (verifyTotpCode(secret, code)) {
+      return { token: this.sessionForUser(u0), user: this.publicUser(u0), recoveryUsed: false };
+    }
+    let recoveryUsed = false;
+    const outUser = this._commitUsers((users) => {
+      const u = users.list.find((x) => x.id === claims.uid);
+      if (!u || !this.claimsValidForUser(claims, u)) throw new Error('2FA challenge expired');
+      const verdict = this._verifyTotpOrRecovery(u, code);
+      if (!verdict.ok) throw new Error('invalid 2FA code');
+      recoveryUsed = !!verdict.recoveryUsed;
+      return u;
+    });
+    return { token: this.sessionForUser(outUser), user: this.publicUser(outUser), recoveryUsed };
   }
 
   getUser(uid) {
@@ -866,12 +955,28 @@ class Auth {
 
   // ---- invites ----
   createInvite(createdBy, { policy = {} } = {}) {
+    this.store.read('invites', {});
+    if (this.store.readFailed('invites')) {
+      throw Object.assign(new Error('invites data temporarily unavailable'), { status: 503 });
+    }
     const token = crypto.randomBytes(12).toString('base64url');
+    const expiresAt = Date.now() + INVITE_TTL_MS;
     this.store.update('invites', {}, (all) => {
-      all[token] = { createdBy, policy, expiresAt: Date.now() + INVITE_TTL_MS, usedBy: null };
+      all[token] = { createdBy, policy, expiresAt, usedBy: null };
       return all;
     });
-    return { token, expiresAt: Date.now() + INVITE_TTL_MS };
+    if (this.store && typeof this.store.flush === 'function') {
+      const fl = this.store.flush(['invites']);
+      if (fl && fl.ok === false) {
+        this.store.update('invites', {}, (all) => { delete all[token]; return all; });
+        if (this.store.dirty) this.store.dirty.delete('invites');
+        throw Object.assign(
+          new Error(`Could not persist invite to disk${fl.error ? ': ' + fl.error.message : ''}`),
+          { status: 500, flushError: fl.error }
+        );
+      }
+    }
+    return { token, expiresAt };
   }
 
   listInvites() {
@@ -883,31 +988,79 @@ class Auth {
     // Claim the invite ATOMICALLY first (store.update runs synchronously — no interleaving),
     // so two concurrent accepts can't both consume one single-use invite. Roll back if the
     // account can't be created (e.g. name taken).
+    // Fail closed if invites.json is unreadable: store.update() refuses to run its mutator on
+    // unreadable tables, which must NEVER bypass invite validation (NEW-P0-2).
+    this.store.read('invites', {});
+    if (this.store.readFailed('invites')) {
+      throw Object.assign(new Error('invites data temporarily unavailable'), { status: 503 });
+    }
     // Own keys only: the invite table is a plain object, and a name like a built-in property would
     // otherwise find something that is not an invite.
     const isInvite = (a) => typeof token === 'string' && Object.hasOwn(a, token);
     let policy;
+    let claimed = false;
     this.store.update('invites', {}, (a) => {
       const inv = isInvite(a) ? a[token] : null;
       if (!inv) throw new Error('invalid invite');
       if (inv.usedBy) throw new Error('invite already used');
       if (inv.expiresAt < Date.now()) throw new Error('invite expired');
-      inv.usedBy = 'pending'; policy = inv.policy;
+      inv.usedBy = 'pending'; policy = inv.policy; claimed = true;
       return a;
     });
+    if (!claimed) throw Object.assign(new Error('invites data temporarily unavailable'), { status: 503 });
+    // Persist the 'pending' claim to disk BEFORE creating the user account (Issue 11):
+    // if invites.json cannot be written (e.g. ENOSPC), fail closed without creating an orphan
+    // account or allowing single-use invite reuse after restart.
+    if (this.store && typeof this.store.flush === 'function') {
+      const flClaim = this.store.flush(['invites']);
+      if (flClaim && flClaim.ok === false) {
+        this.store.update('invites', {}, (a) => { if (isInvite(a)) a[token].usedBy = null; return a; });
+        if (this.store.dirty) this.store.dirty.delete('invites');
+        throw Object.assign(
+          new Error(`Could not persist invite claim to disk${flClaim.error ? ': ' + flClaim.error.message : ''}`),
+          { status: 500, flushError: flClaim.error }
+        );
+      }
+    }
     let user;
     try {
       user = this.createUser({ name, password, role: 'user', policy });
     } catch (e) {
       this.store.update('invites', {}, (a) => { if (isInvite(a)) a[token].usedBy = null; return a; });
+      if (this.store && typeof this.store.flush === 'function') this.store.flush(['invites']);
       throw e;
     }
     this.store.update('invites', {}, (a) => { if (isInvite(a)) a[token].usedBy = user.id; return a; });
+    if (this.store && typeof this.store.flush === 'function') {
+      const flDone = this.store.flush(['invites']);
+      if (flDone && flDone.ok === false) {
+        // Roll back the user account if finalizing the invite fails; 'pending' is already on disk
+        // so the invite cannot be reused after restart either. Also revert in-memory usedBy back
+        // to 'pending' and clear dirty so a later flush cannot persist a claim referencing the
+        // rolled-back user.id (Issue 10).
+        let userRolledBack = false;
+        try {
+          this._commitUsers((users) => {
+            users.list = users.list.filter((u) => u && u.id !== user.id);
+          });
+          userRolledBack = true;
+        } catch {}
+        if (userRolledBack) {
+          const invDoc = this.store.cache && this.store.cache.get('invites');
+          if (invDoc && isInvite(invDoc)) invDoc[token].usedBy = 'pending';
+          if (this.store.dirty) this.store.dirty.delete('invites');
+        }
+        throw Object.assign(
+          new Error(`Could not finalize invite claim on disk${flDone.error ? ': ' + flDone.error.message : ''}`),
+          { status: 500, flushError: flDone.error }
+        );
+      }
+    }
     return this.login(name, password);
   }
 
   // ---- Quick Connect (TV enters a code, phone approves) ----
-  qcCreate(deviceName = 'TV', ttlMs = QC_TTL_MS) {
+  qcCreate(deviceName = 'TV', ttlMs = QC_TTL_MS, opts = {}) {
     if (this.quickConnect.size >= 1000) {
       this.sweepQuickConnect();
       while (this.quickConnect.size >= 1000) {
@@ -920,7 +1073,9 @@ class Auth {
     do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (this.quickConnect.has(code));
     const secret = crypto.randomBytes(16).toString('hex');
     const ttl = Math.max(1000, Number(ttlMs) || QC_TTL_MS);
-    this.quickConnect.set(code, { createdAt: Date.now(), deviceName, token: null, secret, ttlMs: ttl });
+    const source = opts && opts.source ? String(opts.source) : 'triboon';
+    const creatorIp = opts && opts.creatorIp ? String(opts.creatorIp) : '';
+    this.quickConnect.set(code, { createdAt: Date.now(), deviceName, token: null, secret, ttlMs: ttl, source, creatorIp });
     return { code, secret, ttlMs: ttl };
   }
   _qcTtl(entry) {
@@ -956,9 +1111,26 @@ class Auth {
     e.token = this.signToken({ uid: u.id, role: u.role, scope: 'session', epoch: u.sessionEpoch || 0, sid: newSessionId() }, TOKEN_TTL_MS);
     return { ok: true, deviceName: e.deviceName };
   }
-  qcPoll(code) {
+  qcPoll(code, opts = {}) {
     const e = this._qcGet(code);
     if (!e) return { status: 'expired' };
+    if (opts && opts.expectedSource && e.source && e.source !== opts.expectedSource) {
+      return { status: 'expired' };
+    }
+    const providedSecret = opts && opts.secret != null ? String(opts.secret) : '';
+    if (providedSecret) {
+      const a = Buffer.from(providedSecret);
+      const b = Buffer.from(String(e.secret || ''));
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return { status: 'forbidden' };
+      }
+    } else if (opts && opts.requireSecretOrSameIp) {
+      // Legacy pre-v3.7.23 TV clients omit ?secret=: allow polling only from the exact same client IP
+      // that created the code, preventing cross-device/cross-IP token theft while preserving LAN compat.
+      if (!e.creatorIp || !opts.clientIp || String(opts.clientIp) !== String(e.creatorIp)) {
+        return { status: 'forbidden' };
+      }
+    }
     if (!e.token) return { status: 'pending' };
     const token = e.token;
     this.quickConnect.delete(code);
@@ -1103,9 +1275,23 @@ class SecureSettings {
     const { unreadable } = this._load();
     this._note(unreadable);
     if (unreadable) this._keepUnreadableCopy();
+    const hadPrev = this.store.cache && this.store.cache.has('settings');
+    const prevRaw = hadPrev ? this.store.cache.get('settings') : undefined;
+    const wasDirty = !!(this.store.dirty && this.store.dirty.has('settings'));
     this.store.write('settings', this._encrypt(settings));
-    this.store.flush(['settings']);
-    this.unreadable = false;
+    const fl = this.store.flush(['settings']);
+    if (fl && fl.ok === false) {
+      if (this.store.cache) {
+        if (hadPrev) this.store.cache.set('settings', prevRaw);
+        else this.store.cache.delete('settings');
+      }
+      if (!wasDirty && this.store.dirty) this.store.dirty.delete('settings');
+      throw Object.assign(
+        new Error(`Could not persist settings to disk${fl.error ? ': ' + fl.error.message : ''}`),
+        { status: 500, flushError: fl.error }
+      );
+    }
+    if (!this.store.freezeCriticalWrites) this.unreadable = false;
     return settings;
   }
   update(mutator) { return this.set(mutator(this.get())); }

@@ -81,7 +81,8 @@ class SharedCacheBudget {
 
   _isPlayheadWindow(owner, index) {
     const part = owner && owner.partSize;
-    const off = owner && Number(owner.lastPlaybackOffset);
+    if (!owner || owner.lastPlaybackOffset == null) return false;
+    const off = Number(owner.lastPlaybackOffset);
     if (!(part > 0) || !Number.isFinite(off) || off < 0) return false;
     const start = Math.floor(off / part);
     const keep = start + Math.max(4, Number(owner.readAhead) || 0);
@@ -391,6 +392,7 @@ class NzbFileStream {
   }
 
   _rememberSlice(i, from, buf) {
+    if (this._closed) return;
     this.sliceCache.set(i, { from, buf });
     while (this.sliceCache.size > 4) {
       const oldest = this.sliceCache.keys().next().value;
@@ -400,6 +402,7 @@ class NzbFileStream {
   }
 
   _fetchSegment(i, priority = 'playback', opts = {}) {
+    if (this._closed) return Promise.reject(abortError());
     const pin = opts.pin === true;
     const disk = getSegmentDisk();
     const msgId = this.segments[i] && this.segments[i].msgId;
@@ -410,17 +413,31 @@ class NzbFileStream {
     const signal = opts.signal || null;
     if (signalAborted(signal)) return Promise.reject(abortError());
     if (disk && disk.enabled && msgId) {
-      return disk.get(msgId).then((hit) => {
-        if (!hit || !hit.data || !hit.data.length) return this._fetchSegmentNet(i, priority, opts);
-        // Return the whole article. read() slices from `from` when the segment is in RAM.
-        // Returning a tail here as well would skip those bytes twice.
-        this._applyDiskMeta(hit);
-        markStart(hit.data, 0);
-        this._cachePut(i, hit.data, { persist: false, pin });
-        if (pin) disk.pin(msgId);
-        this.playbackStats.diskHits = (this.playbackStats.diskHits || 0) + 1;
-        return hit.data;
-      }).catch(() => this._fetchSegmentNet(i, priority, opts));
+      if (!this._diskInflight) this._diskInflight = new Map();
+      let diskJob = this._diskInflight.get(i);
+      if (!diskJob) {
+        diskJob = disk.get(msgId).then((hit) => {
+          if (this._closed) return null;
+          if (!hit || !hit.data || !hit.data.length) return null;
+          this._applyDiskMeta(hit);
+          markStart(hit.data, 0);
+          this._cachePut(i, hit.data, { persist: false, pin });
+          if (pin) disk.pin(msgId);
+          this.playbackStats.diskHits = (this.playbackStats.diskHits || 0) + 1;
+          return hit.data;
+        }).catch(() => null).finally(() => {
+          if (this._diskInflight && this._diskInflight.get(i) === diskJob) this._diskInflight.delete(i);
+        });
+        this._diskInflight.set(i, diskJob);
+      }
+      return diskJob.then((data) => {
+        if (this._closed || signalAborted(signal)) throw abortError();
+        if (data) {
+          if (pin) disk.pin(msgId);
+          return data;
+        }
+        return this._fetchSegmentNet(i, priority, opts);
+      });
     }
     return this._fetchSegmentNet(i, priority, opts);
   }
@@ -435,9 +452,11 @@ class NzbFileStream {
   }
 
   _fetchSegmentNet(i, priority = 'playback', opts = {}) {
+    if (this._closed) return Promise.reject(abortError());
     if (this.cache.has(i)) return Promise.resolve(this.cache.get(i));
     priority = this._laneFor(priority);
     const signal = opts.signal || null;
+    const pin = opts.pin === true;
     if (signalAborted(signal)) return Promise.reject(abortError());
     const skipDecoded = Math.max(0, Math.floor(Number(opts.skipDecoded) || 0));
     if (skipDecoded > 0) {
@@ -539,7 +558,7 @@ class NzbFileStream {
         dec = decode(raw);
         if (!dec.crcOk) throw new Error(`segment ${i} CRC mismatch`);
         if (dec.size !== null) this.size = dec.size;
-        this._cachePut(i, dec.data);
+        if (!this._closed) this._cachePut(i, dec.data, { pin });
         return markStart(dec.data, 0);
       }
       if (!dec.crcOk) throw new Error(`segment ${i} CRC mismatch`);
@@ -564,13 +583,25 @@ class NzbFileStream {
       if (skip > 0 && reusedFull && dec.data && skip < dec.data.length) {
         const tail = Buffer.from(dec.data.subarray(skip));
         this._rememberSlice(i, skip, tail);
+        // Keep slice-only caching for mid-segment seek expectations (e2e.test.js), while still
+        // persisting/pinning the full decoded segment to disk cache when enabled.
+        const disk = getSegmentDisk();
+        const mid = this.segments[i] && this.segments[i].msgId;
+        if (!this._closed && disk && disk.enabled && mid) {
+          disk.put(mid, dec.data, {
+            size: this.size,
+            partSize: this.partSize,
+            partOrigin: this._partOrigin,
+            pin,
+          });
+        }
         return markStart(tail, skip);
       }
       if (effectiveSkip > 0) {
-        this._rememberSlice(i, effectiveSkip, dec.data);
+        if (!this._closed) this._rememberSlice(i, effectiveSkip, dec.data);
         return markStart(dec.data, effectiveSkip);
       }
-      this._cachePut(i, dec.data);
+      if (!this._closed) this._cachePut(i, dec.data, { pin });
       return markStart(dec.data, 0);
     };
     let rec = this.inflight.get(i);
@@ -722,7 +753,9 @@ class NzbFileStream {
   }
 
   close() {
+    this._closed = true;
     this.cancelReadAhead();
+    if (this._diskInflight) this._diskInflight.clear();
     for (const rec of this.inflight.values()) {
       if (rec && rec.controller && !rec.controller.signal.aborted) {
         rec.yielded = true;
@@ -817,7 +850,7 @@ class NzbFileStream {
           // HTTP body short of its Content-Length and the player waited 30s for bytes that never
           // came. Fetch it once more on our own; if that fails too, fail loudly.
           try {
-            data = await this._fetchSegment(segIdx, activePriority, { signal, skipDecoded: wasCached ? 0 : from });
+            data = await this._fetchSegment(segIdx, activePriority, { signal, skipDecoded: wasCached ? 0 : from, pin: priority === 'seek' || opts.pin === true });
             err = null;
           } catch (e2) {
             if (aborted()) return;
@@ -922,6 +955,7 @@ class NzbFileStream {
         const dec = decode(raw);
         piece.crcOk = dec.crcOk;
         piece.intact = dec.intact;
+        piece.complete = dec.complete;
         const begin = dec.part && Number.isFinite(dec.part.begin) ? dec.part.begin : piece.slot;
         piece.offGrid = begin !== piece.slot;
         const from = Math.max(begin, start);

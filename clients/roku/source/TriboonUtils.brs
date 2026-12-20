@@ -623,6 +623,11 @@ function TriboonPreferredVodStream(baseOrigin as String, playRes as Object, star
     return { url: "", streamFormat: "hls" }
 end function
 
+' HLS session and keyframe requests both append raw values to an existing query.
+function TriboonUrlEncode(value as String) as String
+    return value.EncodeUriComponent()
+end function
+
 function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, startSec as Integer, allowHlsTs = true as Boolean) as Object
     list = []
     if playRes = invalid then return list
@@ -653,11 +658,15 @@ function TriboonOrderedVodStreams(baseOrigin as String, playRes as Object, start
         hlsBase = TriboonResolveUrl(baseOrigin, playRes.hlsUrl)
         sep = "?"
         if Instr(1, hlsBase, "?") > 0 then sep = "&"
+        psQ = ""
+        if Instr(1, hlsBase, "&ps=") = 0 and Instr(1, hlsBase, "?ps=") = 0 and playRes.sessionId <> invalid and playRes.sessionId.ToStr() <> ""
+            psQ = "&ps=" + TriboonUrlEncode(playRes.sessionId.ToStr())
+        end if
         startQ = ""
         if startSec > 1 then startQ = "&start=" + startSec.ToStr()
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + startQ, "hls")
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts" + startQ, "hls")
-        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "vod=1&noPad=1&transcode=1&height=1080&audioSafe=1&fmt=ts" + psQ + startQ, "hls")
+        TriboonAppendLiveCandidate(list, baseOrigin, hlsBase + sep + "audioSafe=1&fmt=ts" + psQ + startQ, "hls")
     end if
 
     ' 3. When connected to an older server (< v3.6.11, no fmt=ts MPEG-TS HLS), prefer direct streamUrl

@@ -2,6 +2,19 @@ import AVKit
 import SwiftUI
 import TriboonCore
 
+private extension View {
+    // Keep times readable over bright video without changing the seek bar or header layout.
+    func playerTimeContrast() -> some View {
+        foregroundStyle(Color.white)
+            .background {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.black.opacity(0.62))
+                    .padding(.horizontal, -7)
+                    .padding(.vertical, -3)
+            }
+    }
+}
+
 /// Quiet Graphite full-screen video loading screen matching `#playerLoader` in `web/index.html`.
 struct TVPlayerLoadingOverlay: View {
     let title: String
@@ -203,7 +216,7 @@ struct TVPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TVVideoLayerView(player: playback.player, aspectMode: appState.playerAspectMode)
+            TVVideoLayerView(playback: playback, aspectMode: appState.playerAspectMode)
                 .ignoresSafeArea()
 
             // Hidden focus anchor ONLY when OSD is collapsed AND no Skip button is active so pressing
@@ -477,7 +490,7 @@ struct TVPlayerView: View {
                         let endsStr = Self.epgTimeFormatter.string(from: Date().addingTimeInterval(remain))
                         Text("Ends at \(endsStr)")
                             .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(TVTheme.muted)
+                            .playerTimeContrast()
                             .lineLimit(1)
                     }
                 }
@@ -698,7 +711,7 @@ struct TVPlayerView: View {
 
     private var vodSeekBar: some View {
         let cur = max(0, playback.currentSeconds)
-        let dur = max(cur, playback.totalDurationSeconds)
+        let dur = playback.seekBarDurationSeconds
         let frac = dur > 1 ? min(1, max(0, cur / dur)) : 0
         let seekFocused = focusedControl == .seekBar
 
@@ -732,11 +745,11 @@ struct TVPlayerView: View {
                     HStack {
                         Text(formatTime(cur))
                             .font(.system(size: 19, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TVTheme.text)
+                            .playerTimeContrast()
                         Spacer()
-                        Text(dur > 1 ? formatTime(dur) : "--:--")
+                        Text(playback.totalDurationSeconds > 1 ? formatTime(dur) : "--:--")
                             .font(.system(size: 19, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(TVTheme.muted)
+                            .playerTimeContrast()
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1489,7 +1502,7 @@ struct TVLivePiPOverlay: View {
     var body: some View {
         VStack(spacing: 10) {
             ZStack(alignment: .topLeading) {
-                TVVideoLayerView(player: appState.playback.player)
+                TVVideoLayerView(playback: appState.playback)
                     .frame(width: 440, height: 248)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
@@ -1545,7 +1558,7 @@ struct TVLivePiPOverlay: View {
 /// Pure non-focusable AVPlayerLayer video surface for tvOS so Apple's hidden
 /// AVPlayerViewController never steals D-pad focus from our Quiet Graphite OSD or PiP controls.
 private struct TVVideoLayerView: UIViewRepresentable {
-    let player: AVPlayer
+    let playback: TriboonPlaybackCoordinator
     var aspectMode: String = "fit"
 
     private func applyGravity(to view: PlayerLayerUIView) {
@@ -1569,23 +1582,28 @@ private struct TVVideoLayerView: UIViewRepresentable {
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view = PlayerLayerUIView()
         view.backgroundColor = .black
-        view.playerLayer.player = player
+        view.playback = playback
+        playback.attachVideoLayer(view.playerLayer)
         applyGravity(to: view)
         return view
     }
 
     func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+        if uiView.playback !== playback {
+            uiView.playback?.detachVideoLayer(uiView.playerLayer)
+            uiView.playback = playback
+            playback.attachVideoLayer(uiView.playerLayer)
         }
         applyGravity(to: uiView)
     }
 
     static func dismantleUIView(_ uiView: PlayerLayerUIView, coordinator: ()) {
+        uiView.playback?.detachVideoLayer(uiView.playerLayer)
         uiView.playerLayer.player = nil
     }
 
     final class PlayerLayerUIView: UIView {
+        weak var playback: TriboonPlaybackCoordinator?
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
         var forceFourThree: Bool = false

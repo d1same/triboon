@@ -100,6 +100,20 @@ Source of truth in code:
 | XMLTV parsing responsiveness | `server/xmltv.js`, `server/xmltv-worker.js` |
 | Settings UI | `web/index.html` Streaming performance card |
 
+### Shared VOD mounts and encoder lifetime
+
+The mount can serve several screens. The server supplies the same playback ID
+(`ps`) on a play response's remux, transcode and HLS URLs. Preserve it across
+seeks. Each screen owns its FFmpeg request independently, while active
+requests for the same HLS window can share an encoder.
+
+The four-window HLS cap counts pending starts. A request that needs to replace
+an old window reserves a candidate and rechecks it after probing. A capacity
+refusal leaves the old segments available. If every initial request disconnects
+before receiving a playlist, retire that window and release its slot. Canceling
+a later refresh must preserve a reader that already received the playlist.
+Completed media stays available for seeks without keeping the child process.
+
 ## Live TV Startup And Retune
 
 Live TV has a separate rule from VOD: a silent or rejected provider channel must
@@ -383,14 +397,14 @@ reserve = ceil(usable * startupReservePct)
 perStreamBudget = floor((usable - reserve) / activeMounts)
 fairReadAhead = min(configured per-stream cap, max(4, perStreamBudget))
 targetReadAhead (Custom) = fairReadAhead
-targetReadAhead (Auto) = min(10, fairReadAhead), then:
+targetReadAhead (Auto) = floor 6 (`AUTO_BASE_CONNS`), scaling up to `autoCap` (up to 24), then:
   coverage = cached bytes AHEAD of the last player read / peak bitrate
   (tail warmup and old-seek bytes do not count)
-  starve = coverage < 20s and held 8s after the first 8s of Play
+  starve = coverage < 20s and held 8s after the first 8s of Play (or < 8s critical, immediate)
   fat = coverage > 75s and held 8s
-  Auto cap = max(10, ceil(peak Mbps / Mbps-per-connection)), up to 24
+  Auto cap = max(6, ceil(peak Mbps * 1.5 / derated Mbps-per-connection)), up to 24
   a starve may grow from leftover spare, then take at most 2 sockets from a
-    fat mount, never below 4, and at most once every 5s
+    fat mount, never below 6 (`AUTO_BASE_CONNS`), and at most once every 5s
   a new viewer first snaps to even share, then a fresh Play/resume may use
     leftover spare immediately so first picture fills faster
   leftover spare is not given to a healthy or fat Play after that burst
@@ -542,8 +556,10 @@ The title detail page has one extra startup optimization: once the current Play
 target is stable, the client asks `/api/prepare` to prepare the first viable
 ranked source in the background. Prepare reuses the same search/NZB warming
 path, walks only a small capped source slice to skip a bad top pick, mounts the
-first winner, and records it in `mountByUrl` without creating a play session or
-exposing a stream URL. A later Play still performs normal auth, policy, and
+first winner, and records it in `mountByUrl` without creating a play session.
+When direct play is safe, `devicePreloadMb > 0`, and profile maturity allows the
+title, `/api/prepare` may return a bounded `prefetch: { id, streamUrl, size, budgetMb }` target
+carrying `priority=read-ahead` (client-cooperative, not counted as an active viewer) so native TV shells can pre-cache opening bytes; otherwise no stream URL is returned. A later Play still performs normal auth, policy, and
 token creation, but the pipeline joins the finished prepared mount (or the
 in-flight prepare) instead of repeating source finding, first-article probe, mount, and
 health gate. That join stays valid after the 60-second search cache expires, so

@@ -91,6 +91,27 @@
     return parsed.href;
   }
 
+  function hasExplicitShift(value) {
+    return value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value));
+  }
+
+  function stripSubtitleShift(urlStr) {
+    if (!urlStr) return { url: '', urlShift: null };
+    try {
+      const parsed = new URL(String(urlStr));
+      const rawShift = parsed.searchParams.get('shift');
+      let urlShift = null;
+      if (rawShift !== null && rawShift !== '') {
+        const n = Number(rawShift);
+        if (Number.isFinite(n)) urlShift = n;
+      }
+      if (parsed.searchParams.has('shift')) parsed.searchParams.delete('shift');
+      return { url: parsed.href, urlShift };
+    } catch {
+      return { url: String(urlStr), urlShift: null };
+    }
+  }
+
   function sanitizeVodPayload(raw) {
     const payload = parsePayload(raw, 'Video');
     const url = safeHttpUrl(payload.url, true);
@@ -98,7 +119,14 @@
     payload.url = url;
     if (payload.remuxUrl) payload.remuxUrl = safeHttpUrl(payload.remuxUrl, true);
     if (payload.transcodeUrl) payload.transcodeUrl = safeHttpUrl(payload.transcodeUrl, true);
-    if (payload.subtitleUrl) payload.subtitleUrl = safeHttpUrl(payload.subtitleUrl, true);
+    if (payload.subtitleUrl) {
+      const cleanSub = safeHttpUrl(payload.subtitleUrl, true);
+      const stripped = stripSubtitleShift(cleanSub);
+      payload.subtitleUrl = stripped.url;
+      if (!hasExplicitShift(payload.subtitleShift) && stripped.urlShift !== null) {
+        payload.subtitleShift = stripped.urlShift;
+      }
+    }
     if (Array.isArray(payload.subtitleChoices)) {
       payload.subtitleChoices = sanitizeSubtitleChoices(payload.subtitleChoices);
     }
@@ -115,11 +143,17 @@
       if (c.rel) out.rel = String(c.rel).slice(0, 200);
       if (c.action) out.action = String(c.action).slice(0, 40);
       if (c.lang) out.lang = String(c.lang).slice(0, 24);
+      let urlShift = null;
       if (c.url) {
         const clean = safeHttpUrl(c.url, true);
-        if (clean) out.url = clean;
+        if (clean) {
+          const stripped = stripSubtitleShift(clean);
+          out.url = stripped.url;
+          urlShift = stripped.urlShift;
+        }
       }
-      if (Number.isFinite(Number(c.shift))) out.shift = Number(c.shift);
+      if (hasExplicitShift(c.shift)) out.shift = Number(c.shift);
+      else if (urlShift !== null) out.shift = urlShift;
       return out.label ? out : null;
     }).filter(Boolean);
   }
@@ -143,6 +177,7 @@
         if (!Number.isFinite(idx) || !name) return null;
         return {
           idx: Math.floor(idx),
+          chid: String((ch && (ch.chid || ch.id)) || '').slice(0, 128),
           name,
           group: String((ch && ch.group) || '').slice(0, 60),
           fav: !!(ch && ch.fav),
@@ -250,12 +285,16 @@
     updateActiveSubtitle(raw) {
       try {
         const p = parsePayload(raw, 'Subtitle');
-        const url = p.subtitleUrl ? safeHttpUrl(p.subtitleUrl, true) : '';
+        const cleanSub = p.subtitleUrl ? safeHttpUrl(p.subtitleUrl, true) : '';
+        const stripped = stripSubtitleShift(cleanSub);
+        const shift = hasExplicitShift(p.subtitleShift)
+          ? Number(p.subtitleShift)
+          : (stripped.urlShift !== null ? stripped.urlShift : 0);
         return postNative('active_subtitle', {
           subtitleRel: String(p.subtitleRel || ''),
-          subtitleUrl: url,
+          subtitleUrl: stripped.url,
           subtitleLabel: String(p.subtitleLabel || ''),
-          subtitleShift: Number.isFinite(Number(p.subtitleShift)) ? Number(p.subtitleShift) : 0,
+          subtitleShift: shift,
         });
       } catch { return false; }
     },
@@ -377,7 +416,7 @@
         case 'live_closed': callPage('__tvNativeLiveClosed', []); break;
         case 'live_error': callPage('__tvNativeLiveError', [playerErrorText(event)]); break;
         case 'live_zap': callPage('__tvNativeLiveZap', [Number(event.direction) >= 0 ? 1 : -1]); break;
-        case 'live_select': callPage('__tvNativeLiveSelect', [Number(event.idx)]); break;
+        case 'live_select': callPage('__tvNativeLiveSelect', [Number(event.idx), String(event.chid || '')]); break;
         case 'live_guide': callPage('__tvNativeLiveGuide', []); break;
         case 'guide_closed': callPage('__tvNativeGuideClosed', []); break;
         case 'live_fav': callPage('__tvNativeLiveFav', [!!event.on]); break;

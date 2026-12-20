@@ -20,7 +20,7 @@
         parsed.port = '7777';
       }
       return parsed.origin;
-    } catch {
+    } catch (_e) {
       return '';
     }
   }

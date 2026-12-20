@@ -526,6 +526,70 @@ test('pipeline: a wanted episode matches a season PACK or covering RANGE (season
     'a combined episode file remains selectable for every episode its range covers');
 });
 
+test('episode identity: search, NZB and debrid agree on older TV lists, ranges, specials and verbose names', () => {
+  const { releaseMatches } = require('../server/pipeline');
+  const { pickPrimaryFile, releaseNamesExactEpisode } = require('../server/nzb');
+  const { pickDebridFile } = require('../server/debrid');
+  const wanted = parseWantedTitle('The Office S01E02');
+  const wantedEpisode = { s: 1, e: 2 };
+  const opts = { wantedEpisode, releaseName: 'The.Office.S01.COMPLETE' };
+  const file = (name, size = 300e6) => ({ name, size, subject: '"' + name + '" yEnc', segments: [{ bytes: size }] });
+  const larger = file('The.Office.Season.1.Episode.3.mkv', 500e6);
+  for (const token of ['01x02', 'Season.1.Episode.2', 'S01.720p.EP02', 'S01E01E02E04', 'S01E01-S01E08', 'S01E01-E08']) {
+    const name = 'The.Office.' + token + '.1080p.mkv';
+    const good = file(name), files = [larger, good];
+    assert.ok(releaseMatches(name, wanted), name);
+    assert.strictEqual(pickPrimaryFile({ files }, opts), good, name);
+    assert.strictEqual(pickDebridFile(files, wantedEpisode).name, name);
+  }
+  for (const token of ['01x03', 'Season.1.Episode.3', 'S01.720p.EP03', 'S01E01E03', 'S01E03E04E05',
+    'S01E03-S01E08', 'S01E01-S02E08', 'S01E020', 'S00E02']) {
+    const name = 'The.Office.' + token + '.1080p.mkv', files = [file(name)];
+    assert.ok(!releaseMatches(name, wanted), name);
+    assert.throws(() => pickPrimaryFile({ files }, opts), { code: 'EPISODE_SELECTION' }, name);
+    assert.strictEqual(pickDebridFile(files, wantedEpisode), null, name);
+  }
+  assert.ok(!releaseNamesExactEpisode('Show.S01E01-S01E08', 1, 2));
+  assert.ok(!releaseNamesExactEpisode('Show.S01E01E02E04', 1, 2));
+  assert.ok(releaseMatches('The.Office.00x02.1080p', parseWantedTitle('The Office S00E02')));
+  assert.strictEqual(pickDebridFile([file('Season 0/Episode 2.mkv'), larger], { s: 0, e: 2 }).name, 'Season 0/Episode 2.mkv');
+  assert.strictEqual(pickDebridFile([file('The.Office.S01E01-E08/The.Office.S01E03.mkv')], wantedEpisode), null);
+  assert.strictEqual(pickDebridFile([file('The.Office.S01E01-E08/abc.mkv'), file('The.Office.S01E01-E08/def.mkv')], wantedEpisode), null);
+  assert.strictEqual(pickDebridFile([file('Season 2/abc.mkv')], wantedEpisode), null);
+  assert.strictEqual(pickDebridFile([file('Season 1/abc.mkv')], wantedEpisode).name, 'Season 1/abc.mkv');
+  assert.strictEqual(pickDebridFile([file('Episode 2.mkv')], wantedEpisode).name, 'Episode 2.mkv');
+  assert.strictEqual(pickDebridFile([file('Episode 3.mkv')], wantedEpisode), null);
+  assert.strictEqual(pickDebridFile([file('9cf1048b.mkv')], wantedEpisode).name, '9cf1048b.mkv');
+});
+
+test('episode identity: archive and debrid sidecars reject other episodes even under a range folder', async () => {
+  const { mountNzb } = require('../server/archive');
+  const { pickDebridSubtitles } = require('../server/debrid');
+  const wantedEpisode = { s: 1, e: 2 };
+  const video = 'The_Office_S01E02_1080p.mkv';
+  const right = ['The_Office_S01E02_eng.srt', 'The.Office.01x02.es.srt', 'The.Office.S01E01-E03.fr.srt', 'English.srt'];
+  const wrong = ['The_Office_S01E03_eng.srt', 'The.Office.Season.1.Episode.3.fr.srt', 'The.Office.S01E01E03.de.srt'];
+  const names = [video, ...right, ...wrong];
+  const { nzb, articles } = nzbFor(names.map((name) => ({ name, data: Buffer.alloc(name === video ? 16000 : 7000) })), 32000, 'office');
+  const vf = await mountNzb({ body: async (id) => articles.get(id) }, nzb, { wantedEpisode });
+  try {
+    assert.deepStrictEqual(vf.releaseSubs.map((f) => f.name).sort(), [...right].sort());
+  } finally { vf.cancelReadAhead(); }
+  const files = names.map((name) => ({ path: 'The.Office.S01E01-E08/Subs/' + name, size: 7000 }));
+  files.push({ path: 'Season 2/Subs/English.srt', size: 7000 });
+  assert.deepStrictEqual(pickDebridSubtitles(files, video, wantedEpisode).map((f) => f.name).sort(), [...right].sort());
+});
+
+test('episode identity: only a covering collection gets a size exemption or a two-part boost', () => {
+  const score = (token) => scoreRelease({ name: 'The.Office.' + token + '.1080p.WEB-DL', sizeBytes: 40e9 },
+    { maxSizeGb1080: 20, wantedEpisode: { s: 1, e: 2, eTo: 3 } });
+  assert.ok(score('S01E01-S01E08').score > -5000);
+  assert.ok(score('S01E01E03').score < -5000);
+  assert.ok(score('S01.720p.E02').score < -5000);
+  assert.ok(score('S01E01-S01E08').reasons.some((r) => /whole two-part episode/.test(r)));
+  assert.ok(!score('S01E02E04').reasons.some((r) => /whole two-part episode/.test(r)));
+});
+
 test('pipeline: loose-pack probe and mount selection require one exact requested episode', () => {
   const { parseNzb, pickPrimaryFile } = require('../server/nzb');
   const { firstProbeMsgId } = require('../server/pipeline');
@@ -1134,6 +1198,86 @@ test('subs: ranking respects forced + SDH preference; declared encoding honored'
   assert.strictEqual(decodeSubtitleBuffer(Buffer.from('café', 'utf8'), '', 'UTF-8'), 'café', 'declared UTF-8 passes through');
 });
 
+test('opensubs: translated double episodes allow a card label only with an exact file match', () => {
+  const { rankSubs, usableVariants, hasConfidentAutoPick } = require('../server/opensubs');
+  const opts = { releaseName: 'The.Office.US.S04E05E06.Launch.Party', season: 4, episode: 5, cardEpisode: 3 };
+  const row = (ep, hash) => ({
+    id: ep, display: 'The.Office.US.S04E0' + ep, format: 'srt',
+    url: 'opensubtitles:' + ep, _provider: 'opensubtitles', moviehashMatch: hash,
+  });
+  const menu = (...rows) => usableVariants(rankSubs(rows, opts.releaseName, opts), opts);
+  const exact = menu(row(5, false), row(3, true));
+  assert.strictEqual(exact[0].raw.id, 3);
+  assert.deepStrictEqual(exact.filter(x => x.selected).map(x => x.raw.id), [3]);
+  assert.ok(hasConfidentAutoPick(menu(row(3, true)), opts));
+  assert.ok(!hasConfidentAutoPick(menu(row(3, false)), opts));
+  assert.ok(!hasConfidentAutoPick(menu(row(2, true)), opts));
+  assert.ok(!hasConfidentAutoPick(menu(row(3, true)), { ...opts, cardEpisode: null }));
+  assert.deepStrictEqual(menu(row(5, false), row(3, false)).map(x => x.raw.id), [5]);
+});
+
+test('opensubs: numbered episodes use the series parent ID, while movie and standalone episode IDs stay direct', () => {
+  const { _osSearchUrl } = require('../server/opensubs');
+  const series = _osSearchUrl({ imdbId: 'tt0386676', query: 'The Office', season: 1, episode: 1 }).searchParams;
+  assert.strictEqual(Number(series.get('parent_imdb_id')), 386676);
+  assert.strictEqual(series.has('imdb_id'), false);
+  assert.strictEqual(series.get('season_number'), '1');
+  assert.strictEqual(series.get('episode_number'), '1');
+  const special = _osSearchUrl({ tmdbId: '2316', query: 'The Office', season: 0, episode: 3 }).searchParams;
+  assert.strictEqual(special.get('parent_tmdb_id'), '2316');
+  assert.strictEqual(special.has('tmdb_id'), false);
+  assert.strictEqual(special.get('season_number'), '0');
+  assert.strictEqual(special.get('episode_number'), '3');
+
+  const movie = _osSearchUrl({ tmdbId: '12345', query: 'Movie' }).searchParams;
+  assert.strictEqual(movie.get('tmdb_id'), '12345');
+  assert.strictEqual(movie.has('parent_tmdb_id'), false);
+  const standalone = _osSearchUrl({ imdbId: 'tt0991234', query: 'The Office' }).searchParams;
+  assert.strictEqual(standalone.get('imdb_id'), '0991234');
+  assert.strictEqual(standalone.has('parent_imdb_id'), false);
+  assert.strictEqual(standalone.has('episode_number'), false);
+});
+
+test('opensubs: primary and title fallback reject another series with the same name and episode number', async () => {
+  const { osSearch } = require('../server/opensubs');
+  const row = (id, details) => ({
+    id: String(id),
+    attributes: { release: 'The.Office.S01E01.WEB-DL', files: [{ file_id: id }], feature_details: details },
+  });
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    const params = new URL(req.url, 'http://127.0.0.1').searchParams;
+    seen.push(params);
+    const byTitle = params.has('query');
+    const imdb = params.has('parent_imdb_id');
+    const data = imdb ? [
+      row(1, { parent_imdb_id: 'tt0290978' }),
+      row(2, { parent_imdb_id: 386676, imdb_id: 666001 }),
+      row(3, { parent_imdb_id: 'tt00386676' }),
+      row(4, undefined),
+    ] : byTitle ? [
+      row(5, { parent_tmdb_id: '9999' }),
+      row(6, { parent_tmdb_id: 2316, tmdb_id: 666002 }),
+      row(7, { parent_tmdb_id: '002316' }),
+      row(8, { episode_number: 1 }),
+    ] : [row(9, { parent_tmdb_id: 9999 })];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const opts = { apiKey: 'fixture', base: `http://127.0.0.1:${srv.address().port}`, query: 'The Office S01E01', season: 1, episode: 1, attempts: 1 };
+    const primary = await osSearch({ ...opts, imdbId: 'tt0386676' });
+    assert.deepStrictEqual(primary.map(r => r.id), ['2', '3', '4']);
+    assert.strictEqual(seen.length, 1, 'good matches should avoid an extra provider request');
+    const fallback = await osSearch({ ...opts, tmdbId: '2316' });
+    assert.deepStrictEqual(fallback.map(r => r.id), ['6', '7', '8']);
+    assert.strictEqual(seen.length, 3, 'a page of mismatches is a miss and should trigger the title fallback');
+    assert.strictEqual(seen[1].get('parent_tmdb_id'), '2316');
+    assert.ok(seen[2].has('query') && !seen[2].has('parent_tmdb_id'));
+  } finally { await new Promise((resolve) => srv.close(resolve)); }
+});
+
 test('opensubs: osSearch falls back to a TITLE query when an id-keyed search returns nothing', async () => {
   const { osSearch } = require('../server/opensubs');
   const seen = [];
@@ -1142,7 +1286,7 @@ test('opensubs: osSearch falls back to a TITLE query when an id-keyed search ret
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     seen.push(u.search);
-    const hasId = u.searchParams.has('tmdb_id') || u.searchParams.has('imdb_id');
+    const hasId = ['tmdb_id', 'imdb_id', 'parent_tmdb_id', 'parent_imdb_id'].some(k => u.searchParams.has(k));
     const hasQuery = u.searchParams.has('query');
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ data: (!hasId && hasQuery)
@@ -1156,6 +1300,7 @@ test('opensubs: osSearch falls back to a TITLE query when an id-keyed search ret
     assert.equal(out.length, 1, 'the title fallback returned the subtitle the id search missed');
     assert.equal(seen.length, 2, 'searched twice: id first, then title fallback');
     assert.ok(seen[0].includes('tmdb_id=281666'), 'first search keyed on the tmdb id');
+    assert.strictEqual(new URLSearchParams(seen[0]).get('parent_tmdb_id'), '281666', 'the ID belongs to the show');
     assert.ok(seen[1].includes('query=') && !seen[1].includes('tmdb_id'), 'fallback dropped the id and used the title');
   } finally { srv.close(); }
 });
@@ -2967,7 +3112,7 @@ test('pipeline: catalog identity drops a tagged remake from a title-only warmup'
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/rss+xml' });
     res.end(rssFor([
-      { name: 'The.Office.S01E01.1080p.WEB-DL-NTb', url: 'http://x/us', size: 2e9, imdb: '0386679' },
+      { name: 'The.Office.S01E01.1080p.WEB-DL-NTb', url: 'http://x/us', size: 2e9, imdb: '0386676' },
       { name: 'The.Office.S01E01.1080p.AMZN.WEB-DL-HONE', url: 'http://x/remake', size: 3e9, imdb: '31806028' },
       { name: 'The.Office.2024.S01E01.2160p.AMZN.WEB-DL-HONE', url: 'http://x/remake-year', size: 4e9 },
     ]));
@@ -2983,7 +3128,7 @@ test('pipeline: catalog identity drops a tagged remake from a title-only warmup'
     assert.ok(warm.candidates.some((c) => c.name.includes('WEB-DL-HONE')),
       'yearless remake filename still survives a year-only warmup');
     const play = await pipeline.search(
-      { q: 'The Office', season: 1, ep: 1, imdbid: 'tt0386679' },
+      { q: 'The Office', season: 1, ep: 1, imdbid: 'tt0386676' },
       { wantedYear: 2005 }
     );
     const names = play.candidates.map((c) => c.name);

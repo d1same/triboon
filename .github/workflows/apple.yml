@@ -16,7 +16,7 @@ on:
       submit_app_store:
         description: 'Automatically submit uploaded build(s) to App Store Review (iPhone, iPad & Apple TV)'
         type: boolean
-        default: true
+        default: false
       platform:
         description: 'Which Apple target(s) to upload to TestFlight'
         type: choice
@@ -129,7 +129,7 @@ jobs:
   testflight-upload:
     name: Upload to TestFlight & submit to App Store
     needs: [apple-build]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.upload_testflight || inputs.submit_app_store))
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && (inputs.upload_testflight || inputs.submit_app_store))
     runs-on: macos-26
     timeout-minutes: 45
     environment: release
@@ -158,6 +158,8 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_API_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
           EVENT_NAME: ${{ github.event_name }}
+          REPO_NAME: ${{ github.repository }}
+          RELEASE_REF: ${{ github.ref }}
         run: |
           missing=""
           for v in APPLE_TEAM_ID ASC_KEY_ID ASC_ISSUER_ID ASC_API_KEY_P8_B64; do
@@ -166,11 +168,11 @@ jobs:
             fi
           done
           if [ -n "$missing" ]; then
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-              echo "Missing required GitHub secret(s):$missing (see clients/apple/TESTFLIGHT_SETUP.md)"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] || { [ "$EVENT_NAME" = "push" ] && [ "$REPO_NAME" = "d1same/triboon" ] && [[ "$RELEASE_REF" == refs/tags/v* ]]; }; then
+              echo "::error::Missing required GitHub secret(s):$missing (see clients/apple/TESTFLIGHT_SETUP.md)"
               exit 1
             fi
-            echo "::notice::Apple TestFlight secrets not configured ($missing); skipping automatic TestFlight upload on tag push."
+            echo "::notice::Apple TestFlight secrets not configured ($missing); skipping automatic TestFlight upload on fork tag push."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -179,14 +181,14 @@ jobs:
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Install XcodeGen and generate project
-        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight)
+        if: steps.check_secrets.outputs.ready == 'true' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight))
         working-directory: clients/apple
         run: |
           brew install xcodegen
           xcodegen generate
 
       - name: Write App Store Connect ExportOptions.plist
-        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight)
+        if: steps.check_secrets.outputs.ready == 'true' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight))
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -212,7 +214,7 @@ jobs:
           EOF
 
       - name: Archive and upload TriboonIOS (iPhone & iPad) to TestFlight
-        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'ios')
+        if: steps.check_secrets.outputs.ready == 'true' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight)) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'ios')
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -240,7 +242,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Archive and upload TriboonTV (Apple TV) to TestFlight
-        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.upload_testflight) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'tvos')
+        if: steps.check_secrets.outputs.ready == 'true' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.upload_testflight)) && ((inputs.platform || 'both') == 'both' || inputs.platform == 'tvos')
         working-directory: clients/apple
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -268,7 +270,7 @@ jobs:
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Submit iPhone, iPad & Apple TV to App Store Review
-        if: steps.check_secrets.outputs.ready == 'true' && (startsWith(github.ref, 'refs/tags/v') || inputs.submit_app_store)
+        if: steps.check_secrets.outputs.ready == 'true' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.submit_app_store))
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}

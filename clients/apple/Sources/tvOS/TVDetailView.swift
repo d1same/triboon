@@ -18,8 +18,8 @@ struct TVDetailView: View {
     @State private var episodes: [TMDBEpisode] = []
     @State private var localEpisodesBySeason: [Int: [LocalItem]] = [:]
     @State private var isLoadingLocalEpisodes = false
-    @State private var sources: [SourceCandidate] = []
-    @State private var isLoadingSources = false
+    @State private var catalogSources = CatalogSources()
+    @State private var seasonRequestID = UUID()
     @State private var showSourcesSheet = false
     @State private var seasonTask: Task<Void, Never>?
     @State private var prepareTask: Task<Void, Never>?
@@ -54,6 +54,21 @@ struct TVDetailView: View {
 
     private var shown: TMDBTitle { detail ?? item }
     private var hasRealTMDBId: Bool { item.id > 0 }
+
+    private func sourceKey(season: Int?, episode: Int?) -> String? {
+        let prefix = "\(appState.activeProfileId):\(shown.id)"
+        if !shown.isTV { return "\(prefix):movie" }
+        guard let season, let episode else { return nil }
+        return "\(prefix):s\(season)e\(episode)"
+    }
+
+    private var activeSourceKey: String? {
+        sourceKey(season: selectedSeason, episode: activeTVTargetEpisode?.episodeNumber)
+    }
+
+    private var sources: [SourceCandidate] { catalogSources.candidates(for: activeSourceKey) }
+    private var isLoadingSources: Bool { catalogSources.isLoading(activeSourceKey) }
+    private var isComingSoon: Bool { catalogSources.isComingSoon(activeSourceKey) }
 
     private var resolvedBackdropURL: URL? {
         if let bg = shown.backdropURL(size: "w1280") { return bg }
@@ -274,6 +289,10 @@ struct TVDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showSourcesSheet) {
             sourcesPickerSheet
+                .task(id: activeSourceKey) {
+                    guard sources.isEmpty, !isLoadingSources, !isComingSoon else { return }
+                    await loadSources(season: shown.isTV ? selectedSeason : nil, episode: activeTVTargetEpisode?.episodeNumber)
+                }
         }
         .task(id: "\(item.id)|\(localSource?.libId ?? "")|\(localSource?.item.idx ?? -1)") {
             playFocused = true
@@ -290,7 +309,7 @@ struct TVDetailView: View {
                     return
                 }
                 isLoadingLocalEpisodes = true
-                async let localEpsTask = try? api.fetchLibraryItems(libId: loc.libId, offset: 0, limit: 300, showIdx: loc.item.idx)
+                async let localEpsTask = try? api.fetchShowEpisodes(libId: loc.libId, showIdx: loc.item.idx)
                 async let tmdbDetailTask: TMDBTitle? = hasRealTMDBId ? (try? await api.fetchTMDBDetail(mediaType: "tv", tmdbId: item.id)) : nil
 
                 let (localResp, loadedDetail) = await (localEpsTask, tmdbDetailTask)
@@ -299,7 +318,7 @@ struct TVDetailView: View {
                 if let loadedDetail { detail = loadedDetail }
 
                 var grouped: [Int: [LocalItem]] = [:]
-                for ep in (localResp?.items ?? []) {
+                for ep in (localResp ?? []) {
                     grouped[ep.s ?? 1, default: []].append(ep)
                 }
                 for key in grouped.keys {
@@ -353,7 +372,7 @@ struct TVDetailView: View {
                 selectedSeason = initialSeason
                 expandedSeasonNumber = seasons.count == 1 ? initialSeason : nil
                 await loadSeason(initialSeason)
-                if !Task.isCancelled, let targetEp = activeTVTargetEpisode {
+                if !Task.isCancelled, selectedSeason == initialSeason, let targetEp = activeTVTargetEpisode {
                     await loadSources(season: initialSeason, episode: targetEp.episodeNumber)
                     schedulePrepare(season: initialSeason, episode: targetEp.episodeNumber, resumeSeconds: tvTargetResumeRow?.position ?? 0)
                 }
@@ -522,33 +541,39 @@ struct TVDetailView: View {
         }
     }
 
-    private func startPrimaryMoviePlay(resumeAt: Double) {
+    private func startPrimaryMoviePlay(resumeAt: Double, startFraction: Double = 0) {
         if let loc = localSource {
-            Task { await appState.playLocalItem(libId: loc.libId, item: loc.item, resumeAt: resumeAt) }
+            Task { await appState.playLocalItem(libId: loc.libId, item: loc.item, resumeAt: resumeAt, startFraction: startFraction) }
             return
         }
+        guard !isComingSoon else { return }
         Task {
             await appState.playCatalogMovie(
                 shown,
                 resumeAt: resumeAt,
+                startFraction: startFraction,
                 preferResolutionRank: appState.preferredQualityRank
             )
         }
     }
 
-    private func startEpisodePlay(_ ep: TMDBEpisode, resumeAt: Double) {
+    private func startEpisodePlay(_ ep: TMDBEpisode, resumeAt: Double, startFraction: Double = 0) {
         if let loc = localSource, let localEp = localEpisodeItem(season: selectedSeason, episodeNumber: ep.episodeNumber) {
-            Task { await appState.playLocalItem(libId: loc.libId, item: localEp, resumeAt: resumeAt) }
+            Task { await appState.playLocalItem(libId: loc.libId, item: localEp, resumeAt: resumeAt, startFraction: startFraction) }
             return
         }
-        guard hasRealTMDBId else { return }
+        let season = selectedSeason
+        guard hasRealTMDBId, (ep.seasonNumber ?? season) == season,
+              !catalogSources.isComingSoon(sourceKey(season: season, episode: ep.episodeNumber)) else { return }
         Task {
+            guard season == selectedSeason else { return }
             await appState.playCatalogEpisode(
                 show: shown,
-                season: selectedSeason,
+                season: season,
                 episode: ep,
                 seasonEpisodes: episodes,
                 resumeAt: resumeAt,
+                startFraction: startFraction,
                 preferResolutionRank: appState.preferredQualityRank
             )
         }
@@ -559,10 +584,13 @@ struct TVDetailView: View {
         let watched = hasRealTMDBId && appState.isWatched(shown)
 
         return HStack(spacing: 14) {
-            if !shown.isTV {
+            if localSource == nil && isComingSoon {
+                Label("Coming Soon", systemImage: "calendar")
+                    .foregroundStyle(TVTheme.muted)
+            } else if !shown.isTV {
                 let resRow = movieResumeRow
                 Button {
-                    startPrimaryMoviePlay(resumeAt: resRow?.position ?? 0)
+                    startPrimaryMoviePlay(resumeAt: resRow?.position ?? 0, startFraction: resRow?.resumeFraction ?? 0)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "play.fill")
@@ -589,7 +617,7 @@ struct TVDetailView: View {
             } else if let targetEp = activeTVTargetEpisode {
                 let resRow = tvTargetResumeRow
                 Button {
-                    startEpisodePlay(targetEp, resumeAt: resRow?.position ?? 0)
+                    startEpisodePlay(targetEp, resumeAt: resRow?.position ?? 0, startFraction: resRow?.resumeFraction ?? 0)
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: "play.fill")
@@ -629,18 +657,9 @@ struct TVDetailView: View {
             }
 
             // Sources / Versions drawer button (matches screenshots/title.webp ≡ icon next to Play)
-            if hasRealTMDBId {
+            if hasRealTMDBId && activeSourceKey != nil {
                 Button {
                     showSourcesSheet = true
-                    if sources.isEmpty && !isLoadingSources {
-                        Task {
-                            if shown.isTV, let ep = activeTVTargetEpisode {
-                                await loadSources(season: selectedSeason, episode: ep.episodeNumber)
-                            } else {
-                                await loadSources(season: nil, episode: nil)
-                            }
-                        }
-                    }
                 } label: {
                     Image(systemName: "list.bullet")
                 }
@@ -785,18 +804,24 @@ struct TVDetailView: View {
                         ForEach(episodes) { ep in
                             let epRow = episodeWatchRowForUI(ep)
                             let epWatched = isEpisodeWatchedForUI(ep)
+                            let comingSoon = localSource == nil && catalogSources.isComingSoon(sourceKey(season: selectedSeason, episode: ep.episodeNumber))
                             Button {
-                                startEpisodePlay(ep, resumeAt: (epRow?.isResumable == true) ? (epRow?.position ?? 0) : 0)
+                                startEpisodePlay(
+                                    ep,
+                                    resumeAt: (epRow?.isResumable == true) ? (epRow?.position ?? 0) : 0,
+                                    startFraction: (epRow?.isResumable == true) ? (epRow?.resumeFraction ?? 0) : 0
+                                )
                             } label: {
                                 TVLandscapeCard(
                                     title: "E\(ep.episodeNumber) · \(ep.displayName)",
-                                    subtitle: epWatched ? "Watched" : (ep.runtime.map { "\($0)m" } ?? ep.airDate),
+                                    subtitle: comingSoon ? "Coming Soon" : (epWatched ? "Watched" : (ep.runtime.map { "\($0)m" } ?? ep.airDate)),
                                     imageURL: episodeStillURL(for: ep),
                                     progress: epRow?.isResumable == true ? epRow?.progress : (epWatched ? 1.0 : nil),
                                     cardWidth: appState.landscapeCardWidth
                                 )
                             }
                             .buttonStyle(TVQuietCardButtonStyle())
+                            .disabled(comingSoon)
                             .contextMenu {
                                 Button {
                                     startEpisodePlay(ep, resumeAt: 0)
@@ -832,7 +857,7 @@ struct TVDetailView: View {
                     Text("Versions & Sources")
                         .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(TVTheme.text)
-                    Text(shown.isTV && episodes.first != nil ? "\(shown.displayTitle) · S\(selectedSeason)E\(episodes.first!.episodeNumber)" : shown.displayTitle)
+                    Text(activeTVTargetEpisode.map { "\(shown.displayTitle) · S\(selectedSeason)E\($0.episodeNumber)" } ?? shown.displayTitle)
                         .font(.callout)
                         .foregroundStyle(TVTheme.muted)
                 }
@@ -857,6 +882,8 @@ struct TVDetailView: View {
                         .foregroundStyle(TVTheme.muted)
                 }
                 .padding(.top, 40)
+            } else if isComingSoon {
+                Text("Coming Soon").foregroundStyle(TVTheme.muted)
             } else if sources.isEmpty {
                 Text("No versions returned right now. Press Play to auto-pick the best available stream.")
                     .font(.callout)
@@ -866,20 +893,29 @@ struct TVDetailView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(sources) { cand in
+                            let listedKey = activeSourceKey
                             Button {
                                 showSourcesSheet = false
                                 Task {
-                                    if shown.isTV, let ep = activeTVTargetEpisode {
+                                    guard let listedKey, listedKey == activeSourceKey, !isComingSoon else { return }
+                                    if shown.isTV {
+                                        guard let ep = activeTVTargetEpisode else { return }
                                         await appState.playCatalogEpisode(
                                             show: shown,
                                             season: selectedSeason,
                                             episode: ep,
                                             seasonEpisodes: episodes,
                                             resumeAt: tvTargetResumeRow?.position ?? 0,
+                                            startFraction: tvTargetResumeRow?.resumeFraction ?? 0,
                                             pickKey: cand.pickKey
                                         )
                                     } else {
-                                        await appState.playCatalogMovie(shown, resumeAt: movieResumeRow?.position ?? 0, pickKey: cand.pickKey)
+                                        await appState.playCatalogMovie(
+                                            shown,
+                                            resumeAt: movieResumeRow?.position ?? 0,
+                                            startFraction: movieResumeRow?.resumeFraction ?? 0,
+                                            pickKey: cand.pickKey
+                                        )
                                     }
                                 }
                             } label: {
@@ -966,14 +1002,16 @@ struct TVDetailView: View {
     }
 
     private func loadSeason(_ num: Int) async {
-        guard let api = appState.api else { return }
+        guard !Task.isCancelled, selectedSeason == num, let api = appState.api else { return }
+        let id = UUID()
+        seasonRequestID = id
         if localSource != nil {
             let localEps = localEpisodesBySeason[num] ?? []
             let tmdbSeason: TMDBSeasonDetail? = hasRealTMDBId
                 ? (try? await api.fetchTMDBSeason(tmdbId: item.id, season: num))
                 : nil
-            guard !Task.isCancelled else { return }
-            let tmdbByEp = Dictionary(uniqueKeysWithValues: (tmdbSeason?.episodes ?? []).map { ($0.episodeNumber, $0) })
+            guard !Task.isCancelled, seasonRequestID == id, selectedSeason == num else { return }
+            let tmdbByEp = Dictionary((tmdbSeason?.episodes ?? []).map { ($0.episodeNumber, $0) }, uniquingKeysWith: { first, _ in first })
             if !localEps.isEmpty {
                 episodes = localEps.map { loc in
                     let epNum = loc.e ?? 1
@@ -994,12 +1032,15 @@ struct TVDetailView: View {
             }
             return
         }
-        if let season = try? await api.fetchTMDBSeason(tmdbId: item.id, season: num), !Task.isCancelled {
-            episodes = season.episodes
+        if let season = try? await api.fetchTMDBSeason(tmdbId: item.id, season: num),
+           !Task.isCancelled, seasonRequestID == id, selectedSeason == num, (season.seasonNumber ?? num) == num {
+            episodes = season.episodes.filter { ($0.seasonNumber ?? num) == num }
         }
     }
 
     private func switchSeason(_ seasonNumber: Int) {
+        prepareTask?.cancel()
+        episodes = []
         selectedSeason = seasonNumber
         expandedSeasonNumber = seasonNumber
         seasonTask?.cancel()
@@ -1013,6 +1054,8 @@ struct TVDetailView: View {
 
     /// Lightweight debounced background `/api/prepare` mount warming for the stable Play target (cancelled on disappear).
     private func schedulePrepare(season: Int?, episode: Int?, resumeSeconds: Double) {
+        guard !Task.isCancelled, let key = sourceKey(season: season, episode: episode),
+              key == activeSourceKey, !catalogSources.isComingSoon(key) else { return }
         prepareTask?.cancel()
         guard let api = appState.api else { return }
         let targetTitle = shown.displayTitle
@@ -1024,7 +1067,7 @@ struct TVDetailView: View {
         let maxRank = (rank == 4 && (appState.user?.canPlay4K ?? true)) ? 4 : 3
         prepareTask = Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == activeSourceKey, !catalogSources.isComingSoon(key) else { return }
             _ = try? await api.prepareCatalog(
                 title: targetTitle,
                 type: targetType,
@@ -1041,19 +1084,19 @@ struct TVDetailView: View {
     }
 
     private func loadSources(season: Int?, episode: Int?) async {
-        guard let api = appState.api else { return }
-        isLoadingSources = true
-        defer { isLoadingSources = false }
-        if let res = try? await api.searchSources(
+        guard let api = appState.api, !Task.isCancelled,
+              let key = sourceKey(season: season, episode: episode),
+              key == activeSourceKey, !catalogSources.isLoading(key) else { return }
+        let request = catalogSources.begin(key)
+        let res = try? await api.searchSources(
             title: shown.displayTitle,
             type: shown.isTV ? "tv" : "movie",
             year: shown.year,
             tmdbId: shown.id,
             season: season,
             episode: episode
-        ) {
-            sources = res.candidates ?? []
-        }
+        )
+        catalogSources.finish(request, response: !Task.isCancelled && activeSourceKey == key ? res : nil)
     }
 }
 

@@ -38,6 +38,7 @@ function parseArgs(argv) {
     else if (a === '--release-notes' && argv[i + 1]) out.releaseNotes = argv[++i];
     else if (a === '--no-commit' || a === '--draft') out.commit = false;
     else if (a === '--commit') out.commit = true;
+    else if (a === '--reuse-draft') out.reuseDraft = true;
   }
   return out;
 }
@@ -72,7 +73,7 @@ async function getAccessToken(clientId, clientSecret) {
   return res.json.access_token;
 }
 
-async function runUpload({ appId, apk, commit = true, releaseNotes = '' }) {
+async function runUpload({ appId, apk, commit = true, releaseNotes = '', reuseDraft = false }) {
   const clientId = (process.env.AMAZON_CLIENT_ID || '').trim();
   const clientSecret = (process.env.AMAZON_CLIENT_SECRET || '').trim();
   if (!clientId || !clientSecret) throw new Error('Missing AMAZON_CLIENT_ID or AMAZON_CLIENT_SECRET');
@@ -89,8 +90,12 @@ async function runUpload({ appId, apk, commit = true, releaseNotes = '' }) {
     method: 'GET',
     headers: auth,
   });
+  if (!editRes.ok && editRes.status !== 404) {
+    throw new Error(`Failed to inspect Amazon Appstore edits (HTTP ${editRes.status}): ${editRes.text.slice(0, 400)}`);
+  }
   let editId = editRes.ok && editRes.json && editRes.json.id ? editRes.json.id : '';
   let editEtag = editRes.etag;
+  let createdEdit = false;
 
   if (!editId) {
     const created = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits`, {
@@ -107,94 +112,142 @@ async function runUpload({ appId, apk, commit = true, releaseNotes = '' }) {
     }
     editId = created.json && created.json.id;
     editEtag = created.etag;
-  } else if (editRes.json && editRes.json.status && !isEditableStatus(editRes.json.status)) {
-    console.log(`::notice::Amazon Appstore edit ${editId} is in status ${editRes.json.status}; skipping upload until review completes.`);
-    return { skipped: true, reason: editRes.json.status };
+    createdEdit = !!editId;
+  } else {
+    const existingStatus = String((editRes.json && editRes.json.status) || '').trim().toUpperCase();
+    if (!existingStatus) {
+      throw new Error(`Amazon Appstore edit ${editId} returned missing status; refusing to modify unknown edit.`);
+    }
+    if (!isEditableStatus(existingStatus)) {
+      console.log(`::notice::Amazon Appstore edit ${editId} is in status ${existingStatus}; skipping upload until review completes.`);
+      return { skipped: true, reason: existingStatus, editId };
+    }
+    if (!reuseDraft) {
+      console.log(`::notice::Amazon Appstore edit ${editId} already exists in ${existingStatus} status; skipping to avoid overwriting or committing manual edits (pass --reuse-draft to override).`);
+      return { skipped: true, reason: 'existing_draft', editId };
+    }
   }
 
   if (!editId) throw new Error('Could not obtain Amazon Appstore edit ID');
   console.log(`Using Amazon Appstore edit ${editId} for app ${appId}`);
 
-  // 2. List existing APKs and replace the first APK (or upload a fresh APK if none exists)
-  const apksRes = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks`, {
-    method: 'GET',
-    headers: auth,
-  });
-  if (!apksRes.ok) {
-    throw new Error(`Failed to list APKs in edit ${editId} (HTTP ${apksRes.status}): ${apksRes.text.slice(0, 400)}`);
-  }
-  const existingApks = Array.isArray(apksRes.json) ? apksRes.json : [];
-
-  if (existingApks.length > 0 && existingApks[0].id) {
-    const oldApkId = existingApks[0].id;
-    const oldDetail = await fetchJson(
-      `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/${encodeURIComponent(oldApkId)}`,
-      { method: 'GET', headers: auth }
-    );
-    const replaceHeaders = {
-      ...auth,
-      'content-type': 'application/vnd.android.package-archive',
-      'fileName': apkName,
-    };
-    if (oldDetail.etag) replaceHeaders['if-match'] = oldDetail.etag;
-    const replaced = await fetchJson(
-      `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/${encodeURIComponent(oldApkId)}/replace`,
-      { method: 'PUT', headers: replaceHeaders, body: apkBuf }
-    );
-    if (!replaced.ok) {
-      throw new Error(`Failed to replace APK ${oldApkId} (HTTP ${replaced.status}): ${replaced.text.slice(0, 400)}`);
-    }
-    console.log(`Replaced Amazon APK ${oldApkId} with ${apkName} (${(apkBuf.length / 1048576).toFixed(2)} MB)`);
-  } else {
-    const uploaded = await fetchJson(
-      `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/upload`,
-      {
-        method: 'POST',
-        headers: {
-          ...auth,
-          'content-type': 'application/vnd.android.package-archive',
-          'fileName': apkName,
-        },
-        body: apkBuf,
-      }
-    );
-    if (!uploaded.ok) {
-      throw new Error(`Failed to upload APK ${apkName} (HTTP ${uploaded.status}): ${uploaded.text.slice(0, 400)}`);
-    }
-    console.log(`Uploaded new Amazon APK ${apkName} (${(apkBuf.length / 1048576).toFixed(2)} MB)`);
-  }
-
-  // 3. Optionally update en-US recentChanges
-  if (releaseNotes) {
-    const listUrl = `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/listings/en-US`;
-    const curListing = await fetchJson(listUrl, { method: 'GET', headers: auth });
-    if (curListing.ok && curListing.json) {
-      const updatedBody = { ...curListing.json, recentChanges: String(releaseNotes).slice(0, 4000) };
-      const putHeaders = { ...auth, 'content-type': 'application/json' };
-      if (curListing.etag) putHeaders['if-match'] = curListing.etag;
-      await fetchJson(listUrl, { method: 'PUT', headers: putHeaders, body: JSON.stringify(updatedBody) });
-    }
-  }
-
-  // 4. Validate and commit edit
-  if (commit) {
-    const latestEdit = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}`, {
+  try {
+    // 2. List existing APKs and replace the first APK (or upload a fresh APK if none exists)
+    const apksRes = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks`, {
       method: 'GET',
       headers: auth,
     });
-    const commitHeaders = { ...auth };
-    if (latestEdit.etag || editEtag) commitHeaders['if-match'] = latestEdit.etag || editEtag;
-    const committed = await fetchJson(
-      `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/commit`,
-      { method: 'POST', headers: commitHeaders }
-    );
-    if (!committed.ok) {
-      throw new Error(`Failed to commit Amazon Appstore edit ${editId} (HTTP ${committed.status}): ${committed.text.slice(0, 400)}`);
+    if (!apksRes.ok) {
+      throw new Error(`Failed to list APKs in edit ${editId} (HTTP ${apksRes.status}): ${apksRes.text.slice(0, 400)}`);
     }
-    console.log(`Committed Amazon Appstore edit ${editId} for review.`);
-  }
+    const existingApks = Array.isArray(apksRes.json) ? apksRes.json : [];
 
-  return { editId, committed: !!commit };
+    if (existingApks.length > 0 && existingApks[0].id) {
+      const oldApkId = existingApks[0].id;
+      const oldDetail = await fetchJson(
+        `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/${encodeURIComponent(oldApkId)}`,
+        { method: 'GET', headers: auth }
+      );
+      if (!oldDetail.ok) {
+        throw new Error(`Failed to inspect existing Amazon APK ${oldApkId} (HTTP ${oldDetail.status}): ${oldDetail.text.slice(0, 400)}`);
+      }
+      const replaceHeaders = {
+        ...auth,
+        'content-type': 'application/vnd.android.package-archive',
+        'fileName': apkName,
+      };
+      if (oldDetail.etag) replaceHeaders['if-match'] = oldDetail.etag;
+      const replaced = await fetchJson(
+        `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/${encodeURIComponent(oldApkId)}/replace`,
+        { method: 'PUT', headers: replaceHeaders, body: apkBuf }
+      );
+      if (!replaced.ok) {
+        throw new Error(`Failed to replace APK ${oldApkId} (HTTP ${replaced.status}): ${replaced.text.slice(0, 400)}`);
+      }
+      console.log(`Replaced Amazon APK ${oldApkId} with ${apkName} (${(apkBuf.length / 1048576).toFixed(2)} MB)`);
+    } else {
+      const uploaded = await fetchJson(
+        `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/apks/upload`,
+        {
+          method: 'POST',
+          headers: {
+            ...auth,
+            'content-type': 'application/vnd.android.package-archive',
+            'fileName': apkName,
+          },
+          body: apkBuf,
+        }
+      );
+      if (!uploaded.ok) {
+        throw new Error(`Failed to upload APK ${apkName} (HTTP ${uploaded.status}): ${uploaded.text.slice(0, 400)}`);
+      }
+      console.log(`Uploaded new Amazon APK ${apkName} (${(apkBuf.length / 1048576).toFixed(2)} MB)`);
+    }
+
+    // 3. Optionally update en-US recentChanges
+    if (releaseNotes) {
+      const listUrl = `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/listings/en-US`;
+      const curListing = await fetchJson(listUrl, { method: 'GET', headers: auth });
+      if (!curListing.ok && curListing.status !== 404) {
+        throw new Error(`Failed to read Amazon Appstore en-US listing (HTTP ${curListing.status}): ${curListing.text.slice(0, 400)}`);
+      }
+      if (curListing.ok && curListing.json) {
+        const updatedBody = { ...curListing.json, recentChanges: String(releaseNotes).slice(0, 4000) };
+        const putHeaders = { ...auth, 'content-type': 'application/json' };
+        if (curListing.etag) putHeaders['if-match'] = curListing.etag;
+        const putRes = await fetchJson(listUrl, { method: 'PUT', headers: putHeaders, body: JSON.stringify(updatedBody) });
+        if (!putRes.ok) {
+          throw new Error(`Failed to update Amazon Appstore en-US listing (HTTP ${putRes.status}): ${putRes.text.slice(0, 400)}`);
+        }
+      }
+    }
+
+    // 4. Validate and commit edit
+    if (commit) {
+      const latestEdit = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}`, {
+        method: 'GET',
+        headers: auth,
+      });
+      if (!latestEdit.ok) {
+        throw new Error(`Failed to refresh Amazon Appstore edit ${editId} before commit (HTTP ${latestEdit.status}): ${latestEdit.text.slice(0, 400)}`);
+      }
+      const commitHeaders = { ...auth };
+      if (latestEdit.etag || editEtag) commitHeaders['if-match'] = latestEdit.etag || editEtag;
+      const committed = await fetchJson(
+        `${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}/commit`,
+        { method: 'POST', headers: commitHeaders }
+      );
+      if (!committed.ok) {
+        throw new Error(`Failed to commit Amazon Appstore edit ${editId} (HTTP ${committed.status}): ${committed.text.slice(0, 400)}`);
+      }
+      console.log(`Committed Amazon Appstore edit ${editId} for review.`);
+    }
+
+    return { editId, committed: !!commit };
+  } catch (err) {
+    // Best-effort cleanup ONLY if this run created the edit, so a mid-upload failure
+    // never leaves a stranded draft that blocks the next release (and never deletes manual drafts).
+    if (createdEdit && editId) {
+      try {
+        let delEtag = editEtag;
+        const latest = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}`, {
+          method: 'GET',
+          headers: auth,
+        }).catch(() => null);
+        if (latest && latest.etag) delEtag = latest.etag;
+        const delHeaders = { ...auth };
+        if (delEtag) delHeaders['if-match'] = delEtag;
+        const delRes = await fetchJson(`${SUBMISSION_BASE}/applications/${encodeURIComponent(appId)}/edits/${encodeURIComponent(editId)}`, {
+          method: 'DELETE',
+          headers: delHeaders,
+        });
+        if (delRes.ok) {
+          console.log(`Cleaned up incomplete Amazon Appstore edit ${editId} after error.`);
+        }
+      } catch {}
+    }
+    throw err;
+  }
 }
 
 if (require.main === module) {

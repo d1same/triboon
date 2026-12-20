@@ -19,6 +19,13 @@ const { httpJson, bootServer, setupAdmin } = require('./helpers');
 
 const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
 
+test('Android TV reaches setup and playback without requesting microphone access until voice search', () => {
+  const java = fs.readFileSync(path.join(__dirname, '../android/app/src/main/java/app/triboon/tv/MainActivity.java'), 'utf8');
+  const ask = /requestPermissions\(new String\[\]\{android\.Manifest\.permission\.RECORD_AUDIO\}, REQ_MIC\)/g;
+  assert.equal((java.match(ask) || []).length, 1);
+  assert.match(java.slice(java.indexOf('private void startVoiceFlow()')), /voicePending = true;[^\n]*\s+requestPermissions\(new String\[\]\{android\.Manifest\.permission\.RECORD_AUDIO\}, REQ_MIC\)/);
+});
+
 function endedHarness(playing, { catalogSec = 0, kind = 'remux', started = true } = {}) {
   const start = ui.indexOf('function isGenuineEpisodeEof(p, pos, dur)');
   const endFn = ui.indexOf('function handleVodPlaybackEnded(pos, dur)', start);

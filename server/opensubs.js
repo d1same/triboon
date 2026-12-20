@@ -973,7 +973,14 @@ function dedupeVariantLabels(ranked) {
 // frequently the only correctly-synced option for a given release. If filtering would empty the
 // list (e.g. the provider only returned wrong-episode hits) we return the ranked list unchanged
 // so we degrade to best-effort rather than to a bare "no subtitles".
-function usableVariants(ranked, { releaseName = '', season = null, episode = null, convertsAss = true } = {}) {
+// A combined broadcast can be labelled by the catalog's card number instead of the
+// file's release number. Only accept that alternate label for the exact mounted file.
+function exactCardSubtitle(v, season, cardEpisode) {
+  if (!cardEpisode || !v.raw || v.raw._provider !== 'opensubtitles' || v.raw.moviehashMatch !== true) return false;
+  return episodeKeysIn(subtitleMatchText(v.raw)).includes(requestedEpisodeKey('', { season, episode: cardEpisode }));
+}
+
+function usableVariants(ranked, { releaseName = '', season = null, episode = null, cardEpisode = null, convertsAss = true } = {}) {
   const list = Array.isArray(ranked) ? ranked.filter(Boolean) : [];
   const myEpisode = requestedEpisodeKey(releaseName, { season, episode });
   const fmtRe = convertsAss ? /^(srt|vtt|ass|ssa|)$/i : /^(srt|vtt|)$/i;
@@ -981,7 +988,7 @@ function usableVariants(ranked, { releaseName = '', season = null, episode = nul
     if (!fmtRe.test(String(v.format || ''))) return false; // bitmap can't render as text
     const relKeys = episodeKeysIn(subtitleMatchText(v.raw || v));
     if (myEpisode) {
-      if (relKeys.length && !relKeys.includes(myEpisode)) return false; // confirmed wrong episode
+      if (relKeys.length && !relKeys.includes(myEpisode) && !exactCardSubtitle(v, season, cardEpisode)) return false;
     } else if (relKeys.length) {
       return false; // Forensic Files S13E10 is not a movie
     }
@@ -991,6 +998,14 @@ function usableVariants(ranked, { releaseName = '', season = null, episode = nul
   // rows when every result is the wrong episode, so the menu is not blank.
   if (!playable.length && !myEpisode) return [];
   const out = playable.length ? playable : list;
+  if (cardEpisode && playable.length) {
+    const exact = out.findIndex(v => !v.forced && exactCardSubtitle(v, season, cardEpisode));
+    if (exact >= 0) {
+      const [match] = out.splice(exact, 1);
+      out.unshift(match);
+      for (const v of out) v.selected = v === match;
+    }
+  }
   if (out.length && !out.some((v) => v.selected)) out[0].selected = true;
   return out;
 }
@@ -1028,7 +1043,7 @@ function distinctVariants(variants, { max = 8 } = {}) {
 // (which reads as "CC is broken"). Explicit user picks bypass this — only the automatic path uses it.
 // convertsAss (the list's flag for the page): a picked row is served through the variant path,
 // which converts ASS/SSA, so such a row of this episode may start on its own, as it did in 3.5.4.
-function hasConfidentAutoPick(variants, { releaseName = '', season = null, episode = null, convertsAss = false } = {}) {
+function hasConfidentAutoPick(variants, { releaseName = '', season = null, episode = null, cardEpisode = null, convertsAss = false } = {}) {
   const list = Array.isArray(variants) ? variants.filter(Boolean) : [];
   if (!list.length) return false;
   const isText = (v) => (convertsAss ? /^(srt|vtt|ass|ssa|)$/i : /^(srt|vtt|)$/i).test(String(v.format || ''));
@@ -1037,7 +1052,7 @@ function hasConfidentAutoPick(variants, { releaseName = '', season = null, episo
   return list.some((v) => {
     if (!isText(v)) return false;
     const relKeys = episodeKeysIn(subtitleMatchText(v.raw || v));
-    return !relKeys.length || relKeys.includes(myEpisode); // right episode, both halves, or generic
+    return !relKeys.length || relKeys.includes(myEpisode) || exactCardSubtitle(v, season, cardEpisode);
   });
 }
 
@@ -1180,12 +1195,15 @@ function osSearchUrl({ base = OS_REST_BASE, moviehash = '', imdbId = '', tmdbId 
   if (moviehash) u.searchParams.set('moviehash', String(moviehash).toLowerCase());
   const imdbNum = String(imdbId || '').replace(/^tt/i, '').replace(/\D/g, '');
   const tmdbNum = String(tmdbId || '').replace(/\D/g, '');
-  if (imdbNum) u.searchParams.set('imdb_id', imdbNum);
-  else if (tmdbNum) u.searchParams.set('tmdb_id', tmdbNum);
   const explicitSeason = explicitSeasonNumber(season);
   const sNum = explicitSeason !== null ? explicitSeason : w.season;
   const eNum = Number.isInteger(+episode) && +episode > 0 ? +episode : w.ep;
-  if (sNum != null && eNum != null) { u.searchParams.set('season_number', sNum); u.searchParams.set('episode_number', eNum); }
+  // A series ID sent as an episode ID produces an empty result, then a fuzzy title
+  // search that mixes unrelated shows with the same season/episode numbers.
+  const series = sNum != null && eNum != null;
+  if (imdbNum) u.searchParams.set(series ? 'parent_imdb_id' : 'imdb_id', imdbNum);
+  else if (tmdbNum) u.searchParams.set(series ? 'parent_tmdb_id' : 'tmdb_id', tmdbNum);
+  if (series) { u.searchParams.set('season_number', sNum); u.searchParams.set('episode_number', eNum); }
   // Text-title fallback: old / non-famous movies and shows frequently have NO catalog id (nothing
   // matched TMDB) and no moviehash entry in the OpenSubtitles DB for the exact file the user is
   // streaming — the id/hash-only search dead-ended in "No subtitles found" even though a plain
@@ -1217,7 +1235,19 @@ async function osSearch({ apiKey, base = OS_REST_BASE, moviehash = '', imdbId = 
     }, { attempts, delayMs: retryDelayMs });
     let body;
     try { body = JSON.parse(r.body); } catch { throw new Error('opensubtitles returned non-JSON'); }
-    return Array.isArray(body && body.data) ? body.data : [];
+    const rows = Array.isArray(body && body.data) ? body.data : [];
+    if (!u.searchParams.has('episode_number')) return rows;
+    // Compare the original series identifiers even on the text-only retry. The
+    // unprefixed IDs in feature_details belong to the episode, not its series.
+    const id = value => Number(String(value || '').replace(/^tt/i, '')) || 0;
+    const expectedImdb = id(imdbId), expectedTmdb = id(tmdbId);
+    return rows.filter(row => {
+      const details = row?.attributes?.feature_details;
+      const actualImdb = id(details?.parent_imdb_id), actualTmdb = id(details?.parent_tmdb_id);
+      if (expectedImdb && actualImdb && expectedImdb !== actualImdb) return false;
+      if (expectedTmdb && actualTmdb && expectedTmdb !== actualTmdb) return false;
+      return true;
+    });
   };
   const primary = await runSearch({ base, moviehash, imdbId, tmdbId, query, lang, season, episode });
   if (primary.length) return primary;

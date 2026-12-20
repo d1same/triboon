@@ -82,37 +82,71 @@ const VIDEO_EXT = /\.(mkv|mp4|avi|m4v|ts|webm|mov)("|\s|$)/i;
 // stray cover image / PDF / bonus file — while video still outranks audio (×10) for movies/TV.
 const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|ogg|oga|opus|flac|wav)("|\s|$)/i;
 const SELECTION_JUNK_EXT = /\.(par2|nfo|sfv|srr|srt|sub|idx|txt|jpg|jpeg|png)("|\s|$)/i;
-// Does a raw file subject/name name a specific SxxEyy (tolerant of scene separators)? JavaScript's
-// \b treats underscore as a word character, so use explicit ASCII-alphanumeric boundaries: common
-// pack members such as Show_S02E05_1080p.mkv must match without letting S02E05x/S02E050 match.
-function episodeInName(name, s, e) {
-  if (!Number.isInteger(+s) || !Number.isInteger(+e)) return false;
-  try {
-    const value = String(name || '');
-    if (new RegExp(`(?:^|[^a-z0-9])(?:s0?${+s}[ ._-]?e0?${+e}|${+s}x0?${+e})(?=$|[^a-z0-9])`, 'i')
-      .test(value)) return true;
-    // A single payload may intentionally cover an episode range (S02E05-E06 / S02E05E06).
-    // releaseMatches accepts such sources, so payload selection must honor the same contract.
-    const ranges = value.matchAll(/(?:^|[^a-z0-9])s0?(\d{1,2})[ ._-]?e0?(\d{1,3})[ ._-]*(?:s0?(\d{1,2})[ ._-]?)?e0?(\d{1,3})(?=$|[^a-z0-9])/ig);
-    for (const match of ranges) {
-      const startSeason = +match[1];
-      const endSeason = match[3] == null ? startSeason : +match[3];
-      const startEpisode = +match[2];
-      const endEpisode = +match[4];
-      if (startSeason === +s && endSeason === +s && startEpisode <= +e && +e <= endEpisode) return true;
+// One grammar for indexer releases, video files and sidecars. Underscores separate
+// tokens. A glued S01E01E03 is a list, while S01E01-E03 and S01E01-S01E03 span E02.
+// Match whole tokens so S01E020, S01E02x and a trailing 1080p never turn into E02.
+const EPISODE_TOKEN = /\b(?:s(?:eason[ .-]?)?(\d{1,2})((?:e\d{1,3})*)|(\d{1,2})x(\d{1,3})|e(?:p(?:isode)?)?[ .-]?(\d{1,3})((?:e\d{1,3})*))\b/g;
+function episodeInfo(name, s, e) {
+  let season = null, seasonHit = false, first = null, count = 0, hit = false, range = false;
+  const parts = String(name || '').toLowerCase().replace(/_/g, ' ').split(/[\\/]/);
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    let lastEnd = 0;
+    for (const token of part.matchAll(EPISODE_TOKEN)) {
+      if (!lastEnd) {
+        // A member's own markers override enclosing pack names. Keep the folder's
+        // season for paths like "Season 1/Episode 2.mkv".
+        first = null;
+        count = 0;
+        hit = range = seasonHit = false;
+      }
+      const explicitSeason = token[1] ?? token[3];
+      if (explicitSeason != null) season = +explicitSeason;
+      if (season === s) seasonHit = true;
+      const eps = token[2] != null
+        ? token[2].split('e').slice(1)
+        : token[4] ? [token[4]] : (token[5] + token[6]).split('e');
+      for (const ep of eps) {
+        if (!first) first = { s: season, e: +ep };
+        if (season === s && +ep === e) hit = true;
+        if (count === 1 && lastEnd && season === s && first.s === s && first.e < e && e < +ep) {
+          const gap = part.slice(lastEnd, token.index);
+          range = /^[ .-]+$/.test(gap) && (explicitSeason == null || gap.includes('-'));
+        }
+        count++;
+      }
+      lastEnd = token.index + token[0].length;
     }
-    return false;
+    // A directory named for a range does not make each opaque file inside it a
+    // match. Preserve its season but let the child identify the actual episode.
+    if (count > 1 && i < parts.length - 1) {
+      first = null;
+      count = 0;
+      hit = range = false;
+    }
   }
-  catch { return false; }
+  const matched = hit || (count === 2 && range);
+  // A filename inside a known release can say just "Episode 2". Search still
+  // requires the explicit season, avoiding cross-season release matches.
+  const memberMatches = matched || (count === 1 && first.s == null && first.e === e);
+  const opaque = !count && (s == null || season == null || seasonHit);
+  return { first, matched, memberMatches, opaque, multiple: count > 1, pack: seasonHit && !count };
 }
 
-// True when a filename identifies ANY concrete episode. This is deliberately separate from
-// episodeInName(): when S02E05 is requested, a lone opaque "8f3c.mkv" remains a valid
-// single-payload fallback, but an explicitly named S02E04 (or several opaque videos) must never be
-// guessed as E05.
-function episodeLikeName(name) {
-  return /(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{1,3})(?=$|[^a-z0-9])/i
-    .test(String(name || ''));
+function episodeInName(name, s, e) {
+  if (!Number.isInteger(+s) || !Number.isInteger(+e)) return false;
+  return episodeInfo(name, +s, +e).memberMatches;
+}
+
+// A lone opaque payload may be used as a fallback. A known different episode may not.
+function episodeLikeName(name, s) {
+  return !episodeInfo(name, s).opaque;
+}
+
+function episodeSidecarMatches(name, wanted) {
+  if (!wanted || !Number.isInteger(wanted.s) || !Number.isInteger(wanted.e)) return true;
+  const info = episodeInfo(name, wanted.s, wanted.e);
+  return info.opaque || info.memberMatches;
 }
 
 function episodeSelectionError(wantedEpisode, reason) {
@@ -126,11 +160,8 @@ function episodeSelectionError(wantedEpisode, reason) {
 // True when the RELEASE NAME already is this one episode (Lioness.S01E01), not a season pack
 // or a multi-episode range. Inner/obfuscated files then do not have to repeat SxxEyy.
 function releaseNamesExactEpisode(name, s, e) {
-  if (!episodeInName(name, s, e)) return false;
-  const norm = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-  const range = /\bs0?(\d{1,2})e0?(\d{1,3})\s*e0?(\d{1,3})\b/.exec(norm);
-  if (range && +range[1] === +s && +range[2] < +range[3]) return false;
-  return true;
+  const info = episodeInfo(name, +s, +e);
+  return info.matched && !info.multiple;
 }
 
 function looksLikeSplitParts(names) {
@@ -179,9 +210,9 @@ function pickPrimaryFile(nzb, opts = {}) {
     // different episode — OR when the release name explicitly names THIS exact episode and one
     // dominant video payload (>=80MB and >=10x the next largest, i.e. main episode + tiny sample/extra)
     // has no competing episode names. Anything else is unsafe to guess and must advance.
-    if (payloads.length === 1 && !episodeLikeName(payloads[0].name)) return payloads[0].f;
+    if (payloads.length === 1 && !episodeLikeName(payloads[0].name, we.s)) return payloads[0].f;
     if (payloads.length > 1 && releaseNamesExactEpisode(opts.releaseName, we.s, we.e)
-        && payloads.every((p) => !episodeLikeName(p.name))) {
+        && payloads.every((p) => !episodeLikeName(p.name, we.s))) {
       const bySize = payloads.slice().sort((a, b) => b.size - a.size);
       if (bySize[0].size >= 80 * 1024 * 1024 && bySize[0].size >= bySize[1].size * 10) {
         return bySize[0].f;
@@ -210,6 +241,6 @@ function nzbPassword(xml) {
 
 module.exports = {
   parseNzb, pickPrimaryFile, fileNameFromSubject, nzbPassword, AUDIO_EXT,
-  episodeInName, episodeLikeName, episodeSelectionError,
+  episodeInfo, episodeInName, episodeLikeName, episodeSidecarMatches, episodeSelectionError,
   releaseNamesExactEpisode, looksLikeSplitParts,
 };

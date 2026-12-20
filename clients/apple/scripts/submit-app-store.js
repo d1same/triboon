@@ -120,6 +120,9 @@ function parseArgs(argv) {
     else if (a === '--poll-interval-ms') out.pollIntervalMs = Number(next()) || out.pollIntervalMs;
     else if (a === '--poll-timeout-ms') out.pollTimeoutMs = Number(next()) || out.pollTimeoutMs;
     else if (a === '--prepare-only') out.submit = false;
+    else if (a === '--replace-review-id') out.replaceReviewId = next();
+    else if (a === '--reuse-version-id') out.reuseVersionId = next();
+    else if (a === '--overwrite-whats-new') out.overwriteWhatsNew = true;
   }
   return out;
 }
@@ -243,13 +246,16 @@ async function waitForValidBuild(client, { appId, version, build, label, pollInt
       }
       if (state === 'VALID') {
         if (hit.attributes && hit.attributes.usesNonExemptEncryption === null) {
-          await client.request('PATCH', `/builds/${encodeURIComponent(hit.id)}`, {
+          const encRes = await client.request('PATCH', `/builds/${encodeURIComponent(hit.id)}`, {
             data: {
               type: 'builds',
               id: hit.id,
               attributes: { usesNonExemptEncryption: false },
             },
           });
+          if (!encRes.ok) {
+            throw new Error(`[${label}] Failed updating export compliance on build ${hit.id} (${encRes.status}): ${formatAscError(encRes)}`);
+          }
         }
         return hit;
       }
@@ -266,42 +272,42 @@ async function waitForValidBuild(client, { appId, version, build, label, pollInt
   throw new Error(`[${label}] Timed out waiting for build ${version} (${build}) to reach VALID (last state: ${lastState})`);
 }
 
-async function cancelPendingReviewSubmissions(client, { appId, platform, label }) {
+async function openReviews(client, { appId, platform, label }) {
   const res = await client.request(
     'GET',
-    `/apps/${encodeURIComponent(appId)}/reviewSubmissions?filter[platform]=${encodeURIComponent(platform)}&filter[state]=WAITING_FOR_REVIEW,UNRESOLVED_ISSUES,READY_FOR_REVIEW&limit=10`
+    `/apps/${encodeURIComponent(appId)}/reviewSubmissions?filter[platform]=${encodeURIComponent(platform)}&filter[state]=WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES,READY_FOR_REVIEW&limit=10`
   );
-  if (!res.ok) return 0;
-  const subs = (res.json && Array.isArray(res.json.data)) ? res.json.data : [];
-  let canceled = 0;
-  for (const sub of subs) {
-    const st = String((sub.attributes && sub.attributes.state) || '').toUpperCase();
-    if (st !== 'WAITING_FOR_REVIEW') continue;
-    const cancelRes = await client.request('PATCH', `/reviewSubmissions/${encodeURIComponent(sub.id)}`, {
-      data: {
-        type: 'reviewSubmissions',
-        id: sub.id,
-        attributes: { canceled: true },
-      },
-    });
-    if (cancelRes.ok) {
-      canceled++;
-      console.log(`[${label}] Canceled older WAITING_FOR_REVIEW submission ${sub.id} to replace with newer release.`);
-    }
+  if (!res.ok || !Array.isArray(res.json?.data)) {
+    throw new Error(`[${label}] Failed listing review submissions (${res.status}): ${formatAscError(res)}`);
   }
-  return canceled;
+  return res.json.data;
 }
 
-async function ensureAppStoreVersion(client, { appId, platform, version, label, sleepImpl = sleep }) {
+async function cancelPendingReviewSubmissions(client, opts) {
+  // A platform-wide listing may include unrelated review items. An operator must name
+  // the single waiting review to replace. Normal tag builds never supply this option.
+  if (!opts.replaceReviewId) return 0;
+  const subs = await openReviews(client, opts);
+  if (subs.length !== 1 || subs[0]?.id !== opts.replaceReviewId
+      || subs[0]?.attributes?.state !== 'WAITING_FOR_REVIEW') return 0;
+  const id = opts.replaceReviewId;
+  const res = await client.request('PATCH', `/reviewSubmissions/${encodeURIComponent(id)}`, {
+    data: { type: 'reviewSubmissions', id, attributes: { canceled: true } },
+  });
+  if (!res.ok) throw new Error(`[${opts.label}] Could not cancel review ${id} (${res.status}): ${formatAscError(res)}`);
+  return 1;
+}
+
+async function ensureAppStoreVersion(client, { appId, platform, version, label, sleepImpl = sleep, replaceReviewId, reuseVersionId }) {
   async function loadVersions() {
     const res = await client.request(
       'GET',
       `/apps/${encodeURIComponent(appId)}/appStoreVersions?filter[platform]=${encodeURIComponent(platform)}&limit=20`
     );
-    if (!res.ok) {
+    if (!res.ok || !Array.isArray(res.json?.data)) {
       throw new Error(`[${label}] Failed listing appStoreVersions (${res.status}): ${formatAscError(res)}`);
     }
-    return (res.json && Array.isArray(res.json.data)) ? res.json.data : [];
+    return res.json.data;
   }
 
   let versions = await loadVersions();
@@ -317,8 +323,25 @@ async function ensureAppStoreVersion(client, { appId, platform, version, label, 
     };
   }
 
-  if (!cls.editable && cls.waitingOlder) {
-    const canceled = await cancelPendingReviewSubmissions(client, { appId, platform, label });
+  if (cls.lockedOlder || (cls.waitingOlder && cls.editable)) {
+    return { skipped: true, reason: 'An existing review is still active. Leaving the version and draft untouched.' };
+  }
+  if (cls.waitingOlder) {
+    const waitingState = getVersionState(cls.waitingOlder);
+    if (waitingState === 'WAITING_FOR_EXPORT_COMPLIANCE') {
+      const olderVer = (cls.waitingOlder.attributes && cls.waitingOlder.attributes.versionString) || 'previous';
+      return {
+        skipped: true,
+        reason: `Older version ${olderVer} is in ${waitingState}; resolve export compliance in App Store Connect before replacing (build ${version} is uploaded to TestFlight)`,
+        versionObj: cls.waitingOlder,
+        hasPriorLive: cls.hasPriorLive,
+      };
+    }
+    if (!replaceReviewId) {
+      return { skipped: true, reason: `Existing ${waitingState} review preserved. Replacement requires --replace-review-id.` };
+    }
+    const previousId = cls.waitingOlder.id;
+    const canceled = await cancelPendingReviewSubmissions(client, { appId, platform, label, replaceReviewId });
     if (canceled > 0) {
       // Apple transitions canceled reviewSubmissions asynchronously (WAITING_FOR_REVIEW -> DEVELOPER_REJECTED);
       // poll up to ~90s until the version becomes editable before attempting PATCH/POST.
@@ -326,39 +349,44 @@ async function ensureAppStoreVersion(client, { appId, platform, version, label, 
         await sleepImpl(3000);
         versions = await loadVersions();
         cls = classifyVersions(versions, version);
-        if (cls.editable) {
+        if (cls.editable?.id === previousId && !cls.waitingOlder && !cls.lockedOlder && !cls.sameVersionAlreadySubmitted) {
           console.log(`[${label}] Canceled version transitioned to ${getVersionState(cls.editable)} after ${attempt} poll(s).`);
           break;
         }
       }
-      if (!cls.editable && cls.waitingOlder) {
-        throw new Error(`[${label}] Timed out waiting for canceled WAITING_FOR_REVIEW version to become editable (still ${getVersionState(cls.waitingOlder)})`);
+      if (!cls.editable || cls.editable.id !== previousId || cls.waitingOlder || cls.lockedOlder || cls.sameVersionAlreadySubmitted) {
+        throw new Error(`[${label}] Timed out waiting for the specified canceled version to become editable`);
       }
+      reuseVersionId = previousId;
+    } else {
+      const olderVer = (cls.waitingOlder.attributes && cls.waitingOlder.attributes.versionString) || 'previous';
+      return {
+        skipped: true,
+        reason: `Older version ${olderVer} is in ${waitingState} with no cancelable reviewSubmission; leaving existing submission undisturbed (build ${version} is uploaded to TestFlight)`,
+        versionObj: cls.waitingOlder,
+        hasPriorLive: cls.hasPriorLive,
+      };
     }
   }
 
-  if (!cls.editable && cls.lockedOlder) {
-    const olderVer = (cls.lockedOlder.attributes && cls.lockedOlder.attributes.versionString) || 'previous';
-    const olderState = getVersionState(cls.lockedOlder);
-    return {
-      skipped: true,
-      reason: `Older version ${olderVer} is actively ${olderState}; leaving active review undisturbed (build ${version} is uploaded to TestFlight)`,
-      versionObj: cls.lockedOlder,
-      hasPriorLive: cls.hasPriorLive,
-    };
+  if (cls.editable && (!reuseVersionId || cls.editable.id !== reuseVersionId)) {
+    return { skipped: true, reason: 'Existing editable version preserved. Reuse requires --reuse-version-id.' };
+  }
+  if ((await openReviews(client, { appId, platform, label })).length) {
+    return { skipped: true, reason: 'An existing review or draft was left untouched.' };
   }
 
   if (cls.editable) {
     const existingVer = String((cls.editable.attributes && cls.editable.attributes.versionString) || '');
     if (existingVer !== version) {
+      const existingReleaseType = cls.editable.attributes && cls.editable.attributes.releaseType;
+      const attrs = { versionString: version };
+      if (!existingReleaseType) attrs.releaseType = 'AFTER_APPROVAL';
       const patchRes = await client.request('PATCH', `/appStoreVersions/${encodeURIComponent(cls.editable.id)}`, {
         data: {
           type: 'appStoreVersions',
           id: cls.editable.id,
-          attributes: {
-            versionString: version,
-            releaseType: 'AFTER_APPROVAL',
-          },
+          attributes: attrs,
         },
       });
       if (!patchRes.ok) {
@@ -393,12 +421,17 @@ async function ensureAppStoreVersion(client, { appId, platform, version, label, 
   return { skipped: false, versionObj: createRes.json.data, hasPriorLive: cls.hasPriorLive };
 }
 
-async function updateWhatsNewIfUpdate(client, { versionId, hasPriorLive, whatsNew, label }) {
+async function updateWhatsNewIfUpdate(client, { versionId, hasPriorLive, whatsNew, overwriteWhatsNew = false, label }) {
   if (!hasPriorLive || !whatsNew) return;
   const locRes = await client.request('GET', `/appStoreVersions/${encodeURIComponent(versionId)}/appStoreVersionLocalizations?limit=10`);
   if (!locRes.ok) return;
   const locs = (locRes.json && Array.isArray(locRes.json.data)) ? locRes.json.data : [];
   for (const loc of locs) {
+    const curNotes = String((loc && loc.attributes && loc.attributes.whatsNew) || '').trim();
+    if (curNotes && !overwriteWhatsNew) {
+      console.log(`[${label}] Preserving existing non-empty whatsNew on localization ${loc.id} (pass --overwrite-whats-new to replace).`);
+      continue;
+    }
     const patchRes = await client.request('PATCH', `/appStoreVersionLocalizations/${encodeURIComponent(loc.id)}`, {
       data: {
         type: 'appStoreVersionLocalizations',
@@ -413,30 +446,23 @@ async function updateWhatsNewIfUpdate(client, { versionId, hasPriorLive, whatsNe
 }
 
 async function submitVersionForReview(client, { appId, platform, versionId, label }) {
-  const existingRes = await client.request(
-    'GET',
-    `/apps/${encodeURIComponent(appId)}/reviewSubmissions?filter[platform]=${encodeURIComponent(platform)}&filter[state]=READY_FOR_REVIEW,UNRESOLVED_ISSUES&limit=5`
-  );
-  let submissionId = '';
-  if (existingRes.ok && existingRes.json && Array.isArray(existingRes.json.data) && existingRes.json.data.length) {
-    submissionId = existingRes.json.data[0].id;
-  } else {
-    const createSub = await client.request('POST', '/reviewSubmissions', {
-      data: {
-        type: 'reviewSubmissions',
-        attributes: { platform },
-        relationships: {
-          app: {
-            data: { type: 'apps', id: appId },
-          },
+  // Recheck after build attachment. Never submit a draft another operator just opened.
+  if ((await openReviews(client, { appId, platform, label })).length) return null;
+  const createSub = await client.request('POST', '/reviewSubmissions', {
+    data: {
+      type: 'reviewSubmissions',
+      attributes: { platform },
+      relationships: {
+        app: {
+          data: { type: 'apps', id: appId },
         },
       },
-    });
-    if (!createSub.ok || !createSub.json || !createSub.json.data) {
-      throw new Error(`[${label}] Failed creating reviewSubmission (${createSub.status}): ${formatAscError(createSub)}`);
-    }
-    submissionId = createSub.json.data.id;
+    },
+  });
+  if (!createSub.ok || !createSub.json?.data?.id) {
+    throw new Error(`[${label}] Failed creating reviewSubmission (${createSub.status}): ${formatAscError(createSub)}`);
   }
+  const submissionId = createSub.json.data.id;
 
   const addItem = await client.request('POST', '/reviewSubmissionItems', {
     data: {
@@ -451,7 +477,7 @@ async function submitVersionForReview(client, { appId, platform, versionId, labe
       },
     },
   });
-  if (!addItem.ok && addItem.status !== 409) {
+  if (!addItem.ok) {
     throw new Error(`[${label}] Failed adding version ${versionId} to reviewSubmission ${submissionId} (${addItem.status}): ${formatAscError(addItem)}`);
   }
 
@@ -470,7 +496,7 @@ async function submitVersionForReview(client, { appId, platform, versionId, labe
 }
 
 async function submitPlatform(client, target, opts) {
-  const { version, build, whatsNew, pollIntervalMs, pollTimeoutMs, submit = true, sleepImpl = sleep } = opts;
+  const { version, build, whatsNew, overwriteWhatsNew = false, pollIntervalMs, pollTimeoutMs, submit = true, sleepImpl = sleep } = opts;
   const appRes = await client.request('GET', `/apps?filter[bundleId]=${encodeURIComponent(target.bundleId)}&limit=1`);
   if (!appRes.ok || !appRes.json || !Array.isArray(appRes.json.data) || !appRes.json.data.length) {
     throw new Error(`[${target.label}] App record not found in App Store Connect for bundleId=${target.bundleId} (${appRes.status}): ${formatAscError(appRes)}`);
@@ -494,6 +520,8 @@ async function submitPlatform(client, target, opts) {
     version,
     label: target.label,
     sleepImpl,
+    replaceReviewId: opts.replaceReviewId,
+    reuseVersionId: opts.reuseVersionId,
   });
   if (ensured.skipped) {
     console.log(`::notice::[${target.label}] ${ensured.reason}`);
@@ -514,6 +542,7 @@ async function submitPlatform(client, target, opts) {
     versionId,
     hasPriorLive: ensured.hasPriorLive,
     whatsNew,
+    overwriteWhatsNew,
     label: target.label,
   });
 
@@ -528,6 +557,7 @@ async function submitPlatform(client, target, opts) {
     versionId,
     label: target.label,
   });
+  if (!submissionId) return { platform: target.key, status: 'skipped', reason: 'A review or draft appeared during preparation.', appId, versionId, buildId: buildObj.id };
   return { platform: target.key, status: 'submitted', appId, versionId, buildId: buildObj.id, submissionId };
 }
 
@@ -569,9 +599,12 @@ async function main(argv = process.argv.slice(2)) {
       version,
       build,
       whatsNew: args.whatsNew,
+      overwriteWhatsNew: !!args.overwriteWhatsNew,
       pollIntervalMs: args.pollIntervalMs,
       pollTimeoutMs: args.pollTimeoutMs,
       submit: args.submit,
+      replaceReviewId: args.replaceReviewId,
+      reuseVersionId: args.reuseVersionId,
     }))
   );
   const results = [];

@@ -187,7 +187,7 @@ struct TVLoginView: View {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 if Task.isCancelled || usePassword { break }
                 do {
-                    let poll = try await api.pollQuickConnect(code: res.code)
+                    let poll = try await api.pollQuickConnect(code: res.code, secret: res.secret)
                     consecutiveErrors = 0
                     if poll.status == "approved", let tok = poll.token {
                         await appState.completeSignIn(token: tok, user: poll.user)

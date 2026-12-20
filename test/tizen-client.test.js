@@ -118,4 +118,9 @@ test('Samsung Tizen Round 2: cancelable auto-connect splash and Triboon brand in
   assert.match(html, /id="cancelBtn"/);
   assert.match(js, /function cancelConnect\(\)/);
   assert.match(js, /if \(cancelConnect\(\)\) return;/);
+  // NEW-P0-5 / Native #14 / Native #23: ES2017 catch(_e) syntax, PNG fallback logo, and unconditional bfcache reset
+  assert.doesNotMatch(js, /\bcatch\s*\{/, 'Tizen connect.js must not use ES2019 optional catch binding (crashes Chromium 56/69 TVs)');
+  assert.doesNotMatch(read('clients/tizen/server-url.js'), /\bcatch\s*\{/, 'Tizen server-url.js must not use ES2019 optional catch binding');
+  assert.match(js, /\/T-Logo\.png\?t=/, 'Tizen CORS fallback must probe /T-Logo.png (present on server), not missing /T-Logo.svg');
+  assert.match(js, /if \(e && e\.persisted\)\s*\{[\s\S]{0,160}cancelConnect\(\);[\s\S]{0,60}setBusy\(false\);/);
 });

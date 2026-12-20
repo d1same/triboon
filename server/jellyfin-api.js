@@ -861,12 +861,16 @@ function fullTimelinePlaylist(raw, durationSeconds, segmentSeconds = 2, segExt =
 
 const resumeOrigin = new Map();
 
-function rememberResumeOrigin(uid, itemId, seconds) {
+function rememberResumeOrigin(uid, itemId, seconds, opts = {}) {
   const key = watchKeyFromId(itemId);
   if (!uid || !key) return;
   const k = `${uid}:${key}`;
   resumeOrigin.delete(k);
-  resumeOrigin.set(k, { origin: Math.max(0, Number(seconds) || 0), absolute: false });
+  resumeOrigin.set(k, {
+    origin: Math.max(0, Number(seconds) || 0),
+    absolute: false,
+    zeroBased: !!opts.zeroBased,
+  });
   while (resumeOrigin.size > 500) resumeOrigin.delete(resumeOrigin.keys().next().value);
 }
 
@@ -882,6 +886,7 @@ function progressSeconds(uid, itemId, reported) {
   const origin = entry ? entry.origin : 0;
   const pos = Math.max(0, Math.round(Number(reported) || 0));
   if (origin >= 1) {
+    if (entry && entry.zeroBased) return pos + origin;
     if (pos + 15 >= origin) {
       // Once the player reports on the full movie timeline, later smaller
       // timestamps are genuine backward seeks rather than a 0-based clock.
@@ -1416,6 +1421,37 @@ function tmdbSort(kind, view) {
     return kind === 'movie' ? `primary_release_date.${dir}` : `first_air_date.${dir}`;
   }
   return 'popularity.desc';
+}
+
+// Person credits arrive as one mixed list. Keep partial dates at their actual
+// precision and reject days that Date would silently roll into the next month.
+function personCreditDate(row) {
+  const date = String((row.media_type === 'tv' ? row.first_air_date : row.release_date) || '').trim();
+  const parts = /^(\d{4})(?:-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?)?$/.exec(date);
+  if (!parts || parts[1] === '0000') return '';
+  if (parts[3] && new Date(date + 'T00:00:00Z').getUTCDate() !== Number(parts[3])) return '';
+  return date;
+}
+
+function sortedPersonCredits(rows, q) {
+  // Use the same first sort key as the catalog and its matching direction.
+  const sortBy = (listParam(q, ['SortBy', 'sortBy'])[0] || '').toLowerCase();
+  const asc = /^asc/i.test(listParam(q, ['SortOrder', 'sortOrder'])[0] || 'Ascending');
+  const [field, order] = sortBy ? tmdbSort('movie', { sortBy, asc }).split('.') : ['primary_release_date', 'desc'];
+  const ascending = sortBy === 'popularity' ? asc : order === 'asc';
+  const ranked = rows.filter((row) => row && row.id).map((row) => {
+    const popularity = Number(row.popularity) || 0;
+    let value = popularity;
+    if (field === 'primary_release_date') value = personCreditDate(row);
+    else if (field === 'original_title') value = String(row.title || row.name || '');
+    else if (field === 'vote_average') value = Number(row.vote_average) || 0;
+    return { row, value, popularity };
+  });
+  return ranked.sort((a, b) => {
+    if (field === 'primary_release_date' && !!a.value !== !!b.value) return a.value ? -1 : 1;
+    const cmp = typeof a.value === 'string' ? a.value.localeCompare(b.value) : a.value - b.value;
+    return (ascending ? cmp : -cmp) || b.popularity - a.popularity;
+  });
 }
 
 function nameStartsWith(name, letter) {
@@ -2904,8 +2940,7 @@ async function itemsFor(ctx, opts = {}) {
     const raw = [...((credits && credits.cast) || []), ...((credits && credits.crew) || [])];
     const seen = new Set();
     const out = [];
-    for (const row of raw.sort((a, b) => (Number(b && b.popularity) || 0) - (Number(a && a.popularity) || 0))) {
-      if (!row || !row.id) continue;
+    for (const { row } of sortedPersonCredits(raw, q)) {
       const mt = row.media_type === 'tv' ? 'series' : (row.media_type === 'movie' ? 'movie' : '');
       if (!mt) continue;
       if (typeList.length && !typeList.includes(mt)) continue;
@@ -3415,7 +3450,12 @@ function playPath(payload, startSeconds, audioRel, itemId, durationSeconds, opts
   if (isHls) {
     const movie = itemUuid(itemId);
     const mid = movie ? `/${movie}` : '';
-    pathOnly = `${bare}${mid}/master.m3u8${qpos === -1 ? '' : pathOnly.slice(qpos)}`;
+    let qs = qpos === -1 ? '' : pathOnly.slice(qpos);
+    if (opts.playSessionId && qs) {
+      qs = qs.replace(/([?&])ps=[^&]*(&?)/g, (_, pre, post) => (pre === '?' ? (post ? '?' : '') : (post ? '&' : '')));
+      if (qs === '?' || qs === '&') qs = '';
+    }
+    pathOnly = `${bare}${mid}/master.m3u8${qs}`;
   }
   const join = pathOnly.includes('?') ? '&' : '?';
   const start = Math.max(0, Math.round(Number(startSeconds) || 0));
@@ -3424,8 +3464,9 @@ function playPath(payload, startSeconds, audioRel, itemId, durationSeconds, opts
   const durQ = dur >= 1 && dur <= 10 * 3600 ? `&dur=${dur}` : '';
   const fmtQ = isHls && opts.ts ? '&fmt=ts' : '';
   const tcQ = isHls && opts.ts && opts.transcode ? '&transcode=1' : '';
+  const psQ = isHls && opts.playSessionId ? `&ps=${encodeURIComponent(String(opts.playSessionId))}` : '';
   // Skip asks again with a new start, because the live pipe itself cannot jump.
-  return `${pathOnly}${join}start=${start}&audio=${audio}&audioSafe=1${durQ}${fmtQ}${tcQ}`;
+  return `${pathOnly}${join}start=${start}&audio=${audio}&audioSafe=1${durQ}${fmtQ}${tcQ}${psQ}`;
 }
 
 // A browser following a redirect needs the full address. PlaybackInfo does not.
@@ -3443,21 +3484,182 @@ const qcExchange = new Map();
 const qcMeta = new Map();
 const displayPrefsStore = new Map();
 const playSessionMounts = new Map();
+const stoppedPlaySessions = new Set();
 const deviceMounts = new Map();
 
-function rememberPlaySessionMount(uid, playSessionId, deviceId, mountId) {
+function playSessionMapKey(uid, playSessionId) {
+  return `${uid}:${playSessionId}`;
+}
+
+function recordStoppedPlaySession(uid, playSessionId) {
+  if (!uid || !playSessionId) return;
+  const k = playSessionMapKey(uid, playSessionId);
+  stoppedPlaySessions.delete(k);
+  stoppedPlaySessions.add(k);
+  while (stoppedPlaySessions.size > 1000) stoppedPlaySessions.delete(stoppedPlaySessions.values().next().value);
+}
+
+function rememberPlaySessionMount(uid, playSessionId, deviceId, mountId, itemId = '', mediaSourceId = '') {
   if (!uid || !mountId) return;
+  const normItem = itemId ? internalItemId(itemId).toLowerCase() : '';
+  const normMs = String(mediaSourceId || '').trim();
   if (playSessionId) {
-    playSessionMounts.delete(playSessionId);
-    playSessionMounts.set(playSessionId, { uid, mountId: String(mountId) });
+    const pk = playSessionMapKey(uid, playSessionId);
+    playSessionMounts.delete(pk);
+    playSessionMounts.set(pk, {
+      uid,
+      playSessionId: String(playSessionId),
+      mountId: String(mountId),
+      itemId: normItem,
+      mediaSourceId: normMs,
+      deviceId: String(deviceId || ''),
+    });
     while (playSessionMounts.size > 500) playSessionMounts.delete(playSessionMounts.keys().next().value);
   }
   if (deviceId) {
     const k = `${uid}:${deviceId}`;
     deviceMounts.delete(k);
-    deviceMounts.set(k, String(mountId));
+    deviceMounts.set(k, {
+      mountId: String(mountId),
+      playSessionId: String(playSessionId || ''),
+      itemId: normItem,
+      mediaSourceId: normMs,
+      deviceId: String(deviceId || ''),
+    });
     while (deviceMounts.size > 500) deviceMounts.delete(deviceMounts.keys().next().value);
   }
+}
+
+function recMatchesStopMedia(rec, { mediaSourceId = '', itemId = '' } = {}) {
+  if (!rec) return false;
+  const wantItem = itemId ? internalItemId(itemId).toLowerCase() : '';
+  const wantMs = String(mediaSourceId || '').trim();
+  if (wantItem) {
+    if (!rec.itemId || rec.itemId !== wantItem) return false;
+  }
+  if (wantMs) {
+    const baseMs = wantMs.includes(':') ? wantMs.slice(0, wantMs.indexOf(':')) : wantMs;
+    const msAsItem = internalItemId(baseMs).toLowerCase();
+    const matchesMount = rec.mountId && (rec.mountId === wantMs || rec.mountId === baseMs);
+    const matchesMs = rec.mediaSourceId && (rec.mediaSourceId === wantMs || rec.mediaSourceId === baseMs);
+    const matchesItem = rec.itemId && (rec.itemId === msAsItem || rec.itemId === wantMs.toLowerCase());
+    if (!matchesMount && !matchesMs && !matchesItem) return false;
+  }
+  return true;
+}
+
+// Resolve exact Jellyfin stop targets without ever letting a stale, contradictory, or under-scoped
+// selector kill another movie or another device's stream (6th Audit #2 + 7th Audit #4).
+function resolveJellyfinStopTargets(uid, { playSessionId = '', deviceId = '', mediaSourceId = '', itemId = '' } = {}) {
+  if (!uid) return { targets: [], matchedExplicit: false };
+  const ps = String(playSessionId || '').trim();
+  const dev = String(deviceId || '').trim();
+  const ms = String(mediaSourceId || '').trim();
+  const it = String(itemId || '').trim();
+  const targets = [];
+
+  const unlinkDeviceRecIfMatches = (devId, matchPsId) => {
+    if (!devId || !matchPsId) return;
+    const devKey = `${uid}:${devId}`;
+    const devRec = deviceMounts.get(devKey);
+    if (devRec && devRec.playSessionId === matchPsId) deviceMounts.delete(devKey);
+  };
+
+  if (ps) {
+    const pk = playSessionMapKey(uid, ps);
+    const rec = playSessionMounts.get(pk);
+    if (!rec || rec.uid !== uid) return { targets: [], matchedExplicit: false };
+    if (dev && rec.deviceId && rec.deviceId !== dev) return { targets: [], matchedExplicit: false };
+    if ((ms || it) && !recMatchesStopMedia(rec, { mediaSourceId: ms, itemId: it })) {
+      return { targets: [], matchedExplicit: false };
+    }
+    playSessionMounts.delete(pk);
+    recordStoppedPlaySession(uid, ps);
+    unlinkDeviceRecIfMatches(rec.deviceId, ps);
+    targets.push({ stopId: rec.mountId, stopOpts: { playSessionId: ps, deviceId: rec.deviceId || dev } });
+    return { targets, matchedExplicit: true };
+  }
+
+  if (dev) {
+    const devKey = `${uid}:${dev}`;
+    const devRec = deviceMounts.get(devKey);
+    const seenPs = new Set();
+    if (!ms && !it) {
+      if (devRec) {
+        deviceMounts.delete(devKey);
+        if (devRec.playSessionId) {
+          playSessionMounts.delete(playSessionMapKey(uid, devRec.playSessionId));
+          recordStoppedPlaySession(uid, devRec.playSessionId);
+        }
+        targets.push({
+          stopId: devRec.mountId,
+          stopOpts: devRec.playSessionId ? { playSessionId: devRec.playSessionId, deviceId: dev } : { deviceId: dev },
+        });
+      }
+      return { targets, matchedExplicit: targets.length > 0 };
+    }
+    // Selector carries both DeviceId and MediaSourceId/ItemId (no PlaySessionId): ONLY stop
+    // sessions on this device that actually match the requested movie/source — NEVER kill a newer
+    // Movie B currently tracked in deviceMounts when a delayed stop arrives for Movie A!
+    if (devRec && recMatchesStopMedia(devRec, { mediaSourceId: ms, itemId: it })) {
+      deviceMounts.delete(devKey);
+      if (devRec.playSessionId) {
+        playSessionMounts.delete(playSessionMapKey(uid, devRec.playSessionId));
+        recordStoppedPlaySession(uid, devRec.playSessionId);
+        seenPs.add(devRec.playSessionId);
+      }
+      targets.push({
+        stopId: devRec.mountId,
+        stopOpts: devRec.playSessionId ? { playSessionId: devRec.playSessionId, deviceId: dev } : { deviceId: dev },
+      });
+    }
+    for (const [k, rec] of [...playSessionMounts.entries()]) {
+      const recPs = (rec && rec.playSessionId) || k;
+      if (!rec || rec.uid !== uid || rec.deviceId !== dev || seenPs.has(recPs)) continue;
+      if (!recMatchesStopMedia(rec, { mediaSourceId: ms, itemId: it })) continue;
+      playSessionMounts.delete(k);
+      recordStoppedPlaySession(uid, recPs);
+      unlinkDeviceRecIfMatches(dev, recPs);
+      seenPs.add(recPs);
+      targets.push({ stopId: rec.mountId, stopOpts: { playSessionId: recPs, deviceId: dev } });
+    }
+    return { targets, matchedExplicit: targets.length > 0 };
+  }
+
+  if (ms || it) {
+    // MediaSourceId/ItemId-only stop with NO PlaySessionId and NO DeviceId: never kill tracked
+    // device-bound streams (or multiple concurrent streams) belonging to other devices.
+    const matches = [];
+    for (const [k, rec] of playSessionMounts.entries()) {
+      if (!rec || rec.uid !== uid) continue;
+      if (recMatchesStopMedia(rec, { mediaSourceId: ms, itemId: it })) matches.push([k, rec]);
+    }
+    if (matches.length === 1 && !matches[0][1].deviceId) {
+      const [mapKey, rec] = matches[0];
+      const recPs = (rec && rec.playSessionId) || mapKey;
+      playSessionMounts.delete(mapKey);
+      recordStoppedPlaySession(uid, recPs);
+      targets.push({ stopId: rec.mountId, stopOpts: { playSessionId: recPs } });
+      return { targets, matchedExplicit: true };
+    }
+    const resolved = reusableMount(uid, it || ms, ms);
+    const anonMountId = (resolved && resolved.id) || (matches.length === 1 ? matches[0][1].mountId : ms);
+    if (anonMountId) {
+      targets.push({ stopId: anonMountId, stopOpts: { onlyAnonymous: true } });
+    }
+    return { targets, matchedExplicit: false };
+  }
+
+  return { targets: [], matchedExplicit: false };
+}
+
+function hasActivePlaySessionForItem(uid, itemId) {
+  if (!uid || !itemId) return false;
+  const norm = internalItemId(itemId).toLowerCase();
+  for (const rec of playSessionMounts.values()) {
+    if (rec && rec.uid === uid && rec.itemId && rec.itemId === norm) return true;
+  }
+  return false;
 }
 
 function desktopWebPlayer(ctx) {
@@ -3542,7 +3744,10 @@ async function handleKind(kind, ctx) {
     if (!enabled) return send(ctx.res, 400, { error: 'quick connect is off' }, cors);
     if (throttled(ctx, `jfqc:${clientIp(ctx)}`, { max: 30, windowMs: 600000, lockMs: 600000 })) return;
     // Three minutes: the code is on the TV, and the person approves it in the Triboon app.
-    const created = auth.qcCreate((brand && brand.qcLabel) || 'Jellyfin', 3 * 60 * 1000);
+    const created = auth.qcCreate((brand && brand.qcLabel) || 'Jellyfin', 3 * 60 * 1000, {
+      source: 'jellyfin',
+      creatorIp: clientIp(ctx),
+    });
     const meta = {
       DeviceId: authQuoted(ctx, 'DeviceId'),
       DeviceName: authQuoted(ctx, 'Device'),
@@ -3561,10 +3766,12 @@ async function handleKind(kind, ctx) {
     }, cors);
   }
   if (kind === 'qcConnect') {
+    const enabled = brand ? !!brand.quickConnect : jellyfinQuickConnectOn();
+    if (!enabled) return send(ctx.res, 400, { error: 'quick connect is off' }, cors);
     const q = ctx.url && ctx.url.searchParams;
     const secret = qGet(q, 'secret', 'Secret');
     const code = auth.qcFindBySecret(secret);
-    const polled = code ? auth.qcPoll(code) : { status: 'expired' };
+    const polled = code ? auth.qcPoll(code, { secret, expectedSource: 'jellyfin' }) : { status: 'expired' };
     const meta = qcMeta.get(String(secret || '')) || {
       DeviceId: authQuoted(ctx, 'DeviceId'),
       DeviceName: authQuoted(ctx, 'Device'),
@@ -3586,7 +3793,7 @@ async function handleKind(kind, ctx) {
     }
     const claims = auth.verifyToken(polled.token, 'session');
     const user = claims && auth.getUser(claims.uid);
-    if (!user) return send(ctx.res, 404, { error: 'expired' }, cors);
+    if (!claims || !user || !auth.claimsValidForUser(claims, user)) return send(ctx.res, 404, { error: 'expired' }, cors);
     qcMeta.delete(String(secret || ''));
     // Keep a short-lived one-time exchange slot so Jellyfin 10.8+ clients that follow
     // GET /QuickConnect/Connect with POST /Users/AuthenticateWithQuickConnect also succeed.
@@ -3607,6 +3814,8 @@ async function handleKind(kind, ctx) {
     }, cors);
   }
   if (kind === 'qcAuthenticate') {
+    const enabled = brand ? !!brand.quickConnect : jellyfinQuickConnectOn();
+    if (!enabled) return send(ctx.res, 400, { error: 'quick connect is off' }, cors);
     let body = {};
     try { body = (await readJson(ctx.req)) || {}; } catch {
       return send(ctx.res, 400, { error: 'bad json' }, cors);
@@ -3621,13 +3830,13 @@ async function handleKind(kind, ctx) {
     }
     if (!token) {
       const code = auth.qcFindBySecret(secret);
-      const polled = code ? auth.qcPoll(code) : null;
+      const polled = code ? auth.qcPoll(code, { secret, expectedSource: 'jellyfin' }) : null;
       if (polled && polled.status === 'approved' && polled.token) token = polled.token;
     }
     if (!token) return send(ctx.res, 401, { error: 'quick connect not approved' }, cors);
     const claims = auth.verifyToken(token, 'session');
     const user = claims && auth.getUser(claims.uid);
-    if (!user) return send(ctx.res, 401, { error: 'unknown user' }, cors);
+    if (!claims || !user || !auth.claimsValidForUser(claims, user)) return send(ctx.res, 401, { error: 'unknown user' }, cors);
     return send(ctx.res, 200, {
       User: userDto(user),
       SessionInfo: sessionInfoDto(ctx, user),
@@ -3636,6 +3845,9 @@ async function handleKind(kind, ctx) {
     }, cors);
   }
   if (kind === 'qcAuthorize') {
+    const enabled = brand ? !!brand.quickConnect : jellyfinQuickConnectOn();
+    if (!enabled) return send(ctx.res, 400, { error: 'quick connect is off' }, cors);
+    if (throttled(ctx, `qcapprove:${ctx.user.id}`, { max: 10, windowMs: 60000, lockMs: 60000 })) return;
     let body = {};
     try { body = await readJson(ctx.req); } catch { body = {}; }
     const q = ctx.url && ctx.url.searchParams;
@@ -3973,16 +4185,36 @@ async function handleKind(kind, ctx) {
           if (parsed && parsed.type === 'episode') { meta.type = 'episode'; meta.tmdbId = parsed.tmdbId; }
         }
       }
-      deps.jellyfinWatchSave(ctx, key, { position, duration, meta });
+      let saveErr = null;
+      try {
+        deps.jellyfinWatchSave(ctx, key, { position, duration, meta });
+      } catch (err) {
+        saveErr = err;
+      }
+      if (saveErr && kind !== 'stopped') {
+        return send(ctx.res, (saveErr && saveErr.status) || 503, { error: (saveErr && saveErr.message) || 'watch history temporarily unavailable' }, cors);
+      }
+      if (saveErr) ctx._jellyfinSaveErr = saveErr;
     }
     if (kind === 'stopped') {
-      clearResumeOrigin(uid, itemId);
-      clearDirectGrantsForUser(uid, itemId);
-      const bySess = playSessId ? playSessionMounts.get(playSessId) : null;
-      if (playSessId && bySess && bySess.uid === uid) playSessionMounts.delete(playSessId);
-      const resolved = reusableMount(uid, itemId, mediaSourceId);
-      const stopId = (resolved && resolved.id) || (bySess && bySess.uid === uid ? bySess.mountId : '') || mediaSourceId;
-      if (stopId && typeof deps.jellyfinStopPlayback === 'function') deps.jellyfinStopPlayback(ctx, stopId);
+      const deviceId = String(queryField(ctx, body, 'DeviceId') || authQuoted(ctx, 'DeviceId') || '').trim();
+      const { targets, matchedExplicit } = resolveJellyfinStopTargets(uid, {
+        playSessionId: playSessId,
+        deviceId,
+        mediaSourceId,
+        itemId,
+      });
+      if ((!playSessId || matchedExplicit) && !hasActivePlaySessionForItem(uid, itemId)) {
+        clearResumeOrigin(uid, itemId);
+        clearDirectGrantsForUser(uid, itemId);
+      }
+      if (typeof deps.jellyfinStopPlayback === 'function') {
+        for (const t of targets) deps.jellyfinStopPlayback(ctx, t.stopId, t.stopOpts);
+      }
+      if (ctx._jellyfinSaveErr) {
+        const err = ctx._jellyfinSaveErr;
+        return send(ctx.res, (err && err.status) || 503, { error: (err && err.message) || 'watch history temporarily unavailable' }, cors);
+      }
     }
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
@@ -3992,30 +4224,19 @@ async function handleKind(kind, ctx) {
     const uid = ctx.user && ctx.user.id;
     const mediaSourceId = String(queryField(ctx, null, 'MediaSourceId') || '').trim();
     const playSessionId = String(queryField(ctx, null, 'PlaySessionId') || '').trim();
-    const deviceId = String(queryField(ctx, null, 'DeviceId') || '').trim();
+    const deviceId = String(queryField(ctx, null, 'DeviceId') || authQuoted(ctx, 'DeviceId') || '').trim();
     const hasSelector = !!(mediaSourceId || playSessionId || deviceId);
-    let stopId = '';
-    if (mediaSourceId) {
-      const resolved = reusableMount(uid, mediaSourceId, mediaSourceId);
-      stopId = (resolved && resolved.id) || mediaSourceId;
-    }
-    if (!stopId && playSessionId) {
-      const hit = playSessionMounts.get(playSessionId);
-      if (hit && hit.uid === uid) {
-        stopId = hit.mountId;
-        playSessionMounts.delete(playSessionId);
-      }
-    }
-    if (!stopId && deviceId && uid) {
-      const devHit = deviceMounts.get(`${uid}:${deviceId}`);
-      if (devHit) {
-        stopId = devHit;
-        deviceMounts.delete(`${uid}:${deviceId}`);
-      }
-    }
+    const { targets } = resolveJellyfinStopTargets(uid, {
+      playSessionId,
+      deviceId,
+      mediaSourceId,
+    });
     if (typeof deps.jellyfinStopPlayback === 'function') {
-      if (stopId) deps.jellyfinStopPlayback(ctx, stopId);
-      else if (!hasSelector) deps.jellyfinStopPlayback(ctx, '');
+      if (targets.length) {
+        for (const t of targets) deps.jellyfinStopPlayback(ctx, t.stopId, t.stopOpts);
+      } else if (!hasSelector) {
+        deps.jellyfinStopPlayback(ctx, '');
+      }
     }
     ctx.res.writeHead(204, { ...cors, 'x-content-type-options': 'nosniff' });
     return ctx.res.end();
@@ -4594,7 +4815,7 @@ async function handleKind(kind, ctx) {
       const { id, stream } = reused;
       playedBody = {
         id, remuxUrl: stream.remuxUrl, hlsUrl: stream.hlsUrl, streamUrl: stream.streamUrl,
-        name: stream.name, size: stream.size, sessionId: playSessId || id,
+        name: stream.name, size: stream.size, sessionId: playSessId || crypto.randomBytes(12).toString('hex'),
       };
       if (parsed && parsed.type === 'local' && typeof deps.localOne === 'function') {
         const row = deps.localOne(ctx, parsed.libId, parsed.idx);
@@ -4663,17 +4884,27 @@ async function handleKind(kind, ctx) {
     const needsDirectGrant = /Android(?:%20|\s)*TV/i.test(jellyfinAppLabel(ctx));
     const direct = check.ok && (!needsDirectGrant || !!grantAddr);
     debug.log('jellyfin', `play ${direct ? 'original file' : 'encoded copy'} — ${!direct && check.ok ? 'no direct-grant address behind proxy' : check.why} — ${jellyfinAppLabel(ctx)}`);
-    // The original file runs on the movie's own clock, so its progress is
-    // never shifted by the resume point the way the encoded copy is.
-    rememberResumeOrigin(uid, itemId, direct ? 0 : resumeAt);
     if (typeof deps.jellyfinMarkDirect === 'function') deps.jellyfinMarkDirect(playedBody.id, direct);
+    // Never reuse a previously stopped PlaySessionId (or one active on another mount): mint a fresh
+    // session id so the returning viewer is cleanly registered as an active consumer while delayed
+    // segments/stops from the old stopped play remain tombstoned (8th Audit #5).
+    const reusedStopped = !!(playSessId && (
+      stoppedPlaySessions.has(playSessionMapKey(uid, playSessId))
+      || (typeof deps.jellyfinIsPlaySessionStopped === 'function' && deps.jellyfinIsPlaySessionStopped(playedBody.id, uid, playSessId))
+      || (playSessionMounts.has(playSessionMapKey(uid, playSessId)) && playSessionMounts.get(playSessionMapKey(uid, playSessId)).mountId !== String(playedBody.id))
+    ));
+    const playSessionIdOut = (playSessId && !reusedStopped) ? playSessId : crypto.randomBytes(12).toString('hex');
     const tsHls = wantsTsHls(ctx, body);
     const tsTranscode = tsHls && !direct && tsNeedsVideoTranscode(body, probe);
-    const url = playUrlForClient(ctx, playedBody, resumeAt, audioRel, itemId, durationSeconds, { body, ts: tsHls, transcode: tsTranscode });
+    const url = playUrlForClient(ctx, playedBody, resumeAt, audioRel, itemId, durationSeconds, { body, ts: tsHls, transcode: tsTranscode, playSessionId: playSessionIdOut });
     if (!url && !direct) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' }, cors);
     streams = stampSubtitleUrls(streams, itemId, playedBody.id, uid, prefersSrtSubtitles(body) ? 'srt' : 'vtt');
     const runtimeTicks = spec ? ticks(spec.runtime) : null;
     const hls = url.includes('/api/hls/');
+    // The original file runs on the movie's own clock; TS HLS and piped HTTP remux always emit
+    // a 0-based stream clock starting at resumeAt, so keep them strictly zero-based without
+    // flipping to absolute once elapsed seconds cross resumeAt.
+    rememberResumeOrigin(uid, itemId, direct ? 0 : resumeAt, { zeroBased: !direct && (tsHls || !hls) });
     const source = completeSource({
       // Android TV 0.19 keeps only File sources that are not remote. Anything
       // else is dropped, and pressing play again crashes on the empty list.
@@ -4702,8 +4933,7 @@ async function handleKind(kind, ctx) {
     const askedSub = queryField(ctx, body, 'SubtitleStreamIndex');
     source.DefaultSubtitleStreamIndex = chosenSubtitleIndex(streams, askedSub);
     if (runtimeTicks) source.RunTimeTicks = runtimeTicks;
-    const playSessionIdOut = playSessId || playedBody.sessionId || String(playedBody.id);
-    rememberPlaySessionMount(uid, playSessionIdOut, authQuoted(ctx, 'DeviceId'), playedBody.id);
+    rememberPlaySessionMount(uid, playSessionIdOut, authQuoted(ctx, 'DeviceId'), playedBody.id, itemId, source.Id);
     if (direct && typeof deps.directGrantAddress === 'function' && grantAddr) issueDirectGrant(grantAddr, uid, (ctx.user && ctx.user.sessionEpoch) || 0, itemId, playedBody.id);
     return send(ctx.res, 200, { PlaySessionId: playSessionIdOut, MediaSources: [source] }, cors);
   }
@@ -4897,7 +5127,11 @@ async function handleKind(kind, ctx) {
       if (!ch) return send(ctx.res, 404, { error: 'not found' }, cors);
       let fav = !!ch.fav;
       if (want.favorite !== undefined && typeof deps.jellyfinLiveFavorite === 'function') {
-        fav = deps.jellyfinLiveFavorite(ctx, ch, want.favorite);
+        try {
+          fav = deps.jellyfinLiveFavorite(ctx, ch, want.favorite);
+        } catch (err) {
+          return send(ctx.res, (err && err.status) || 503, { error: (err && err.message) || 'favorites temporarily unavailable' }, cors);
+        }
       }
       return send(ctx.res, 200, {
         PlaybackPositionTicks: 0,
@@ -4918,35 +5152,28 @@ async function handleKind(kind, ctx) {
       if (!key || typeof deps.jellyfinWatchSave !== 'function') {
         return send(ctx.res, 200, userDataFromRow(fallback, 0, itemId), cors);
       }
-      const prev = (typeof deps.jellyfinWatchGet === 'function' && deps.jellyfinWatchGet(ctx, key)) || {};
+      // This read is a lookup hint only. Playback can advance while itemById
+      // runs, so only the fields the client actually sent may overwrite a row.
+      const prev = (typeof deps.jellyfinWatchGet === 'function' && deps.jellyfinWatchGet(ctx, key, null, { forWrite: true })) || {};
       let item = null;
       if (!Number(prev.duration) || !(prev.meta && prev.meta.title)) {
         try { item = await itemById(itemId, ctx); } catch { item = null; }
       }
-      const duration = Number(prev.duration) || (item && item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000000) : 0);
-      const meta = { ...(prev.meta || {}) };
-      if (item && item.Name && !meta.title) meta.title = item.Name;
-      if (item && item.ProductionYear && !meta.year) meta.year = item.ProductionYear;
-      const patch = {
-        position: Number(prev.position) || 0,
-        duration,
-        favorite: !!prev.favorite,
-        watched: !!prev.watched,
-        meta,
-      };
-      if (want.favorite !== undefined) patch.favorite = want.favorite;
-      if (want.position !== undefined) patch.position = want.position;
-      if (want.watched === true) {
-        patch.watched = true;
-        if (duration && want.position === undefined) patch.position = duration;
-      } else if (want.watched === false) {
-        patch.watched = false;
-        if (want.position === undefined) patch.position = 0;
+      const patch = { userData: true, meta: {} };
+      if (item && item.RunTimeTicks) patch.duration = Math.round(item.RunTimeTicks / 10000000);
+      if (item && item.Name) patch.meta.title = item.Name;
+      if (item && item.ProductionYear) patch.meta.year = item.ProductionYear;
+      for (const field of ['favorite', 'position', 'watched']) {
+        if (want[field] !== undefined) patch[field] = want[field];
       }
-      deps.jellyfinWatchSave(ctx, key, patch);
-      return send(ctx.res, 200, userDataFromRow({ ...prev, ...patch }, duration, itemId), cors);
-    } catch {
-      return send(ctx.res, 200, userDataFromRow(fallback, 0, itemId), cors);
+      const saved = deps.jellyfinWatchSave(ctx, key, patch);
+      const row = saved && typeof saved === 'object' ? saved : { ...prev, ...patch };
+      return send(ctx.res, 200, userDataFromRow(row, row.duration, itemId), cors);
+    } catch (err) {
+      if (err && Number(err.status) >= 400) {
+        return send(ctx.res, Number(err.status), { error: err.message || 'watch history temporarily unavailable' }, cors);
+      }
+      return send(ctx.res, 500, { error: 'unable to save user data' }, cors);
     }
   }
   if (kind === 'login') {
@@ -5488,6 +5715,19 @@ function loadingHoldPlaylist(count) {
   return `${lines.join('\n')}\n`;
 }
 
+function purgeJellyfinUser(uid) {
+  if (!uid) return;
+  const sid = String(uid);
+  const prefix = `${sid}:`;
+  for (const [k, v] of qcExchange) if (v && String(v.uid || '') === sid) qcExchange.delete(k);
+  for (const [k, v] of directGrants) if (v && String(v.uid || '') === sid) directGrants.delete(k);
+  for (const [k, v] of playSessionMounts) if (v && String(v.uid || '') === sid) playSessionMounts.delete(k);
+  for (const [k] of deviceMounts) if (k.startsWith(prefix)) deviceMounts.delete(k);
+  for (const [k] of displayPrefsStore) if (k.startsWith(prefix)) displayPrefsStore.delete(k);
+  for (const [k] of lastMount) if (k.startsWith(prefix)) lastMount.delete(k);
+  for (const [k] of resumeOrigin) if (k.startsWith(prefix)) resumeOrigin.delete(k);
+}
+
 module.exports = {
   JELLYFIN_ROUTES, JELLYFIN_MAX_RANK, bindJellyfin, jellyfinEnabled, isJellyfinPath, normalizeJellyfinPath, jellyfinToken, jellyfinCors, clientAddress,
   setEmbyDoorCheck, setEmbySocketCheck,
@@ -5495,5 +5735,5 @@ module.exports = {
   mediaStreamsFromProbe, streamsWithSubtitles, tmdbSort, genreIdsFromNames,
   resumeClockPlaylist, fullTimelinePlaylist, playlistClockShift, rememberResumeOrigin, progressSeconds, resumeFracFor, traktResumeSeconds,
   loadingCardPng, loadingHoldPlaylist, pictureAfterLoadingCard,
-  directGrantUser,
+  directGrantUser, purgeJellyfinUser,
 };

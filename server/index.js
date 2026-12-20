@@ -26,7 +26,7 @@ const {
   JELLYFIN_ROUTES, JELLYFIN_MAX_RANK, bindJellyfin, jellyfinEnabled, isJellyfinPath, normalizeJellyfinPath, jellyfinToken, jellyfinCors, clientAddress,
   attachJellyfinSocket, closeJellyfinSockets,
   streamsWithSubtitles, resumeClockPlaylist, fullTimelinePlaylist, playlistClockShift, loadingCardPng, loadingHoldPlaylist, pictureAfterLoadingCard,
-  directGrantUser,
+  directGrantUser, purgeJellyfinUser,
 } = require('./jellyfin-api');
 const { Pipeline, mountHasActivePlayback, streamIsUhd, foldDiacritics: pipelineFoldDiacritics, runtimeMismatch: pipelineRuntimeMismatch, articleFlipQuery, collectArticleSiblings, sizingMbpsPerConn } = require('./pipeline');
 const {
@@ -57,8 +57,9 @@ const {
   applyBackup,
   MAX_UPLOAD_BYTES: BACKUP_MAX_BYTES,
 } = require('./backup');
-const { detectFfmpeg, detectFfprobe, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
-const { spawn: spawnResumePad } = require('child_process');
+const { detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, supportsFfmpegHttpOptionAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
+const { spawn } = require('child_process');
+const spawnResumePad = spawn;
 let resumePadReady = null;
 function ensureResumePad() {
   if (resumePadReady) return resumePadReady;
@@ -399,16 +400,10 @@ function moviehashForMount(vf) {
       const size = Number(vf.size) || 0;
       if (size >= 131072 && typeof vf.read === 'function') {
         const readOpts = { priority: 'background', signal: ac.signal };
-        let head, tail;
-        if (vf.sourceKind === 'debrid') {
-          [head, tail] = await Promise.all([
-            collectStream(vf.read(0, 65536, readOpts)),
-            collectStream(vf.read(size - 65536, size, readOpts)),
-          ]);
-        } else {
-          head = await collectStream(vf.read(0, 65536, readOpts));
-          tail = await collectStream(vf.read(size - 65536, size, readOpts));
-        }
+        const [head, tail] = await Promise.all([
+          collectStream(vf.read(0, 65536, readOpts)),
+          collectStream(vf.read(size - 65536, size, readOpts)),
+        ]);
         hash = moviehashFromChunks(head, tail, size) || null;
       }
     } catch { hash = null; }
@@ -446,30 +441,97 @@ async function openSubtitlesVariantsForMount(vf, { imdbId, tmdbId, lang, season 
       imdbId, tmdbId, query: query != null ? query : (vf._subQuery || vf._q || ''), lang, season, episode,
     });
     const variants = (Array.isArray(data) ? data : []).map(osNormalize).filter((v) => v && v._osFileId);
+    if (!usedHash) for (const v of variants) v.moviehashMatch = false;
     variants.usedHash = usedHash;
     return variants;
   } catch { return []; }
 }
 
-// WebVTT -> SRT for the sync engine's input (alass parses SRT reliably). Inverse of srtToVtt:
-// drop the WEBVTT header, turn the millisecond dot back into a comma. Cue indices are optional.
+// WebVTT -> SRT for the sync engine's input (alass parses SRT reliably) and Roku `format=srt`.
+// Produces sequentially numbered SubRip blocks (1, 2, 3...) parseable by FFprobe, Roku, and alass,
+// dropping WEBVTT/NOTE/STYLE/REGION blocks, normalizing hourless and single-digit-hour timestamps,
+// and stripping WebVTT cue settings while preserving multiline text and UTF-8 accents (8th Audit P1).
 function vttToSrt(vtt) {
-  return String(vtt || '').replace(/^﻿/, '').replace(/\r/g, '')
+  const cleaned = String(vtt || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
     .replace(/^WEBVTT[^\n]*\n+/, '')
+    // Normalize single-digit hour timestamps (e.g. "0:01:02.345" -> "00:01:02.345") before hourless pass.
+    .replace(/(^|\n|-->\s*)(\d):(\d{2}:\d{2}\.\d{3})/g, '$10$2:$3')
     // Hours are OPTIONAL in WebVTT cue times but REQUIRED in SRT — normalize "MM:SS.mmm" to
     // "00:MM:SS,mmm" (alass parses SRT strictly; hourless lines made auto-sync error out on
     // genuine-VTT subtitles while looking like "sync is broken" to the user).
     .replace(/(?:(\d{2,}):)?(\d{2}:\d{2})\.(\d{3})/g, (m0, h, ms, frac) => `${h || '00'}:${ms},${frac}`)
     // Drop VTT cue settings after the end time ("align:middle position:50%") — invalid in SRT.
     .replace(/(-->\s*\d{2,}:\d{2}:\d{2},\d{3})[^\n]*/g, '$1');
+  const blocks = cleaned.split(/\n{2,}/);
+  const out = [];
+  let idx = 0;
+  for (const rawBlock of blocks) {
+    const lines = rawBlock.split('\n');
+    while (lines.length && !lines[0].trim()) lines.shift();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (!lines.length) continue;
+    const head = lines[0].trim();
+    if (/^(?:NOTE\b|STYLE\b|REGION\b)/i.test(head)) continue;
+    let timeIdx = lines.findIndex((l) => /^\s*\d{2,}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2,}:\d{2}:\d{2},\d{3}\s*$/.test(l));
+    if (timeIdx < 0) continue;
+    const timing = lines[timeIdx].trim();
+    const body = lines.slice(timeIdx + 1).filter((l) => l.trim() !== '');
+    if (!body.length) continue;
+    out.push(`${++idx}\n${timing}\n${body.join('\n')}`);
+  }
+  return out.length ? `${out.join('\n\n')}\n` : '';
+}
+function rebaseVttOffset(vtt, offsetSec) {
+  const off = Number(offsetSec) || 0;
+  if (!(off > 0)) return String(vtt || '');
+  const parseTs = (s) => {
+    const m = String(s || '').trim().match(/^(?:(\d+):)?(\d{1,2}):(\d{2})\.(\d{3})$/);
+    if (!m) return NaN;
+    return (+(m[1] || 0)) * 3600 + (+m[2]) * 60 + (+m[3]) + (+m[4]) / 1000;
+  };
+  const fmtTs = (sec) => {
+    const ms = Math.max(0, Math.round(sec * 1000));
+    const h = Math.floor(ms / 3600000);
+    const m = Math.floor((ms % 3600000) / 60000);
+    const s = Math.floor((ms % 60000) / 1000);
+    const f = ms % 1000;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(f).padStart(3, '0')}`;
+  };
+  const blocks = String(vtt || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/^WEBVTT[^\n]*\n*/, '').split(/\n{2,}/);
+  const out = [];
+  for (const rawBlock of blocks) {
+    const lines = rawBlock.split('\n');
+    while (lines.length && !lines[0].trim()) lines.shift();
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (!lines.length) continue;
+    if (/^(?:NOTE\b|STYLE\b|REGION\b)/i.test(lines[0].trim())) continue;
+    const tIdx = lines.findIndex((l) => l.includes('-->'));
+    if (tIdx < 0) continue;
+    const [aRaw, bRest] = lines[tIdx].split('-->');
+    const bParts = String(bRest || '').trim().split(/\s+/);
+    const start = parseTs(aRaw);
+    const end = parseTs(bParts[0]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    if (end <= off) continue; // cue completely before the remux/HLS start offset
+    const newStart = Math.max(0, start - off);
+    const newEnd = Math.max(newStart + 0.05, end - off);
+    const settings = bParts.length > 1 ? ' ' + bParts.slice(1).join(' ') : '';
+    const body = lines.slice(tIdx + 1);
+    if (!body.some((l) => l.trim() !== '')) continue;
+    out.push(`${fmtTs(newStart)} --> ${fmtTs(newEnd)}${settings}\n${body.join('\n')}`);
+  }
+  return `WEBVTT\n\n${out.join('\n\n')}${out.length ? '\n' : ''}`;
 }
 function sendSubtitleText(ctx, vtt, shift = 0, extraHeaders = {}) {
   const shifted = shift ? shiftVtt(vtt, shift) : String(vtt || '');
+  const offsetRaw = Number(ctx && ctx.url && ctx.url.searchParams ? ctx.url.searchParams.get('offset') || 0 : 0) || 0;
+  const offset = Math.max(0, Math.min(86400, offsetRaw));
+  const rebased = offset > 0 ? rebaseVttOffset(shifted, offset) : shifted;
   const wantSrt = String(ctx.url.searchParams.get('format') || '').toLowerCase() === 'srt';
   if (wantSrt) {
-    return send(ctx.res, 200, vttToSrt(shifted), { 'content-type': 'application/x-subrip; charset=utf-8', ...extraHeaders });
+    return send(ctx.res, 200, vttToSrt(rebased), { 'content-type': 'application/x-subrip; charset=utf-8', ...extraHeaders });
   }
-  return send(ctx.res, 200, shifted, { 'content-type': 'text/vtt; charset=utf-8', ...extraHeaders });
+  return send(ctx.res, 200, rebased, { 'content-type': 'text/vtt; charset=utf-8', ...extraHeaders });
 }
 // Align an already-fetched VTT to the mount's audio with alass, against the same localhost
 // tokened stream URL ffmpeg already uses for embedded subs. Heavy (alass reads the audio via
@@ -653,6 +715,7 @@ async function onDemandSubSync(vf, vtt, uid, atSec = 0, audioIndex = 0) {
     // explicit priority those reads classify as startup/seek — the TOP NNTP lane, which also
     // bypasses the active-player connection reserve — so enabling CC mid-playback would steal
     // connections from the live video and cause buffering. Local add-ins skip the HTTP hop.
+    if (!localMediaInput(vf) && (!server || !server.address())) throw new Error('server is shutting down');
     const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
     // The other side of the playhead slice: the tie-breaker, and the third slice of a padded retry.
     const tieAtFor = (hasBefore) => (hasBefore ? spoken.originMs + 30000
@@ -706,10 +769,10 @@ async function onDemandSubSync(vf, vtt, uid, atSec = 0, audioIndex = 0) {
       // The playhead slice gave no single gap: the padded clip hears it again.
       await paddedRetry(String(firstErr && firstErr.message), witness);
     } else if (witness) {
-      const second = await measureSubSyncWindow(dir, 'b', selfUrl, witness, audioIndex);
+      const second = await measureSubSyncWindow(dir, 'b', selfUrl, witness, audioIndex).catch(unalignedSlice);
       let paired = second;
       let pairedOrigin = witness.originMs;
-      if (Math.abs(second - shiftMs) > 1500) {
+      if (second == null || Math.abs(second - shiftMs) > 1500) {
         // One slice grabbed the next line (several seconds off) and the other did not.
         // A third slice breaks the tie. Two that agree win. The two witnesses sit a minute
         // apart and must agree closely (no framerate pair is that far apart and within 0.6s of
@@ -720,8 +783,8 @@ async function onDemandSubSync(vf, vtt, uid, atSec = 0, audioIndex = 0) {
         const tie = windowSrt(srt, tieAt, 30000);
         const third = tie ? await measureSubSyncWindow(dir, 'c', selfUrl, { ...tie, originMs: tieAt }, audioIndex).catch(unalignedSlice) : null;
         if (third != null && Math.abs(third - shiftMs) <= 1500) { paired = third; pairedOrigin = tieAt; }
-        else if (third != null && Math.abs(third - second) <= 600) shiftMs = second;
-        else await paddedRetry(`subtitle sync witnesses disagree (${shiftMs}ms vs ${second}ms)`, witness);
+        else if (second != null && third != null && Math.abs(third - second) <= 600) shiftMs = second;
+        else await paddedRetry(second == null ? 'subtitle sync witness b unaligned' : `subtitle sync witnesses disagree (${shiftMs}ms vs ${second}ms)`, witness);
       }
       if (!rescued) {
         agreed = 2;
@@ -1465,6 +1528,8 @@ let iptvSourceCaches = new Map(); // sourceId -> { key, at, channels }
 let epgSourceCaches = new Map();  // sourceId -> { key, at, byChannel, byName }
 let xtreamEpgSourceCaches = new Map(); // sourceId -> { key, byStream }
 let iptvRefreshingSources = new Set();
+const iptvSourceGenerations = new Map(); // sourceId -> monotonic generation (bumped on delete/edit/clear)
+const iptvChannelControllers = new Map(); // sourceId -> Set<AbortController> for in-flight channel fetches
 let iptvNativeErrorCache = new Map();
 let activeIptvLiveStreams = new Map();
 let iptvPlaybackHotUntil = 0;
@@ -1890,8 +1955,48 @@ function clearIptvAggregateCache() {
   iptvAggregateCaches.clear();
   iptvLeanResponseCache.clear();
 }
+function bumpIptvSourceGeneration(sourceId) {
+  const id = cleanIptvSourceId(sourceId);
+  iptvSourceGenerations.set(id, (iptvSourceGenerations.get(id) || 0) + 1);
+  const controllers = iptvChannelControllers.get(id);
+  if (controllers) {
+    iptvChannelControllers.delete(id);
+    for (const ac of controllers) { try { ac.abort(); } catch {} }
+  }
+  const pend = xtreamEpgPersistTimers.get(id);
+  if (pend) {
+    clearTimeout(pend.timer);
+    if (pend.cache) pend.cache._deleted = true;
+    xtreamEpgPersistTimers.delete(id);
+  }
+}
+function isIptvSourceCurrent(sourceId, gen, key = null) {
+  const id = cleanIptvSourceId(sourceId);
+  if ((iptvSourceGenerations.get(id) || 0) !== gen) return false;
+  return iptvSourcesFromSettings(settings.peek()).some((src) => (
+    src && cleanIptvSourceId(src.id) === id && (!key || iptvSourceKey(src) === key)
+  ));
+}
+function closeIptvStreamsForSource(sourceId, reason = 'source removed') {
+  const id = cleanIptvSourceId(sourceId);
+  const set = iptvSourceStreams.get(id);
+  if (set) {
+    for (const entry of [...set]) { try { entry.close(reason); } catch {} }
+  }
+  for (const hub of [...iptvSharedHubs.values()]) {
+    if (hub && cleanIptvSourceId(hub.sourceId) === id) {
+      try { hub.close(reason); } catch {}
+    }
+  }
+  for (const sess of [...liveHlsSessions.values()]) {
+    if (sess && cleanIptvSourceId(sess.sourceId) === id) {
+      try { closeLiveHlsSession(sess); } catch {}
+    }
+  }
+}
 function clearIptvSourceRuntime(sourceId) {
   const id = cleanIptvSourceId(sourceId);
+  bumpIptvSourceGeneration(id);
   cancelXmltvFetchesForSource(id, 'XMLTV guide cancelled because its source changed');
   iptvSourceCaches.delete(id);
   epgSourceCaches.delete(id);
@@ -1910,6 +2015,17 @@ function clearIptvSourceRuntime(sourceId) {
   if (xtreamEpgCache.sourceId === id) { xtreamEpgCache._deleted = true; xtreamEpgCache = { key: null, byStream: new Map() }; }
 }
 function clearAllIptvRuntime() {
+  const allIds = new Set([
+    ...iptvSourceGenerations.keys(),
+    ...iptvSourceCaches.keys(),
+    ...xtreamEpgSourceCaches.keys(),
+    ...xtreamEpgPersistTimers.keys(),
+    ...iptvChannelControllers.keys(),
+  ]);
+  for (const id of allIds) bumpIptvSourceGeneration(id);
+  for (const cache of xtreamEpgSourceCaches.values()) {
+    if (cache) { cache._deleted = true; cache.guideBlockedUntil = 0; cache.guideBlockedReason = ''; }
+  }
   cancelAllXmltvFetches('XMLTV guide cancelled because IPTV settings changed');
   iptvSourceCaches.clear();
   epgSourceCaches.clear();
@@ -1917,10 +2033,12 @@ function clearAllIptvRuntime() {
   iptvRefreshingSources.clear();
   clearIptvAggregateCache();
   epgCache = { key: null, at: 0, byChannel: new Map(), byName: new Map() };
+  if (xtreamEpgCache) xtreamEpgCache._deleted = true;
   xtreamEpgCache = { key: null, byStream: new Map() };
   iptvNativeErrorCache = new Map();
 }
 function cleanupDeletedIptvSource(sourceId, removed = null) {
+  closeIptvStreamsForSource(sourceId, 'source removed');
   clearIptvSourceRuntime(sourceId);
   forgetIptvSourceLimitState(sourceId);
   deleteIptvDiskCache(sourceId);
@@ -1947,9 +2065,12 @@ function cleanupIptvGroupPrefix(src, prefix) {
   });
 }
 function cleanupEditedIptvSource(sourceId, before = null, after = null) {
+  const upstreamChanged = before && after && iptvSourceKey(before) !== iptvSourceKey(after);
+  if (upstreamChanged || (after && after.enabled === false)) {
+    closeIptvStreamsForSource(sourceId, 'source changed');
+  }
   clearIptvSourceRuntime(sourceId);
   deleteIptvDiskCache(sourceId);
-  const upstreamChanged = before && after && iptvSourceKey(before) !== iptvSourceKey(after);
   if (upstreamChanged) {
     store.update('iptvfavs', {}, (all) => {
       const prefix = `${sourceId}:`;
@@ -2001,7 +2122,11 @@ function deleteIptvDiskCache(sourceId) {
     delete all[id];
     return all;
   });
-  if (id === IPTV_LEGACY_SOURCE_ID) store.write('iptvcache', null);
+  if (id === IPTV_LEGACY_SOURCE_ID) {
+    store.write('iptvcache', null);
+    store.write('epgcache', null);
+    store.write('xtreamepgcache', null);
+  }
   store.update('xtreamepgcaches', {}, (all) => { delete all[id]; return all; });
   store.update('epgcaches', {}, (all) => { delete all[id]; return all; });
 }
@@ -2513,6 +2638,7 @@ function forgetIptvSourceLimitState(sourceId) {
 function iptvShareKey(meta, cid, alt) {
   const srcPart = meta && meta.sourceId ? `${meta.sourceId}:` : '';
   const chPart = (meta && meta.id) || cid || (Number.isInteger(meta && meta.idx) ? meta.idx : 'x');
+  if (meta && meta.catchupKey) return `catchup:${srcPart}${chPart}:${meta.catchupKey}:${alt ? 1 : 0}`;
   return `${srcPart}${chPart}:${alt ? 1 : 0}`;
 }
 function createIptvLiveHub(shareKey, label, opts = {}) {
@@ -2611,6 +2737,7 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
         // would linger; beginIptvLiveSlot then kills that linger if the next channel is different.
         // Same-channel reconnects still reuse this hub off the ring buffer.
         // A pipe that falls back to the URL remux is not coming back to this hub either.
+        if (this.finite || this.catchup) return this.close(reason);
         if (/retuned|shutdown|remux fallback/i.test(String(reason || ''))) return this.close(reason);
         rememberIptvViewerLinger(sub.slot && sub.slot.key, this, sub.slot && sub.slot.userId);
         this.lingerTimer = setTimeout(() => this.close('idle (no viewers)'), IPTV_SHARE_LINGER_MS);
@@ -2641,9 +2768,16 @@ function createIptvLiveHub(shareKey, label, opts = {}) {
       // a playlist), but LATE joins are wrong (live playlists go stale in seconds), so the hub
       // leaves the share map immediately and each later viewer fetches fresh. Continuous TS keeps
       // the hub joinable and drops length headers so late joiners get an unbounded stream.
-      this.finite = !!this.headers['content-length'] || status === 206 || isHlsHeader;
-      if (this.finite) { iptvSharedHubs.delete(this.shareKey); this._untrack(); }
-      else { delete this.headers['content-length']; delete this.headers['content-range']; }
+      this.finite = this.finite || !!this.headers['content-length'] || status === 206 || isHlsHeader;
+      if (this.finite) {
+        if (iptvSharedHubs.get(this.shareKey) === this) iptvSharedHubs.delete(this.shareKey);
+        // Only untrack instant HLS playlist snapshots; keep long-lived finite binary downloads
+        // (e.g. catch-up archives with Content-Length) tracked in iptvSourceStreams until close()
+        // so maxConnections and closeIptvStreamsForSource still account for them.
+        if (isHlsHeader) this._untrack();
+      } else {
+        delete this.headers['content-length']; delete this.headers['content-range'];
+      }
       if (isHlsHeader && playlistBase) {
         this._serveHlsPlaylist(upstreamRes, status, playlistBase, opts && opts.mediaUri);
         return;
@@ -2831,11 +2965,11 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
   const shareKey = iptvShareKey(meta, shareCid, !!meta.alt);
   const slot = beginIptvLiveSlot(ctx, meta, shareKey);
   slot.kind = 'native-proxy'; // Node owns the upstream; eviction destroys it synchronously
-  // Shared fan-out: if this channel is ALREADY flowing (or starting) for another viewer, join
-  // its hub — no new provider connection, ring-buffer backfill = instant start. Otherwise this
-  // request becomes the hub's opener: it runs the full hardened open flow below and hands the
-  // upstream to the hub on success, so late same-channel viewers join instead of re-opening.
-  const existingHub = iptvSharedHubs.get(shareKey);
+  // Shared fan-out applies ONLY to continuous live streams — never finite catch-up archives
+  // (a second catch-up viewer or re-opener within linger would otherwise join the ring-buffer tail
+  // and miss the beginning of the programme, Issue 04).
+  const isCatchup = !!meta.catchup;
+  const existingHub = isCatchup ? null : iptvSharedHubs.get(shareKey);
   if (existingHub && existingHub.joinable()) {
     existingHub.subscribe(ctx, slot, iptvNativeLogLabel(meta), { mediaUri: meta.mediaUri });
     console.log(`[iptv share] ${iptvNativeLogLabel(meta)} joined shared upstream (${existingHub.subs.size} viewer(s))`);
@@ -2848,11 +2982,15 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
     return sendIptvNativeError(ctx.res, room.status, room.reason);
   }
   const hub = createIptvLiveHub(shareKey, iptvNativeLogLabel(meta), { sourceId: meta.sourceId });
+  if (isCatchup) {
+    hub.catchup = true;
+    hub.finite = true;
+  }
   // HLS playlists are snapshots, not a TS pipe. Mark finite before the first byte so a remux
   // opener cannot join this hub and treat the playlist as a media stream.
   if (iptvNativeMime(target) === 'application/x-mpegURL') hub.finite = true;
   else trackIptvHub(hub, slot.key);
-  iptvSharedHubs.set(shareKey, hub);
+  if (!isCatchup) iptvSharedHubs.set(shareKey, hub);
   let handedOff = false; // once the hub owns the upstream, the solo teardown below must not touch it
   let up = null;
   let done = false;
@@ -2941,6 +3079,19 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
     // through every playback identity before it caches, so a cached failure means the endpoint
     // rejected ALL of them — re-trying the same identities on the next request is pointless
     // hammering. (The cache is cleared on any successful response, and the backoff TTL is short.)
+    const refreshedTargetFor = (nextCh) => {
+      if (!nextCh) return '';
+      if (meta.catchup) {
+        const hasArchive = !!(nextCh.archive || (meta.ch && meta.ch.archive));
+        if (!hasArchive || !nextCh.xtreamId) return '';
+        const src = sourceForIptvChannel(nextCh)
+          || (meta.sourceId ? iptvSourcesFromSettings(settings.peek()).find((x) => x.id === meta.sourceId) : null);
+        if (!src || src.iptvMode !== 'xtream') return '';
+        const urls = xtChannelCatchupUrls(src, nextCh.xtreamId, meta.catchup.startMs, meta.catchup.durMin);
+        return meta.alt ? urls.fallbackUrl : urls.nativeUrl;
+      }
+      return meta.alt && nextCh.nativeFallbackUrl ? nextCh.nativeFallbackUrl : (nextCh.nativeUrl || nextCh.url);
+    };
     const failureKey = idHash(`${u.protocol}//${u.host}${u.pathname}`);
     const cachedFailure = iptvNativeErrorCache.get(failureKey);
     if (cachedFailure && cachedFailure.until > Date.now()) {
@@ -2949,9 +3100,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
         const staleCh = meta.ch || (iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null);
         refreshXtreamChannelForPlayback(staleCh, `cached native HTTP ${cachedFailure.status}`)
           .then((nextCh) => {
-            const nextTarget = nextCh
-              ? (meta.alt && nextCh.nativeFallbackUrl ? nextCh.nativeFallbackUrl : (nextCh.nativeUrl || nextCh.url))
-              : '';
+            const nextTarget = refreshedTargetFor(nextCh);
             if (nextTarget && nextTarget !== rawTarget && !done && !slot.closed) {
               console.error(`[iptv native] ${label} retrying refreshed Xtream channel #${nextCh.idx} "${nextCh.name}" after cached failure`);
               open(nextTarget, hop + 1);
@@ -3029,9 +3178,7 @@ function proxyIptvNative(ctx, target, hops = 0, meta = {}) {
             refreshedForStaleChannel = true;
             const staleCh = meta.ch || (iptvCache.channels && Number.isInteger(meta.idx) ? iptvCache.channels[meta.idx] : null);
             const nextCh = await refreshXtreamChannelForPlayback(staleCh, `native HTTP ${status}`);
-            const nextTarget = nextCh
-              ? (meta.alt && nextCh.nativeFallbackUrl ? nextCh.nativeFallbackUrl : (nextCh.nativeUrl || nextCh.url))
-              : '';
+            const nextTarget = refreshedTargetFor(nextCh);
             if (nextTarget && nextTarget !== rawTarget && !done && !slot.closed) {
               console.error(`[iptv native] ${label} retrying refreshed Xtream channel #${nextCh.idx} "${nextCh.name}"`);
               return open(nextTarget, hop + 1);
@@ -3377,6 +3524,8 @@ function xtreamIdFromStreamUrl(raw) {
   } catch { return ''; }
 }
 async function fetchXtreamM3uChannelsForPlayback(s, key, reason) {
+  const sourceId = cleanIptvSourceId(s.id);
+  const gen = iptvSourceGenerations.get(sourceId) || 0;
   let list = [];
   let lastError = null;
   for (let uaIndex = 0; uaIndex < IPTV_PLAYBACK_USER_AGENTS.length; uaIndex++) {
@@ -3401,19 +3550,29 @@ async function fetchXtreamM3uChannelsForPlayback(s, key, reason) {
     }
   }
   if (lastError) throw lastError;
-  const channels = list.map((c, i) => {
+  const prevChannels = (iptvSourceCaches.get(sourceId) || {}).channels || [];
+  const prevByName = new Map();
+  for (const p of prevChannels) {
+    if (p && p.name && p.archive) prevByName.set(String(p.name).trim().toLowerCase(), p);
+  }
+  const mapped = list.map((c, i) => {
     const xtreamId = xtreamIdFromStreamUrl(c.url);
     if (!xtreamId) return { ...c, idx: i };
+    const prevMatch = c.name ? prevByName.get(String(c.name).trim().toLowerCase()) : null;
     return {
       ...c,
       idx: i,
       id: 'xt' + xtreamId,
       xtreamId,
+      ...(prevMatch ? { archive: !!prevMatch.archive, archiveDays: prevMatch.archiveDays || 0 } : {}),
       ...xtChannelUrls(s, xtreamId),
     };
   }).filter((c) => c.xtreamId);
+  // Always scope channels with sourceId/sourceName/sourceGroup/${sourceId}: prefix so named
+  // Xtream sources never lose source ownership or catch-up/maxConnections/favorites mapping.
+  const channels = scopeIptvChannels(s, mapped);
   if (channels.length) {
-    const sourceId = cleanIptvSourceId(s.id);
+    if (!isIptvSourceCurrent(sourceId, gen, key)) return [];
     const nextCache = { key, at: Date.now(), channels };
     iptvSourceCaches.set(sourceId, nextCache);
     persistXtreamChannelCache(key, channels, sourceId);
@@ -3535,10 +3694,12 @@ async function backgroundRefreshIptvSource(src, key, cachedChannels, label) {
     logIptvRefreshPaused(cachedChannels, label);
     return;
   }
+  const gen = iptvSourceGenerations.get(sourceId) || 0;
   iptvRefreshingSources.add(sourceId);
   fetchIptvChannels(src, key)
-    .then(() => clearIptvAggregateCache())
+    .then(() => { if (isIptvSourceCurrent(sourceId, gen, key)) clearIptvAggregateCache(); })
     .catch((e) => {
+      if (!isIptvSourceCurrent(sourceId, gen, key)) return;
       console.error(`[iptv refresh] background channel refresh failed; keeping cached ${sourceCacheLabel(src, cachedChannels)}: ${sanitizeIptvLogError(e)}`);
       const hit = iptvSourceCaches.get(sourceId);
       if (hit) hit.at = Date.now() - (IPTV_CACHE_TTL_MS - 600000);
@@ -3595,6 +3756,10 @@ async function loadIptvChannelState(sources = iptvSourcesFromSettings(settings.g
   if (iptvCache.key === aggregateKey && Date.now() - iptvCache.at < IPTV_CACHE_TTL_MS) {
     return { channels: iptvCache.channels, sourceErrors: iptvCache.sourceErrors || [] };
   }
+  const expectedGens = usable.map((src) => {
+    const id = cleanIptvSourceId(src.id);
+    return [id, iptvSourceGenerations.get(id) || 0, iptvSourceKey(src)];
+  });
   const rows = [];
   const errors = [];
   await mapLimit(usable, Math.min(3, usable.length), async (src) => {
@@ -3612,11 +3777,14 @@ async function loadIptvChannelState(sources = iptvSourcesFromSettings(settings.g
   });
   const channels = aggregateIptvChannels(rows);
   const sourceErrors = errors.map(({ src, error }) => iptvSourceErrorPayload(src, error));
-  const next = { key: aggregateKey, at: Date.now(), channels, sourceErrors };
-  iptvAggregateCaches.delete(aggregateKey);
-  iptvAggregateCaches.set(aggregateKey, next);
-  while (iptvAggregateCaches.size > 16) iptvAggregateCaches.delete(iptvAggregateCaches.keys().next().value);
-  iptvCache = next;
+  const stillCurrent = expectedGens.every(([id, gen, key]) => isIptvSourceCurrent(id, gen, key));
+  if (stillCurrent) {
+    const next = { key: aggregateKey, at: Date.now(), channels, sourceErrors };
+    iptvAggregateCaches.delete(aggregateKey);
+    iptvAggregateCaches.set(aggregateKey, next);
+    while (iptvAggregateCaches.size > 16) iptvAggregateCaches.delete(iptvAggregateCaches.keys().next().value);
+    iptvCache = next;
+  }
   return { channels, sourceErrors };
 }
 async function ensureIptvChannelStateForUser(user) {
@@ -3667,6 +3835,8 @@ function fetchM3uChannelsStream(playlistUrl, opts = {}) {
   const timeoutMs = opts.timeoutMs || 15000;
   const deadlineMs = opts.deadlineMs || 180000;
   const redirects = opts.redirects || 0;
+  const signal = opts.signal || null;
+  if (signal && signal.aborted) return Promise.reject(new Error('IPTV source refresh cancelled'));
   if (redirects > 5) return Promise.reject(new Error('m3u playlist has too many redirects'));
   let u;
   try { u = new URL(playlistUrl); } catch { return Promise.reject(new Error('invalid m3u playlist url')); }
@@ -3676,14 +3846,18 @@ function fetchM3uChannelsStream(playlistUrl, opts = {}) {
     .then(() => validateAndPinIptvUrl(playlistUrl, 'M3U playlist URL', { personal: !!opts.personal }))
     .then((v) => { validated = v; })
     .then(() => new Promise((resolve, reject) => {
+    if (signal && signal.aborted) return reject(new Error('IPTV source refresh cancelled'));
     const channels = [];
     const decoder = new StringDecoder('utf8');
     const client = u.protocol === 'https:' ? https : http;
     let settled = false, bytes = 0, carry = '', pendingMeta = null, req = null, resRef = null;
+    const onAbort = () => done(new Error('IPTV source refresh cancelled'));
+    if (signal && typeof signal.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true });
     const done = (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
+      if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
       try { if (req) req.destroy(); } catch {}
       try { if (resRef) resRef.destroy(); } catch {}
       if (err) reject(err); else resolve(channels);
@@ -3717,6 +3891,7 @@ function fetchM3uChannelsStream(playlistUrl, opts = {}) {
           const nextUrl = new URL(res.headers.location, u).toString();
           settled = true;
           clearTimeout(deadline);
+          if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
           fetchM3uChannelsStream(nextUrl, { ...opts, redirects: redirects + 1 }).then(resolve, reject);
         } catch { reject(new Error('invalid m3u playlist redirect')); }
         return;
@@ -3766,105 +3941,120 @@ function keptIptvChannelCount(s, sourceId, key) {
 }
 async function fetchIptvChannels(s, key) {
   const sourceId = cleanIptvSourceId(s.id);
+  const gen = iptvSourceGenerations.get(sourceId) || 0;
+  const ac = new AbortController();
+  let cset = iptvChannelControllers.get(sourceId);
+  if (!cset) { cset = new Set(); iptvChannelControllers.set(sourceId, cset); }
+  cset.add(ac);
   const curXt = xtreamEpgSourceCaches.get(sourceId);
   if (!curXt || curXt.key !== key) xtreamEpgSourceCaches.delete(sourceId);
   let channels = [];
-  if (s.iptvMode === 'xtream' && s.xtHost) {
-    const base = String(s.xtHost).replace(/\/+$/, '');
-    const apiBase = `${base}/player_api.php?username=${encodeURIComponent(s.xtUser || '')}&password=${encodeURIComponent(s.xtPass || '')}`;
-    const fetchPanel = async (action, opts) => {
-      let lastError = null;
-      try {
-        const u = `${apiBase}&action=${action}&_=${Date.now().toString(36)}`;
-        for (let uaIndex = 0; uaIndex < IPTV_PLAYBACK_USER_AGENTS.length; uaIndex++) {
-          try {
-            const r = await fetchUrlExt(u, iptvFetchOptions(xtreamPanelFetchOptions({
-              ...opts,
-              personal: !!(s && s.ownerUserId),
-              headers: { ...(opts && opts.headers ? opts.headers : {}), 'user-agent': iptvPlaybackUserAgent(uaIndex) },
-            })));
-            if ((r.status || 0) >= 400) {
-              const body = r.body.toString('utf8', 0, 2048);
-              throw new Error(`HTTP ${r.status} (${iptvNativeFailureReason(r.status || 502, body)})`);
+  try {
+    if (s.iptvMode === 'xtream' && s.xtHost) {
+      const base = String(s.xtHost).replace(/\/+$/, '');
+      const apiBase = `${base}/player_api.php?username=${encodeURIComponent(s.xtUser || '')}&password=${encodeURIComponent(s.xtPass || '')}`;
+      const fetchPanel = async (action, opts) => {
+        let lastError = null;
+        try {
+          const u = `${apiBase}&action=${action}&_=${Date.now().toString(36)}`;
+          for (let uaIndex = 0; uaIndex < IPTV_PLAYBACK_USER_AGENTS.length; uaIndex++) {
+            if (ac.signal.aborted) throw new Error('IPTV source refresh cancelled');
+            try {
+              const r = await fetchUrlExt(u, iptvFetchOptions(xtreamPanelFetchOptions({
+                ...opts,
+                signal: ac.signal,
+                personal: !!(s && s.ownerUserId),
+                headers: { ...(opts && opts.headers ? opts.headers : {}), 'user-agent': iptvPlaybackUserAgent(uaIndex) },
+              })));
+              if ((r.status || 0) >= 400) {
+                const body = r.body.toString('utf8', 0, 2048);
+                throw new Error(`HTTP ${r.status} (${iptvNativeFailureReason(r.status || 502, body)})`);
+              }
+              return r;
+            } catch (e) {
+              lastError = e;
+              if (ac.signal.aborted || !shouldRetryIptvFetchUserAgent(e, uaIndex)) throw e;
+              console.error(`[iptv xtream] ${action} hit provider protection with playback identity ${uaIndex + 1}; retrying alternate identity`);
             }
-            return r;
-          } catch (e) {
-            lastError = e;
-            if (!shouldRetryIptvFetchUserAgent(e, uaIndex)) throw e;
-            console.error(`[iptv xtream] ${action} hit provider protection with playback identity ${uaIndex + 1}; retrying alternate identity`);
           }
+        } catch (e) {
+          if (action === 'get_live_categories' && !ac.signal.aborted) {
+            console.error(`[iptv xtream] optional category load failed for source "${String(s.name || 'Live TV').slice(0, 80)}": ${sanitizeIptvLogError(e)}; loading streams without categories`);
+            return { status: 200, body: Buffer.from('[]') };
+          }
+          throw new Error(`Xtream channel load action=${action} host=${iptvSafeHost(s.xtHost)} failed: ${sanitizeIptvLogError(e)}`);
         }
-      } catch (e) {
-        if (action === 'get_live_categories') {
-          console.error(`[iptv xtream] optional category load failed for source "${String(s.name || 'Live TV').slice(0, 80)}": ${sanitizeIptvLogError(e)}; loading streams without categories`);
-          return { status: 200, body: Buffer.from('[]') };
+        throw lastError || new Error('Xtream channel load failed');
+      };
+      try {
+        const [catsR, streamsR] = await Promise.all([
+          fetchPanel('get_live_categories', { timeoutMs: 10000, deadlineMs: 25000, maxBytes: 5 * 1024 * 1024 }),
+          fetchPanel('get_live_streams', { timeoutMs: 10000, deadlineMs: 40000, maxBytes: 30 * 1024 * 1024 }),
+        ]);
+        let cats = {};
+        try {
+          cats = Object.fromEntries((JSON.parse(catsR.body.toString('utf8') || '[]') || []).map((c) => [String(c.category_id), c.category_name]));
+        } catch (e) {
+          console.error(`[iptv xtream] optional category JSON failed for source "${String(s.name || 'Live TV').slice(0, 80)}": ${sanitizeIptvLogError(e)}; loading streams without categories`);
         }
-        throw new Error(`Xtream channel load action=${action} host=${iptvSafeHost(s.xtHost)} failed: ${sanitizeIptvLogError(e)}`);
+        let streams;
+        try {
+          streams = JSON.parse(streamsR.body.toString('utf8') || '[]') || [];
+        } catch {
+          throw new Error('xtream stream list returned invalid JSON (check host/credentials)');
+        }
+        channels = streams.slice(0, 20000).map((x, i) => {
+          const hasArchive = Number(x.tv_archive) > 0;
+          const archiveDays = hasArchive ? Math.max(1, Math.min(30, parseInt(x.tv_archive_duration || '1', 10) || 1)) : 0;
+          return {
+            idx: i, id: 'xt' + x.stream_id, name: x.name || 'Channel ' + x.stream_id,
+            logo: x.stream_icon || '', group: cats[String(x.category_id)] || 'Other',
+            tvgId: x.epg_channel_id || '', xtreamId: x.stream_id,
+            ...(hasArchive ? { archive: true, archiveDays } : {}),
+            ...xtChannelUrls(s, x.stream_id),
+          };
+        });
+      } catch (panelError) {
+        if (ac.signal.aborted || !isIptvSourceCurrent(sourceId, gen, key)) return [];
+        let fallback = [];
+        try {
+          fallback = await fetchXtreamM3uChannelsForPlayback(s, key, 'panel channel list failure');
+        } catch (fallbackError) {
+          throw new Error(`${sanitizeIptvLogError(panelError)}; Xtream M3U fallback failed: ${sanitizeIptvLogError(fallbackError)}`);
+        }
+        if (!fallback.length) throw new Error(`${sanitizeIptvLogError(panelError)}; Xtream M3U fallback returned no live channels`);
+        console.error(`[iptv xtream] source "${String(s.name || 'Live TV').slice(0, 80)}" loaded ${fallback.length} channel(s) from M3U after panel list failed: ${sanitizeIptvLogError(panelError)}`);
+        channels = fallback;
       }
-      throw lastError || new Error('Xtream channel load failed');
-    };
-    try {
-      const [catsR, streamsR] = await Promise.all([
-        fetchPanel('get_live_categories', { timeoutMs: 10000, deadlineMs: 25000, maxBytes: 5 * 1024 * 1024 }),
-        fetchPanel('get_live_streams', { timeoutMs: 10000, deadlineMs: 40000, maxBytes: 30 * 1024 * 1024 }),
-      ]);
-      let cats = {};
-      try {
-        cats = Object.fromEntries((JSON.parse(catsR.body.toString('utf8') || '[]') || []).map((c) => [String(c.category_id), c.category_name]));
-      } catch (e) {
-        console.error(`[iptv xtream] optional category JSON failed for source "${String(s.name || 'Live TV').slice(0, 80)}": ${sanitizeIptvLogError(e)}; loading streams without categories`);
-      }
-      let streams;
-      try {
-        streams = JSON.parse(streamsR.body.toString('utf8') || '[]') || [];
-      } catch {
-        throw new Error('xtream stream list returned invalid JSON (check host/credentials)');
-      }
-      channels = streams.slice(0, 20000).map((x, i) => {
-        const hasArchive = Number(x.tv_archive) > 0;
-        const archiveDays = hasArchive ? Math.max(1, Math.min(30, parseInt(x.tv_archive_duration || '1', 10) || 1)) : 0;
-        return {
-          idx: i, id: 'xt' + x.stream_id, name: x.name || 'Channel ' + x.stream_id,
-          logo: x.stream_icon || '', group: cats[String(x.category_id)] || 'Other',
-          tvgId: x.epg_channel_id || '', xtreamId: x.stream_id,
-          ...(hasArchive ? { archive: true, archiveDays } : {}),
-          ...xtChannelUrls(s, x.stream_id),
-        };
-      });
-    } catch (panelError) {
-      let fallback = [];
-      try {
-        fallback = await fetchXtreamM3uChannelsForPlayback(s, key, 'panel channel list failure');
-      } catch (fallbackError) {
-        throw new Error(`${sanitizeIptvLogError(panelError)}; Xtream M3U fallback failed: ${sanitizeIptvLogError(fallbackError)}`);
-      }
-      if (!fallback.length) throw new Error(`${sanitizeIptvLogError(panelError)}; Xtream M3U fallback returned no live channels`);
-      console.error(`[iptv xtream] source "${String(s.name || 'Live TV').slice(0, 80)}" loaded ${fallback.length} channel(s) from M3U after panel list failed: ${sanitizeIptvLogError(panelError)}`);
-      channels = fallback;
+    } else if (s.iptvUrl) {
+      // Real-world playlists can exceed 500MB because providers mix live, FAST, VOD, and
+      // series in one file. Stream-parse and stop at the channel cap instead of buffering it.
+      channels = await fetchM3uChannelsStream(s.iptvUrl, { maxChannels: 20000, personal: !!(s && s.ownerUserId), signal: ac.signal });
     }
-  } else if (s.iptvUrl) {
-    // Real-world playlists can exceed 500MB because providers mix live, FAST, VOD, and
-    // series in one file. Stream-parse and stop at the channel cap instead of buffering it.
-    channels = await fetchM3uChannelsStream(s.iptvUrl, { maxChannels: 20000, personal: !!(s && s.ownerUserId) });
-  }
-  channels = scopeIptvChannels(s, channels);
-  if (!channels.length) {
-    // One empty 200 answer must not replace a good list for 24 h (S2-3). Keep the prior list
-    // for the same source and key and report it; a first-ever empty answer stays empty.
-    const kept = keptIptvChannelCount(s, sourceId, key);
-    if (kept) {
-      console.error(`[iptv] source "${String(s.name || 'Live TV').slice(0, 80)}" returned 0 channels; keeping ${kept} cached`);
-      throw new Error(`source returned 0 channels; keeping ${kept} cached channels`);
+    if (ac.signal.aborted || !isIptvSourceCurrent(sourceId, gen, key)) return [];
+    channels = scopeIptvChannels(s, channels);
+    if (!channels.length) {
+      // One empty 200 answer must not replace a good list for 24 h (S2-3). Keep the prior list
+      // for the same source and key and report it; a first-ever empty answer stays empty.
+      const kept = keptIptvChannelCount(s, sourceId, key);
+      if (kept) {
+        console.error(`[iptv] source "${String(s.name || 'Live TV').slice(0, 80)}" returned 0 channels; keeping ${kept} cached`);
+        throw new Error(`source returned 0 channels; keeping ${kept} cached channels`);
+      }
     }
+    if (!isIptvSourceCurrent(sourceId, gen, key)) return [];
+    iptvSourceCaches.set(sourceId, { key, at: Date.now(), channels });
+    // Persist Xtream playlists for restart survival — WITHOUT credential-bearing stream URLs
+    // (rebuilt from encrypted settings on read). M3U playlists may embed third-party tokens
+    // in every line, so those stay memory-only.
+    if (s.iptvMode === 'xtream') {
+      persistXtreamChannelCache(key, channels, sourceId);
+    }
+    return channels;
+  } finally {
+    cset.delete(ac);
+    if (!cset.size && iptvChannelControllers.get(sourceId) === cset) iptvChannelControllers.delete(sourceId);
   }
-  iptvSourceCaches.set(sourceId, { key, at: Date.now(), channels });
-  // Persist Xtream playlists for restart survival — WITHOUT credential-bearing stream URLs
-  // (rebuilt from encrypted settings on read). M3U playlists may embed third-party tokens
-  // in every line, so those stay memory-only.
-  if (s.iptvMode === 'xtream') {
-    persistXtreamChannelCache(key, channels, sourceId);
-  }
-  return channels;
 }
 
 // XMLTV: fetch and parse only the programmes for channels we actually carry.
@@ -4420,8 +4610,12 @@ function iptvSyncSnapshot() {
     lastResult: state.lastResult || null,
   };
 }
+let iptvWarmPending = null;
 async function warmIptvCaches(reason = 'scheduled', opts = {}) {
-  if (iptvWarmRunning) return { ...iptvSyncSnapshot(), skipped: 'running' };
+  if (iptvWarmRunning) {
+    iptvWarmPending = { reason, opts };
+    return { ...iptvSyncSnapshot(), skipped: 'running' };
+  }
   const sources = iptvSourcesFromSettings(settings.get());
   if (!sources.length) {
     const empty = { configured: false, reason, startedAt: Date.now(), finishedAt: Date.now(), channelCount: 0, sourceErrors: [] };
@@ -4431,6 +4625,7 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
   const force = !!opts.force;
   const skipGuide = !!opts.skipGuide;
   const startedAt = Date.now();
+  const warmedKeys = new Map();
   iptvWarmReason = reason;
   iptvWarmRunning = true;
   writeIptvSyncState({ running: true, reason, startedAt, sourceErrors: [] });
@@ -4442,6 +4637,9 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
     };
     await mapLimit(sources, Math.min(3, sources.length), async (src) => {
       const sourceId = cleanIptvSourceId(src.id);
+      const key = iptvSourceKey(src);
+      const gen = iptvSourceGenerations.get(sourceId) || 0;
+      warmedKeys.set(sourceId, key);
       let channels = [];
       const sourceStatus = {
         sourceId, sourceName: src.name, mode: src.iptvMode,
@@ -4449,8 +4647,8 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
         guideChannels: 0, xtreamGuideChannels: 0,
       };
       try {
-        const key = iptvSourceKey(src);
         channels = force ? await fetchIptvChannels(src, key) : await loadIptvChannelsForSource(src);
+        if (!isIptvSourceCurrent(sourceId, gen, key)) return;
         sourceStatus.channelCount = channels.length;
         result.channels += channels.length;
         result.channelCount += channels.length;
@@ -4462,35 +4660,39 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
           console.error(`[iptv] source "${src.name}" loaded no live channels`);
         }
       } catch (e) {
+        if (!isIptvSourceCurrent(sourceId, gen, key)) return;
         const err = iptvSourceErrorPayload(src, e);
         result.sourceErrors.push(err);
         sourceStatus.error = err.error;
         console.error(`[iptv warm] source "${src.name}" failed: ${err.error}`);
       }
-      if (!skipGuide && channels.length && xmltvGuideUrl(src)) {
+      if (!skipGuide && channels.length && xmltvGuideUrl(src) && isIptvSourceCurrent(sourceId, gen, key)) {
         try {
           const epg = force ? await fetchXmltv(src, epgSourceKey(src), channels) : await ensureXmltv(src, channels);
+          if (!isIptvSourceCurrent(sourceId, gen, key)) return;
           sourceStatus.guideChannels = epg && epg.byChannel ? epg.byChannel.size : 0;
           result.xmltv = true;
         } catch (e) {
+          if (!isIptvSourceCurrent(sourceId, gen, key)) return;
           const err = iptvSourceErrorPayload(src, new Error(`XMLTV guide failed: ${sanitizeIptvLogError(e)}`));
           result.sourceErrors.push(err);
           sourceStatus.error = sourceStatus.error || err.error;
         }
       }
-      if (!skipGuide && channels.length && src.iptvMode === 'xtream') {
+      if (!skipGuide && channels.length && src.iptvMode === 'xtream' && isIptvSourceCurrent(sourceId, gen, key)) {
         try {
-          const key = iptvSourceKey(src);
           let cache = xtreamEpgSourceCaches.get(sourceId);
           if (!cache || cache.key !== key) cache = hydrateXtreamEpgCache(key, sourceId);
           const guideBlocked = xtreamGuideSourceBlocked(cache);
           const targets = (iptvPlaybackBusy() || guideBlocked) ? [] : xtreamGuideWarmTargets(channels, cache);
           await mapLimit(targets, 1, async (ch) => {
+            if (!isIptvSourceCurrent(sourceId, gen, key)) return;
             if (iptvPlaybackBusy()) return;
             if (xtreamGuideSourceBlocked(cache)) return;
             if (force && cache && cache.byStream) cache.byStream.delete(String(ch.xtreamId));
             await xtreamEpgList(ch, { limit: 24 });
           });
+          if (!isIptvSourceCurrent(sourceId, gen, key)) return;
           const nextCache = xtreamEpgSourceCaches.get(sourceId) || cache;
           const cachedGuideCount = nextCache && nextCache.byStream ? nextCache.byStream.size : targets.length;
           sourceStatus.xtreamGuideChannels = cachedGuideCount;
@@ -4500,6 +4702,7 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
           result.xtreamGuideBackoff = result.xtreamGuideBackoff || (targets.length === 0 && guideBlocked);
           if (guideBlocked) sourceStatus.guidePaused = 'provider backoff';
         } catch (e) {
+          if (!isIptvSourceCurrent(sourceId, gen, key)) return;
           const err = iptvSourceErrorPayload(src, new Error(`Xtream guide failed: ${sanitizeIptvLogError(e)}`));
           result.sourceErrors.push(err);
           sourceStatus.error = sourceStatus.error || err.error;
@@ -4507,14 +4710,24 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
       }
       result.sourceStatuses.push(sourceStatus);
     });
-    if (sources.length) {
-      const cachedRows = sources.map((src) => ({ src, channels: (iptvSourceCaches.get(cleanIptvSourceId(src.id)) || {}).channels || [] }));
+    const currentSources = iptvSourcesFromSettings(settings.get());
+    // Only stamp the aggregate cache when EVERY currently configured source was actually warmed
+    // in this pass; if an admin added/edited a source mid-warm, clear the aggregate cache instead
+    // of caching 0 channels for the new source for 24h!
+    const allCurrentWarmed = currentSources.length > 0 && currentSources.every((src) => {
+      const sid = cleanIptvSourceId(src.id);
+      return warmedKeys.has(sid) && warmedKeys.get(sid) === iptvSourceKey(src);
+    });
+    if (allCurrentWarmed) {
+      const cachedRows = currentSources.map((src) => ({ src, channels: (iptvSourceCaches.get(cleanIptvSourceId(src.id)) || {}).channels || [] }));
       iptvCache = {
-        key: sources.map((src) => `${src.id}:${iptvSourceKey(src)}`).join('|'),
+        key: currentSources.map((src) => `${src.id}:${iptvSourceKey(src)}`).join('|'),
         at: Date.now(),
         channels: aggregateIptvChannels(cachedRows),
         sourceErrors: result.sourceErrors.map(publicIptvError),
       };
+    } else {
+      clearIptvAggregateCache();
     }
     result.finishedAt = Date.now();
     writeIptvSyncState({ running: false, reason, startedAt, finishedAt: result.finishedAt, sourceErrors: result.sourceErrors, lastResult: result });
@@ -4522,6 +4735,11 @@ async function warmIptvCaches(reason = 'scheduled', opts = {}) {
   } finally {
     iptvWarmRunning = false;
     iptvWarmReason = '';
+    const nextPending = iptvWarmPending;
+    iptvWarmPending = null;
+    if (nextPending) {
+      scheduleIptvWarmSoon(nextPending.reason || 'pending', 500, nextPending.opts || {});
+    }
   }
 }
 function scheduleIptvWarmSoon(reason = 'changed', delayMs = IPTV_WARM_DELAY_MS, opts = {}) {
@@ -4568,7 +4786,31 @@ const audible = new AudibleProxy(store, {
   audibleBase: process.env.AUDIBLE_BASE || undefined,
   audnexBase: process.env.AUDNEX_BASE || undefined,
 });
-const trakt = new Trakt(store, () => settings.get(), (mutator) => settings.update(mutator));
+const trakt = new Trakt(store, () => settings.get(), (mutator) => {
+  settings.get();
+  if (settings.unreadable || store.freezeCriticalWrites) {
+    throw Object.assign(new Error('Server settings are temporarily unavailable'), { status: 503 });
+  }
+  return settings.update(mutator);
+}, (uid, op) => {
+  if (!uid || !op) return;
+  if (op.kind === 'history') {
+    if (op.on === false) return; // unwatch removes rows; never stamp traktExportedAt
+    if (op.key) markTraktExported(uid, [op.key], op.rowUpdatedAt || Date.now(), { profile: op.profile || '' });
+  } else if (op.kind === 'scrobble') {
+    if (op.key) markTraktExported(uid, [op.key], op.rowUpdatedAt || Date.now(), {
+      profile: op.profile || '',
+      isPlaybackScrobble: Number(op.progress) < 80,
+    });
+  } else if (op.kind === 'historySeason' && Array.isArray(op.episodes)) {
+    if (op.on === false) return;
+    const keys = op.episodes.map((n) => `tmdb:tv:${+op.tmdbId}:s${+op.season}e${+n}`);
+    if (keys.length) markTraktExported(uid, keys, op.rowUpdatedAt || Date.now(), {
+      profile: op.profile || '',
+      rowUpdatedAtByKey: op.rowUpdatedAtByKey || null,
+    });
+  }
+});
 
 // ---- Maturity gate: server-authoritative age restriction enforced across catalog + PLAY ----
 // The client filters the catalog and blocks play by cert, but that is bypassable (missing-cert
@@ -5028,11 +5270,26 @@ function maturityBlockedResponse(ctx) {
 // only in the withheld 200), so this is resource hygiene, not the security boundary — that's the
 // 403 we return instead. Dereference now so the mount frees immediately rather than at the sweep.
 function discardDeniedMount(session, vf) {
-  try { releaseMountResources(vf); } catch {}
-  try { if (vf) mounts.delete(vf.id); } catch {}
-  try { if (vf) for (const [url, id] of pipeline.mountByUrl) if (id === vf.id) pipeline.mountByUrl.delete(url); } catch {}
-  try { if (session && session.id) pipeline.sessions.delete(session.id); } catch {}
-  try { pipeline.rebalancePreparedWindows(); } catch {}
+  try {
+    if (session && session.id) {
+      session.released = true;
+      pipeline.sessions.delete(session.id);
+    }
+  } catch {}
+  try {
+    if (!vf) return;
+    const now = Date.now();
+    // Never close or delete a mount that another active session, active stream read, or
+    // authorized viewer still holds — a restricted profile's denial must never interrupt them.
+    if (sessionProtectedMountIds(now).has(vf.id)) return;
+    if ((Number(vf._activeStreamReads) || 0) > 0) return;
+    if (vf._viewers && vf._viewers.size > 0 && (!session || !session.uid || ![...vf._viewers].every((u) => u === session.uid))) return;
+    forgetPreparedMount(vf);
+    releaseMountResources(vf);
+    mounts.delete(vf.id);
+    for (const [url, id] of pipeline.mountByUrl) if (id === vf.id) pipeline.mountByUrl.delete(url);
+    pipeline.rebalancePlaybackWindows();
+  } catch {}
 }
 const AUTH_ART_TTL_MS = 6 * 3600 * 1000;
 let authArtCache = { expiresAt: 0, items: [] };
@@ -5407,7 +5664,7 @@ function extendPlayRouteTimeout(ctx) {
 function iptvAllowedForProfile(user, profileId, ctx) {
   const profiles = (user && user.profiles) || [];
   if (!profiles.length) return true;
-  if (!profileId && profiles.every((x) => x.allowLiveTv !== false)) return true;
+  if (!profileId && profiles.some((x) => !x.pinHash) && profiles.every((x) => x.allowLiveTv !== false)) return true;
   const rawProof = ctx && ctx.req && ctx.req.headers['x-triboon-profile'];
   if (profileId) {
     const p = profiles.find((x) => x.id === profileId);
@@ -5528,8 +5785,324 @@ async function highestHlsSegment(dir) {
 // track while a normal one exists in the same language (brief 121).
 function requestedAudioTrack(ctx, vf) {
   const raw = ctx.url.searchParams.get('audio');
-  if (raw !== null && raw !== '') return parseInt(raw, 10) || 0;
-  return defaultAudioTrack(vf && vf._tracks && vf._tracks.audio);
+  const tracks = vf && vf._tracks && Array.isArray(vf._tracks.audio) ? vf._tracks.audio : null;
+  const fallback = defaultAudioTrack(tracks);
+  if (raw !== null && raw !== '') {
+    const n = parseInt(raw, 10);
+    if (!Number.isInteger(n) || n < 0) return fallback;
+    if (tracks && tracks.length > 0 && n >= tracks.length) return fallback;
+    return n;
+  }
+  return fallback;
+}
+
+// Zero-network container & MPEG-TS PAT/PMT sniffer (7th Audit #10): inspects up to 16 KB from
+// local disk or already-cached VFS RAM buffers (<0.2ms, never blocks on NNTP/HTTP) so cold MKV/MP4
+// and MPEG-TS streams know their real container and track codecs without a 2s FFprobe stall or a
+// wasted aac_adtstoasc FFmpeg retry.
+function parseMpegTsAudioCodecs(buf, stride, base) {
+  let pmtPid = -1;
+  for (let pos = base; pos + 188 <= buf.length; pos += stride) {
+    if (buf[pos] !== 0x47) continue;
+    const pid = ((buf[pos + 1] & 0x1F) << 8) | buf[pos + 2];
+    if (pid !== 0) continue;
+    const pusi = (buf[pos + 1] & 0x40) !== 0;
+    if (!pusi) continue;
+    const afc = (buf[pos + 3] >> 4) & 3;
+    if (afc !== 1 && afc !== 3) continue;
+    let off = pos + 4;
+    if (afc === 3) off += 1 + buf[off];
+    if (off >= pos + 188) continue;
+    off += 1 + buf[off]; // pointer_field
+    if (off + 8 > pos + 188 || buf[off] !== 0x00) continue;
+    const secLen = ((buf[off + 1] & 0x0F) << 8) | buf[off + 2];
+    const end = Math.min(pos + 188, off + 3 + secLen - 4);
+    for (let p = off + 8; p + 4 <= end; p += 4) {
+      const progNum = (buf[p] << 8) | buf[p + 1];
+      if (progNum !== 0) {
+        pmtPid = ((buf[p + 2] & 0x1F) << 8) | buf[p + 3];
+        break;
+      }
+    }
+    if (pmtPid > 0) break;
+  }
+  if (pmtPid <= 0) return null;
+  for (let pos = base; pos + 188 <= buf.length; pos += stride) {
+    if (buf[pos] !== 0x47) continue;
+    const pid = ((buf[pos + 1] & 0x1F) << 8) | buf[pos + 2];
+    if (pid !== pmtPid) continue;
+    const pusi = (buf[pos + 1] & 0x40) !== 0;
+    if (!pusi) continue;
+    const afc = (buf[pos + 3] >> 4) & 3;
+    if (afc !== 1 && afc !== 3) continue;
+    let off = pos + 4;
+    if (afc === 3) off += 1 + buf[off];
+    if (off >= pos + 188) continue;
+    off += 1 + buf[off]; // pointer_field
+    if (off + 12 > pos + 188 || buf[off] !== 0x02) continue;
+    const secLen = ((buf[off + 1] & 0x0F) << 8) | buf[off + 2];
+    const secEnd = Math.min(pos + 188, off + 3 + secLen - 4);
+    const progInfoLen = ((buf[off + 10] & 0x0F) << 8) | buf[off + 11];
+    let p = off + 12 + progInfoLen;
+    const audioCodecs = [];
+    while (p + 5 <= secEnd) {
+      const st = buf[p];
+      const esInfoLen = ((buf[p + 3] & 0x0F) << 8) | buf[p + 4];
+      const descStart = p + 5;
+      const descEnd = Math.min(secEnd, descStart + esInfoLen);
+      let codec = null;
+      if (st === 0x0F || st === 0x11) codec = 'aac';
+      else if (st === 0x03 || st === 0x04) codec = 'mp3';
+      else if (st === 0x81) codec = 'ac3';
+      else if (st === 0x87) codec = 'eac3';
+      else if (st === 0x82 || st === 0x85 || st === 0x86) codec = 'dts';
+      else if (st === 0x06) {
+        let d = descStart;
+        while (d + 2 <= descEnd) {
+          const tag = buf[d];
+          const dlen = buf[d + 1];
+          if (tag === 0x6A) { codec = 'ac3'; break; }
+          if (tag === 0x7A) { codec = 'eac3'; break; }
+          if (tag === 0x7B) { codec = 'dts'; break; }
+          if (tag === 0x05 && dlen >= 4 && d + 2 + 4 <= descEnd) {
+            const reg = buf.toString('ascii', d + 2, d + 6);
+            if (reg === 'AC-3') { codec = 'ac3'; break; }
+            if (reg === 'EAC3') { codec = 'eac3'; break; }
+            if (reg === 'DTS1' || reg === 'DTS2' || reg === 'DTS3') { codec = 'dts'; break; }
+            if (reg === 'Opus') { codec = 'opus'; break; }
+          }
+          d += 2 + dlen;
+        }
+      }
+      if (codec) audioCodecs.push(codec);
+      p = descEnd;
+    }
+    return audioCodecs.length ? audioCodecs : null;
+  }
+  return null;
+}
+
+function readCachedBytesFromVolume(vol, volOff, maxBytes) {
+  if (!vol || !(maxBytes > 0) || !(volOff >= 0)) return null;
+  if (Buffer.isBuffer(vol._headBuf) && volOff < vol._headBuf.length) {
+    return vol._headBuf.subarray(volOff, Math.min(vol._headBuf.length, volOff + maxBytes));
+  }
+  const localVol = localMediaInput(vol);
+  if (localVol) {
+    let fd = null;
+    try {
+      fd = fs.openSync(localVol, 'r');
+      const tmp = Buffer.allocUnsafe(maxBytes);
+      const n = fs.readSync(fd, tmp, 0, maxBytes, volOff);
+      if (n > 0) return tmp.subarray(0, n);
+    } catch {} finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch {}
+    }
+  }
+  const chunks = [];
+  let got = 0;
+  let cur = volOff;
+  if (vol.cache instanceof Map && Number.isFinite(vol.partSize) && vol.partSize > 0) {
+    const segCount = Array.isArray(vol.segments) && vol.segments.length ? vol.segments.length : Infinity;
+    while (got < maxBytes) {
+      const si = typeof vol._segForOffset === 'function'
+        ? vol._segForOffset(cur)
+        : Math.min(Math.floor(cur / vol.partSize), segCount - 1);
+      if (si < 0 || si >= segCount) break;
+      const segStart = si * vol.partSize;
+      const offInSeg = cur - segStart;
+      if (offInSeg < 0) break;
+      let seg = vol.cache.get(si);
+      let relOff = offInSeg;
+      if (!Buffer.isBuffer(seg) && vol.sliceCache instanceof Map) {
+        const sl = vol.sliceCache.get(si);
+        if (sl && Buffer.isBuffer(sl.buf) && offInSeg >= sl.from) {
+          seg = sl.buf;
+          relOff = offInSeg - sl.from;
+        }
+      }
+      if (!Buffer.isBuffer(seg) || relOff < 0 || relOff >= seg.length) break;
+      const take = Math.min(seg.length - relOff, maxBytes - got);
+      if (take <= 0) break;
+      chunks.push(seg.subarray(relOff, relOff + take));
+      got += take;
+      cur += take;
+      if (relOff + take < seg.length) break;
+    }
+  } else if (vol.cache instanceof Map && Array.isArray(vol.offsets) && vol.offsets.length) {
+    let lo = 0, hi = vol.offsets.length - 1, si = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (vol.offsets[mid] <= cur) { si = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    while (got < maxBytes && si < vol.offsets.length) {
+      const seg = vol.cache.get(si);
+      const offInSeg = cur - vol.offsets[si];
+      if (!Buffer.isBuffer(seg) || offInSeg < 0 || offInSeg >= seg.length) break;
+      const take = Math.min(seg.length - offInSeg, maxBytes - got);
+      if (take <= 0) break;
+      chunks.push(seg.subarray(offInSeg, offInSeg + take));
+      got += take;
+      cur += take;
+      si++;
+    }
+  } else if (vol.cache instanceof Map) {
+    const seg0 = vol.cache.get(0);
+    if (Buffer.isBuffer(seg0) && cur < seg0.length) {
+      return seg0.subarray(cur, Math.min(seg0.length, cur + maxBytes));
+    }
+  }
+  if (!chunks.length) return null;
+  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, got);
+}
+
+function sniffMountContainer(vf) {
+  if (!vf) return { container: 'unknown', tsAudioCodecs: null };
+  if (vf._containerSniff && vf._containerSniff.container !== 'unknown'
+      && (vf._containerSniff.container !== 'mpegts' || vf._containerSniff.tsAudioCodecs)) {
+    return vf._containerSniff;
+  }
+  const WANT_BYTES = 16384;
+  let buf = null;
+  const localIn = localMediaInput(vf);
+  if (localIn) {
+    let fd = null;
+    try {
+      fd = fs.openSync(localIn, 'r');
+      const tmp = Buffer.allocUnsafe(WANT_BYTES);
+      const n = fs.readSync(fd, tmp, 0, tmp.length, 0);
+      if (n > 0) buf = tmp.subarray(0, n);
+    } catch {} finally {
+      if (fd !== null) try { fs.closeSync(fd); } catch {}
+    }
+  } else if (Buffer.isBuffer(vf._headBuf) && vf._headBuf.length >= 16) {
+    buf = vf._headBuf.subarray(0, Math.min(WANT_BYTES, vf._headBuf.length));
+  } else if (Array.isArray(vf.extents) && vf.extents.length && Array.isArray(vf.vols)) {
+    // ArchiveVirtualFile: extents carry `{ innerStart, vol, offset, length }` (legacy mocks may use `volOff`).
+    // Stitch cached bytes across consecutive extents/segments so PMT tables at nonzero offsets are found (8th Audit #3).
+    const parts = [];
+    let got = 0;
+    for (let i = 0; i < vf.extents.length && got < WANT_BYTES; i++) {
+      const ext = vf.extents[i];
+      if (!ext) break;
+      const vol = vf.vols[ext.vol];
+      const volOff = Number.isFinite(ext.offset) ? ext.offset : (Number.isFinite(ext.volOff) ? ext.volOff : -1);
+      const extLen = Number.isFinite(ext.length) && ext.length > 0 ? ext.length : (WANT_BYTES - got);
+      const want = Math.min(WANT_BYTES - got, extLen);
+      const piece = readCachedBytesFromVolume(vol, volOff, want);
+      if (!piece || !piece.length) break;
+      parts.push(piece);
+      got += piece.length;
+      if (piece.length < want) break;
+    }
+    if (parts.length) buf = parts.length === 1 ? parts[0] : Buffer.concat(parts, got);
+  } else if (vf.cache instanceof Map) {
+    buf = readCachedBytesFromVolume(vf, 0, WANT_BYTES);
+  }
+  if (!buf || buf.length < 12) return { container: 'unknown', tsAudioCodecs: null };
+  let res = { container: 'unknown', tsAudioCodecs: null };
+  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) {
+    res = { container: 'matroska', tsAudioCodecs: null };
+  } else if (buf.length >= 12) {
+    const box = buf.toString('ascii', 4, 8);
+    if (box === 'ftyp' || box === 'moov' || box === 'wide' || box === 'mdat' || box === 'free') {
+      res = { container: 'mp4', tsAudioCodecs: null };
+    } else if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') {
+      res = { container: 'avi', tsAudioCodecs: null };
+    } else if (buf[0] === 0x46 && buf[1] === 0x4C && buf[2] === 0x56 && buf[3] === 0x01) {
+      res = { container: 'flv', tsAudioCodecs: null };
+    } else if (buf.length >= 189 && buf[0] === 0x47 && buf[188] === 0x47 && (buf.length < 377 || buf[376] === 0x47)) {
+      res = { container: 'mpegts', tsAudioCodecs: parseMpegTsAudioCodecs(buf, 188, 0) };
+    } else if (buf.length >= 389 && buf[4] === 0x47 && buf[196] === 0x47 && buf[388] === 0x47) {
+      res = { container: 'mpegts', tsAudioCodecs: parseMpegTsAudioCodecs(buf, 192, 4) };
+    } else if (buf[0] === 0xFF && (buf[1] & 0xF6) === 0xF0) {
+      res = { container: 'adts', tsAudioCodecs: null };
+    }
+  }
+  const completeEnough = res.container !== 'mpegts' || !!res.tsAudioCodecs || buf.length >= WANT_BYTES || (vf.size > 0 && buf.length >= vf.size);
+  if (res.container !== 'unknown' && completeEnough) vf._containerSniff = res;
+  return res;
+}
+
+// Cold-start bounded 16 KB head sniff for mounts whose segment 0 / first archive extent is not yet in
+// RAM cache (e.g. a cold stored archive with a misleading `.mkv` extension wrapping MPEG-TS + AAC).
+// Populates `vf._headBuf` (and warms the underlying volume cache for FFmpeg with zero wasted bytes).
+async function sniffMountContainerAsync(vf, { timeoutMs = 600 } = {}) {
+  const syncRes = sniffMountContainer(vf);
+  if (!vf || (syncRes.container !== 'unknown' && (syncRes.container !== 'mpegts' || syncRes.tsAudioCodecs))) {
+    return syncRes;
+  }
+  if (typeof vf.read !== 'function') return syncRes;
+  // Always join an active cold sniff BEFORE consulting `_coldSniffTried` so a replacement request
+  // shares the same 16 KiB read instead of racing ahead with `container: 'unknown'` (9th Audit #1).
+  if (vf._coldSniffInflight) return vf._coldSniffInflight;
+  if (vf._coldSniffTried) return syncRes;
+  const wantEnd = Math.min(16384, Number(vf.size) > 0 ? Number(vf.size) : 16384);
+  const job = (async () => {
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => { try { ac.abort(); } catch {} }, timeoutMs) : null;
+    if (timer && timer.unref) timer.unref();
+    try {
+      const parts = [];
+      let got = 0;
+      for await (const chunk of vf.read(0, wantEnd, { priority: 'startup', signal: ac ? ac.signal : null })) {
+        if (!Buffer.isBuffer(chunk) || !chunk.length) continue;
+        const need = wantEnd - got;
+        if (need <= 0) break;
+        const piece = chunk.length > need ? chunk.subarray(0, need) : chunk;
+        parts.push(piece);
+        got += piece.length;
+        if (got >= wantEnd) break;
+      }
+      if (got >= 12) vf._headBuf = parts.length === 1 ? parts[0] : Buffer.concat(parts, got);
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+      vf._coldSniffTried = true;
+    }
+    return sniffMountContainer(vf);
+  })().finally(() => {
+    if (vf._coldSniffInflight === job) vf._coldSniffInflight = null;
+  });
+  vf._coldSniffInflight = job;
+  return job;
+}
+
+// Cold non-default audio selection (`audio=1+` before `vf._tracks` exists): prefer the zero-network
+// PAT/PMT container sniffer so TS/AAC/AC3 start in 0ms without blocking up to 2s on FFprobe; fall
+// back to a tightly-bounded wait (250ms max) only when codec copy safety is genuinely unknown, while
+// kicking off/reusing the shared probe in the background (6th Audit #5/#17 + 7th Audit #10).
+async function ensureTracksForNonDefaultAudio(ctx, vf, timeoutMs = 250) {
+  if (!vf || vf._tracks || !detectFfprobe()) return;
+  const raw = ctx.url.searchParams.get('audio');
+  if (raw === null || raw === '') return;
+  const n = parseInt(raw, 10);
+  if (!Number.isInteger(n) || n <= 0) return;
+  const uid = (ctx.claims && ctx.claims.uid) || (ctx.user && ctx.user.id);
+  if (!uid) return;
+  const probeP = probeMountTracks(vf, uid).catch(() => null);
+  const sniff = sniffMountContainer(vf);
+  // If PMT already identified the tracks OR audio is unconditionally re-encoded (audioSafe/audioAac/transcode),
+  // do not block startup waiting for FFprobe — let the shared probe finish in the background.
+  if ((sniff.tsAudioCodecs && sniff.tsAudioCodecs.length > 0)
+      || ctx.url.searchParams.get('audioSafe') === '1'
+      || ctx.url.searchParams.get('audioAac') === '1'
+      || ctx.url.searchParams.get('transcode') === '1') {
+    return;
+  }
+  const waitMs = Math.max(0, Math.min(Number(timeoutMs) || 250, 250));
+  if (waitMs === 0) return;
+  let timer = null;
+  try {
+    await Promise.race([
+      probeP,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+        if (timer.unref) timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // A drag past the pieces already made used to fall off the end of a short bar.
@@ -5564,7 +6137,7 @@ function repositionHls(sess, index) {
         height: sess.height || 0,
         hdr: !!sess.hdr,
         allowVideoEncode,
-        safeStereo: true,
+        safeStereo: !!sess.safeStereo,
         outDir: sess.dir,
         segmentTime: step,
         holdSegments: true,
@@ -5573,6 +6146,8 @@ function repositionHls(sess, index) {
         playlistName: `seek${index}.m3u8`,
         tsOffset: index * step,
         segmentType: sess.tsSegments ? 'mpegts' : 'fmp4',
+        relaxedProbe: !!sess.relaxedProbe,
+        aacAdtsToAsc: !!sess.aacAdtsToAsc,
       });
       // index.m3u8 still lists the pieces made before the jump. Keep it; a drag
       // back to them must not wait 20s on a list that no longer names them.
@@ -5650,7 +6225,7 @@ async function hlsSegmentListed(sess, name) {
 }
 
 function closeHlsSession(sess) {
-  if (!sess) return;
+  if (!sess || sess.closed) return;
   sess.closed = true;
   if (typeof sess.releaseSlot === 'function') {
     try { sess.releaseSlot(); } catch {}
@@ -5676,32 +6251,91 @@ function closeHlsSession(sess) {
 }
 // Tear down every HLS session on a mount (called on mount eviction so temp segments don't leak).
 function closeMountHls(vf) {
-  if (!vf || !vf._hls) return;
+  if (!vf) return;
+  if (vf._hlsPending) vf._hlsPending.clear();
+  if (!vf._hls) return;
   for (const sess of vf._hls.values()) closeHlsSession(sess);
   vf._hls.clear();
 }
+// Unique per-(mount, pipeOwner) request generation for remux/transcode pipes: prevents an older
+// or canceled request waking up after async header/track/keyframe waits from spawning a zombie
+// FFmpeg process, immediately settles superseded pre-launch HTTP responses (releasing any reserved
+// transcode slot once), and isolates distinct same-account screens carrying different `ps=` IDs
+// (9th Audit #1 + Round 10 #2).
+function mountPipeOwnerKey(uid, ps) {
+  const u = uid || '';
+  const p = String(ps || '').trim().slice(0, 128);
+  return p ? `${u}:ps:${p}` : u;
+}
+function nextMountPipeGen(vf, owner, onSupersede, res) {
+  if (!vf) return 0;
+  const who = owner || '';
+  if (!(vf._ffPipeGen instanceof Map)) vf._ffPipeGen = new Map();
+  if (!(vf._ffPipeWaiters instanceof Map)) vf._ffPipeWaiters = new Map();
+  const prevWaiter = vf._ffPipeWaiters.get(who);
+  // A unique marker allows completed sessions to be forgotten even while a
+  // canceled probe from an older request is still unwinding.
+  const next = Symbol('pipe');
+  vf._ffPipeGen.set(who, next);
+  res.once('close', () => {
+    clearMountPipeWaiter(vf, who, next);
+    if (vf._ffPipeGen.get(who) === next) vf._ffPipeGen.delete(who);
+  });
+  if (typeof onSupersede === 'function') vf._ffPipeWaiters.set(who, { gen: next, onSupersede });
+  else vf._ffPipeWaiters.delete(who);
+  if (prevWaiter && typeof prevWaiter.onSupersede === 'function') {
+    try { prevWaiter.onSupersede(); } catch {}
+  }
+  return next;
+}
+function clearMountPipeWaiter(vf, owner, gen) {
+  if (!vf || !(vf._ffPipeWaiters instanceof Map)) return;
+  const who = owner || '';
+  const cur = vf._ffPipeWaiters.get(who);
+  if (cur && cur.gen === gen) vf._ffPipeWaiters.delete(who);
+}
+function isMountPipeGenCurrent(vf, owner, gen) {
+  if (!vf || !gen) return true;
+  const who = owner || '';
+  return !(vf._ffPipeGen instanceof Map) || vf._ffPipeGen.get(who) === gen;
+}
 // Remux/transcode pipes are one ffmpeg per GET. A skip-back storm used to keep the old
 // HTTP open, so leftover encoders kept reading usenet after the player had already moved.
-// One live encoder per user per mount — the new seek kills THAT viewer's leftover, not
-// someone else remuxing the same title.
+// One live encoder per user (or per playSession when `ps=` is provided) per mount — the new seek
+// kills THAT viewer's leftover, not another screen or user remuxing the same title.
 const MAX_USER_FFMPEG_PIPES = 1;
 function attachMountFfmpegPipe(vf, ff, uid) {
   if (!vf || !ff) return;
-  const who = uid || '';
+  const who = vf._nextPipeOwner !== undefined ? vf._nextPipeOwner : (uid || '');
+  vf._nextPipeOwner = undefined;
   vf._ffPipes = vf._ffPipes || [];
+  vf._ffSpawnCount = (vf._ffSpawnCount || 0) + 1;
   vf._ffPipes.push({ ff, at: Date.now(), uid: who });
   const mine = vf._ffPipes.filter((x) => (x.uid || '') === who);
   while (mine.length > MAX_USER_FFMPEG_PIPES) {
     const old = mine.shift();
-    vf._ffPipes = (vf._ffPipes || []).filter((x) => x !== old);
+    const idx = vf._ffPipes.indexOf(old);
+    if (idx !== -1) vf._ffPipes.splice(idx, 1);
     try { if (old && old.ff && old.ff !== ff) old.ff.kill('SIGKILL'); } catch {}
   }
-  const drop = () => { vf._ffPipes = (vf._ffPipes || []).filter((x) => x.ff !== ff); };
+  const drop = () => {
+    if (!Array.isArray(vf._ffPipes)) return;
+    for (let i = vf._ffPipes.length - 1; i >= 0; i--) {
+      if (vf._ffPipes[i] && vf._ffPipes[i].ff === ff) vf._ffPipes.splice(i, 1);
+    }
+  };
   ff.once('close', drop);
   ff.once('error', drop);
 }
 function closeMountFfmpegPipes(vf) {
-  if (!vf || !vf._ffPipes) return;
+  if (!vf) return;
+  if (vf._ffPipeWaiters instanceof Map) {
+    for (const w of [...vf._ffPipeWaiters.values()]) {
+      try { if (w && typeof w.onSupersede === 'function') w.onSupersede(); } catch {}
+    }
+    vf._ffPipeWaiters.clear();
+  }
+  if (!vf._ffPipes) return;
   for (const p of vf._ffPipes) {
     try { if (p && p.ff) p.ff.kill('SIGKILL'); } catch {}
   }
@@ -5714,8 +6348,11 @@ function closeMountFfmpegPipes(vf) {
 // picture path. /api/filesub serves one text track as WebVTT on the movie's own clock. A local
 // file (ffmpeg reads it from disk) is read ahead of the picture here; the OS cache then serves the
 // remux the same pages.
-function mountSubtitleTap(vf) {
+function mountSubtitleTap(vf, opts = null) {
   if (!vf || !vf.streamable || !builtInSubtitlesEnabledNow()) return null;
+  // Remote native players decode embedded MKV subtitles themselves — skip constructing an EBML
+  // tap on every chunk unless /api/filesub explicitly asked for it or loopback remux/browser needs it.
+  if (!vf._subTap && !(opts && opts.force) && vf._caps && vf._caps.native && !vf._wantSubTap) return null;
   if (!vf._subTap) vf._subTap = new MkvSubtitleTap();
   return vf._subTap.notMkv ? null : vf._subTap;
 }
@@ -5807,6 +6444,7 @@ async function readLocalSubtitlesAhead(vf, tap, at) {
 // eviction/supersession never aborts an active player sharing the same VFS article fetch.
 function releaseMountResources(vf) {
   if (!vf) return;
+  if (vf._prepTrackTimer) { try { clearTimeout(vf._prepTrackTimer); } catch {} vf._prepTrackTimer = null; }
   try { pipeline.cancelPlaybackWarmups(vf); } catch {}
   if (vf._audioStreams && vf._audioStreams.size) {
     for (const s of vf._audioStreams.values()) {
@@ -5932,6 +6570,20 @@ function evictAbandonedMount(vf, now = Date.now(), opts = {}) {
   for (const [url, id] of pipeline.mountByUrl) if (id === vf.id) pipeline.mountByUrl.delete(url);
   return true;
 }
+function selfLoopbackPort() {
+  try {
+    const addr = server && typeof server.address === 'function' ? server.address() : null;
+    return addr && addr.port ? addr.port : 0;
+  } catch { return 0; }
+}
+function selfMountStreamUrl(vf, uid, extraQuery = '') {
+  const localIn = localMediaInput(vf);
+  if (localIn) return localIn;
+  const port = selfLoopbackPort();
+  if (!port) return null;
+  return `http://127.0.0.1:${port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}${extraQuery}`;
+}
+
 function releasePlaySession(session, uid, opts = {}) {
   if (!session) return { ok: false };
   if (session.uid && uid && session.uid !== uid) return { ok: false };
@@ -5939,7 +6591,9 @@ function releasePlaySession(session, uid, opts = {}) {
   const vf = session.currentMountId ? mounts.get(session.currentMountId) : null;
   pipeline.sessions.delete(session.id);
   const evicted = evictAbandonedMount(vf, Date.now(), { ...opts, fromSessionRelease: true });
-  if (evicted) pipeline.rebalancePreparedWindows();
+  // Always rebalance playback windows (not just prepared windows) so dead mount IDs are cleared
+  // from pool._viewerShares and never starve remaining viewers to 2 read-ahead sockets (NEW-P0-3).
+  if (evicted) pipeline.rebalancePlaybackWindows();
   return { ok: true, evicted };
 }
 // Two overlapping Plays on one account (second TV, verify-live --concurrent) must not
@@ -5980,10 +6634,21 @@ function resumeFracFromBody(body = {}) {
 // A double-tapped Play sends the same request twice. Both answers must point at one
 // session and one mount, or the first stream gets released under the player.
 const userPlayInflight = new Map();
+const prefWriterSeq = new Map(); // `${uid}:${profile}:${writerId}` -> last applied monotonic seq (6th Audit #13)
+const watchWriterKeySeq = new Map(); // `${uid}:${profile}:${writerId}:${key}` -> last applied monotonic seq (7th Audit #5)
+function recordWatchWriterSeq(uid, profile, writerId, key, seq) {
+  if (!writerId || !(seq > 0) || !key) return;
+  const wk = `${uid}:${profile}:${writerId}:${key}`;
+  const prev = watchWriterKeySeq.get(wk) || 0;
+  if (seq <= prev) return;
+  watchWriterKeySeq.delete(wk);
+  watchWriterKeySeq.set(wk, seq);
+  while (watchWriterKeySeq.size > 20000) watchWriterKeySeq.delete(watchWriterKeySeq.keys().next().value);
+}
 // `res` (optional) is the caller's HTTP answer. When every caller sharing one run has closed its
 // request before the answer was sent, `run` gets an aborted signal: the indexer second chance
 // (brief 148) stops instead of waiting out its budget for nobody. A tap still open keeps it going.
-const userPlayCallers = new Map(); // key -> { open, controller }
+const userPlayCallers = new Map(); // key -> { open, aborted, controller }
 function sharedUserPlay(uid, params, policy, run, res = null, matLevel = 4) {
   const key = JSON.stringify([uid, matLevel, params, policy]);
   const join = (rec) => {
@@ -5992,22 +6657,32 @@ function sharedUserPlay(uid, params, policy, run, res = null, matLevel = 4) {
     res.once('close', () => {
       if (res.writableEnded) return;
       rec.open--;
-      if (rec.open <= 0 && !rec.controller.signal.aborted) rec.controller.abort();
+      if (rec.open <= 0 && !rec.aborted) {
+        rec.aborted = true;
+        // Evict immediately on abort so a rapid Back -> Play retry starts fresh instead of
+        // joining an already-aborted run and returning 502 (6th Audit #4).
+        if (userPlayInflight.get(key) === rec.promise) userPlayInflight.delete(key);
+        if (userPlayCallers.get(key) === rec) userPlayCallers.delete(key);
+        if (!rec.controller.signal.aborted) rec.controller.abort();
+      }
     });
   };
   const existing = userPlayInflight.get(key);
-  if (existing) {
-    const rec = userPlayCallers.get(key);
-    if (rec) join(rec);
+  const existingRec = existing ? userPlayCallers.get(key) : null;
+  if (existing && existingRec && !existingRec.aborted && !existingRec.controller.signal.aborted) {
+    join(existingRec);
     return existing;
   }
-  const rec = { open: 0, controller: new AbortController() };
+  const rec = { open: 0, aborted: false, controller: new AbortController(), promise: null };
   userPlayCallers.set(key, rec);
   join(rec);
-  const p = Promise.resolve().then(() => run(rec.controller.signal)).finally(() => {
+  const p = Promise.resolve().then(() => run(rec.controller.signal)).then((val) => (
+    val && typeof val === 'object' ? { ...val, _sharedOpenCallers: () => rec.open } : val
+  )).finally(() => {
     if (userPlayInflight.get(key) === p) userPlayInflight.delete(key);
     if (userPlayCallers.get(key) === rec) userPlayCallers.delete(key);
   });
+  rec.promise = p;
   userPlayInflight.set(key, p);
   return p;
 }
@@ -6032,7 +6707,7 @@ function trimUserMounts(uid, keepId = null, limit = USER_MOUNT_CAP) {
     existing--;
   }
   for (const [url, id] of pipeline.mountByUrl) if (evicted.includes(id)) pipeline.mountByUrl.delete(url);
-  if (evicted.length) pipeline.rebalancePreparedWindows();
+  if (evicted.length) pipeline.rebalancePlaybackWindows();
   return evicted;
 }
 // Client capability claims (canPlayType results sent with the play request). Hardware that
@@ -6138,11 +6813,14 @@ function playSearchParams(src = {}) {
   const raw = src.aliases;
   if (Array.isArray(raw)) raw.forEach(addAlias);
   else if (raw != null && String(raw).trim()) String(raw).split('|').forEach(addAlias);
+  const yr = parseInt(src.wantedYear || src.year, 10);
   return {
     q: src.q,
     imdbid: src.imdbid || undefined,
     ...(src.tmdbId ? { tmdbId: src.tmdbId } : {}),
     tvdbid: src.tvdbid || undefined,
+    ...(Number.isInteger(yr) && yr > 1880 && yr < 2100 ? { year: yr } : {}),
+    ...(src.originCountry ? { originCountry: src.originCountry } : {}),
     season: src.season,
     // TMDB and release numbering differ for this show (catalogFactsFor): the indexer and the
     // verifier get the release number; a TMDB two-parter spans two (epTo). The card and watch keys
@@ -6188,36 +6866,44 @@ const catalogFactsCache = new Map();
 const catalogFactsInflight = new Map();
 const normFactTitle = (s) => pipelineFoldDiacritics(String(s || '')).toLowerCase().replace(/['’`]/g, '').replace(/&/g, ' and ')
   .replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter((w) => w && !['the', 'a', 'an'].includes(w)).join(' ');
-function earliestMovieReleaseDate(d) {
+// A festival screening can precede the public date. An announced home release for
+// a new theatrical title matters, but an anniversary disc must never lock an older film.
+function movieAvailabilityDate(d, nowMs = Date.now()) {
   if (!d || typeof d !== 'object') return '';
-  let earliest = '';
-  const consider = (raw) => {
+  const date = (raw) => {
     const iso = String(raw || '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return;
-    if (!earliest || iso < earliest) earliest = iso;
+    return /^\d{4}-\d{2}-\d{2}$/.test(iso) && Number.isFinite(Date.parse(iso)) ? iso : '';
   };
-  consider(d.release_date);
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const recent = new Date(nowMs - 120 * 86400000).toISOString().slice(0, 10);
+  let home = '', theatrical = '', premiere = '';
   const countries = (d.release_dates && Array.isArray(d.release_dates.results)) ? d.release_dates.results : [];
   for (const country of countries) {
     for (const entry of (country && Array.isArray(country.release_dates)) ? country.release_dates : []) {
       const t = Number(entry && entry.type);
-      if (t >= 1 && t <= 6) consider(entry.release_date);
+      const iso = date(entry && entry.release_date);
+      if (!iso) continue;
+      if (t === 1 && (!premiere || iso < premiere)) premiere = iso;
+      if ((t === 2 || t === 3) && (!theatrical || iso < theatrical)) theatrical = iso;
+      if ((t === 4 || t === 5 || t === 6) && (!home || iso < home)) home = iso;
     }
   }
-  return earliest;
+  const primary = date(d.release_date) || theatrical || premiere;
+  if (home && (home <= today || !primary || primary >= recent)) return home;
+  return primary;
 }
 function isMovieUnreleased(facts, mediaType = 'movie', nowMs = Date.now()) {
   if (!facts || typeof facts !== 'object') return false;
   if (mediaType === 'tv' || mediaType === 'episode' || mediaType === 'series') return false;
   const earliest = String(facts.earliestReleaseDate || '').slice(0, 10);
   const status = String(facts.tmdbStatus || '').trim();
-  const cutoff = new Date(nowMs + 86400000).toISOString().slice(0, 10); // +1d early timezone margin
+  const cutoff = new Date(nowMs).toISOString().slice(0, 10);
   if (/^\d{4}-\d{2}-\d{2}$/.test(earliest) && earliest > cutoff) return true;
   if (/^(Planned|In Production|Post Production|Rumored)$/i.test(status) && (!earliest || earliest > cutoff)) return true;
   return false;
 }
 function guardUnreleasedPrepare(ctx, body) {
-  if (!isMovieUnreleased(body, body.mediaType) || body.pick || body.pickKey) return false;
+  if (!isMovieUnreleased(body, body.mediaType)) return false;
   send(ctx.res, 200, { ok: true, prepared: false, unreleased: true, releaseDate: body.earliestReleaseDate || '' });
   return true;
 }
@@ -6243,7 +6929,7 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
 
   const loadBase = async () => {
     let facts = catalogFactsCache.get(key);
-    if (facts) return facts;
+    if (facts && (!facts.refreshAfter || facts.refreshAfter > Date.now())) return facts;
     let p = catalogFactsInflight.get(key);
     if (!p) {
       p = (async () => {
@@ -6258,7 +6944,9 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
             next.isAnime = !!(Array.isArray(d.genres) && d.genres.some((g) => g && Number(g.id) === 16));
             if (type === 'movie') {
               next.tmdbStatus = String(d.status || '').trim();
-              next.earliestReleaseDate = earliestMovieReleaseDate(d);
+              next.earliestReleaseDate = movieAvailabilityDate(d);
+              // Let changed release schedules and status-only titles refresh with the TMDB cache.
+              next.refreshAfter = Date.now() + 24 * 3600 * 1000;
             }
             const imdbRaw = type === 'movie' ? d.imdb_id : (d.external_ids && d.external_ids.imdb_id);
             if (imdbRaw && /^tt\d+$/i.test(String(imdbRaw).trim())) next.imdbid = String(imdbRaw).trim();
@@ -6407,6 +7095,8 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
   out.akaTitles = facts.akaTitles;
   out.otherYears = facts.otherYears;
   out.originCountry = facts.originCountry || '';
+  out.earliestReleaseDate = facts.earliestReleaseDate || '';
+  out.tmdbStatus = facts.tmdbStatus || '';
   if (facts.isAnime) out.isAnime = true;
   if (typeof facts.hasDominantSibling === 'boolean') out.hasDominantSibling = facts.hasDominantSibling;
   out.articleSiblings = facts.articleSiblings || [];
@@ -6604,7 +7294,7 @@ function mountPayload(vf, uid, extra = {}) {
     : (sourceKind === 'debrid'
         ? (provider ? `Debrid · ${debridLabel(provider)}` : 'Debrid')
         : 'Usenet');
-  return {
+  const out = {
     id: vf.id, name: vf.name, size: vf.size, segments: vf.segmentCount,
     container: vf.container, method: vf.method, streamable: vf.streamable, tags: vf.tags,
     sourceKind, provider, sourceLabel,
@@ -6629,6 +7319,13 @@ function mountPayload(vf, uid, extra = {}) {
     playback: decidePlayback(vf.name, vf._caps || {}),
     ...extra,
   };
+  // Keep one identity across the playback's seeks and mode switches. Two
+  // screens can share a mount and an account without sharing an encoder.
+  const ps = String(out.sessionId || '').trim() || `p${require('crypto').randomBytes(6).toString('hex')}`;
+  for (const field of ['hlsUrl', 'remuxUrl', 'transcodeUrl']) {
+    if (out[field] && !/[?&]ps=/.test(out[field])) out[field] += '&ps=' + encodeURIComponent(ps);
+  }
+  return out;
 }
 // Event-loop health. The thread that decodes yEnc also writes video bytes to every player, so a
 // busy loop shows up as buffering with idle usenet lines. Sampled every 30s; the last window is
@@ -6807,9 +7504,17 @@ function assToVtt(body) {
 function releaseSubtitleToVtt(buf, ext, langHint = '') {
   const body = Buffer.isBuffer(buf) ? decodeSubtitleBuffer(buf, langHint) : String(buf || '');
   const kind = String(ext || '').toLowerCase();
-  if (kind === 'vtt' || body.replace(/^\uFEFF/, '').startsWith('WEBVTT')) return body.replace(/^\uFEFF/, '');
-  if (kind === 'ass' || kind === 'ssa' || /^\s*\[Script Info\]/i.test(body)) return assToVtt(body);
-  return srtToVtt(body);
+  let vtt;
+  if (kind === 'vtt' || body.replace(/^\uFEFF/, '').startsWith('WEBVTT')) vtt = body.replace(/^\uFEFF/, '');
+  else if (kind === 'ass' || kind === 'ssa' || /^\s*\[Script Info\]/i.test(body)) vtt = assToVtt(body);
+  else vtt = srtToVtt(body);
+  // Validate real positive cue intervals AND non-empty cue text before accepting/caching a completed
+  // release subtitle (8th Audit P2: header-only VTT, plain-text garbage, or empty intervals must fail
+  // instead of sticking in `_releaseSubCache` as HTTP 200).
+  if (!subtitleVttHasCues(vtt)) {
+    throw new Error('release subtitle has no readable text cues');
+  }
+  return vtt;
 }
 function episodeSubtitleQuery(query, season, ep) {
   const base = String(query || '').trim();
@@ -6940,9 +7645,10 @@ function backupWatchBeforeKeys() {
 // changed match, a rename or move), park what cannot be confirmed. Never throws into the scan.
 function reconcileLibraryWatch(lib, prevItems, items, opts = {}) {
   try {
-    if (store.readFailed('watch') || store.readFailed('watchlist')) return null;
     const watch = store.read('watch', {});
     const watchlist = store.read('watchlist', {});
+    const orphans = store.read('watchOrphans', {});
+    if (store.readFailed('watch') || store.readFailed('watchlist') || store.readFailed('watchOrphans')) return null;
     const libRe = String(lib.id).replace(/[^\w-]/g, '');
     const legacy = new RegExp(`:local:${libRe}:\\d{1,5}$`);
     const hasLegacy = Object.keys(watch).some((k) => legacy.test(k)) || Object.keys(watchlist).some((k) => legacy.test(k));
@@ -6954,7 +7660,6 @@ function reconcileLibraryWatch(lib, prevItems, items, opts = {}) {
         return tmdbWatchKeyClaimed(key, lib.id, liveKeys);
       },
     });
-    const orphans = store.read('watchOrphans', {});
     const parkedHere = Object.values(orphans).some((v) => v && v.key && String(v.libId) === String(lib.id));
     // A pass that lost most of the library is a half-mounted share, not deletions: park nothing.
     const mayPark = !opts.unchanged && (prevItems.length < 20 || items.length * 2 >= prevItems.length);
@@ -7659,14 +8364,20 @@ const MAX_WATCH_ROWS_PER_USER = 15000;
 function pruneUserWatchRows(all, uid, max = MAX_WATCH_ROWS_PER_USER) {
   if (!all || !uid) return;
   const prefix = `${uid}:`;
-  const mine = [];
-  for (const k of Object.keys(all)) {
-    if (k.startsWith(prefix)) mine.push([k, Number(all[k] && all[k].updatedAt) || 0]);
+  const stamp = (k) => Number(all[k] && all[k].updatedAt) || 0;
+  let count = 0, oldest = null, oldestAt = Infinity;
+  for (const k in all) {
+    if (!k.startsWith(prefix) || !Object.hasOwn(all, k)) continue;
+    count++;
+    const at = stamp(k);
+    if (at < oldestAt) { oldest = k; oldestAt = at; }
   }
-  if (mine.length <= max) return;
-  mine.sort((a, b) => a[1] - b[1]);
-  const drop = mine.length - max;
-  for (let i = 0; i < drop; i++) delete all[mine[i][0]];
+  if (count <= max) return;
+  // Normal growth is one new title. Only a bulk overflow needs an ordered list.
+  if (count === max + 1) { delete all[oldest]; return; }
+  const mine = Object.keys(all).filter((k) => k.startsWith(prefix));
+  mine.sort((a, b) => stamp(a) - stamp(b));
+  for (let i = 0; i < count - max; i++) delete all[mine[i]];
 }
 function localItemSorter(sort) {
   if (sort === 'title.asc') return (a, b) => String(a.title || '').localeCompare(String(b.title || ''));
@@ -7756,8 +8467,26 @@ function watchRowsForProfileFromAll(all, uid, profile = 'default') {
   // bucket and are exposed as a fallback so every selected profile sees Trakt history/progress,
   // while normal local default-profile playback remains isolated.
   if (active !== 'default') add(`${uid}:default:`, (value) => value && value.fromTrakt);
-  add(`${uid}:${active}:`, () => true);
+  const activePrefix = `${uid}:${active}:`;
+  for (const [fullKey, value] of Object.entries(all)) {
+    if (!fullKey.startsWith(activePrefix) || !value) continue;
+    const key = fullKey.slice(activePrefix.length);
+    if (value.hidden || value.historyCleared) rows.delete(key);
+    else rows.set(key, { key, ...value });
+  }
   return [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+function profilePinAccessOk(ctx, profile) {
+  const active = profile || 'default';
+  if (active === 'default') return true;
+  // Reject malformed profile keys (especially colon-injected prefixes like "<lockedId>:tmdb")
+  // so they can never bypass PIN checks and read a locked profile's watch/prefs rows.
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(active))) return false;
+  const profiles = (ctx && ctx.user && Array.isArray(ctx.user.profiles)) ? ctx.user.profiles : [];
+  const target = profiles.find((p) => p && p.id === active);
+  if (!target || !target.pinHash) return true;
+  const rawProof = ctx && ctx.req && ctx.req.headers && ctx.req.headers['x-triboon-profile'];
+  return auth.profileProofValid(ctx.user, target, rawProof);
 }
 function watchRowForKeyFromAll(all, uid, profile, key) {
   const active = profile || 'default';
@@ -7772,9 +8501,20 @@ function watchRowForKeyFromAll(all, uid, profile, key) {
 // bucket. Read every unrestricted profile and keep the newest row per title.
 function jellyfinWatchProfileIds(user) {
   const ids = ['default'];
-  for (const p of (user && user.profiles) || []) {
+  const profiles = (user && user.profiles) || [];
+  const unlockedAdult = [];
+  const lockedAdult = [];
+  let hasRestricted = false;
+  for (const p of profiles) {
     const level = p.level ?? (p.kid ? 0 : 4);
-    if (level >= 4 && p.id && !ids.includes(p.id)) ids.push(p.id);
+    if (level < 4) { hasRestricted = true; continue; }
+    if (p.id) (p.pinHash ? lockedAdult : unlockedAdult).push(p.id);
+  }
+  // Exclude PIN-locked adult profiles whenever an unlocked adult or restricted/kid profile exists;
+  // only fall back to lockedAdult for single-adult PIN-only accounts with zero restricted profiles.
+  const pick = unlockedAdult.length ? unlockedAdult : (hasRestricted ? [] : lockedAdult);
+  for (const id of pick) {
+    if (!ids.includes(id)) ids.push(id);
   }
   return ids;
 }
@@ -7806,9 +8546,8 @@ function watchRowForKeyFromProfiles(all, uid, profileIds, key) {
   }
   return best;
 }
-function jellyfinWatchStoreProfile(user, key) {
+function jellyfinWatchStoreProfile(user, key, all) {
   const ids = jellyfinWatchProfileIds(user);
-  const all = store.read('watch', {});
   let best = ids.includes('default') ? 'default' : (ids[0] || 'default');
   let bestAt = -1;
   for (const profile of ids) {
@@ -7824,31 +8563,52 @@ function jellyfinWatchStoreProfile(user, key) {
   }
   return best;
 }
+// A Jellyfin favorite is independent of the resume/finish state. Keep its metadata
+// in the same profile, outside Continue Watching, without any stale Trakt progress.
+// "hidden" means skip an episode in Up Next, which is different from unwatched.
+function clearWatchEntry(all, k) {
+  const prev = all[k];
+  if (prev && prev.favorite) {
+    all[k] = {
+      position: 0, duration: prev.duration || 0, watched: false, historyCleared: true,
+      favorite: true, meta: prev.meta || {}, updatedAt: nextStamp(),
+    };
+  } else delete all[k];
+}
 function deleteWatchKeyForProfile(all, uid, profile, key) {
   const active = profile || 'default';
-  delete all[`${uid}:${active}:${key}`];
+  clearWatchEntry(all, `${uid}:${active}:${key}`);
   const fallbackKey = `${uid}:default:${key}`;
-  if (active !== 'default' && all[fallbackKey] && all[fallbackKey].fromTrakt) delete all[fallbackKey];
+  if (active !== 'default' && all[fallbackKey] && all[fallbackKey].fromTrakt) clearWatchEntry(all, fallbackKey);
+}
+// Check only the accepted removals, once per batch. The scratch set is bounded
+// by the request size even when a server has many large profile histories.
+function excludeStillWatchedKeys(all, uid, removed) {
+  if (!removed.size) return;
+  const uidPrefix = `${uid}:`;
+  for (const sk in all) {
+    if (!Object.hasOwn(all, sk) || !sk.startsWith(uidPrefix)) continue;
+    const row = all[sk];
+    if (!row || !row.watched || row.hidden) continue;
+    const sep = sk.indexOf(':', uidPrefix.length);
+    if (sep > uidPrefix.length && removed.delete(sk.slice(sep + 1)) && !removed.size) break;
+  }
 }
 function keyStillWatchedOnAccount(all, uid, key) {
-  if (!all || !uid || !key) return false;
-  const uidPrefix = `${uid}:`;
-  for (const [sk, row] of Object.entries(all)) {
-    if (!row || !row.watched || row.hidden || !sk.startsWith(uidPrefix)) continue;
-    const rest = sk.slice(uidPrefix.length);
-    const sep = rest.indexOf(':');
-    if (sep > 0 && rest.slice(sep + 1) === key) return true;
-  }
-  return false;
+  const removed = new Set([key]);
+  excludeStillWatchedKeys(all, uid, removed);
+  return !removed.size;
 }
 // Up next for shows saved under local keys (an unmatched show, or a show whose catalog id two of
 // its library's folders share): straight from the library, so it needs no TMDB key and no warm page
 // (result 85 S-3). A show with an episode in progress gets none, as for catalog shows.
 function nextLocalEpisodes(ctx, profile = 'default') {
   const uid = ctx.user.id;
-  // A restricted profile cannot play an unmatched library title (owner decision): no card for it.
-  const prof = ((ctx.user && ctx.user.profiles) || []).find((p) => p && p.id === profile);
-  if (prof && (prof.level ?? (prof.kid ? 0 : 4)) < 4) return [];
+  // A restricted profile (or account maturity cap / PIN-locked profile without proof) cannot play
+  // an unmatched library title (owner decision): no card for it.
+  const hasNamedProfile = profile && profile !== 'default'
+    && ((ctx.user && ctx.user.profiles) || []).some((p) => p && p.id === profile);
+  if (profileLevelFor(ctx.user, hasNamedProfile ? profile : null, ctx) < 4) return [];
   const all = store.read('watch', {});
   const rows = watchRowsForProfileFromAll(all, uid, profile);
   const allowed = new Set(allowedLocalLibraryIds(ctx));
@@ -8123,6 +8883,8 @@ function tokenizedMusicTrack(uid, r) {
   return { ...r, streamUrl: `/api/music/stream/${r.id}?t=${auth.streamToken(uid, `music:${r.id}`)}` };
 }
 function clearYtmIssue(uid) {
+  settings.get();
+  if (settings.unreadable || store.freezeCriticalWrites) return;
   settings.update((s) => {
     const issues = { ...(s.ytCookieIssues || {}) }; delete issues[uid];
     return { ...s, ytCookieIssues: issues };
@@ -8218,33 +8980,63 @@ async function appLatestVersion() {
   return data;
 }
 
+// Bounded probe helper so slow optional binaries (yt-dlp/Python/ffprobe on cold boot) never
+// stall /api/server or /api/status beyond 350ms while probes still complete and cache asynchronously.
+const CAP_PROBE_PENDING = Symbol('cap-probe-pending');
+function raceCapProbe(promise, ms = 350) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(CAP_PROBE_PENDING), ms);
+    if (timer.unref) timer.unref();
+  });
+  return Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    timeout,
+  ]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
 // ---------- handlers ----------
 const H = {
-  server: async (ctx) => send(ctx.res, 200, {
-    app: 'triboon', version: APP_VERSION, phase: 4, needsSetup: !auth.hasUsers() && !auth.usersUnreadable(),
-    hlsTs: true,
-    setupTokenRequired: !!String(process.env.TRIBOON_SETUP_TOKEN || '').trim(),
-    tmdb: !!settings.get().tmdbKey, ffmpeg: !!detectFfmpeg(),
-    // Wyzie only needs the server-side API key; no account login is required.
-    opensubs: !!effectiveOpenSubsKey(),
-    // alass sidecar present → the player auto-syncs non-matched subtitles in the background.
-    subSync: !!detectSubSync(),
-    // Brief 137 step 5: on unless the admin turned it off (a kill switch, default on).
-    builtInSubtitlesEnabled: settings.get().builtInSubtitlesEnabled !== false,
-    debugLogging: debug.enabled(),
-    iptv: iptvConfigured(settings.get()),
-    music: !!ytmusic.detectYtdlp(), // Music tab shows only when yt-dlp is present
-    musicCatalog: !!ytmusic.detectYtMusicApi(),
-    audiobookSources: pipeline.hasAudiobookSources(),
-    // Cast receiver app-id (Default Media Receiver unless the owner registered a custom one). The
-    // web + Android senders read this to launch the right receiver; the default keeps Phase 1/3 as-is.
-    castReceiverAppId: effectiveCastReceiverAppId(),
-    // First private IPv4 the TV can fetch when the sender is on localhost/127.0.0.1.
-    lanOrigin: advertisedLanOrigin(),
-    // Changes only when this process starts. The player's VOD watch remounts when it sees a NEW
-    // id, never because a poll merely timed out — a slow answer is not a restart.
-    boot: BOOT_ID,
-  }, String(ctx.req.headers.origin || '') === 'null' ? { 'access-control-allow-origin': 'null' } : undefined),
+  server: async (ctx) => {
+    const [ffRes, subSyncRes, ytdlpRes, ytmApiRes] = await Promise.all([
+      raceCapProbe(detectFfmpegAsync(), 350),
+      raceCapProbe(detectSubSyncAsync(), 350),
+      raceCapProbe(ytmusic.detectYtdlpAsync(), 350),
+      raceCapProbe(ytmusic.detectYtMusicApiAsync(), 350),
+    ]);
+    const capabilitiesPending = [ffRes, subSyncRes, ytdlpRes, ytmApiRes].includes(CAP_PROBE_PENDING);
+    const ffBin = ffRes === CAP_PROBE_PENDING ? null : ffRes;
+    const subSyncBin = subSyncRes === CAP_PROBE_PENDING ? null : subSyncRes;
+    const ytdlpBin = ytdlpRes === CAP_PROBE_PENDING ? null : ytdlpRes;
+    const ytmApiBin = ytmApiRes === CAP_PROBE_PENDING ? null : ytmApiRes;
+    const cfg = settings.get();
+    return send(ctx.res, 200, {
+      app: 'triboon', version: APP_VERSION, phase: 4, needsSetup: !auth.hasUsers() && !auth.usersUnreadable(),
+      hlsTs: true,
+      capabilitiesPending,
+      setupTokenRequired: !!String(process.env.TRIBOON_SETUP_TOKEN || '').trim(),
+      tmdb: !!cfg.tmdbKey, ffmpeg: !!ffBin,
+      // Wyzie only needs the server-side API key; no account login is required.
+      opensubs: !!effectiveOpenSubsKey(),
+      // alass sidecar present → the player auto-syncs non-matched subtitles in the background.
+      subSync: !!subSyncBin,
+      // Brief 137 step 5: on unless the admin turned it off (a kill switch, default on).
+      builtInSubtitlesEnabled: cfg.builtInSubtitlesEnabled !== false,
+      debugLogging: debug.enabled(),
+      iptv: iptvConfigured(cfg),
+      music: !!ytdlpBin, // Music tab shows only when yt-dlp is present
+      musicCatalog: !!ytmApiBin,
+      audiobookSources: pipeline.hasAudiobookSources(),
+      // Cast receiver app-id (Default Media Receiver unless the owner registered a custom one). The
+      // web + Android senders read this to launch the right receiver; the default keeps Phase 1/3 as-is.
+      castReceiverAppId: effectiveCastReceiverAppId(),
+      // First private IPv4 the TV can fetch when the sender is on localhost/127.0.0.1.
+      lanOrigin: advertisedLanOrigin(),
+      // Changes only when this process starts. The player's VOD watch remounts when it sees a NEW
+      // id, never because a poll merely timed out — a slow answer is not a restart.
+      boot: BOOT_ID,
+    }, String(ctx.req.headers.origin || '') === 'null' ? { 'access-control-allow-origin': 'null' } : undefined);
+  },
 
   // Custom Web Receiver page (Cast Phase 2). PUBLIC by design: the Cast DEVICE (not a signed-in
   // browser) fetches this HTML when the sender launches the registered app-id, so it cannot carry
@@ -8316,6 +9108,8 @@ const H = {
 
   login: async (ctx) => {
     const { name, password } = await readJson(ctx.req);
+    await store.readAsync('users', { list: [] });
+    if (auth.usersUnreadable()) return send(ctx.res, 503, { error: 'user data temporarily unavailable' });
     // Account creation refuses names over this cap. A longer name can never sign in, and building
     // throttle keys from it let one address pin ~2 MB per attempt (audit S2-11). Refuse it first;
     // it still counts against the per-address failure budget.
@@ -8356,7 +9150,7 @@ const H = {
       const r = auth.completeTotpLogin(challenge, code);
       limiter.clear(key);
       send(ctx.res, 200, r);
-    } catch (e) { send(ctx.res, 401, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 401, { error: e.message }); }
   },
 
   me: async (ctx) => {
@@ -8392,7 +9186,7 @@ const H = {
 
   serverUpdateApply: async (ctx) => {
     try {
-      const result = await selfUpdate.applyServerUpdate({});
+      const result = await selfUpdate.applyServerUpdate({ isPlaybackActive: playbackActiveForServerUpdate });
       send(ctx.res, 200, result);
       if (result && result.ok && result.restarting) {
         setTimeout(async () => {
@@ -8401,6 +9195,9 @@ const H = {
         }, 400).unref();
       }
     } catch (e) {
+      if (e.code === 'PLAYBACK_ACTIVE') {
+        return send(ctx.res, 409, { code: e.code, error: e.message, retryAfterSec: 60 }, { 'Retry-After': '60' });
+      }
       send(ctx.res, e.statusCode || 500, { error: e.message || 'server update failed' });
     }
   },
@@ -8411,7 +9208,21 @@ const H = {
     if (ctx.user.role === 'admin' && !profileCanUseAdmin(ctx.user, ctx)) return send(ctx.res, 403, { error: 'admin profile required' });
     const { oldPassword, newPassword } = await readJson(ctx.req);
     try { auth.changePassword(ctx.user.id, oldPassword, newPassword); limiter.clear(key); send(ctx.res, 200, { ok: true }); }
-    catch (e) { send(ctx.res, 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
+  },
+
+  logoutAll: async (ctx) => {
+    const key = `logoutall:${ctx.user.id}`;
+    if (throttled(ctx, key, { max: 10, windowMs: 60000, lockMs: 60000 })) return;
+    if (ctx.user.role === 'admin' && !profileCanUseAdmin(ctx.user, ctx)) return send(ctx.res, 403, { error: 'admin profile required' });
+    try {
+      const r = auth.revokeAllSessions(ctx.user.id);
+      const prefix = `${ctx.user.id}:`;
+      for (const [k, row] of activitySessions) { if (row && row.userId === ctx.user.id) activitySessions.delete(k); }
+      for (const [k, row] of presenceSessions) { if ((row && row.uid === ctx.user.id) || k.startsWith(prefix)) presenceSessions.delete(k); }
+      for (const [k] of remoteCommands) { if (k.startsWith(prefix)) remoteCommands.delete(k); }
+      send(ctx.res, 200, r);
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   totpSetup: async (ctx) => {
@@ -8419,7 +9230,7 @@ const H = {
     const key = `totp:${ctx.user.id}`;
     if (throttled(ctx, key, { max: 6, windowMs: 60000, lockMs: 60000 })) return;
     try { const r = auth.startTotpSetup(ctx.user.id, b.password); limiter.clear(key); send(ctx.res, 200, r); }
-    catch (e) { send(ctx.res, e.message === 'admin only' ? 403 : 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || (e.message === 'admin only' ? 403 : 400), { error: e.message }); }
   },
 
   totpEnable: async (ctx) => {
@@ -8427,7 +9238,7 @@ const H = {
     const key = `totp:${ctx.user.id}`;
     if (throttled(ctx, key, { max: 6, windowMs: 60000, lockMs: 60000 })) return;
     try { const r = auth.enableTotp(ctx.user.id, b.password, b.code); limiter.clear(key); send(ctx.res, 200, r); }
-    catch (e) { send(ctx.res, e.message === 'admin only' ? 403 : 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || (e.message === 'admin only' ? 403 : 400), { error: e.message }); }
   },
 
   totpDisable: async (ctx) => {
@@ -8435,7 +9246,7 @@ const H = {
     const key = `totp:${ctx.user.id}`;
     if (throttled(ctx, key, { max: 6, windowMs: 60000, lockMs: 60000 })) return;
     try { const r = auth.disableTotp(ctx.user.id, b.password, b.code); limiter.clear(key); send(ctx.res, 200, r); }
-    catch (e) { send(ctx.res, e.message === 'admin only' ? 403 : 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || (e.message === 'admin only' ? 403 : 400), { error: e.message }); }
   },
 
   totpRecovery: async (ctx) => {
@@ -8443,7 +9254,7 @@ const H = {
     const key = `totp:${ctx.user.id}`;
     if (throttled(ctx, key, { max: 6, windowMs: 60000, lockMs: 60000 })) return;
     try { const r = auth.regenerateTotpRecovery(ctx.user.id, b.password, b.code); limiter.clear(key); send(ctx.res, 200, r); }
-    catch (e) { send(ctx.res, e.message === 'admin only' ? 403 : 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || (e.message === 'admin only' ? 403 : 400), { error: e.message }); }
   },
 
   profileAdd: async (ctx) => {
@@ -8465,7 +9276,7 @@ const H = {
       });
       if (withPassword) limiter.clear(key);
       send(ctx.res, 200, p);
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   // ---- profile avatars ----
@@ -8475,6 +9286,7 @@ const H = {
   // SVG served back is a script-injection vector), stored OUTSIDE the web root under data/avatars,
   // and served by a token-authed route with a sniffed (never client-declared) content type.
   profileAvatarPick: async (ctx) => {
+    if (!profilePinAccessOk(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'profile pin required' });
     const b = await readJson(ctx.req);
     try {
       // Only a built-in id or null (clear) is accepted here — 'custom' is set exclusively by the
@@ -8486,10 +9298,11 @@ const H = {
       // Wait for the delete. The next request otherwise still finds the file and serves it.
       await fs.promises.rm(avatarFilePath(ctx.user.id, ctx.m[1]), { force: true }).catch(() => {});
       send(ctx.res, 200, profileWithAvatarUrl(ctx.user.id, p));
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   profileAvatarUpload: async (ctx) => {
+    if (!profilePinAccessOk(ctx, ctx.m[1])) return send(ctx.res, 403, { error: 'profile pin required' });
     let buf;
     try { buf = await readBody(ctx.req, 512 * 1024); }
     catch (e) { return send(ctx.res, e.status || 413, { error: 'image too large (512KB max — the app resizes before upload)' }); }
@@ -8502,7 +9315,7 @@ const H = {
       await fs.promises.writeFile(avatarFilePath(ctx.user.id, ctx.m[1]), buf);
       const p = auth.setProfileAvatar(ctx.user.id, ctx.m[1], 'custom');
       send(ctx.res, 200, profileWithAvatarUrl(ctx.user.id, p));
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   // <img> can't send headers, so this is stream-auth with the token bound to exactly one
@@ -8529,7 +9342,7 @@ const H = {
       const p = auth.setProfilePin(ctx.user.id, ctx.m[1], b.password, b.pin === undefined ? null : b.pin);
       limiter.clear(key);
       send(ctx.res, 200, { ...profileWithAvatarUrl(ctx.user.id, p), proof: auth.profileProof(ctx.user.id, ctx.m[1]) });
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   // Rename / change level — account-password-gated like PINs (kids can't self-promote).
@@ -8545,7 +9358,7 @@ const H = {
       });
       limiter.clear(key);
       send(ctx.res, 200, profileWithAvatarUrl(ctx.user.id, p));
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   profileDelete: async (ctx) => {
@@ -8573,7 +9386,7 @@ const H = {
         return all;
       });
       send(ctx.res, 200, { ok: true });
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
   profileVerifyPin: async (ctx) => {
@@ -8607,13 +9420,21 @@ const H = {
     // Engine panel is admin). Regular users get counts + uptime, never the provider address or the
     // server's OS/Node fingerprint.
     if (isAdmin) {
+      const [ffRes, ytdlpRes, encRes] = await Promise.all([
+        raceCapProbe(detectFfmpegAsync(), 350),
+        raceCapProbe(ytmusic.detectYtdlpAsync(), 350),
+        raceCapProbe(warmEncoder(), 350),
+      ]);
+      const ffBin = ffRes === CAP_PROBE_PENDING ? null : ffRes;
+      const ytdlpBin = ytdlpRes === CAP_PROBE_PENDING ? null : ytdlpRes;
+      const enc = encRes === CAP_PROBE_PENDING ? (ffBin ? detectEncoder() : null) : encRes;
       body.nntp = provs.length ? {
         host: provs[0].host, port: provs[0].port, tls: !!provs[0].tls,
         connections: provs[0].connections || 16, providers: provs.length,
         totalConnections: provs.reduce((n, p) => n + (p.connections || 16), 0),
       } : null;
-      body.ffmpeg = detectFfmpeg() ? detectFfmpeg().version : null;
-      body.encoder = detectEncoder() ? detectEncoder().kind : null;
+      body.ffmpeg = ffBin ? ffBin.version : null;
+      body.encoder = enc ? enc.kind : null;
       body.encoderHardware = encoderIsHardware();
       body.transcode4kHardwareOnly = transcode4kHardwareOnly();
       body.videoTranscodeEnabled = videoTranscodeEnabled();
@@ -8622,7 +9443,7 @@ const H = {
       body.maxVideoTranscodes = maxVideoTranscodes();
       body.ffmpegThreads = ffmpegThreads();
       body.hlsMaxSegments = hlsMaxSegments();
-      body.ytdlp = ytmusic.detectYtdlp() ? ytmusic.detectYtdlp().version : null;
+      body.ytdlp = ytdlpBin ? ytdlpBin.version : null;
       body.device = {
         os: `${os.type()} ${os.release()}`, arch: process.arch,
         cpus: os.cpus().length, memGb: +(os.totalmem() / 1e9).toFixed(1),
@@ -8661,6 +9482,7 @@ const H = {
     // steal lines while the picture is waiting. The player calls this when the picture has
     // already waited, and switches releases only if a piece was already marked dead.
     if (ctx.url.searchParams.get('cached') === '1' || typeof vf.triage !== 'function') {
+      if (typeof vf._flagDeadPieces === 'function') vf._flagDeadPieces();
       return send(ctx.res, 200, vf.health || { verdict: 'unverified' });
     }
     send(ctx.res, 200, await vf.triage());
@@ -8687,6 +9509,8 @@ const H = {
         imdbid: ctx.url.searchParams.get('imdbid') || facts.imdbid || undefined,
         tmdbId: ctx.url.searchParams.get('tmdbId') || undefined,
         tvdbid: ctx.url.searchParams.get('tvdbid') || facts.tvdbid || undefined,
+        year: ctx.url.searchParams.get('year') || facts.wantedYear || undefined,
+        originCountry: facts.originCountry || undefined,
         season: ctx.url.searchParams.get('season') || undefined,
         ep: ctx.url.searchParams.get('ep') || undefined,
         mediaType: ctx.url.searchParams.get('mediaType') || undefined,
@@ -8748,7 +9572,7 @@ const H = {
     // HD/UHD toggle: a per-play resolution preference may tighten the cap DOWNWARD, never
     // above the admin-set cap (Plex semantics — user picks within their ceiling).
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
-    if (isMovieUnreleased(body, body.mediaType) && !body.pick && !body.pickKey) {
+    if (isMovieUnreleased(body, body.mediaType)) {
       return send(ctx.res, 404, {
         error: body.earliestReleaseDate ? `Coming soon — expected ${body.earliestReleaseDate}` : 'Coming soon — this movie has not been released yet',
         unreleased: true,
@@ -8759,6 +9583,7 @@ const H = {
     // Explicit resolution pick (4K toggle): boost matching releases — but only within the cap,
     // so a capped user can't smuggle UHD past their ceiling via the preference.
     try {
+      if (playMatLevel < 4 && !(await maturityAllowed)) return maturityBlockedResponse(ctx);
       const playParams = {
         ...playSearchParams(body),
         pick: body.pick, pickKey: body.pickKey,
@@ -8767,10 +9592,19 @@ const H = {
           ? String(body.sourceSort).toLowerCase() : undefined,
         resumeFrac: resumeFracFromBody(body),
       };
-      const { session, vf, candidate, attempts, relaxedResolution, searchMs } = await sharedUserPlay(
+      const { session, vf, candidate, attempts, relaxedResolution, searchMs, _sharedOpenCallers } = await sharedUserPlay(
         ctx.user.id, playParams, policy, (signal) => pipeline.play(playParams, policy, {}, { signal }), ctx.res, playMatLevel
       );
       if (!(await maturityAllowed)) { discardDeniedMount(session, vf); return maturityBlockedResponse(ctx); }
+      // If the client already disconnected while the play request was walking sources, do not leak
+      // a 12-hour orphan PlaySession — UNLESS another live duplicate caller joined this same
+      // sharedUserPlay() and is about to serve this session (NEW-4D).
+      if (ctx.res.destroyed || ctx.res.writableEnded) {
+        if (typeof _sharedOpenCallers !== 'function' || _sharedOpenCallers() <= 0) {
+          releasePlaySession(session, ctx.user.id);
+        }
+        return;
+      }
       session.uid = ctx.user.id;
       session.lastSeen = Date.now();
       releaseUserPlaySessions(ctx.user.id, session.id);
@@ -8902,9 +9736,15 @@ const H = {
     if (!id) return send(ctx.res, 400, { error: 'sessionId required' });
     const session = pipeline.sessions.get(id);
     if (!session || (session.uid && session.uid !== ctx.user.id)) {
+      // Local plays and already-closed sessions may still own an active HLS window keyed by `ps=id`.
+      // Detach/tombstone only that exact `playSessionId` so slots free immediately (9th Audit #3).
+      const localMountMatch = /^local-([^-]+)/.exec(id);
+      if (localMountMatch) jellyfinStopPlayback(ctx, localMountMatch[1], { playSessionId: id });
       debug.log('play', `stop session=${id} missing=true client=${playbackClientKind(body.client) || '-'}`);
       return send(ctx.res, 200, { ok: true, evicted: false });
     }
+    const mountId = session.vf && session.vf.id;
+    if (mountId) jellyfinStopPlayback(ctx, mountId, { playSessionId: id });
     const result = releasePlaySession(session, ctx.user.id, { keepPrepared: !!body.keepPrepared });
     story.note(ctx.user.id, id, `stop evicted=${!!result.evicted} keepPrepared=${!!body.keepPrepared}`);
     story.markStopped(ctx.user.id, id);
@@ -8965,7 +9805,10 @@ const H = {
           vf._kfBefore = vf._kfBefore || new Map();
           const kfKey = Math.round(prepResumeSec * 1000);
           if (vf._kfBefore.has(kfKey)) return;
-          const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
+          const addr = server.address();
+          const localIn = localMediaInput(vf);
+          if (!localIn && (!addr || !addr.port)) return;
+          const selfUrl = localIn || `http://127.0.0.1:${addr.port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
           const job = ffprobeKeyframeAtOrBefore(selfUrl, prepResumeSec).catch(() => null);
           vf._kfBefore.set(kfKey, job);
           job.then((k) => { if (!(Number.isFinite(k) && k >= 0)) vf._kfBefore.delete(kfKey); });
@@ -9439,7 +10282,9 @@ const H = {
   // Libraries can be restricted to specific users (users[] of ids; empty/missing = everyone).
   // Admins always see every library (they manage them).
   librariesList: async (ctx) => {
-    const list = store.read('libraries', { list: [] }).list
+    const libs = await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    const list = (libs && Array.isArray(libs.list) ? libs.list : [])
       .filter((l) => ctx.user.role === 'admin' || !(l.users && l.users.length) || l.users.includes(ctx.user.id));
     send(ctx.res, 200, list);
   },
@@ -9463,7 +10308,17 @@ const H = {
       users: Array.isArray(b.users) ? b.users.map(String).slice(0, 100) : [], // empty = everyone
       tmdbMatch: b.tmdbMatch === 'local' ? 'local' : 'auto', // local folder only; smart views ignore
     };
+    await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) {
+      return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    }
     store.update('libraries', { list: [] }, (s) => { s.list.push(lib); return s; });
+    const flLib = store.flush(['libraries']);
+    if (flLib && flLib.ok === false) {
+      store.update('libraries', { list: [] }, (s) => { s.list = s.list.filter((l) => l && l.id !== lib.id); return s; });
+      if (store.dirty) store.dirty.delete('libraries');
+      return send(ctx.res, 500, { error: `Could not persist library to disk${flLib.error ? ': ' + flLib.error.message : ''}` });
+    }
     send(ctx.res, 200, lib);
   },
 
@@ -9753,23 +10608,34 @@ const H = {
     }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     let state;
     try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
     const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch || (cid && String(ch.id) !== cid)) return send(ctx.res, 404, { error: 'channel not found' });
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     const src = sourceForIptvChannel(ch);
     if (!src || src.iptvMode !== 'xtream' || !ch.xtreamId || !ch.archive) {
       return send(ctx.res, 404, { error: 'catch-up not available' });
     }
     const urls = xtChannelCatchupUrls(src, ch.xtreamId, startMs, durMin);
     const target = ctx.url.searchParams.get('alt') === '1' ? urls.fallbackUrl : urls.nativeUrl;
+    const forceProxy = ctx.url.searchParams.get('proxy') === '1';
+    const mediaUri = (!forceProxy && (user.role === 'admin' || (src && src.ownerUserId === user.id))) ? null : iptvMediaUriFor(ctx, user, ch);
     return proxyIptvNative(ctx, target, 0, {
       idx: ch.idx,
       id: ch.id,
       ch,
       name: `${ch.name} (Catch-up)`,
       alt: ctx.url.searchParams.get('alt') === '1',
+      mediaUri,
       sourceId: ch.sourceId,
+      personal: !!(src && src.ownerUserId),
+      catchupKey: `${startMin}:${durMin}`,
+      catchup: { startMs: startMin * 60000, durMin },
     });
   },
 
@@ -9784,39 +10650,133 @@ const H = {
     }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
+    if (ctx.claims.scope !== 'stream' && !iptvAllowedForProfile(user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     let state;
     try { state = await ensureIptvChannelStateForUser(user); } catch { state = { channels: [] }; }
     const ch = state && Array.isArray(state.channels) ? state.channels[idx] : null;
     if (!ch || (cid && String(ch.id) !== cid)) return send(ctx.res, 404, { error: 'channel not found' });
+    const matLevel = ctx.claims.scope === 'stream' ? accountMaturityCapOf(user) : profileLevelFor(user, ctx.url.searchParams.get('_pf') || null, ctx);
+    if (iptvChannelHiddenFor(user, ch, settings.peek(), matLevel)) return send(ctx.res, 404, { error: 'channel not found' });
     const src = sourceForIptvChannel(ch);
     if (!src || src.iptvMode !== 'xtream' || !ch.xtreamId || !ch.archive) {
       return send(ctx.res, 404, { error: 'catch-up not available' });
     }
-    if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg required for Catch-up playback' });
+    const ffBin = detectFfmpeg();
+    if (!ffBin || !ffBin.path) return send(ctx.res, 503, { error: 'ffmpeg required for Catch-up playback' });
     const urls = xtChannelCatchupUrls(src, ch.xtreamId, startMs, durMin);
-    const iptvSrc = iptvSourcesFromSettings(settings.peek()).find((x) => x.id === ch.sourceId);
-    const isPersonalIptv = !!(iptvSrc && iptvSrc.ownerUserId);
-    try { await validatePublicIptvUrl(urls.nativeUrl, { personal: isPersonalIptv }); }
+    const isPersonalIptv = !!(src && src.ownerUserId);
+    try { await validateAndPinIptvUrl(urls.nativeUrl, 'Catch-up URL', { personal: isPersonalIptv }); }
     catch { return send(ctx.res, 403, { error: 'blocked upstream catch-up address' }); }
-    const ff = spawn('ffmpeg', [
+    const port = selfLoopbackPort();
+    if (!port) return send(ctx.res, 503, { error: 'server is shutting down' });
+    // Claim the viewer's own live surface slot BEFORE spawning ffmpeg so switching Live -> Catch-up
+    // cleanly replaces the viewer's own live stream instead of triggering a false 429 lockout on
+    // 1-connection providers, and so shutdown/source deletion can tear down the ffmpeg process.
+    const liveSlot = beginIptvLiveSlot(ctx, { idx: ch.idx, id: ch.id, name: `${ch.name} (Catch-up)`, sourceId: ch.sourceId });
+    const catchupScope = `iptv-catchup:${ch.idx}:${ch.id}:${startMin}:${durMin}`;
+    const devExtra = iptvDeviceClaim(ctx) || (iptvTokenDevice(ctx) ? { dev: iptvTokenDevice(ctx) } : null);
+    const localToken = auth.streamToken(user.id, catchupScope, devExtra);
+    const viewerSurface = String((ctx.url && ctx.url.searchParams && ctx.url.searchParams.get('surface')) || 'main').slice(0, 32);
+    const selfUrl = `http://127.0.0.1:${port}/api/iptv/catchup-native/${ch.idx}?cid=${encodeURIComponent(ch.id)}&start=${startMin * 60000}&dur=${durMin}&proxy=1&surface=${encodeURIComponent(viewerSurface)}&t=${encodeURIComponent(localToken)}`;
+    try { ctx.res.setTimeout(0); if (ctx.res.socket) ctx.res.socket.setTimeout(0); } catch {}
+    const ff = spawn(ffBin.path, [
       '-hide_banner', '-loglevel', 'error',
-      '-user_agent', IPTV_NATIVE_PROXY_UA,
-      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3',
-      '-i', urls.nativeUrl,
+      '-i', selfUrl,
       '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
       '-f', 'mp4', '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
       'pipe:1',
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
-    ctx.res.writeHead(200, {
-      'content-type': 'video/mp4',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
+    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let err = '';
+    let sentHead = false;
+    let done = false;
+    let idleTimer = null;
+    const scrubToken = (s) => String(s || '').replace(/([?&]t=)[^&\s'"`]+/gi, '$1[redacted]');
+    const stop = (reason = 'closed') => {
+      if (done) return;
+      done = true;
+      clearTimeout(startTimer);
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      try { ff.kill('SIGKILL'); } catch {}
+      liveSlot.done(reason);
+      // Terminate superseded/failed HTTP responses immediately instead of leaving the caller
+      // hanging open until socket timeout after retuning away (6th Audit #12).
+      const clientGone = reason === 'client aborted' || reason === 'client closed' || reason === 'response error' || reason === 'response closed';
+      if (!clientGone && !ctx.res.destroyed && !ctx.res.writableEnded) {
+        if (!sentHead && !ctx.res.headersSent) {
+          if (reason === 'timed out') send(ctx.res, 502, { error: 'catch-up stream timed out' });
+          else if (reason === 'spawn error') send(ctx.res, 502, { error: 'catch-up remux failed' });
+          else send(ctx.res, 503, { error: 'catch-up stream superseded' });
+        } else {
+          try { ctx.res.destroy(); } catch {}
+        }
+      } else if (clientGone && !ctx.res.destroyed) {
+        try { ctx.res.destroy(); } catch {}
+      }
+    };
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        stop('client stalled');
+        try { ctx.res.destroy(); } catch {}
+      }, LIVE_REMUX_IDLE_TIMEOUT_MS);
+      if (idleTimer && idleTimer.unref) idleTimer.unref();
+    };
+    liveSlot.setCloser(stop);
+    const startTimer = setTimeout(() => {
+      if (sentHead || done) return;
+      stop('timed out');
+    }, 20000);
+    if (startTimer && startTimer.unref) startTimer.unref();
+    ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    ff.stdout.on('data', (chunk) => {
+      if (done || ctx.res.destroyed) return;
+      if (!sentHead) {
+        sentHead = true;
+        clearTimeout(startTimer);
+        ctx.res.writeHead(200, {
+          'content-type': 'video/mp4',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+      }
+      armIdle();
+      if (!ctx.res.write(chunk)) {
+        ff.stdout.pause();
+        ctx.res.once('drain', () => {
+          if (!done && !ctx.res.destroyed) { armIdle(); ff.stdout.resume(); }
+        });
+      }
     });
-    ff.stdout.pipe(ctx.res);
-    const stop = () => { try { ff.kill('SIGKILL'); } catch {} };
-    ctx.req.on('close', stop);
-    ctx.res.on('close', stop);
-    ff.on('error', () => { if (!ctx.res.headersSent) send(ctx.res, 502, { error: 'catch-up remux failed' }); else try { ctx.res.end(); } catch {} });
+    ff.on('error', () => {
+      stop('spawn error');
+      if (!sentHead && !ctx.res.headersSent) send(ctx.res, 502, { error: 'catch-up remux failed' });
+      else try { ctx.res.destroy(); } catch {}
+    });
+    ff.on('close', (codeNum) => {
+      const wasDone = done;
+      done = true;
+      clearTimeout(startTimer);
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      liveSlot.done(codeNum ? 'ffmpeg exit' : 'ended');
+      if (wasDone) return;
+      const safeErr = scrubToken(err).trim().slice(-200);
+      if (!sentHead && !ctx.res.headersSent) {
+        debug.fail('iptv', `catch-up "${ch.name}" exited ${codeNum}: ${safeErr}`);
+        return send(ctx.res, 502, { error: 'catch-up stream unavailable' });
+      }
+      if (codeNum && !ctx.res.writableEnded) {
+        debug.fail('iptv', `catch-up "${ch.name}" stopped ${codeNum}: ${safeErr}`);
+        try { ctx.res.destroy(); } catch {}
+        return;
+      }
+      if (!ctx.res.writableEnded) ctx.res.end();
+    });
+    ctx.req.once('aborted', () => stop('client aborted'));
+    ctx.req.once('close', () => stop('client closed'));
+    ctx.res.once('error', () => stop('response error'));
+    ctx.res.once('close', () => stop('response closed'));
   },
 
   iptvSourcesList: async (ctx) => {
@@ -9825,6 +10785,9 @@ const H = {
   },
 
   myIptvSourcesList: async (ctx) => {
+    if (!iptvAllowedForProfile(ctx.user, ctx.url.searchParams.get('_pf') || null, ctx)) {
+      return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
+    }
     const sources = iptvOwnedSourcesForUser(ctx.user, settings.get()).map(redactIptvSource);
     send(ctx.res, 200, { sources });
   },
@@ -9845,7 +10808,11 @@ const H = {
     catch (e) { return send(ctx.res, e.status || 400, { error: e.message }); }
     src.users = [ctx.user.id];
     src.ownerUserId = ctx.user.id;
-    if (iptvOwnedSourcesForUser(ctx.user, settings.get()).length >= 10) {
+    const curSettings = settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
+    if (iptvOwnedSourcesForUser(ctx.user, curSettings).length >= 10) {
       return send(ctx.res, 400, { error: 'personal playlist limit reached' });
     }
     settings.update((s) => {
@@ -9871,7 +10838,11 @@ const H = {
     const b = await readJson(ctx.req);
     let updated = null;
     let previous = null;
-    const list = iptvSourcesFromSettings(settings.get());
+    const curSettings = settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
+    const list = iptvSourcesFromSettings(curSettings);
     const idx = list.findIndex((src) => src.id === sourceId);
     if (idx < 0) return send(ctx.res, 404, { error: 'playlist not found' });
     previous = list[idx];
@@ -9910,6 +10881,10 @@ const H = {
       return send(ctx.res, 403, { error: 'Live TV is disabled for this profile', restricted: true });
     }
     const sourceId = cleanIptvSourceId(ctx.m[1]);
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     let removed = null;
     let forbidden = false;
     settings.update((s) => {
@@ -9948,6 +10923,10 @@ const H = {
 
   iptvSourceCreate: async (ctx) => {
     const b = await readJson(ctx.req);
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     let src;
     try { src = makeIptvSourceFromBody(b); }
     catch (e) { return send(ctx.res, e.status || 400, { error: e.message }); }
@@ -9972,7 +10951,11 @@ const H = {
     const b = await readJson(ctx.req);
     let updated = null;
     let previous = null;
-    const list = iptvSourcesFromSettings(settings.get());
+    const curSettings = settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
+    const list = iptvSourcesFromSettings(curSettings);
     const idx = list.findIndex((src) => src.id === sourceId);
     if (idx < 0) return send(ctx.res, 404, { error: 'playlist not found' });
     previous = list[idx];
@@ -10014,6 +10997,10 @@ const H = {
 
   iptvSourceDelete: async (ctx) => {
     const sourceId = cleanIptvSourceId(ctx.m[1]);
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     let removed = null;
     settings.update((s) => {
       const list = iptvSourcesFromSettings(s);
@@ -10042,7 +11029,12 @@ const H = {
     const b = await readJson(ctx.req);
     if (!Array.isArray(b.hidden)) return send(ctx.res, 400, { error: 'hidden[] required' });
     const hidden = b.hidden.map((g) => String(g).slice(0, 80)).slice(0, 500);
-    store.update('iptvgroups', {}, (all) => { all[ctx.user.id] = hidden; return all; });
+    await store.readAsync('iptvgroups', {});
+    let mutated = false;
+    store.update('iptvgroups', {}, (all) => { mutated = true; all[ctx.user.id] = hidden; return all; });
+    if (!mutated || store.readFailed('iptvgroups')) {
+      return send(ctx.res, 503, { error: 'IPTV groups temporarily unavailable' });
+    }
     send(ctx.res, 200, { ok: true, hidden });
   },
 
@@ -10052,6 +11044,7 @@ const H = {
     }
     const b = await readJson(ctx.req);
     if (!b.id) return send(ctx.res, 400, { error: 'id required' });
+    await store.readAsync('iptvfavs', {});
     let on;
     store.update('iptvfavs', {}, (all) => {
       const list = new Set(all[ctx.user.id] || []);
@@ -10060,6 +11053,9 @@ const H = {
       all[ctx.user.id] = [...list];
       return all;
     });
+    if (on === undefined || store.readFailed('iptvfavs')) {
+      return send(ctx.res, 503, { error: 'IPTV favorites temporarily unavailable' });
+    }
     send(ctx.res, 200, { id: b.id, on });
   },
 
@@ -10173,7 +11169,12 @@ const H = {
   iptvNative: async (ctx) => {
     const idx = parseInt(ctx.m[1], 10);
     const cid = ctx.url.searchParams.get('cid') || '';
-    if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    const catchupMediaOk = ctx.claims && ctx.claims.scope === 'stream'
+      && typeof ctx.claims.sub === 'string'
+      && ctx.claims.sub.startsWith(`iptv-catchup:${idx}:${cid}:`);
+    if (!catchupMediaOk && !streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
     let state;
@@ -10200,7 +11201,12 @@ const H = {
   iptvMedia: async (ctx) => {
     const idx = parseInt(ctx.m[1], 10);
     const cid = ctx.url.searchParams.get('cid') || '';
-    if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    const catchupMediaOk = ctx.claims && ctx.claims.scope === 'stream'
+      && typeof ctx.claims.sub === 'string'
+      && ctx.claims.sub.startsWith(`iptv-catchup:${idx}:${cid}:`);
+    if (!catchupMediaOk && !streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     const ref = iptvMediaRefs.get(ctx.m[2]);
     if (!user || !ref || ref.until <= Date.now() || ref.uid !== user.id || ref.idx !== idx) return send(ctx.res, 404, { error: 'stream item expired' });
@@ -10221,7 +11227,12 @@ const H = {
   iptvHls: async (ctx) => {
     const idx = parseInt(ctx.m[1], 10);
     const cid = ctx.url.searchParams.get('cid') || '';
-    if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    const catchupMediaOk = ctx.claims && ctx.claims.scope === 'stream'
+      && typeof ctx.claims.sub === 'string'
+      && ctx.claims.sub.startsWith(`iptv-catchup:${idx}:${cid}:`);
+    if (!catchupMediaOk && !streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
     let state;
@@ -10292,14 +11303,20 @@ const H = {
         }
         const channelScope = `iptv:${ch.idx}:${ch.id}`;
         const localToken = auth.streamToken(user.id, channelScope);
-        const selfUrl = `http://127.0.0.1:${server.address().port}/api/iptv/native/${ch.idx}?cid=${encodeURIComponent(ch.id)}&proxy=1&t=${encodeURIComponent(localToken)}`;
+        const hlsSurface = `hls:${idHash(key).slice(0, 10)}`;
+        const hlsPort = selfLoopbackPort();
+        if (!hlsPort) {
+          fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+          return send(ctx.res, 503, { error: 'server is shutting down' });
+        }
+        const selfUrl = `http://127.0.0.1:${hlsPort}/api/iptv/native/${ch.idx}?cid=${encodeURIComponent(ch.id)}&proxy=1&surface=${encodeURIComponent(hlsSurface)}&t=${encodeURIComponent(localToken)}`;
         let ff;
         try { ff = spawnLiveHls(selfUrl, { outDir: dir, segmentTime: 2 }); }
         catch (e) {
           fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
           return send(ctx.res, 503, { error: e.message });
         }
-        sess = { key, uid: user.id, viewers: new Map([[viewerKey, Date.now()]]), dir, ff, createdAt: Date.now(), lastAccess: Date.now(), closed: false, exitCode: null };
+        sess = { key, sourceId: ch.sourceId || '', uid: user.id, viewers: new Map([[viewerKey, Date.now()]]), dir, ff, createdAt: Date.now(), lastAccess: Date.now(), closed: false, exitCode: null };
         let err = '';
         ff.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
         ff.on('error', () => { sess.exitCode = 1; closeLiveHlsSession(sess); });
@@ -10348,7 +11365,12 @@ const H = {
   iptvStream: async (ctx) => {
     const idx = parseInt(ctx.m[1], 10);
     const cid = ctx.url.searchParams.get('cid') || '';
-    if (!streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    const catchupMediaOk = ctx.claims && ctx.claims.scope === 'stream'
+      && typeof ctx.claims.sub === 'string'
+      && ctx.claims.sub.startsWith(`iptv-catchup:${idx}:${cid}:`);
+    if (!catchupMediaOk && !streamScopeOk(ctx, cid ? `iptv:${idx}:${cid}` : `iptv:${idx}`)) {
+      return send(ctx.res, 401, { error: 'token not valid for this stream' });
+    }
     const user = ctx.user || auth.getUser(ctx.claims.uid);
     if (!user) return send(ctx.res, 401, { error: 'authentication required' });
     let state;
@@ -10464,8 +11486,10 @@ const H = {
       try {
         // A playlist decides what ffmpeg opens next. For a viewer who is not an admin, ffmpeg reads it
         // from this server, so an address inside it passes the same check as the channel.
+        const livePort = selfLoopbackPort();
+        if (user.role !== 'admin' && !livePort) throw new Error('server is shutting down');
         ff = user.role !== 'admin'
-          ? spawnLiveRemux(`http://127.0.0.1:${server.address().port}${iptvMediaUriFor(ctx, user, ch)(target.url)}`, { hlsFriendly, transcodeVideo: useLiveTranscode })
+          ? spawnLiveRemux(`http://127.0.0.1:${livePort}${iptvMediaUriFor(ctx, user, ch)(target.url)}`, { hlsFriendly, transcodeVideo: useLiveTranscode })
           : spawnLiveRemux(iptvRemuxInputHref(pin, target.url), {
             hlsFriendly,
             headers: pin.hostHeader ? { Host: pin.hostHeader } : undefined,
@@ -10874,7 +11898,8 @@ const H = {
 
   // Watchlist (per user): a saved "want to watch" set, separate from watch progress.
   watchlistList: async (ctx) => {
-    const all = store.read('watchlist', {});
+    const all = await store.readAsync('watchlist', {});
+    if (store.readFailed('watchlist')) return send(ctx.res, 503, { error: 'watchlist temporarily unavailable' });
     const prefix = `${ctx.user.id}:`;
     send(ctx.res, 200, Object.entries(all).filter(([k]) => k.startsWith(prefix))
       .map(([k, v]) => ({ key: k.slice(prefix.length), ...v }))
@@ -10888,12 +11913,15 @@ const H = {
     b.key = canonicalLocalWatchKey(rawKey, b.meta);
     const k = `${ctx.user.id}:${b.key}`;
     const prefix = `${ctx.user.id}:`;
+    await store.readAsync('watchlist', {});
     let on;
     store.update('watchlist', {}, (all) => {
       if (b.on === false || (b.on === undefined && all[k])) { delete all[k]; on = false; }
       else {
         const cleanMeta = sanitizeStoredMediaMeta(clientWatchMeta(b.meta));
-        all[k] = { meta: cleanMeta, addedAt: nextStamp() };
+        // A metadata repair (for example a missing poster) is not a new bookmark.
+        const original = Number(all[k]?.addedAt);
+        all[k] = { meta: cleanMeta, addedAt: Number.isFinite(original) && original > 0 ? original : nextStamp() };
         on = true;
         const mine = Object.entries(all).filter(([key]) => key.startsWith(prefix));
         if (mine.length > 5000) {
@@ -10903,21 +11931,45 @@ const H = {
       }
       return all;
     });
+    if (store.readFailed('watchlist') || on === undefined) {
+      return send(ctx.res, 503, { error: 'watchlist temporarily unavailable' });
+    }
+    noteTraktLocalMut(watchlistLocalMutSeq, ctx.user.id, b.key);
     if (trakt.status(ctx.user.id).linked) trakt.watchlist(ctx.user.id, b.key, on); // fire-and-forget
     send(ctx.res, 200, { key: b.key, on });
   },
   libraryDelete: async (ctx) => {
     const libId = ctx.m[1];
-    store.update('libraries', { list: [] }, (s) => { s.list = s.list.filter((l) => l.id !== libId); return s; });
+    const curLibs = await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) {
+      return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    }
+    const prevList = Array.isArray(curLibs && curLibs.list) ? curLibs.list.slice() : [];
+    let mutated = false;
+    store.update('libraries', { list: [] }, (s) => {
+      s.list = s.list.filter((l) => l.id !== libId);
+      mutated = true;
+      return s;
+    });
+    if (!mutated || store.readFailed('libraries')) {
+      return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    }
+    const flLib = store.flush(['libraries']);
+    if (flLib && flLib.ok === false) {
+      store.update('libraries', { list: [] }, (s) => { s.list = prevList; return s; });
+      if (store.dirty) store.dirty.delete('libraries');
+      return send(ctx.res, 500, { error: `Could not persist library deletion to disk${flLib.error ? ': ' + flLib.error.message : ''}` });
+    }
     store.update('libitems', {}, (s) => { delete s[libId]; return s; });
+    scanStates.delete(libId);
     libraryDb.deleteLibrary(libId);
     // Its saved progress would point at nothing for ever ("That library file is not available"):
     // keep it aside for 30 days instead (brief 99). Catalog-keyed rows stay with their title.
     try {
-      if (!store.readFailed('watch') && !store.readFailed('watchlist')) {
-        const watch = store.read('watch', {});
-        const watchlist = store.read('watchlist', {});
-        const orphans = store.read('watchOrphans', {});
+      const watch = store.read('watch', {});
+      const watchlist = store.read('watchlist', {});
+      const orphans = store.read('watchOrphans', {});
+      if (!store.readFailed('watch') && !store.readFailed('watchlist') && !store.readFailed('watchOrphans')) {
         if (parkLibraryRows({ libId, watch, watchlist, orphans })) {
           store.write('watch', watch);
           store.write('watchlist', watchlist);
@@ -10940,10 +11992,16 @@ const H = {
 
   libraryEdit: async (ctx) => {
     const b = await readJson(ctx.req);
+    store.read('libraries', { list: [] });
+    if (store.readFailed('libraries')) {
+      return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    }
+    let prevClone = null;
     let updated = null;
     store.update('libraries', { list: [] }, (s) => {
       const lib = s.list.find((l) => l.id === ctx.m[1]);
       if (!lib) return s;
+      prevClone = structuredClone(lib);
       if (b.name) lib.name = String(b.name).slice(0, 40);
       if (b.kind && ['movie', 'tv', 'sports', 'music', 'other'].includes(b.kind)) { lib.kind = b.kind; lib.mediaType = (b.kind === 'tv') ? 'tv' : 'movie'; }
       if (b.genreId !== undefined) lib.genreId = b.genreId ? String(b.genreId) : null;
@@ -10956,6 +12014,18 @@ const H = {
       return s;
     });
     if (!updated) return send(ctx.res, 404, { error: 'library not found' });
+    const flLib = store.flush(['libraries']);
+    if (flLib && flLib.ok === false) {
+      if (prevClone) {
+        store.update('libraries', { list: [] }, (s) => {
+          const i = s.list.findIndex((l) => l && l.id === prevClone.id);
+          if (i >= 0) s.list[i] = prevClone;
+          return s;
+        });
+      }
+      if (store.dirty) store.dirty.delete('libraries');
+      return send(ctx.res, 500, { error: `Could not persist library changes to disk${flLib.error ? ': ' + flLib.error.message : ''}` });
+    }
     send(ctx.res, 200, updated);
   },
 
@@ -10968,7 +12038,9 @@ const H = {
   // Scans run in the BACKGROUND (a 2000-title library must not hold an HTTP request open):
   // POST returns 202 immediately; poll GET /scanstatus for progress + the final summary.
   libraryScan: async (ctx) => {
-    const lib = store.read('libraries', { list: [] }).list.find((l) => l.id === ctx.m[1]);
+    const libs = await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    const lib = (libs && Array.isArray(libs.list) ? libs.list : []).find((l) => l.id === ctx.m[1]);
     if (!lib) return send(ctx.res, 404, { error: 'library not found' });
     if (!lib.path) return send(ctx.res, 400, { error: 'library has no local path — it is a smart view' });
     const st = scanStates.get(lib.id);
@@ -10978,13 +12050,19 @@ const H = {
     // TMDB for every item (fresh posters/ratings). Plex's "Scan Files" vs "Refresh Metadata".
     const b = await readJson(ctx.req).catch(() => ({}));
     const mode = b && b.mode === 'metadata' ? 'metadata' : 'scan';
-    const state = { running: true, startedAt: Date.now(), progress: 0, mode };
+    const state = { running: true, startedAt: Date.now(), progress: 0, mode, forceEmpty: !!(b && b.forceEmpty) };
     scanStates.set(lib.id, state);
     performScan(lib, state, mode)
-      .then((sum) => scanStates.set(lib.id, { running: false, finishedAt: Date.now(), mode, ...sum }))
+      .then((sum) => {
+        if (store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.set(lib.id, { running: false, finishedAt: Date.now(), mode, ...sum });
+        } else scanStates.delete(lib.id);
+      })
       .catch((e) => {
         console.error('[library scan]', e.message); // full reason (incl. paths) stays server-side
-        scanStates.set(lib.id, { running: false, error: 'scan failed — check the library path exists and is readable' });
+        if (store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.set(lib.id, { running: false, error: (e && e.safeMessage) || 'scan failed — check the library path exists and is readable' });
+        } else scanStates.delete(lib.id);
       });
     send(ctx.res, 202, { started: true, mode });
   },
@@ -10995,7 +12073,9 @@ const H = {
   // match; null reverts to folder/NFO info. The override is stored ON the item and honored
   // by every future scan, then a quick rescan applies it (all other items just reuse).
   libraryMatch: async (ctx) => {
-    const lib = store.read('libraries', { list: [] }).list.find((l) => l.id === ctx.m[1]);
+    const libs = await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    const lib = (libs && Array.isArray(libs.list) ? libs.list : []).find((l) => l.id === ctx.m[1]);
     if (!lib) return send(ctx.res, 404, { error: 'library not found' });
     if (!lib.path) return send(ctx.res, 400, { error: 'smart views have no scanned items' });
     const b = await readJson(ctx.req);
@@ -11029,10 +12109,16 @@ const H = {
     const state = { running: true, startedAt: Date.now(), progress: 0, mode: 'scan' };
     scanStates.set(lib.id, state);
     performScan(lib, state, 'scan')
-      .then((sum) => scanStates.set(lib.id, { running: false, finishedAt: Date.now(), mode: 'scan', ...sum }))
+      .then((sum) => {
+        if (store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.set(lib.id, { running: false, finishedAt: Date.now(), mode: 'scan', ...sum });
+        } else scanStates.delete(lib.id);
+      })
       .catch((e) => {
         console.error('[library match]', e.message);
-        scanStates.set(lib.id, { running: false, error: 'rescan failed — check the library path' });
+        if (store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.set(lib.id, { running: false, error: (e && e.safeMessage) || 'rescan failed — check the library path' });
+        } else scanStates.delete(lib.id);
       });
     send(ctx.res, 202, { started: true });
   },
@@ -11328,9 +12414,11 @@ async function performScan(lib, state, mode = 'scan') {
       let best = null;
       for (const f of (entries || lsDir(dir)).slice(0, MAX_DIR)) {
         if (!f.isFile() || !MEDIA.test(f.name)) continue;
-        await maybeBreathe();
-        const st = fs.statSync(path.join(dir, f.name));
-        if (!best || st.size > best.size) best = { file: path.join(dir, f.name), size: st.size };
+        try {
+          await maybeBreathe();
+          const st = fs.statSync(path.join(dir, f.name));
+          if (!best || st.size > best.size) best = { file: path.join(dir, f.name), size: st.size };
+        } catch { continue; }
       }
       if (!best) return;
       adoptMoved(best.file, 'movie', best.file);
@@ -11499,6 +12587,19 @@ async function performScan(lib, state, mode = 'scan') {
       // whole server for that long (real setup, brief 101). Nothing else waits on these sizes.
       try { it.fileSize = (await fs.promises.stat(it.file)).size; } catch { /* gone or unreadable: no pairing */ }
     }
+    // Guard against unmounted/offline NAS/SMB shares appearing as an empty folder: refusing to
+    // overwrite a populated library preserves both the catalog and everyone's watch progress.
+    const forceEmpty = !!(state && state.forceEmpty);
+    if (prevItems.length > 0 && items.length === 0 && !forceEmpty) {
+      const err = new Error(`scan aborted: ${lib.name || lib.id} appeared empty (had ${prevItems.length} items)`);
+      err.safeMessage = 'scan skipped — folder appears empty (network share offline?); existing items were kept';
+      throw err;
+    }
+    if (state && state.auto && prevItems.length >= 20 && items.length * 2 < prevItems.length && !forceEmpty) {
+      const err = new Error(`auto-scan aborted: ${lib.name || lib.id} dropped from ${prevItems.length} to ${items.length} items`);
+      err.safeMessage = 'auto-scan skipped — more than half of the library disappeared; run a manual scan if intended';
+      throw err;
+    }
     // Stable keys: each item named by its place on disk, not its position (library-keys.js).
     const keyRoot = resolveLibraryPath(lib.path);
     assignStableKeys(lib.id, keyRoot, items);
@@ -11506,6 +12607,12 @@ async function performScan(lib, state, mode = 'scan') {
     // the save below is another second on a changed pass; back to back they were one long stall.
     // Nothing is published yet, so a request in between still sees the previous pass.
     await new Promise((resolve) => setImmediate(resolve));
+    // Re-check library existence after async walk/TMDB lookups: if the admin deleted this library
+    // mid-scan, do NOT resurrect its rows in SQLite/libitems or overwrite parked watch progress.
+    if (!store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+      scanStates.delete(lib.id);
+      return { ok: false, aborted: 'deleted', count: 0 };
+    }
     // An unchanged pass (the common 15-minute case) rewrote every row in one sync SQLite
     // transaction: 350-450 ms of frozen event loop for 20,000 items (result 89). Same items, same
     // order, same fields (addedAt and art included): keep the rows, refresh only the scan time.
@@ -11547,8 +12654,23 @@ const AUTO_SCAN_DEFER_CAP_MS = 2 * 3600 * 1000;
 let lastAutoScanAt = 0;
 let autoScanDueSince = 0;
 let autoScanWaitLogged = false;
+let activeDirectLocalStreams = 0;
+// A service restart cuts buffered and paused players off too. Count their fresh heartbeats
+// (including native Live TV), but not mere app presence, retained history or the auto-scan
+// grace period on a mount whose last viewer has already closed the player.
+function playbackActiveForServerUpdate(now = Date.now()) {
+  if (activeDirectLocalStreams > 0 || activeIptvLiveStreams.size) return true;
+  for (const hub of iptvSharedHubs.values()) if (hub?.subs?.size) return true;
+  for (const vf of mounts.values()) if (vf?._activeStreamReads > 0) return true;
+  for (const row of activitySessions.values()) {
+    if (!row || now - row.updatedAt > ACTIVITY_TTL_MS) continue;
+    if (row.type !== 'live' && row.duration > 0 && row.position >= row.duration) continue;
+    return true;
+  }
+  return false;
+}
 function playbackActiveForAutoScan(now = Date.now()) {
-  let vod = 0;
+  let vod = activeDirectLocalStreams;
   for (const m of mounts.values()) if (mountHasActivePlayback(m, now)) vod++;
   let live = activeIptvLiveStreams.size;
   if (!live) for (const hub of iptvSharedHubs.values()) if (hub && hub.subs && hub.subs.size) live++;
@@ -11582,22 +12704,46 @@ function autoScanTick(now = Date.now()) {
     scanStates.set(lib.id, state);
     performScan(lib, state, 'scan')
       .then((sum) => {
+        if (!store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.delete(lib.id);
+          return;
+        }
         scanStates.set(lib.id, { running: false, finishedAt: Date.now(), mode: 'scan', auto: true, ...sum });
         if (sum.newItems) console.log(`[library] auto-scan "${lib.name}": ${sum.newItems} new item(s), ${sum.count} total`);
       })
       .catch((e) => {
         console.error('[library auto-scan]', e.message);
-        scanStates.set(lib.id, { running: false, error: 'auto-scan failed — check the library path' });
+        if (store.read('libraries', { list: [] }).list.some((l) => l && l.id === lib.id)) {
+          scanStates.set(lib.id, { running: false, error: (e && e.safeMessage) || 'auto-scan failed — check the library path' });
+        } else scanStates.delete(lib.id);
       });
   }
   return 'started';
 }
 setInterval(() => autoScanTick(), 60000).unref(); // checks the admin-set cadence every minute
 
-function importTraktWatchlist(uid, items) {
+// Monotonic local watch/watchlist mutation watermarks per `(uid, key)` so a delayed Trakt pull
+// response arriving after a local unwatch/remove never resurrects deleted rows (9th Audit #6).
+let traktLocalMutSeq = 0;
+const watchLocalMutSeq = new Map();
+const watchlistLocalMutSeq = new Map();
+function noteTraktLocalMut(map, uid, key) {
+  if (!uid || !key) return;
+  const seq = ++traktLocalMutSeq;
+  const full = `${uid}:${key}`;
+  map.delete(full);
+  map.set(full, seq);
+  while (map.size > 20000) map.delete(map.keys().next().value);
+}
+
+function importTraktWatchlist(uid, items, opts = {}) {
+  const sinceSeq = Number.isFinite(Number(opts && opts.sinceSeq)) ? Number(opts.sinceSeq) : Infinity;
+  const pendingRem = (trakt && typeof trakt.pendingRemovalKeys === 'function') ? trakt.pendingRemovalKeys(uid) : null;
   let added = 0;
   store.update('watchlist', {}, (all) => {
     for (const it of items) {
+      if ((watchlistLocalMutSeq.get(`${uid}:${it.key}`) || 0) > sinceSeq) continue;
+      if (pendingRem && pendingRem.watchlist.has(it.key)) continue;
       const k = `${uid}:${it.key}`;
       if (!all[k]) {
         all[k] = { meta: { title: it.title, type: it.type, tmdbId: it.tmdbId, year: it.year }, addedAt: nextStamp() };
@@ -11606,6 +12752,9 @@ function importTraktWatchlist(uid, items) {
     }
     return all;
   });
+  if (store.readFailed('watchlist')) {
+    throw Object.assign(new Error('watchlist temporarily unavailable'), { status: 503 });
+  }
   return added;
 }
 
@@ -11616,12 +12765,15 @@ function collectLocalTraktExport(uid) {
   const all = store.read('watch', {});
   const byKey = new Map();
   const prefix = `${uid}:`;
-  for (const [fullKey, v] of Object.entries(all)) {
-    if (!fullKey.startsWith(prefix) || !v || v.hidden || v.fromTrakt) continue;
-    const rest = fullKey.slice(prefix.length);
-    const sep = rest.indexOf(':');
-    if (sep <= 0) continue;
-    const key = rest.slice(sep + 1);
+  const pLen = prefix.length;
+  for (const fullKey in all) {
+    if (!Object.prototype.hasOwnProperty.call(all, fullKey)) continue;
+    if (!fullKey.startsWith(prefix)) continue;
+    const v = all[fullKey];
+    if (!v || v.hidden || v.fromTrakt) continue;
+    const sep = fullKey.indexOf(':', pLen);
+    if (sep <= pLen) continue;
+    const key = fullKey.slice(sep + 1);
     const item = Trakt.itemFor(key);
     if (!item || (item.show && !item.episode)) continue;
     if (v.traktExportedAt && (v.updatedAt || 0) <= v.traktExportedAt) continue;
@@ -11646,18 +12798,33 @@ function collectLocalTraktExport(uid) {
   };
 }
 
-function markTraktExported(uid, keys, at = Date.now()) {
+function markTraktExported(uid, keys, at = Date.now(), opts = {}) {
   const want = new Set((keys || []).filter(Boolean));
   if (!want.size) return;
+  const targetProfile = opts && typeof opts.profile === 'string' ? opts.profile : '';
+  const byKey = opts && opts.rowUpdatedAtByKey && typeof opts.rowUpdatedAtByKey === 'object' ? opts.rowUpdatedAtByKey : null;
+  const isPlaybackScrobble = !!(opts && opts.isPlaybackScrobble);
+  const playbackOnlyKeys = opts && opts.playbackOnlyKeys instanceof Set ? opts.playbackOnlyKeys : null;
   store.update('watch', {}, (all) => {
-    for (const [fullKey, v] of Object.entries(all)) {
-      if (!v || !fullKey.startsWith(`${uid}:`)) continue;
-      const rest = fullKey.slice(uid.length + 1);
-      const sep = rest.indexOf(':');
-      if (sep <= 0) continue;
-      const key = rest.slice(sep + 1);
+    const pfx = `${uid}:`;
+    const pLen = pfx.length;
+    for (const fullKey in all) {
+      if (!Object.prototype.hasOwnProperty.call(all, fullKey)) continue;
+      if (!fullKey.startsWith(pfx)) continue;
+      const v = all[fullKey];
+      if (!v) continue;
+      const sep = fullKey.indexOf(':', pLen);
+      if (sep <= pLen) continue;
+      const rowProfile = fullKey.slice(pLen, sep);
+      if (targetProfile && rowProfile !== targetProfile) continue;
+      const key = fullKey.slice(sep + 1);
       if (!want.has(key) || v.fromTrakt) continue;
-      all[fullKey] = { ...v, traktExportedAt: at };
+      if ((isPlaybackScrobble || (playbackOnlyKeys && playbackOnlyKeys.has(key))) && v.watched) continue;
+      const ackAt = (byKey && Number.isFinite(+byKey[key]) && +byKey[key] > 0) ? +byKey[key] : at;
+      // Tie Trakt delivery acknowledgment to the exact row revision that was exported (8th Audit):
+      // never stamp a newer local edit (v.updatedAt > ackAt) as already exported.
+      if ((v.updatedAt || 0) > ackAt) continue;
+      all[fullKey] = { ...v, traktExportedAt: Math.max(v.traktExportedAt || 0, ackAt) };
     }
     return all;
   });
@@ -11671,15 +12838,32 @@ async function pushLocalWatchToTrakt(uid, watched, playback) {
   const onTraktPlayback = new Map((playback || []).map((p) => [p.key, +p.pct || 0]));
   const historyItems = local.watched.filter((r) => !onTraktWatched.has(r.key))
     .slice(0, 600)
-    .map((r) => ({ key: r.key, watchedAt: r.updatedAt }));
-  const playbackItems = local.playback.filter((r) => {
+    .map((r) => ({ key: r.key, watchedAt: r.updatedAt, _revalidate: true }));
+  const histUpdatedByKey = {};
+  for (const r of local.watched) histUpdatedByKey[r.key] = Math.max(histUpdatedByKey[r.key] || 0, r.updatedAt || 0);
+  const hist = historyItems.length ? await trakt.pushHistoryItems(uid, historyItems) : { sent: 0, failed: 0, keys: [] };
+  // Re-collect live local playback state AFTER history chunks finish so a newer progress/watch
+  // update made during history export is never pushed with an older snapshot (9th Audit #6).
+  const freshLocal = historyItems.length ? collectLocalTraktExport(uid) : local;
+  const playbackItems = freshLocal.playback.filter((r) => {
     if (onTraktWatched.has(r.key)) return false;
     const pct = onTraktPlayback.get(r.key);
     return pct == null || Math.abs(pct - r.progress) >= 2;
-  }).slice(0, 40);
-  const hist = historyItems.length ? await trakt.pushHistoryItems(uid, historyItems) : { sent: 0, failed: 0, keys: [] };
+  }).slice(0, 40).map((r) => ({ ...r, _revalidate: true }));
+  const playUpdatedByKey = {};
+  for (const r of freshLocal.playback) playUpdatedByKey[r.key] = Math.max(playUpdatedByKey[r.key] || 0, r.updatedAt || 0);
   const play = playbackItems.length ? await trakt.pushPlaybackItems(uid, playbackItems) : { sent: 0, failed: 0, keys: [] };
-  markTraktExported(uid, [...(hist.keys || []), ...(play.keys || [])]);
+  const histKeys = Array.isArray(hist.keys) ? hist.keys : [];
+  const playKeys = Array.isArray(play.keys) ? play.keys : [];
+  const allExported = [...histKeys, ...playKeys];
+  if (allExported.length) {
+    const histSet = new Set(histKeys);
+    const playbackOnlyKeys = new Set(playKeys.filter((k) => !histSet.has(k)));
+    markTraktExported(uid, allExported, Date.now(), {
+      rowUpdatedAtByKey: { ...playUpdatedByKey, ...histUpdatedByKey },
+      playbackOnlyKeys,
+    });
+  }
   return { watched: hist.sent || 0, playback: play.sent || 0, failed: (hist.failed || 0) + (play.failed || 0) };
 }
 
@@ -11694,24 +12878,35 @@ const traktSyncInflight = new Map(); // uid -> Promise (prevents overlapping man
 const traktSyncRetryAfter = new Map(); // uid -> epoch ms (short failure backoff instead of 6h lockout)
 
 async function traktSyncDown(uid) {
-  if (traktSyncInflight.has(uid)) return traktSyncInflight.get(uid);
+  const inflightKey = `${uid}:${trakt._linkEpochFor(uid)}`;
+  if (traktSyncInflight.has(inflightKey)) return traktSyncInflight.get(inflightKey);
   const work = traktSyncDownRun(uid);
-  traktSyncInflight.set(uid, work);
+  traktSyncInflight.set(inflightKey, work);
   try { return await work; }
-  finally { if (traktSyncInflight.get(uid) === work) traktSyncInflight.delete(uid); }
+  finally { if (traktSyncInflight.get(inflightKey) === work) traktSyncInflight.delete(inflightKey); }
 }
 
 async function traktSyncDownRun(uid) {
+  const startEpoch = trakt._linkEpochFor(uid);
   const st = trakt.status(uid);
   if (!st.linked) { const e = new Error('Trakt is not linked'); e.status = 400; throw e; }
   // A broken token would "succeed" with empty pulls + markSynced — a false "sync ✓ — 0 watched".
   if (st.broken) { const e = new Error('Trakt needs re-linking — your authorization was revoked or expired'); e.status = 400; throw e; }
+  // Capture the local-mutation watermark BEFORE draining in-flight ops so local unwatches or
+  // watchlist removals occurring while drainPendingOps waits on an earlier op are never
+  // resurrected by a delayed Trakt pull snapshot (Round 10 #6).
+  const pullStartSeq = traktLocalMutSeq;
+  if (typeof trakt.drainPendingOps === 'function') await trakt.drainPendingOps(uid);
+  if (trakt._linkEpochFor(uid) !== startEpoch || !trakt.status(uid).linked) return { ok: false, skipped: 'unlinked', watched: 0, playback: 0, watchlist: 0 };
   const pushed = await trakt.flushOutbox(uid).catch((e) => ({ sent: 0, failed: 1, pending: 0, error: e.message }));
+  if (trakt._linkEpochFor(uid) !== startEpoch || !trakt.status(uid).linked) return { ok: false, skipped: 'unlinked', watched: 0, playback: 0, watchlist: 0 };
   const [watched, playback, watchlist] = await Promise.all([trakt.pullWatched(uid), trakt.pullPlayback(uid), trakt.pullWatchlist(uid)]);
+  if (trakt._linkEpochFor(uid) !== startEpoch || !trakt.status(uid).linked) return { ok: false, skipped: 'unlinked', watched: 0, playback: 0, watchlist: 0 };
   const exported = await pushLocalWatchToTrakt(uid, watched, playback).catch((e) => ({ watched: 0, playback: 0, failed: 1, error: e.message }));
   // Artwork for the continue-watching imports (they become visible cards) — best effort.
   const art = {};
   for (let i = 0; i < Math.min(playback.length, 30); i += 6) {
+    if (trakt._linkEpochFor(uid) !== startEpoch) break;
     await Promise.all(playback.slice(i, i + 6).map(async (p) => {
       try {
         const d = await tmdb.get(`/${p.type === 'movie' ? 'movie' : 'tv'}/${p.tmdbId}`);
@@ -11724,8 +12919,23 @@ async function traktSyncDownRun(uid) {
       } catch {}
     }));
   }
+  // Re-check link epoch after async Trakt/TMDB requests: if the user unlinked, deleted, or
+  // relinked to another Trakt account while the pull was in flight, never commit stale data.
+  if (trakt._linkEpochFor(uid) !== startEpoch || !trakt.status(uid).linked) return { ok: false, skipped: 'unlinked', watched: 0, playback: 0, watchlist: 0 };
   const prefix = `${uid}:default:`;
   let nWatched = 0, nPlayback = 0;
+  const pendingRem = typeof trakt.pendingRemovalKeys === 'function' ? trakt.pendingRemovalKeys(uid) : null;
+  const blockedByLocalOrOutbox = (key) => {
+    if ((watchLocalMutSeq.get(`${uid}:${key}`) || 0) > pullStartSeq) return true;
+    const tvM = /^tmdb:tv:(\d+):/.exec(String(key || ''));
+    const showKey = tvM ? `tmdb:tv:${tvM[1]}` : '';
+    if (showKey && (watchLocalMutSeq.get(`${uid}:${showKey}`) || 0) > pullStartSeq) return true;
+    if (pendingRem) {
+      if (pendingRem.history.has(key)) return true;
+      if (showKey && pendingRem.historyShows.has(showKey)) return true;
+    }
+    return false;
+  };
   store.update('watch', {}, (all) => {
     // Any profile bucket for this uid already knowing the key = local state wins. Without this,
     // a non-default profile's playback scrobbles up to account-level Trakt and echoes back as a
@@ -11733,12 +12943,16 @@ async function traktSyncDownRun(uid) {
     // Precomputed in ONE table pass (pullWatched returns up to 20K keys — a per-key scan would be
     // O(keys×table) on the event loop). Key shape is fixed `${uid}:${profile}:${key}`.
     const localWins = new Set();
-    for (const [fullKey, v] of Object.entries(all)) {
-      if (!fullKey.startsWith(`${uid}:`) || !v) continue;
-      if (!(v.watched || (v.position || 0) > 30 || v.hidden)) continue;
-      const rest = fullKey.slice(uid.length + 1);
-      const sep = rest.indexOf(':');
-      if (sep > 0) localWins.add(rest.slice(sep + 1));
+    const pfx = `${uid}:`;
+    const pLen = pfx.length;
+    for (const fullKey in all) {
+      if (!Object.prototype.hasOwnProperty.call(all, fullKey)) continue;
+      if (!fullKey.startsWith(pfx)) continue;
+      const v = all[fullKey];
+      if (!v) continue;
+      if (!(v.watched || (v.position || 0) > 30 || v.hidden || v.historyCleared)) continue;
+      const sep = fullKey.indexOf(':', pLen);
+      if (sep > pLen) localWins.add(fullKey.slice(sep + 1));
     }
     const anyProfileKnows = (key) => localWins.has(key);
     for (const w of watched) {
@@ -11748,17 +12962,22 @@ async function traktSyncDownRun(uid) {
       // row the playback import created (position 0, traktPct set) must not flip either.
       if (all[k] && (all[k].watched || (all[k].position || 0) > 30 || (all[k].traktPct || 0) > 2)) continue;
       if (anyProfileKnows(w.key)) continue;
-      const meta = (all[k] && all[k].meta) || {};
+      if (blockedByLocalOrOutbox(w.key)) continue;
+      const prevRow = all[k];
+      const meta = (prevRow && prevRow.meta) || {};
       all[k] = { position: 0, duration: 0, watched: true, fromTrakt: true,
+        ...(prevRow && prevRow.favorite ? { favorite: true } : {}),
         meta: { ...meta, title: meta.title || w.title, year: meta.year || w.year, type: meta.type || (w.type === 'movie' ? 'movie' : 'episode'), tmdbId: w.tmdbId },
-        updatedAt: (all[k] && all[k].updatedAt) || nextStamp() };
+        updatedAt: (prevRow && prevRow.updatedAt) || nextStamp() };
       nWatched++;
     }
     for (const p of playback) {
       const cur = all[prefix + p.key];
       if (cur && (cur.watched || cur.position > 30)) continue; // local progress wins
       if (anyProfileKnows(p.key)) continue;
+      if (blockedByLocalOrOutbox(p.key)) continue;
       all[prefix + p.key] = { position: 0, duration: 0, traktPct: Math.round(p.pct * 10) / 10, watched: false, fromTrakt: true,
+        ...(cur && cur.favorite ? { favorite: true } : {}),
         meta: { ...(cur && cur.meta || {}), title: (cur && cur.meta && cur.meta.title) || p.title, year: p.year,
           type: p.type === 'movie' ? 'movie' : 'episode', tmdbId: p.tmdbId, ...(art[p.key] || {}) },
         updatedAt: p.pausedAt || nextStamp() };
@@ -11766,12 +12985,16 @@ async function traktSyncDownRun(uid) {
     }
     return all;
   });
-  const nWatchlist = importTraktWatchlist(uid, watchlist);
+  if (store.readFailed('watch')) {
+    throw Object.assign(new Error('watch history temporarily unavailable'), { status: 503 });
+  }
+  const nWatchlist = importTraktWatchlist(uid, watchlist, { sinceSeq: pullStartSeq });
   trakt.markSynced(uid);
+  const finalPending = typeof trakt.pendingCount === 'function' ? trakt.pendingCount(uid) : (pushed.pending || 0);
   return { ok: true, watched: nWatched, playback: nPlayback, watchlist: nWatchlist,
     pushed: (pushed.sent || 0) + (exported.watched || 0) + (exported.playback || 0),
     pushedWatched: exported.watched || 0, pushedPlayback: exported.playback || 0,
-    pendingPush: pushed.pending || 0,
+    pendingPush: finalPending,
     totalWatched: watched.length, totalWatchlist: watchlist.length };
 }
 // Auto-resync every 6h per linked user — one user per tick keeps the calls gentle.
@@ -11780,7 +13003,7 @@ function traktSyncTick() {
   const tokens = trakt.linkedTokens();
   for (const [uid, tok] of Object.entries(tokens)) {
     if (!tok || tok.broken) continue; // broken = user must relink; retrying churns for nothing
-    if (traktSyncInflight.has(uid)) continue;
+    if (traktSyncInflight.has(`${uid}:${trakt._linkEpochFor(uid)}`)) continue;
     if ((traktSyncRetryAfter.get(uid) || 0) > now) continue;
     if (tok.syncedAt && now - tok.syncedAt < 6 * 3600000) continue;
     // Do NOT pre-stamp markSynced here: traktSyncDown stamps it once on success (eliminates
@@ -12156,8 +13379,10 @@ Object.assign(H, {
   libraryItems: async (ctx) => {
     // Restricted libraries are invisible to excluded users (stream/art tokens are only minted
     // here, so this is the single gate for local playback too).
-    const lib = store.read('libraries', { list: [] }).list.find((l) => l.id === ctx.m[1]);
-    if (lib && lib.users && lib.users.length && ctx.user.role !== 'admin' && !lib.users.includes(ctx.user.id)) {
+    const libs = await store.readAsync('libraries', { list: [] });
+    if (store.readFailed('libraries')) return send(ctx.res, 503, { error: 'libraries data temporarily unavailable' });
+    const lib = (libs && Array.isArray(libs.list) ? libs.list : []).find((l) => l.id === ctx.m[1]);
+    if (!lib || (lib.users && lib.users.length && ctx.user.role !== 'admin' && !lib.users.includes(ctx.user.id))) {
       return send(ctx.res, 404, { error: 'library not found' });
     }
     const libId = ctx.m[1];
@@ -12283,7 +13508,7 @@ Object.assign(H, {
     const r = localMountFor(ctx, ctx.m[1], ctx.m[2], body.caps || {}, body || {});
     if (r.error) return send(ctx.res, r.status || 404, { error: r.error });
     const localClient = playbackClientKind(body && body.client);
-    const localSid = `local-${r.vf.id}`;
+    const localSid = `local-${r.vf.id}-${require('crypto').randomBytes(6).toString('hex')}`;
     story.bindMount(r.vf.id, ctx.user.id, localSid, {
       title: r.vf._q || r.vf.name,
       file: r.vf.name,
@@ -12386,19 +13611,34 @@ Object.assign(H, {
     ctx.res.writeHead(code, headers);
     if (ctx.req.method === 'HEAD') return ctx.res.end();
     const rs = openLocalReadStream(item.file, start, end);
-    rs.on('error', () => { try { ctx.res.destroy(); } catch {} });
-    ctx.res.once('close', () => { if (!ctx.res.writableEnded) rs.destroy(); });
+    activeDirectLocalStreams++;
+    let localStreamDone = false;
+    const finishLocalStream = () => {
+      if (localStreamDone) return;
+      localStreamDone = true;
+      activeDirectLocalStreams = Math.max(0, activeDirectLocalStreams - 1);
+    };
+    rs.on('error', () => { finishLocalStream(); try { ctx.res.destroy(); } catch {} });
+    rs.once('close', finishLocalStream);
+    ctx.res.once('close', () => { finishLocalStream(); if (!ctx.res.writableEnded) rs.destroy(); });
     rs.pipe(ctx.res);
   },
 
   watchList: async (ctx) => {
-    const all = store.read('watch', {});
-    const profile = ctx.url.searchParams.get('profile') || 'default';
+    const profile = String(ctx.url.searchParams.get('profile') || 'default').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile)) return send(ctx.res, 400, { error: 'invalid profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    const all = await store.readAsync('watch', {});
+    if (store.readFailed('watch')) return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
     send(ctx.res, 200, watchRowsForProfileFromAll(all, ctx.user.id, profile));
   },
 
   watchNext: async (ctx) => {
-    const profile = ctx.url.searchParams.get('profile') || 'default';
+    const profile = String(ctx.url.searchParams.get('profile') || 'default').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile)) return send(ctx.res, 400, { error: 'invalid profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    await store.readAsync('watch', {});
+    if (store.readFailed('watch')) return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
     let local = [];
     try { local = nextLocalEpisodes(ctx, profile); } catch (e) { console.error('[watch next local]', e && e.message); }
     send(ctx.res, 200, [...await nextWatchEpisodes(ctx.user.id, profile), ...local]);
@@ -12412,12 +13652,45 @@ Object.assign(H, {
     if (want && want !== ctx.user.id) {
       if (!profileCanUseAdmin(ctx.user, ctx)) return send(ctx.res, 403, { error: 'forbidden' });
       if (!/^[a-zA-Z0-9_-]{1,40}$/.test(want)) return send(ctx.res, 400, { error: 'bad user' });
-      const found = store.read('users', { list: [] }).list.find((u) => u && u.id === want);
+      const usersDoc = await store.readAsync('users', { list: [] });
+      if (store.readFailed('users')) return send(ctx.res, 503, { error: 'user data temporarily unavailable' });
+      const found = (usersDoc && Array.isArray(usersDoc.list) ? usersDoc.list : []).find((u) => u && u.id === want);
       if (!found) return send(ctx.res, 404, { error: 'user not found' });
       userId = found.id;
     }
+    await store.readAsync('watchStats', { users: {} });
+    if (store.readFailed('watchStats')) return send(ctx.res, 503, { error: 'watch stats temporarily unavailable' });
     const summary = watchStats.summarize(store, userId, range, Date.now(), tzOffset);
     if (summary && Array.isArray(summary.recent)) {
+      // Do not leak titles watched exclusively under a PIN-locked profile without that profile's PIN proof.
+      if (userId === ctx.user.id && Array.isArray(ctx.user.profiles) && ctx.user.profiles.some((p) => p && p.pinHash)) {
+        const lockedIds = new Set(
+          ctx.user.profiles
+            .filter((p) => p && p.id && p.pinHash && !profilePinAccessOk(ctx, p.id))
+            .map((p) => p.id)
+        );
+        if (lockedIds.size) {
+          const allWatch = (await store.readAsync('watch', {})) || {};
+          if (store.readFailed('watch')) return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
+          const uidPrefix = `${userId}:`;
+          const lockedOnlyKeys = new Set();
+          const unlockedKeys = new Set();
+          for (const [fullKey, row] of Object.entries(allWatch)) {
+            if (!row || !fullKey.startsWith(uidPrefix)) continue;
+            const rest = fullKey.slice(uidPrefix.length);
+            const sep = rest.indexOf(':');
+            if (sep <= 0) continue;
+            const pid = rest.slice(0, sep);
+            const k = rest.slice(sep + 1);
+            if (lockedIds.has(pid)) lockedOnlyKeys.add(k);
+            else unlockedKeys.add(k);
+          }
+          for (const k of unlockedKeys) lockedOnlyKeys.delete(k);
+          if (lockedOnlyKeys.size) {
+            summary.recent = summary.recent.filter((r) => !(r && r.key && lockedOnlyKeys.has(r.key)));
+          }
+        }
+      }
       summary.recent = withActivityPosters(summary.recent, ctx, { foldTitle: true, userId });
     }
     send(ctx.res, 200, summary);
@@ -12429,12 +13702,31 @@ Object.assign(H, {
     // A page loaded before 3.4.16 still saves under a scan position: the item there, when its title
     // confirms the row, takes it under its stable key (else the next library pass decides).
     b.key = canonicalLocalWatchKey(String(b.key), b.meta);
-    const profile = b.profile || 'default';
+    const profile = b.profile === undefined || b.profile === null || b.profile === '' ? 'default' : String(b.profile).trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile)) return send(ctx.res, 400, { error: 'invalid profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    const writerId = typeof b.writerId === 'string' ? b.writerId.trim().slice(0, 64) : '';
+    const writeSeq = Number.isSafeInteger(Number(b.seq)) && Number(b.seq) > 0 ? Number(b.seq) : 0;
+    const watchWriterKey = (writerId && writeSeq > 0) ? `${ctx.user.id}:${profile}:${writerId}:${b.key}` : '';
+    if (watchWriterKey && writeSeq <= (watchWriterKeySeq.get(watchWriterKey) || 0)) {
+      return send(ctx.res, 200, { ok: true, stale: true });
+    }
+    await store.readAsync('watch', {});
+    if (store.readFailed('watch')) {
+      return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
+    }
+    // Re-check writer freshness synchronously AFTER awaiting storage so two concurrent cold-table
+    // requests sharing `readAsync` cannot both pass and apply an older seq over a newer one (8th Audit #1).
+    if (watchWriterKey && writeSeq <= (watchWriterKeySeq.get(watchWriterKey) || 0)) {
+      return send(ctx.res, 200, { ok: true, stale: true });
+    }
     const k = `${ctx.user.id}:${profile}:${b.key}`;
     const isUnwatch = b.watched === false && !!b.unwatch;
     let prevWatched = false;
     let prevWasTrakt = false;
     let stillWatchedElsewhere = false;
+    let artUpdated = false;
+    let savedStamp = 0;
     // Which library item this row belongs to, by the server (brief 99): never the page's word.
     const stamp = (b.remove || isUnwatch) ? null : localWatchStamp(ctx, b.key, b.localKey);
     const withStamp = (meta, prevMeta) => {
@@ -12442,7 +13734,15 @@ Object.assign(H, {
       const keep = stamp || (prevMeta && prevMeta.localKey ? { localKey: prevMeta.localKey, relPath: prevMeta.relPath } : null);
       return keep ? { ...out, ...keep } : out;
     };
+    let watchMutated = false;
+    let rejectedStale = false;
     store.update('watch', {}, (all) => {
+      if (watchWriterKey && writeSeq <= (watchWriterKeySeq.get(watchWriterKey) || 0)) {
+        rejectedStale = true;
+        return all;
+      }
+      watchMutated = true;
+      noteTraktLocalMut(watchLocalMutSeq, ctx.user.id, b.key);
       const prev = all[k];
       if (b.remove || isUnwatch) {
         deleteWatchKeyForProfile(all, ctx.user.id, profile, b.key);
@@ -12450,20 +13750,34 @@ Object.assign(H, {
         return all;
       }
       if (b.hidden) {
+        savedStamp = nextStamp();
         all[k] = {
           position: 0, duration: 0, watched: false, hidden: true,
-          meta: withStamp(b.meta, prev && prev.meta), updatedAt: nextStamp(),
+          meta: withStamp(b.meta, prev && prev.meta), updatedAt: savedStamp,
         };
+        if (prev && prev.favorite) all[k].favorite = true;
+        if (!prev) pruneUserWatchRows(all, ctx.user.id);
         return all;
       }
-      if (b.artOnly && prev) {
+      if (b.artOnly) {
+        if (!prev || prev.hidden) return all;
+        const incoming = clientWatchMeta(b.meta);
+        const curMeta = (prev.meta && typeof prev.meta === 'object') ? prev.meta : {};
+        const merged = { ...curMeta };
+        for (const field of ['poster', 'backdrop', 'still']) {
+          if (incoming[field]) merged[field] = incoming[field];
+        }
+        for (const field of ['title', 'year', 'overview', 'rating', 'genre', 'tmdbId', 'type']) {
+          if (!merged[field] && incoming[field]) merged[field] = incoming[field];
+        }
         all[k] = {
           ...prev,
-          meta: withStamp({ ...(prev.meta || {}), ...clientWatchMeta(b.meta) }, prev.meta),
+          meta: withStamp(merged, prev.meta),
           updatedAt: prev.updatedAt || nextStamp(),
         };
         if (Number(prev.traktPct) > 0) all[k].traktPct = Number(prev.traktPct);
         if (prev.fromTrakt) all[k].fromTrakt = true;
+        artUpdated = true;
         return all;
       }
       prevWatched = !!(prev && prev.watched);
@@ -12472,30 +13786,39 @@ Object.assign(H, {
       const traktPct = b.traktPct != null
         ? Number(b.traktPct)
         : (hasLocalProgress ? 0 : (Number(prev && prev.traktPct) || 0));
+      savedStamp = nextStamp();
       all[k] = {
         position: b.position || 0, duration: b.duration || 0, watched: !!b.watched,
-        meta: withStamp(b.meta, prev && prev.meta), updatedAt: nextStamp(),
+        meta: withStamp(b.meta, prev && prev.meta), updatedAt: savedStamp,
       };
+      // Preserve cross-client independent fields (e.g. Jellyfin favorite flag) across Triboon saves (Round 10 #7).
+      if (prev && prev.favorite) all[k].favorite = true;
       // A Trakt percent is the website's Continue Watching bar when no minute is saved yet.
       if (traktPct > 0) all[k].traktPct = traktPct;
       if (prev && prev.fromTrakt && !hasLocalProgress) all[k].fromTrakt = true;
-      pruneUserWatchRows(all, ctx.user.id);
+      // Progress checkpoints replace a row. A long viewing session should
+      // never enumerate thousands of other titles on each update.
+      if (!prev) pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
+    if (rejectedStale) return send(ctx.res, 200, { ok: true, stale: true });
+    if (!watchMutated || store.readFailed('watch')) {
+      return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
+    }
+    if (writerId && writeSeq > 0) recordWatchWriterSeq(ctx.user.id, profile, writerId, b.key, writeSeq);
     if (b.remove || isUnwatch) {
       // "Mark unwatched" removes the watch row, clears the Dashboard finish ledger for that title,
       // and removes Trakt history; the plain Continue-Watching ✕ (remove without unwatch) stays a
       // local Continue Watching tidy-up.
       if (b.unwatch) {
         if (!stillWatchedElsewhere) watchStats.removeFinish(store, { userId: ctx.user.id, key: b.key });
-        if (trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
-          trakt.history(ctx.user.id, b.key, false);
-          markTraktExported(ctx.user.id, [b.key]);
+        if (!stillWatchedElsewhere && trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
+          trakt.history(ctx.user.id, b.key, false, { profile });
         }
       }
       return send(ctx.res, 200, { ok: true });
     }
-    if (b.artOnly) return send(ctx.res, 200, { ok: true });
+    if (b.artOnly) return send(ctx.res, 200, { ok: true, updated: artUpdated });
     const playedSeconds = Math.round(Number(b.playedSeconds) || 0);
     if (playedSeconds > 0) {
       watchStats.recordPlayTime(store, {
@@ -12512,13 +13835,12 @@ Object.assign(H, {
     // Trakt sync-up (fire-and-forget; only for linked users + tmdb-keyed items):
     // real playback scrobbles; the explicit ✓ button (no playback context) and explicit
     // unwatch (client sends unwatch:true — progress beacons must never erase history) go
-    // through /sync/history instead. Stamp traktExportedAt so the next Sync now does not
-    // history-add a second play for something the live path already sent.
+    // through /sync/history instead. traktExportedAt is stamped by Trakt's onDelivered hook
+    // ONLY once Trakt actually accepts the request AND only for the matching row revision (8th Audit).
     if (trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
-      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, ((b.position || 0) / b.duration) * 100, !!b.watched);
-      else if (b.watched) trakt.history(ctx.user.id, b.key, true);
-      if (b.watched === false && b.unwatch) trakt.history(ctx.user.id, b.key, false);
-      if (b.duration > 0 || b.watched || b.unwatch) markTraktExported(ctx.user.id, [b.key]);
+      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, ((b.position || 0) / b.duration) * 100, !!b.watched, { rowUpdatedAt: savedStamp, profile });
+      else if (b.watched) trakt.history(ctx.user.id, b.key, true, { rowUpdatedAt: savedStamp, profile });
+      if (b.watched === false && b.unwatch) trakt.history(ctx.user.id, b.key, false, { profile });
     }
     send(ctx.res, 200, { ok: true });
   },
@@ -12704,7 +14026,7 @@ Object.assign(H, {
       const r = await trakt.exchangeCode(ctx.user.id, b.code);
       if (r.state === 'linked') traktSyncDown(ctx.user.id).catch((e) => console.error('[trakt sync]', e.message));
       send(ctx.res, 200, r);
-    } catch (e) { send(ctx.res, 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
   traktPoll: async (ctx) => {
     try {
@@ -12712,7 +14034,7 @@ Object.assign(H, {
       // Fresh link → pull the user's Trakt life in right away (async; UI shows counts later).
       if (r.state === 'linked') traktSyncDown(ctx.user.id).catch((e) => console.error('[trakt sync]', e.message));
       send(ctx.res, 200, r);
-    } catch (e) { send(ctx.res, 502, { error: 'trakt unreachable' }); }
+    } catch (e) { send(ctx.res, e.status || 502, { error: e.status ? e.message : 'trakt unreachable' }); }
   },
   traktUnlink: async (ctx) => { trakt.unlink(ctx.user.id); send(ctx.res, 200, { ok: true }); },
   // Import the user's Trakt watchlist into Triboon's (adds only — nothing is removed).
@@ -12721,10 +14043,24 @@ Object.assign(H, {
     // app rate-banned. 6/min is far above any human button-pressing.
     if (throttleUserRoute(ctx, 'trakt-pull', { max: 6, windowMs: 60000, lockMs: 60000 })) return;
     try {
-      const items = await trakt.pullWatchlist(ctx.user.id);
-      const added = importTraktWatchlist(ctx.user.id, items);
+      const uid = ctx.user.id;
+      const startEpoch = trakt._linkEpochFor(uid);
+      const status = trakt.status(uid);
+      if (!status.linked || status.broken) return send(ctx.res, 400, { error: 'Trakt needs linking' });
+      // Include edits made while waiting for previous writes. Never import a
+      // response from the old account after an unlink or a relink.
+      const pullStartSeq = traktLocalMutSeq;
+      const linkChanged = () => trakt._linkEpochFor(uid) !== startEpoch || !trakt.status(uid).linked;
+      if (typeof trakt.drainPendingOps === 'function') await trakt.drainPendingOps(uid);
+      if (linkChanged()) return send(ctx.res, 409, { error: 'Trakt link changed during import' });
+      const items = await trakt.pullWatchlist(uid);
+      if (linkChanged()) return send(ctx.res, 409, { error: 'Trakt link changed during import' });
+      const added = importTraktWatchlist(uid, items, { sinceSeq: pullStartSeq });
       send(ctx.res, 200, { ok: true, imported: added, total: items.length });
-    } catch (e) { send(ctx.res, 502, { error: 'trakt unreachable' }); }
+    } catch (e) {
+      if (e.status === 503) return send(ctx.res, 503, { error: 'watchlist temporarily unavailable' });
+      send(ctx.res, 502, { error: 'trakt unreachable' });
+    }
   },
 
   // Two-way sync: leftover local watched/in-progress UP, then Trakt history + playback +
@@ -12745,28 +14081,71 @@ Object.assign(H, {
   // episode keys it already knows from TMDB). Unwatch with watched:false removes the entries.
   watchBulk: async (ctx) => {
     const b = await readJson(ctx.req);
-    const items = Array.isArray(b.items) ? b.items.slice(0, 1000) : [];
-    const profile = b.profile || 'default';
+    const rawItems = Array.isArray(b.items) ? b.items : [];
+    if (rawItems.length > 1000) {
+      return send(ctx.res, 400, { error: 'Too many items in one bulk request (max 1000 per batch)', max: 1000, received: rawItems.length });
+    }
+    const items = rawItems;
+    const profile = b.profile === undefined || b.profile === null || b.profile === '' ? 'default' : String(b.profile).trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile)) return send(ctx.res, 400, { error: 'invalid profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    const writerId = typeof b.writerId === 'string' ? b.writerId.trim().slice(0, 64) : '';
+    const writeSeq = Number.isSafeInteger(Number(b.seq)) && Number(b.seq) > 0 ? Number(b.seq) : 0;
+    await store.readAsync('watch', {});
+    if (store.readFailed('watch')) {
+      return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
+    }
     const prefix = `${ctx.user.id}:${profile}:`;
     const newly = [];
-    const dropFinishKeys = [];
+    const dropFinishKeys = new Set();
+    const appliedItems = [];
+    const bulkStampByKey = {};
+    let staleCount = 0;
+    let bulkMutated = false, grew = false;
     store.update('watch', {}, (all) => {
-      for (const it of items) {
-        if (!it || !it.key) continue;
+      bulkMutated = true;
+      for (const rawIt of items) {
+        if (!rawIt || !rawIt.key) continue;
+        const canonKey = canonicalLocalWatchKey(String(rawIt.key), rawIt.meta);
+        const it = canonKey === rawIt.key ? rawIt : { ...rawIt, key: canonKey };
+        if (writerId && writeSeq > 0) {
+          const prevSeq = watchWriterKeySeq.get(`${ctx.user.id}:${profile}:${writerId}:${it.key}`) || 0;
+          if (writeSeq <= prevSeq) { staleCount++; continue; }
+        }
+        appliedItems.push(it);
+        noteTraktLocalMut(watchLocalMutSeq, ctx.user.id, it.key);
         const k = prefix + it.key;
         if (b.watched === false) {
           deleteWatchKeyForProfile(all, ctx.user.id, profile, it.key);
-          if (!keyStillWatchedOnAccount(all, ctx.user.id, it.key)) dropFinishKeys.push(it.key);
+          dropFinishKeys.add(it.key);
         } else {
-          if (!(all[k] && all[k].watched)) newly.push(it);
-          all[k] = { position: 0, duration: it.duration || 0, watched: true, meta: sanitizeStoredMediaMeta(it.meta), updatedAt: nextStamp() };
+          const prev = all[k];
+          if (!prev) grew = true;
+          if (!(prev && prev.watched)) newly.push(it);
+          const ts = nextStamp();
+          bulkStampByKey[it.key] = ts;
+          all[k] = {
+            position: 0,
+            duration: it.duration || (prev && prev.duration) || 0,
+            watched: true,
+            meta: sanitizeStoredMediaMeta(it.meta),
+            updatedAt: ts,
+          };
+          if (prev && prev.favorite) all[k].favorite = true;
         }
       }
-      pruneUserWatchRows(all, ctx.user.id);
+      if (b.watched === false) excludeStillWatchedKeys(all, ctx.user.id, dropFinishKeys);
+      else if (grew) pruneUserWatchRows(all, ctx.user.id);
       return all;
     });
+    if (!bulkMutated || store.readFailed('watch')) {
+      return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
+    }
+    if (writerId && writeSeq > 0) {
+      for (const it of appliedItems) recordWatchWriterSeq(ctx.user.id, profile, writerId, it.key, writeSeq);
+    }
     if (b.watched === false) {
-      if (dropFinishKeys.length) watchStats.removeFinish(store, { userId: ctx.user.id, keys: dropFinishKeys });
+      if (dropFinishKeys.size) watchStats.removeFinish(store, { userId: ctx.user.id, keys: [...dropFinishKeys] });
     } else {
       for (const it of newly) {
         watchStats.recordFinish(store, {
@@ -12777,9 +14156,10 @@ Object.assign(H, {
     // Trakt: send the EXACT episode keys grouped per show+season — never a bare-show op. Trakt
     // expands a bare show to every season, so a season-level unwatch used to irreversibly delete
     // the user's ENTIRE Trakt history for the show (and season-watch marked the whole show).
-    if (trakt.status(ctx.user.id).linked) {
+    if (trakt.status(ctx.user.id).linked && appliedItems.length) {
       const byShow = new Map(); // showId -> Map(season -> [episode numbers])
-      for (const it of items) {
+      const historyItems = b.watched === false ? appliedItems.filter((it) => dropFinishKeys.has(it.key)) : appliedItems;
+      for (const it of historyItems) {
         const m = /^tmdb:tv:(\d+):s(\d+)e(\d+)$/.exec(it && it.key || '');
         if (!m) continue;
         const seasons = byShow.get(m[1]) || new Map();
@@ -12789,21 +14169,42 @@ Object.assign(H, {
         byShow.set(m[1], seasons);
       }
       for (const [id, seasons] of byShow) {
-        for (const [season, eps] of seasons) trakt.historyEpisodes(ctx.user.id, id, season, eps, b.watched !== false);
+        for (const [season, eps] of seasons) {
+          const rowUpdatedAtByKey = {};
+          let maxStamp = 0;
+          for (const n of eps) {
+            const ek = `tmdb:tv:${+id}:s${+season}e${+n}`;
+            if (bulkStampByKey[ek]) {
+              rowUpdatedAtByKey[ek] = bulkStampByKey[ek];
+              if (bulkStampByKey[ek] > maxStamp) maxStamp = bulkStampByKey[ek];
+            }
+          }
+          trakt._nextOpMeta = { rowUpdatedAt: maxStamp, rowUpdatedAtByKey, profile };
+          try {
+            trakt.historyEpisodes(ctx.user.id, id, season, eps, b.watched !== false);
+          } finally {
+            trakt._nextOpMeta = null;
+          }
+        }
       }
-      for (const it of items) { // bulk movie marks (rare) go item-level
-        if (/^tmdb:movie:\d+$/.test(it && it.key || '')) trakt.history(ctx.user.id, it.key, b.watched !== false);
+      for (const it of historyItems) { // bulk movie marks (rare) go item-level
+        if (/^tmdb:movie:\d+$/.test(it && it.key || '')) {
+          trakt.history(ctx.user.id, it.key, b.watched !== false, { rowUpdatedAt: bulkStampByKey[it.key] || 0, profile });
+        }
       }
     }
-    send(ctx.res, 200, { ok: true, count: items.length });
+    send(ctx.res, 200, { ok: true, count: appliedItems.length, stale: staleCount > 0 && appliedItems.length === 0 });
   },
 
   // Per-profile UI/playback preferences (auto-CC, screensaver delay, languages, quality default, …)
   // synced to the account so they survive a reinstall / new device and follow the user across
   // devices. Stored per (user, profile); the client mirrors them into its local storage cache.
   prefsGet: async (ctx) => {
-    const profile = String(ctx.url.searchParams.get('profile') || 'default').slice(0, 64);
-    const all = store.read('prefs', {}) || {};
+    const profile = String(ctx.url.searchParams.get('profile') || 'default').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(profile)) return send(ctx.res, 400, { error: 'invalid profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    const all = (await store.readAsync('prefs', {})) || {};
+    if (store.readFailed('prefs')) return send(ctx.res, 503, { error: 'preferences temporarily unavailable' });
     send(ctx.res, 200, { prefs: all[`${ctx.user.id}:${profile}`] || {} });
   },
   prefsSet: async (ctx) => {
@@ -12811,29 +14212,114 @@ Object.assign(H, {
     const profile = String(b.profile || 'default').slice(0, 64);
     const validProfiles = new Set(['default', ...(Array.isArray(ctx.user && ctx.user.profiles) ? ctx.user.profiles.map((p) => String(p && p.id || '')) : [])]);
     if (!validProfiles.has(profile)) return send(ctx.res, 400, { error: 'unknown profile' });
+    if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
+    const writerId = typeof b.writerId === 'string' ? b.writerId.trim().slice(0, 64) : '';
+    const writeSeq = Number.isSafeInteger(Number(b.seq)) && Number(b.seq) > 0 ? Number(b.seq) : 0;
     const incoming = (b.prefs && typeof b.prefs === 'object' && !Array.isArray(b.prefs)) ? b.prefs : {};
-    // Bound what a client can store: cap key count + key/value lengths so prefs can't bloat ./data.
+    const PREF_MAX_KEYS = 120;
+    // Check writer freshness READ-ONLY before persistence; advance prefWriterSeq ONLY AFTER
+    // persistence succeeds so a failed 503 write can be retried with the same seq (7th Audit #6C).
+    const wKey = (writerId && writeSeq > 0) ? `${ctx.user.id}:${profile}:${writerId}` : '';
+    if (wKey && writeSeq <= (prefWriterSeq.get(wKey) || 0)) {
+      return send(ctx.res, 200, { ok: true, stale: true });
+    }
     const clean = Object.create(null);
-    let n = 0;
+    const invalidKeys = [];
+    const requestOverflowKeys = [];
+    let nonNullEntries = 0;
+    let totalEntries = 0;
     for (const [k, v] of Object.entries(incoming)) {
-      if (n++ >= 120 || typeof k !== 'string' || !k || k.length > 64) continue;
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (typeof k !== 'string' || !k || k === '__proto__' || k === 'constructor' || k === 'prototype') {
+        invalidKeys.push(String(k || ''));
+        continue;
+      }
+      if (k.length > 64) {
+        invalidKeys.push(k);
+        continue;
+      }
+      if (++totalEntries > PREF_MAX_KEYS * 4) {
+        return send(ctx.res, 400, { error: `Too many preferences in request (max ${PREF_MAX_KEYS} keys)`, max: PREF_MAX_KEYS, rejected: requestOverflowKeys });
+      }
       if (v === null) { clean[k] = null; continue; }
       const s = String(v);
-      if (s.length > 8192) continue;
+      if (s.length > 8192) {
+        invalidKeys.push(k);
+        continue;
+      }
+      if (++nonNullEntries > PREF_MAX_KEYS) {
+        requestOverflowKeys.push(k);
+        continue;
+      }
       clean[k] = s;
     }
+    if (invalidKeys.length) {
+      return send(ctx.res, 400, {
+        error: 'Preference key or value exceeds validation limits (max 64-char key, 8192-char value)',
+        rejected: invalidKeys,
+      });
+    }
+    if (requestOverflowKeys.length) {
+      return send(ctx.res, 400, {
+        error: `Too many preferences (max ${PREF_MAX_KEYS} keys)`,
+        max: PREF_MAX_KEYS,
+        rejected: requestOverflowKeys,
+      });
+    }
+    await store.readAsync('prefs', {});
+    if (store.readFailed('prefs')) {
+      return send(ctx.res, 503, { error: 'preferences temporarily unavailable' });
+    }
+    // Re-check writer freshness and merge against the LIVE table synchronously inside `store.update`
+    // AFTER awaiting storage so (1) delayed cold writes cannot reverse newer sequences and (2) two
+    // concurrent first-file clients merge both keys instead of overwriting each other (8th Audit #1 & #2).
+    const prefKey = `${ctx.user.id}:${profile}`;
+    let prefsMutated = false;
+    let rejectedStale = false;
+    let overflowKeys = [];
     store.update('prefs', {}, (all) => {
-      const key = `${ctx.user.id}:${profile}`;
-      const cur = all[key] && typeof all[key] === 'object' ? { ...all[key] } : {};
-      for (const [k, v] of Object.entries(clean)) {
-        if (v === null) { delete cur[k]; continue; }
-        if (!Object.hasOwn(cur, k) && Object.keys(cur).length >= 120) continue;
-        cur[k] = v;
+      if (wKey && writeSeq <= (prefWriterSeq.get(wKey) || 0)) {
+        rejectedStale = true;
+        return all;
       }
-      all[key] = cur;
+      const existingCur = all[prefKey] && typeof all[prefKey] === 'object' ? { ...all[prefKey] } : {};
+      // Apply deletions first so swapping an old key for a new key at 120 keys succeeds,
+      // and reject genuine cap overflows explicitly with HTTP 400 instead of silently dropping (7th Audit #6D).
+      for (const [k, v] of Object.entries(clean)) {
+        if (v === null) delete existingCur[k];
+      }
+      const curOverflow = [];
+      for (const [k, v] of Object.entries(clean)) {
+        if (v === null) continue;
+        if (!Object.hasOwn(existingCur, k) && Object.keys(existingCur).length >= PREF_MAX_KEYS) {
+          curOverflow.push(k);
+          continue;
+        }
+        existingCur[k] = v;
+      }
+      if (curOverflow.length) {
+        overflowKeys = curOverflow;
+        return all;
+      }
+      prefsMutated = true;
+      all[prefKey] = existingCur;
       return all;
     });
+    if (rejectedStale) return send(ctx.res, 200, { ok: true, stale: true });
+    if (overflowKeys.length) {
+      return send(ctx.res, 400, {
+        error: `Preference key limit reached (max ${PREF_MAX_KEYS} keys)`,
+        max: PREF_MAX_KEYS,
+        rejected: overflowKeys,
+      });
+    }
+    if (!prefsMutated || store.readFailed('prefs')) {
+      return send(ctx.res, 503, { error: 'preferences temporarily unavailable' });
+    }
+    if (wKey && writeSeq > (prefWriterSeq.get(wKey) || 0)) {
+      prefWriterSeq.delete(wKey);
+      prefWriterSeq.set(wKey, writeSeq);
+      while (prefWriterSeq.size > 4096) prefWriterSeq.delete(prefWriterSeq.keys().next().value);
+    }
     send(ctx.res, 200, { ok: true });
   },
 
@@ -13159,6 +14645,10 @@ Object.assign(H, {
 
   settingsSet: async (ctx) => {
     const b = await readJson(ctx.req);
+    settings.get();
+    if (store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     // Validate a NEW TMDB key against TMDB before saving: a wrong key used to save fine and read
     // "connected" everywhere (status only checks presence), so a new host believed setup was done
     // and discovered the typo as an inexplicably empty Home page. Only a definitive 401 blocks the
@@ -13617,7 +15107,12 @@ Object.assign(H, {
     const b = await readJson(ctx.req, BACKUP_MAX_BYTES + 65536);
     try { auth.verifyAdminPassword(ctx.user.id, b.password); }
     catch (e) { return send(ctx.res, 403, { error: (e && e.message) || 'current password incorrect' }); }
+    store.pauseBackgroundFlush();
     try {
+      // Drain any pending background async flush before two-phase restore so a stale Stage-2
+      // rename cannot clobber freshly restored files (6th Audit #1), while guaranteeing every
+      // error or partial-scope return path re-arms timers for remaining unblocked dirty tables (9th Audit #7).
+      await store.settled();
       const res = applyBackup({
         store,
         auth,
@@ -13645,19 +15140,49 @@ Object.assign(H, {
           if (restored.watch) {
             try { debridMemory.reload(); } catch {}
           }
-          if (restored.libraries && libraryDb.available) {
+          if (restored.watch || restored.users || restored.settings) {
+            watchLocalMutSeq.clear();
+            watchlistLocalMutSeq.clear();
+            try { if (trakt && typeof trakt.resetRuntimeState === 'function') trakt.resetRuntimeState(); } catch {}
+          }
+          if (restored.libraries) {
             try {
               const keep = new Set((store.read('libraries', { list: [] }).list || []).map((l) => l && l.id).filter(Boolean));
-              for (const id of libraryDb.libraryIds()) {
-                if (!keep.has(id)) libraryDb.deleteLibrary(id);
+              if (libraryDb.available) {
+                for (const id of libraryDb.libraryIds()) {
+                  if (!keep.has(id)) libraryDb.deleteLibrary(id);
+                }
+              }
+              store.update('libitems', {}, (cur) => {
+                for (const id of Object.keys(cur || {})) {
+                  if (!keep.has(id)) delete cur[id];
+                }
+                return cur;
+              });
+              for (const id of [...scanStates.keys()]) {
+                if (!keep.has(id)) scanStates.delete(id);
               }
             } catch {}
+          }
+          if (restored.users || restored.settings) {
+            activitySessions.clear();
+            presenceSessions.clear();
+            remoteCommands.clear();
+            ytGooglePending.clear();
+            if (trakt && trakt.pendingCodes) trakt.pendingCodes.clear();
+            traktSyncRetryAfter.clear();
           }
         },
       });
       send(ctx.res, 200, res);
     } catch (e) {
-      send(ctx.res, e.status || 400, { error: (e && e.message) || 'Backup import failed' });
+      const payload = { error: (e && e.message) || 'Backup import failed' };
+      if (e && e.rollbackFailed) payload.rollbackFailed = true;
+      if (e && Array.isArray(e.dirtyTables)) payload.dirtyTables = e.dirtyTables;
+      if (e && e.safetySnapshot) payload.safetySnapshot = e.safetySnapshot;
+      send(ctx.res, e.status || 400, payload);
+    } finally {
+      store.resumeBackgroundFlush();
     }
   },
 
@@ -13665,16 +15190,25 @@ Object.assign(H, {
     const b = await readJson(ctx.req);
     send(ctx.res, 200, auth.createInvite(ctx.user.id, { policy: b.policy || {} }));
   },
-  invitesList: async (ctx) => send(ctx.res, 200, auth.listInvites()),
+  invitesList: async (ctx) => {
+    await store.readAsync('invites', { list: [] });
+    if (store.readFailed('invites')) return send(ctx.res, 503, { error: 'invites data temporarily unavailable' });
+    send(ctx.res, 200, auth.listInvites());
+  },
   inviteAccept: async (ctx) => {
     if (throttled(ctx, `invite:${clientIp(ctx)}`, { max: 10, windowMs: 3600000, lockMs: 3600000 })) return;
+    await store.readAsync('users', { list: [] });
     if (auth.usersUnreadable()) return send(ctx.res, 503, { error: 'user data could not be read' });
     const { token, name, password } = await readJson(ctx.req);
     try { send(ctx.res, 200, auth.acceptInvite(token, { name, password })); }
-    catch (e) { send(ctx.res, 400, { error: e.message }); }
+    catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 
-  users: async (ctx) => send(ctx.res, 200, store.read('users', { list: [] }).list.map((u) => auth.publicUser(u))),
+  users: async (ctx) => {
+    const doc = await store.readAsync('users', { list: [] });
+    if (store.readFailed('users')) return send(ctx.res, 503, { error: 'user data temporarily unavailable' });
+    send(ctx.res, 200, (doc && Array.isArray(doc.list) ? doc.list : []).map((u) => auth.publicUser(u)));
+  },
 
   // Admin edits a user's policy after the fact (the invite only set the initial cap).
   // Also takes { password } — the forgot-password reset (admin-only; never on admin accounts).
@@ -13682,31 +15216,35 @@ Object.assign(H, {
     const b = await readJson(ctx.req);
     if (b.password !== undefined) {
       try { auth.adminSetPassword(ctx.m[1], b.password); }
-      catch (e) { return send(ctx.res, e.message === 'user not found' ? 404 : 400, { error: e.message }); }
+      catch (e) { return send(ctx.res, e.status || (e.message === 'user not found' ? 404 : 400), { error: e.message }); }
     }
     let updated = null;
-    store.update('users', { list: [] }, (s) => {
-      const u = s.list.find((x) => x.id === ctx.m[1]);
-      if (!u) return s;
-      if (b.policy && typeof b.policy === 'object') {
-        u.policy = u.policy || {};
-        if (b.policy.maxResolutionRank !== undefined) {
-          u.policy.maxResolutionRank = Math.max(0, Math.min(4, parseInt(b.policy.maxResolutionRank, 10) || 0));
+    try {
+      auth.commitUsers((s) => {
+        const u = s.list.find((x) => x.id === ctx.m[1]);
+        if (!u) return s;
+        if (b.policy && typeof b.policy === 'object') {
+          u.policy = u.policy || {};
+          if (b.policy.maxResolutionRank !== undefined) {
+            u.policy.maxResolutionRank = Math.max(0, Math.min(4, parseInt(b.policy.maxResolutionRank, 10) || 0));
+          }
+          if (b.policy.allowTranscode !== undefined) u.policy.allowTranscode = !!b.policy.allowTranscode;
+          if (b.policy.maxMaturityLevel !== undefined && u.role !== 'admin') {
+            const cap = Math.max(0, Math.min(4, parseInt(b.policy.maxMaturityLevel, 10) || 0));
+            u.policy.maxMaturityLevel = cap;
+            // Immediately clamp all existing profiles on this non-admin account so lowering the cap takes effect right away.
+            (u.profiles || []).forEach((p) => {
+              const cur = p.level ?? (p.kid ? 0 : 4);
+              if (cur > cap) { p.level = cap; p.kid = cap === 0; }
+            });
+          }
         }
-        if (b.policy.allowTranscode !== undefined) u.policy.allowTranscode = !!b.policy.allowTranscode;
-        if (b.policy.maxMaturityLevel !== undefined && u.role !== 'admin') {
-          const cap = Math.max(0, Math.min(4, parseInt(b.policy.maxMaturityLevel, 10) || 0));
-          u.policy.maxMaturityLevel = cap;
-          // Immediately clamp all existing profiles on this non-admin account so lowering the cap takes effect right away.
-          (u.profiles || []).forEach((p) => {
-            const cur = p.level ?? (p.kid ? 0 : 4);
-            if (cur > cap) { p.level = cap; p.kid = cap === 0; }
-          });
-        }
-      }
-      updated = u;
-      return s;
-    });
+        updated = u;
+        return s;
+      });
+    } catch (e) {
+      return send(ctx.res, e.status || 500, { error: e.message });
+    }
     if (!updated) return send(ctx.res, 404, { error: 'user not found' });
     send(ctx.res, 200, auth.publicUser(updated));
   },
@@ -13716,13 +15254,156 @@ Object.assign(H, {
   userDelete: async (ctx) => {
     const uid = ctx.m[1];
     if (uid === ctx.user.id) return send(ctx.res, 400, { error: 'you cannot delete your own account' });
+    if (store.freezeCriticalWrites) {
+      return send(ctx.res, 503, { error: 'Server is in safe mode (secret unavailable); resolve storage before deleting accounts' });
+    }
+    const curSet = settings.get() || {};
+    if (settings.unreadable) {
+      return send(ctx.res, 503, { error: 'Server settings are unreadable; resolve storage before deleting accounts' });
+    }
+    const USER_DATA_TABLES = [
+      ['watch', {}], ['watchOrphans', {}], ['watchlist', {}], ['iptvfavs', {}], ['iptvgroups', {}],
+      ['prefs', {}], ['traktOutbox', {}], ['watchStats', { users: {} }],
+      ['activityHistory', { rows: [] }], ['libraries', { list: [] }],
+    ];
+    for (const t of ['users', 'settings', ...USER_DATA_TABLES.map(([name]) => name)]) {
+      if (store.restoreRecoveryBlocks(t)) {
+        return send(ctx.res, 503, { error: `Cannot delete account while backup restore recovery is pending for '${t}'` });
+      }
+    }
+    for (const [table, fallback] of USER_DATA_TABLES) {
+      await store.readAsync(table, fallback);
+      if (store.readFailed(table)) {
+        return send(ctx.res, 503, { error: `Cannot delete account while '${table}' data is unreadable on disk` });
+      }
+    }
     try {
       const targetUser = auth.getUser(uid);
+      const targetUserRaw = (store.read('users', { list: [] }).list || []).find((u) => u && u.id === uid);
+      const prevUserClone = targetUserRaw ? structuredClone(targetUserRaw) : null;
       const targetProfiles = Array.isArray(targetUser && targetUser.profiles) ? targetUser.profiles.map((p) => p && p.id).filter(Boolean) : [];
+      const pruneAllowlistUser = (list) => {
+        if (!Array.isArray(list) || !list.length) return list;
+        const sid = String(uid);
+        if (!list.some((x) => String(x) === sid)) return list;
+        const next = list.filter((x) => String(x) !== sid);
+        // Never collapse a sole-entry allowlist [deletedUid] into [] ("allow everyone").
+        return next.length ? next : [String(ctx.user.id)];
+      };
+      // Persist users.json FIRST before deleting any side-effect data.
+      // If users.json fails to flush, auth.deleteUser rolls back RAM and throws { status: 500 }.
       const r = auth.deleteUser(uid);
+      // Clean settings.json (YT cookies/tokens, Trakt token, personal IPTV sources, allowlists)
+      // IMMEDIATELY after users.json and BEFORE removing watch/avatars. If settings.json fails
+      // to persist (e.g. ENOSPC), roll back the user account and return 500 instead of silently
+      // returning 200 OK with orphaned credentials/playlists left behind (Issue 09).
+      const removedIptvSources = [];
+      const needsSettingsSave = Boolean(
+        (curSet.ytCookies && Object.hasOwn(curSet.ytCookies, uid))
+        || (curSet.ytGoogleTokens && Object.hasOwn(curSet.ytGoogleTokens, uid))
+        || (curSet.ytCookieIssues && Object.hasOwn(curSet.ytCookieIssues, uid))
+        || (curSet.traktTokens && Object.hasOwn(curSet.traktTokens, uid))
+        || (Array.isArray(curSet.iptvSources) && curSet.iptvSources.some((src) => src && (String(src.ownerUserId || '') === String(uid) || (Array.isArray(src.users) && src.users.includes(uid)))))
+        || (Array.isArray(curSet.iptvUsers) && curSet.iptvUsers.includes(uid))
+        || (Array.isArray(curSet.audiobooksUsers) && curSet.audiobooksUsers.includes(uid))
+      );
+      if (needsSettingsSave) {
+        const pendingRemovedSources = [];
+        try {
+          settings.update((s) => {
+            pendingRemovedSources.length = 0;
+            const next = { ...(s || {}) };
+            if (next.ytCookies && Object.hasOwn(next.ytCookies, uid)) {
+              const ytCookies = { ...next.ytCookies };
+              delete ytCookies[uid];
+              next.ytCookies = ytCookies;
+            }
+            if (next.ytGoogleTokens && Object.hasOwn(next.ytGoogleTokens, uid)) {
+              const ytGoogleTokens = { ...next.ytGoogleTokens };
+              delete ytGoogleTokens[uid];
+              next.ytGoogleTokens = ytGoogleTokens;
+            }
+            if (next.ytCookieIssues && Object.hasOwn(next.ytCookieIssues, uid)) {
+              const ytCookieIssues = { ...next.ytCookieIssues };
+              delete ytCookieIssues[uid];
+              next.ytCookieIssues = ytCookieIssues;
+            }
+            if (next.traktTokens && Object.hasOwn(next.traktTokens, uid)) {
+              const traktTokens = { ...next.traktTokens };
+              delete traktTokens[uid];
+              next.traktTokens = traktTokens;
+            }
+            if (Array.isArray(next.iptvSources) && next.iptvSources.length) {
+              const keptSources = [];
+              let iptvChanged = false;
+              for (const src of next.iptvSources) {
+                if (!src) continue;
+                if (String(src.ownerUserId || '') === String(uid)) {
+                  pendingRemovedSources.push(normalizeIptvSource(src, src.id));
+                  iptvChanged = true;
+                  continue;
+                }
+                const nextUsers = pruneAllowlistUser(src.users);
+                if (nextUsers !== src.users) {
+                  keptSources.push({ ...src, users: nextUsers });
+                  iptvChanged = true;
+                } else {
+                  keptSources.push(src);
+                }
+              }
+              if (iptvChanged) {
+                next.iptvSources = keptSources;
+                if (pendingRemovedSources.length && !keptSources.length) {
+                  next.iptvUrl = null; next.xtHost = null; next.xtUser = null; next.xtPass = null; next.epgUrl = null; next.iptvUsers = [];
+                }
+              }
+            }
+            const nextIptvUsers = pruneAllowlistUser(next.iptvUsers);
+            if (nextIptvUsers !== next.iptvUsers) next.iptvUsers = nextIptvUsers;
+            const nextAbUsers = pruneAllowlistUser(next.audiobooksUsers);
+            if (nextAbUsers !== next.audiobooksUsers) next.audiobooksUsers = nextAbUsers;
+            return next;
+          });
+          removedIptvSources.push(...pendingRemovedSources);
+        } catch (e) {
+          console.error('[userDelete] settings cleanup failed; rolling back user deletion:', e && e.message);
+          if (prevUserClone) {
+            try {
+              auth.commitUsers((users) => {
+                if (!users.list.some((u) => u && u.id === prevUserClone.id)) users.list.push(prevUserClone);
+              });
+            } catch (rbErr) {
+              console.error('[userDelete] CRITICAL: failed to roll back users.json after settings cleanup error:', rbErr && rbErr.message);
+            }
+          }
+          return send(ctx.res, e.status || 500, { error: `Could not clean up user settings on disk: ${(e && e.message) || 'storage error'}` });
+        }
+      }
+      dropCookieFile(uid);
+      clearMusicPlaylistCaches(uid);
+      ytGooglePending.delete(uid);
+      releaseUserPlaySessions(uid);
+      for (const [refId, ref] of iptvMediaRefs) { if (ref && ref.uid === uid) iptvMediaRefs.delete(refId); }
+      for (const sess of [...liveHlsSessions.values()]) { if (sess && sess.uid === uid) closeLiveHlsSession(sess); }
+      for (const [code, entry] of auth.quickConnect) {
+        if (entry && entry.token) {
+          const qcClaims = auth.verifyToken(entry.token, 'session');
+          if (qcClaims && qcClaims.uid === uid) auth.quickConnect.delete(code);
+        }
+      }
+      purgeJellyfinUser(uid);
       for (const pid of targetProfiles) {
         await fs.promises.rm(avatarFilePath(uid, pid), { force: true }).catch(() => {});
       }
+      try {
+        const avatarPrefix = `${String(uid).replace(/\W/g, '')}-`;
+        const files = await fs.promises.readdir(AVATARS_DIR).catch(() => []);
+        for (const f of files) {
+          if (f.startsWith(avatarPrefix) && f.endsWith('.img')) {
+            await fs.promises.rm(path.join(AVATARS_DIR, f), { force: true }).catch(() => {});
+          }
+        }
+      } catch {}
       const prefix = uid + ':';
       store.update('watch', {}, (all) => {
         for (const k of Object.keys(all)) if (k.startsWith(prefix)) delete all[k];
@@ -13754,40 +15435,55 @@ Object.assign(H, {
         }
         return doc;
       });
-      try {
-        dropCookieFile(uid);
-        ytGooglePending.delete(uid);
-        const curSet = settings.peek();
-        if ((curSet.ytCookies && Object.hasOwn(curSet.ytCookies, uid))
-            || (curSet.ytGoogleTokens && Object.hasOwn(curSet.ytGoogleTokens, uid))
-            || (curSet.ytCookieIssues && Object.hasOwn(curSet.ytCookieIssues, uid))) {
-          const ytCookies = { ...(curSet.ytCookies || {}) };
-          const ytGoogleTokens = { ...(curSet.ytGoogleTokens || {}) };
-          const ytCookieIssues = { ...(curSet.ytCookieIssues || {}) };
-          delete ytCookies[uid];
-          delete ytGoogleTokens[uid];
-          delete ytCookieIssues[uid];
-          settings.set({ ytCookies, ytGoogleTokens, ytCookieIssues });
+      store.update('libraries', { list: [] }, (doc) => {
+        if (!doc || !Array.isArray(doc.list)) return doc;
+        for (const lib of doc.list) {
+          if (lib && Array.isArray(lib.users) && lib.users.length) {
+            lib.users = pruneAllowlistUser(lib.users);
+          }
         }
-      } catch {}
+        return doc;
+      });
+      const dataFlush = store.flush(USER_DATA_TABLES.map(([t]) => t));
+      if (removedIptvSources.length) {
+        for (const removedSrc of removedIptvSources) cleanupDeletedIptvSource(removedSrc.id, removedSrc);
+        scheduleIptvWarmSoon('user-deleted');
+      }
       for (const [k, row] of activitySessions) { if (row && row.userId === uid) activitySessions.delete(k); }
-      for (const [k, row] of presenceSessions) { if (row && row.userId === uid) presenceSessions.delete(k); }
-      for (const [k, row] of remoteCommands) { if (row && row.userId === uid) remoteCommands.delete(k); }
+      for (const [k, row] of presenceSessions) { if ((row && row.uid === uid) || k.startsWith(prefix)) presenceSessions.delete(k); }
+      for (const [k] of remoteCommands) { if (k.startsWith(prefix)) remoteCommands.delete(k); }
+      // Unconditionally bump Trakt link epoch & clear pending device codes/outbox even if not yet linked.
       if (trakt.status(uid).linked) trakt.unlink(uid);
+      else trakt.unlink(uid);
       traktSyncRetryAfter.delete(uid);
+      if (dataFlush && dataFlush.ok === false) {
+        console.error(`[userDelete] user data cleanup failed to persist [${(dataFlush.failed || []).join(',')}]`);
+        return send(ctx.res, 500, {
+          error: `Account removed, but failed to persist user data cleanup (${(dataFlush.failed || []).join(', ')})`,
+          failedTables: dataFlush.failed || [],
+          incompleteCleanup: true,
+        });
+      }
       send(ctx.res, 200, r);
-    } catch (e) { send(ctx.res, e.message === 'user not found' ? 404 : 400, { error: e.message }); }
+    } catch (e) { send(ctx.res, e.status || (e.message === 'user not found' ? 404 : 400), { error: e.message }); }
   },
 
   // QC poll limit is generous (a TV legitimately polls ~every 2s) — it exists to stop bots
   // sweeping the 6-digit code space for someone else's freshly-approved token.
   qcCreate: async (ctx) => {
     if (throttled(ctx, `qc:${clientIp(ctx)}`, { max: 30, windowMs: 600000, lockMs: 600000 })) return;
-    send(ctx.res, 200, auth.qcCreate((await readJson(ctx.req)).deviceName));
+    send(ctx.res, 200, auth.qcCreate((await readJson(ctx.req)).deviceName, 60000, { source: 'triboon', creatorIp: clientIp(ctx) }));
   },
   qcPoll: async (ctx) => {
     if (throttled(ctx, `qcpoll:${clientIp(ctx)}`, { max: 120, windowMs: 60000, lockMs: 60000 })) return;
-    send(ctx.res, 200, auth.qcPoll(ctx.m[1]));
+    const res = auth.qcPoll(ctx.m[1], {
+      expectedSource: 'triboon',
+      secret: ctx.url.searchParams.get('secret') || '',
+      requireSecretOrSameIp: true,
+      clientIp: clientIp(ctx),
+    });
+    if (res && res.status === 'forbidden') return send(ctx.res, 403, { error: 'quick connect secret mismatch' });
+    send(ctx.res, 200, res);
   },
   qcApprove: async (ctx) => {
     if (throttled(ctx, `qcapprove:${ctx.user.id}`, { max: 10, windowMs: 60000, lockMs: 60000 })) return;
@@ -13838,11 +15534,13 @@ Object.assign(H, {
     const requestedPriority = String(ctx.url.searchParams.get('priority') || '').toLowerCase();
     const explicitPriority = requestedPriority === 'read-ahead' ? 'readAhead' : requestedPriority;
     const highWaterEnd = Number(vf._streamHighWaterEnd || 0);
+    const lastStreamEnd = Number(vf._lastStreamEnd || 0);
     const partSlack = Number(vf.partSize || 0) * Math.max(2, Math.min(8, Number(vf.readAhead || 4)));
     const sequentialSlack = Math.max(2 * 1024 * 1024, partSlack || 0);
+    const nearLastEnd = lastStreamEnd > 0 && start >= Math.max(0, lastStreamEnd - sequentialSlack) && start <= lastStreamEnd + sequentialSlack;
     const sequentialRange = start > 0
       && highWaterEnd > 0
-      && start >= Math.max(0, highWaterEnd - sequentialSlack)
+      && (nearLastEnd || start >= Math.max(0, highWaterEnd - sequentialSlack))
       && start <= highWaterEnd + sequentialSlack;
     const readPriority = ['background', 'readAhead', 'health'].includes(explicitPriority)
       ? explicitPriority
@@ -13873,6 +15571,10 @@ Object.assign(H, {
     let suFirstChunk = STARTUP_TRACE;
     let sentBytes = 0;
     try {
+      const remoteAddr = String((ctx.req.socket && ctx.req.socket.remoteAddress) || '');
+      if (remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1' || !(vf._caps && vf._caps.native)) {
+        vf._wantSubTap = true;
+      }
       const subTap = mountSubtitleTap(vf);
       for await (const chunk of vf.read(start, end, { priority: readPriority, signal: readSignal })) {
         if (subTap) subTap.feed(start + sentBytes, chunk);
@@ -13901,8 +15603,16 @@ Object.assign(H, {
       completedRead = !readSignal.aborted && !ctx.res.destroyed && sentBytes >= end - start;
       // Ignore small startup tail-index peeks (Cues/moov at >85% of file) so _streamHighWaterEnd
       // does not permanently latch to vf.size and misclassify every later sequential Range as 'seek'.
+      // Advance high-water on actual bytes sent (even when player closes an open-ended Range early
+      // on pause/reconnect) so the next sequential Range stays on 'playback' instead of 'seek'.
       const isTailPeek = vf.size > 32 * 1024 * 1024 && start > vf.size * 0.85 && (end - start) < 16 * 1024 * 1024;
-      if (completedRead && !isTailPeek) vf._streamHighWaterEnd = Math.max(Number(vf._streamHighWaterEnd || 0), end);
+      if (completedRead && playerRead && !isTailPeek) {
+        vf._lastStreamEnd = end;
+        vf._streamHighWaterEnd = Math.max(Number(vf._streamHighWaterEnd || 0), end);
+      } else if (playerRead && sentBytes > 0 && !isTailPeek) {
+        vf._lastStreamEnd = start + sentBytes;
+        vf._streamHighWaterEnd = Math.max(Number(vf._streamHighWaterEnd || 0), start + sentBytes);
+      }
     } catch (e) {
       if (!readSignal.aborted) {
         // A read-ahead reader (the device pre-cache) gives way when a viewer of the same file needs
@@ -13947,6 +15657,12 @@ Object.assign(H, {
     if (!mountAccessOk(ctx, vf)) return send(ctx.res, 404, { error: 'mount not found' });
     const at = parseFloat(ctx.url.searchParams.get('at') || '0') || 0;
     if (!(at > 0) || !detectFfprobe()) return send(ctx.res, 200, { k: Math.max(0, at) });
+    const noteKf = (kVal) => {
+      if (!(Number.isFinite(kVal) && kVal >= 0)) return;
+      vf._knownKeyframes = vf._knownKeyframes || new Set();
+      vf._knownKeyframes.add(Math.round(kVal * 1000));
+      while (vf._knownKeyframes.size > 400) vf._knownKeyframes.delete(vf._knownKeyframes.values().next().value);
+    };
     // `before=1`: where a copy-remux asked to start at `at` REALLY starts — the keyframe at-or-before
     // it. The player then requests the remux from THAT second and its clock, progress, and captions
     // agree with the picture (a 0:00 == `at` assumption showed every caption up to one GOP early).
@@ -13957,30 +15673,64 @@ Object.assign(H, {
       const key = Math.round(at * 1000);
       let job = vf._kfBefore.get(key);
       if (!job) {
-        const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
+        const selfUrl = selfMountStreamUrl(vf, ctx.claims.uid);
+        if (!selfUrl) return send(ctx.res, 503, { error: 'server is shutting down' });
         job = ffprobeKeyframeAtOrBefore(selfUrl, at).catch(() => null);
         vf._kfBefore.set(key, job);
-        job.then((k) => { if (!(Number.isFinite(k) && k >= 0)) vf._kfBefore.delete(key); }); // a miss may retry
+        job.then((k) => {
+          if (Number.isFinite(k) && k >= 0) noteKf(k);
+          else vf._kfBefore.delete(key); // a miss may retry
+        });
         if (vf._kfBefore.size > 400) vf._kfBefore.delete(vf._kfBefore.keys().next().value);
       }
       const k = await job;
-      return send(ctx.res, 200, { k: Number.isFinite(k) && k >= 0 && k <= at + 0.01 ? Math.min(at, k) : at, exact: Number.isFinite(k) && k >= 0 });
+      if (Number.isFinite(k) && k >= 0) noteKf(k);
+      return send(ctx.res, 200, { k: Number.isFinite(k) && k >= 0 && k <= at + 0.015 ? Math.min(at, k) : at, exact: Number.isFinite(k) && k >= 0 });
     }
-    // One ffprobe at a time per mount. A stacked reconnect probe is a second /api/stream
-    // reader on top of the remux that just dropped — that is what froze the house.
-    // A second stall must wait for the probe already running. Answering with the
-    // raw clock made ffmpeg start at the piece just before the drop (~1s hop).
+    // One ffprobe at a time per mount. Reuse an inflight probe ONLY when its target matches this
+    // caller (within 50ms); otherwise serialize behind it and resolve this caller's own target so
+    // concurrent reconnects at 1.3s and 13.7s never return each other's answer or a non-keyframe (8th Audit P1).
     if (vf._keyframeInflight) {
-      const shared = await vf._keyframeInflight.catch(() => at);
-      return send(ctx.res, 200, { k: Math.max(at, Number(shared) || at) });
+      while (vf._keyframeInflight) {
+        const cur = vf._keyframeInflight;
+        const sameTarget = cur._at !== undefined && Math.abs(cur._at - at) <= 0.05;
+        if (sameTarget) cur._waiters = (cur._waiters || 1) + 1;
+        let shared = null;
+        try {
+          shared = await vf._keyframeInflight.catch(() => null);
+        } finally {
+          if (sameTarget) cur._waiters = Math.max(0, (cur._waiters || 1) - 1);
+        }
+        if (ctx.req.destroyed || ctx.res.destroyed) return;
+        if (sameTarget && Number.isFinite(shared) && shared >= at - 0.01) {
+          noteKf(shared);
+          return send(ctx.res, 200, { k: Math.max(at, Number(shared) || at), exact: true });
+        }
+      }
     }
+    if (ctx.req.destroyed || ctx.res.destroyed) return;
+    if (!localMediaInput(vf) && (!server || !server.address())) return send(ctx.res, 503, { error: 'server is shutting down' });
     const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let k = at;
-    const job = ffprobeKeyframeAtOrAfter(selfUrl, at).catch(() => at);
+    const job = ffprobeKeyframeAtOrAfter(selfUrl, at, { signal: ac ? ac.signal : null }).catch(() => null);
+    job._at = at;
+    job._waiters = 1;
+    const onDisconnect = () => {
+      job._waiters = Math.max(0, (job._waiters || 1) - 1);
+      if (job._waiters === 0 && ac) try { ac.abort(); } catch {}
+    };
+    ctx.req.once('close', onDisconnect);
     vf._keyframeInflight = job;
     try { k = await job; }
-    finally { if (vf._keyframeInflight === job) vf._keyframeInflight = null; }
-    send(ctx.res, 200, { k: Math.max(at, Number(k) || at) });
+    finally {
+      ctx.req.removeListener('close', onDisconnect);
+      if (vf._keyframeInflight === job) vf._keyframeInflight = null;
+    }
+    if (ctx.req.destroyed || ctx.res.destroyed) return;
+    const exact = Number.isFinite(k) && k >= at - 0.01;
+    if (exact) noteKf(k);
+    send(ctx.res, 200, { k: exact ? Math.max(at, Number(k)) : at, exact });
   },
 
   remux: async (ctx) => {
@@ -13991,97 +15741,262 @@ Object.assign(H, {
     if (!vf.streamable) return send(ctx.res, 409, { error: 'mount is not streamable', tags: vf.tags });
     if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' });
     vf._touched = Date.now();
-    // Streaming pipe: the output is client-PACED (ExoPlayer stops reading when its buffer fills, for
-    // up to the buffer duration), so ffmpeg blocks on stdout and this response socket goes idle. The
-    // default 30s socket idle timeout (server.timeout, index.js) then destroyed it mid-playback,
-    // forcing a re-mount — one driver of the periodic ~1s backward jump. Disable the idle timer here
-    // (/api/stream does the same with a 120s bump); ctx.req 'close' below still reaps ffmpeg on a
-    // real disconnect, and the mount sweep reaps a zombie.
     try { ctx.res.setTimeout(0); if (ctx.res.socket) ctx.res.socket.setTimeout(0); } catch {}
-    const startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
+    let startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
+    const pipeOwner = mountPipeOwnerKey(ctx.claims && ctx.claims.uid, ctx.url.searchParams.get('ps'));
+    let activeFf = null;
+    let clientClosed = false;
+    let supersededSettled = false;
+    let sentBytes = 0;
+    let lastSentAt = Date.now();
+    let headersSent = false;
+    let ffDone = false;
+    const settleSuperseded = () => {
+      if (supersededSettled) return;
+      supersededSettled = true;
+      if (activeFf && !ffDone) { try { activeFf.kill('SIGKILL'); } catch {} }
+      if (!clientClosed && !ctx.res.writableEnded && !ctx.res.destroyed) {
+        if (!headersSent && !ctx.res.headersSent) send(ctx.res, 409, { error: 'superseded by newer playback request' });
+        else { try { ctx.res.end(); } catch {} }
+      }
+    };
+    const pipeGen = nextMountPipeGen(vf, pipeOwner, settleSuperseded, ctx.res);
+    const isGone = () => clientClosed || ctx.res.destroyed || ctx.res.writableEnded || (ctx.req.destroyed && !ctx.req.complete) || mounts.get(vf.id) !== vf;
+    const isSuperseded = () => supersededSettled || !isMountPipeGenCurrent(vf, pipeOwner, pipeGen);
+    const finishIfInactive = () => {
+      if (isSuperseded()) { clearMountPipeWaiter(vf, pipeOwner, pipeGen); settleSuperseded(); return true; }
+      if (isGone()) { clearMountPipeWaiter(vf, pipeOwner, pipeGen); return true; }
+      return false;
+    };
+    const onClientLeave = () => {
+      if (clientClosed) return;
+      clientClosed = true;
+      clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+      if (activeFf && !ffDone) {
+        try { activeFf.kill('SIGKILL'); } catch {}
+        const dur = vf._tracks && Number(vf._tracks.duration) > 0 ? Number(vf._tracks.duration) : 0;
+        const perSec = dur && vf.size ? vf.size / dur : 0;
+        const at = perSec ? `~${Math.round(startSeconds + sentBytes / perSec)}s` : `${Math.round(startSeconds)}s+`;
+        const line = `remux viewer left at ${at} after ${Math.round((Date.now() - lastSentAt) / 1000)}s idle (${(sentBytes / 1048576).toFixed(1)} MB sent from ${Math.round(startSeconds)}s) — "${String(vf.name || '').slice(0, 80)}"`;
+        debug.log('remux', `${vf.id} ${line}`);
+        story.noteMount(vf.id, line);
+      }
+    };
+    ctx.res.once('close', onClientLeave);
+    ctx.req.once('close', () => { if (!ctx.req.complete) onClientLeave(); });
+    if (finishIfInactive()) return;
+    if (!vf._tracks) hydrateCachedMountTracks(vf);
+    await ensureTracksForNonDefaultAudio(ctx, vf);
+    if (finishIfInactive()) return;
     const audioTrack = requestedAudioTrack(ctx, vf);
+    if (!localMediaInput(vf) && (!server || !server.address())) { clearMountPipeWaiter(vf, pipeOwner, pipeGen); return send(ctx.res, 503, { error: 'server is shutting down' }); }
     const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
-    // Audio decides itself: most browsers can't decode DDP/AC3/DTS, so a pure copy-remux of
-    // most releases error'd the <video> and fell to a FULL transcode ("codec not supported"
-    // on every movie). The codec (cached probe) is weighed against the CLIENT's declared
-    // hardware: a device that decodes it natively gets a bit-exact copy (true direct audio);
-    // anything else gets a cheap AAC pass — video is always copied either way. A background
-    // probe upgrades the unknown-codec guess for seek-restarts.
+    const sniff = await sniffMountContainerAsync(vf);
+    if (finishIfInactive()) return;
+    const sniffAud = (sniff.tsAudioCodecs && sniff.tsAudioCodecs[audioTrack]) ? { codec: sniff.tsAudioCodecs[audioTrack] } : undefined;
     const aud = (vf._tracks && vf._tracks.audio && vf._tracks.audio[audioTrack]) || (audioTrack === 0 ? audioHintFromName(vf._releaseName || vf.name) : undefined);
     const forceAudioSafe = ctx.url.searchParams.get('audioSafe') === '1';
-    // A native player that could not play the copied audio asks for AAC outright. It stays 5.1.
     const forceAudioAac = ctx.url.searchParams.get('audioAac') === '1';
     const transcodeAudio = forceAudioSafe || forceAudioAac || !audioCopyOk(aud, vf._caps);
-    if (!vf._tracks && !vf._tracksProbe && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
-      let doneProbe;
-      vf._tracksProbe = new Promise((res, rej) => { doneProbe = { res, rej }; });
-      vf._tracksProbe.catch(() => {});
+    const effAud = aud || sniffAud;
+    const effTranscodeAudio = (!aud && sniffAud) ? (forceAudioSafe || forceAudioAac || !audioCopyOk(sniffAud, vf._caps)) : transcodeAudio;
+    // Resolve verified keyframe snap for copy-remux seeks (8th Audit P1):
+    // 1) Instant hit when `/api/keyframe` already proved a keyframe within 25ms of `startSeconds`.
+    // 2) For direct Matroska/WebM seeks (e.g. `start=10` or `start=10.002` without prior `/api/keyframe`),
+    //    probe the keyframe at-or-before so `-seek2any 1` lands on the exact keyframe instead of jumping
+    //    one whole GOP (5–10s) early due to FFmpeg's Matroska B-frame seek offset.
+    let remuxStart = startSeconds;
+    let seekExactKeyframe = false;
+    if (startSeconds > 0) {
+      if (vf._knownKeyframes instanceof Set && vf._knownKeyframes.size) {
+        const wantMs = Math.round(startSeconds * 1000);
+        let bestKfMs = null;
+        let bestDiff = 26;
+        for (const km of vf._knownKeyframes) {
+          const diff = Math.abs(km - wantMs);
+          if (diff < bestDiff) { bestDiff = diff; bestKfMs = km; }
+        }
+        if (bestKfMs !== null) {
+          remuxStart = bestKfMs / 1000;
+          seekExactKeyframe = true;
+        }
+      }
+      const mayBeMkv = sniff.container === 'matroska' || (sniff.container === 'unknown' && /\.(?:mkv|webm|mka)$/i.test(String(vf.name || '')));
+      if (!seekExactKeyframe && mayBeMkv && detectFfprobe()) {
+        vf._kfBefore = vf._kfBefore || new Map();
+        const kKey = Math.round(startSeconds * 1000);
+        let job = vf._kfBefore.get(kKey);
+        if (!job) {
+          job = ffprobeKeyframeAtOrBefore(selfUrl, startSeconds, { timeoutMs: 1200 }).catch(() => null);
+          vf._kfBefore.set(kKey, job);
+          job.then((k) => { if (!(Number.isFinite(k) && k >= 0)) vf._kfBefore.delete(kKey); });
+          if (vf._kfBefore.size > 400) vf._kfBefore.delete(vf._kfBefore.keys().next().value);
+        }
+        const probedKf = await job;
+        if (finishIfInactive()) return;
+        if (Number.isFinite(probedKf) && probedKf >= 0 && probedKf <= startSeconds + 0.015) {
+          vf._knownKeyframes = vf._knownKeyframes || new Set();
+          vf._knownKeyframes.add(Math.round(probedKf * 1000));
+          remuxStart = Math.round(probedKf * 1000) / 1000;
+          seekExactKeyframe = true;
+        }
+      }
+      startSeconds = remuxStart;
+    }
+    if (finishIfInactive()) return;
+    if (!vf._tracksProbe && !vf._tracks && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
       if (!vf._tracks && detectFfprobe() && !vf._probing && !probeFailedRecently(vf)) {
         vf._probing = true;
         probeTracks(selfUrl).then((t) => {
           rememberProbe(probeCacheKey(vf.name, vf.size), t);
           vf._tracks = { available: true, ...t, releaseSubs: publicReleaseSubs(vf) }; noteRuntimeCheck(vf);
-        }).catch(() => { vf._probeFailedAt = Date.now(); }).finally(() => {
-          vf._probing = false;
-          vf._tracksProbe = null;
-          if (vf._tracks) doneProbe.res(vf._tracks);
-          else doneProbe.rej(new Error('track probe failed'));
-        });
+        }).catch(() => { vf._probeFailedAt = Date.now(); }).finally(() => { vf._probing = false; });
       }
     }
-    const ff = spawnRemux(selfUrl, { startSeconds, audioTrack, transcodeAudio, safeStereo: forceAudioSafe });
-    attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
-    if (STARTUP_TRACE) {
-      // Measure the ffmpeg restart cost for BOTH the initial play (startSeconds 0, once) and every
-      // seek/resume (startSeconds > 0 re-spawns ffmpeg at -ss): spawn → first output byte, which
-      // includes fetching the seek-target region from usenet. This is what makes skipping/resuming
-      // in 4K slow, the same way the mount made the first start slow.
-      const suSpawnT0 = Date.now();
-      const isSeek = startSeconds > 0;
-      const audio = transcodeAudio ? 'reencode' : 'copy';
-      ff.stdout.once('data', () => {
-        const probeMs = Date.now() - suSpawnT0;
-        if (isSeek) logStartupTrace(vf, 'seek', { remuxProbeMs: probeMs, audio, seekSec: startSeconds });
-        else if (vf._su && !vf._su._suRemuxLogged) {
-          vf._su._suRemuxLogged = true;
-          logStartupTrace(vf, 'remux', { remuxProbeMs: probeMs, audio });
+    const audioMode = forceAudioSafe ? 'stereo-aac' : (effTranscodeAudio ? 'aac' : 'copy');
+    const isTransportStream = sniff.container === 'mpegts' || (sniff.container === 'unknown' && /\.(?:m2ts|mts|ts)$/i.test(String(vf.name || '')));
+    const audCodec = String((effAud && effAud.codec) || '').toLowerCase();
+    const containerMayHaveAdts = sniff.container === 'mpegts' || sniff.container === 'adts'
+      || (sniff.container === 'unknown' && (isTransportStream || audCodec === 'aac'));
+    // Apply `aac_adtstoasc` ONLY when the real container can carry ADTS framing (MPEG-TS/ADTS/unknown)
+    // AND the selected track is AAC or still unknown (7th Audit #10). Known MKV/MP4 and PMT-identified
+    // AC3/EAC3/DTS/MP3 start in 1 FFmpeg spawn; mislabeled `.mkv` wrapping TS still gets ADTS + relaxedProbe.
+    const wantAacAdtsFilter = !effTranscodeAudio && containerMayHaveAdts && (!audCodec || audCodec === 'aac');
+    debug.log('play', `remux mount=${vf.id} start=${Math.round(startSeconds)}s track=${audioTrack} codec=${(effAud && effAud.codec) || '?'} ch=${(effAud && effAud.channels) || '?'} audio=${audioMode}`);
+    let audioFallbackUsed = false;
+    let adtsRejected = false;
+    let forcedTranscodeFallback = false;
+    // Delay writeHead(200) until the first output byte arrives: if the fast cold-probe attempt
+    // exits with 0 bytes (e.g. delayed-audio MPEG-TS, invalid cold audio track, or non-AAC stream
+    // rejecting aac_adtstoasc), retry with monotonic flags without forcing full video transcode.
+    const wireRemuxAttempt = (ff, relaxedProbe, aacAdtsToAsc = false, curAudioTrack = audioTrack, curTranscodeAudio = effTranscodeAudio) => {
+      activeFf = ff;
+      ffDone = false;
+      const suSpawnT0 = STARTUP_TRACE ? Date.now() : 0;
+      let err = '';
+      ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+      ff.on('error', (e) => {
+        ffDone = true;
+        debug.fail('remux', `${vf.id} could not start ffmpeg: ${e.message}`);
+        if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'remux failed to start' });
+        try { ctx.res.destroy(); } catch {}
+      });
+      ff.stdout.on('data', (chunk) => {
+        if (finishIfInactive()) { try { ff.kill('SIGKILL'); } catch {} return; }
+        if (!headersSent) {
+          headersSent = true;
+          clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+          if (STARTUP_TRACE) {
+            const probeMs = Date.now() - suSpawnT0;
+            const audio = curTranscodeAudio ? 'reencode' : 'copy';
+            if (startSeconds > 0) logStartupTrace(vf, 'seek', { remuxProbeMs: probeMs, audio, seekSec: startSeconds });
+            else if (vf._su && !vf._su._suRemuxLogged) {
+              vf._su._suRemuxLogged = true;
+              logStartupTrace(vf, 'remux', { remuxProbeMs: probeMs, audio });
+            }
+          }
+          ctx.res.writeHead(200, {
+            'content-type': 'video/mp4',
+            'cache-control': 'no-store',
+            ...(startSeconds > 0 ? { 'x-triboon-start-offset': String(startSeconds) } : {}),
+          });
+        }
+        sentBytes += chunk.length;
+        lastSentAt = Date.now();
+        if (!ctx.res.write(chunk)) {
+          ff.stdout.pause();
+          ctx.res.once('drain', () => {
+            if (!clientClosed && !ffDone && ff.stdout) ff.stdout.resume();
+          });
         }
       });
+      ff.on('close', (codeNum) => {
+        ffDone = true;
+        clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+        if (isSuperseded()) { settleSuperseded(); return; }
+        if (isGone()) {
+          if (!ctx.res.writableEnded && !ctx.res.destroyed) { try { ctx.res.end(); } catch {} }
+          return;
+        }
+        if (codeNum && sentBytes === 0 && !headersSent && !ctx.res.headersSent && !ctx.res.writableEnded) {
+          if (curAudioTrack > 0 && !audioFallbackUsed && /matches no streams|Stream map .*0:a:/i.test(err)) {
+            audioFallbackUsed = true;
+            const fbTrack = defaultAudioTrack(vf._tracks && vf._tracks.audio);
+            const fbSniffAud = (sniff.tsAudioCodecs && sniff.tsAudioCodecs[fbTrack]) ? { codec: sniff.tsAudioCodecs[fbTrack] } : undefined;
+            const fbAud = (vf._tracks && vf._tracks.audio && vf._tracks.audio[fbTrack]) || fbSniffAud || (fbTrack === 0 ? audioHintFromName(vf._releaseName || vf.name) : undefined);
+            const fbTranscode = forceAudioSafe || forceAudioAac || !audioCopyOk(fbAud, vf._caps);
+            const fbCodec = String((fbAud && fbAud.codec) || '').toLowerCase();
+            const fbAdts = !fbTranscode && containerMayHaveAdts && (!fbCodec || fbCodec === 'aac');
+            adtsRejected = false;
+            debug.log('remux', `${vf.id} audio track ${curAudioTrack} not found; falling back to track ${fbTrack}`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: fbTrack, transcodeAudio: fbTranscode, safeStereo: forceAudioSafe, relaxedProbe, aacAdtsToAsc: fbAdts, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, relaxedProbe, fbAdts, fbTrack, fbTranscode);
+          }
+          if (aacAdtsToAsc && !adtsRejected && /aac_adtstoasc|not supported by the bitstream filter|Error initializing bitstream filter/i.test(err)) {
+            adtsRejected = true;
+            debug.log('remux', `${vf.id} aac_adtstoasc rejected non-AAC stream at 0 bytes; retrying copy without filter`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: curAudioTrack, transcodeAudio: curTranscodeAudio, safeStereo: forceAudioSafe, relaxedProbe, aacAdtsToAsc: false, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, relaxedProbe, false, curAudioTrack, curTranscodeAudio);
+          }
+          if (!aacAdtsToAsc && !adtsRejected && !curTranscodeAudio && /aac_adtstoasc|Malformed AAC bitstream/i.test(err)) {
+            debug.log('remux', `${vf.id} ADTS AAC detected at 0 bytes; retrying stream-copy with aac_adtstoasc`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: curAudioTrack, transcodeAudio: curTranscodeAudio, safeStereo: forceAudioSafe, relaxedProbe: true, aacAdtsToAsc: true, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, true, true, curAudioTrack, curTranscodeAudio);
+          }
+          if (!relaxedProbe) {
+            const retryAdts = !curTranscodeAudio && !adtsRejected && containerMayHaveAdts && (!audCodec || audCodec === 'aac');
+            debug.log('remux', `${vf.id} fast probe exited ${codeNum} with 0 bytes; retrying with relaxed probe${retryAdts ? ' + aac_adtstoasc' : ''}`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: curAudioTrack, transcodeAudio: curTranscodeAudio, safeStereo: forceAudioSafe, relaxedProbe: true, aacAdtsToAsc: retryAdts, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, true, retryAdts, curAudioTrack, curTranscodeAudio);
+          }
+          if (aacAdtsToAsc && !adtsRejected) {
+            adtsRejected = true;
+            debug.log('remux', `${vf.id} retrying remux without aac_adtstoasc after 0-byte exit`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: curAudioTrack, transcodeAudio: curTranscodeAudio, safeStereo: forceAudioSafe, relaxedProbe: true, aacAdtsToAsc: false, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, true, false, curAudioTrack, curTranscodeAudio);
+          }
+          if (!curTranscodeAudio && !forcedTranscodeFallback && /Could not find tag for codec|not currently supported in container|experimental|Malformed AAC bitstream/i.test(err)) {
+            forcedTranscodeFallback = true;
+            debug.log('remux', `${vf.id} audio copy rejected by container at 0 bytes; retrying with AAC audio encode`);
+            vf._nextPipeOwner = pipeOwner;
+            const retryFf = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack: curAudioTrack, transcodeAudio: true, safeStereo: forceAudioSafe, relaxedProbe: true, aacAdtsToAsc: false, seekExactKeyframe });
+            attachMountFfmpegPipe(vf, retryFf, ctx.claims && ctx.claims.uid);
+            return wireRemuxAttempt(retryFf, true, false, curAudioTrack, true);
+          }
+        }
+        if (codeNum && !ctx.res.writableEnded) {
+          noteFfmpegDeath('remux', vf, codeNum, err, { startSeconds, audio: audioMode });
+          if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'remux failed' });
+          try { ctx.res.destroy(); } catch {}
+          return;
+        }
+        if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'remux produced no output' });
+        if (!ctx.res.writableEnded) ctx.res.end();
+      });
+    };
+    if (finishIfInactive()) return;
+    if (isTransportStream || wantAacAdtsFilter || seekExactKeyframe) {
+      const initRelaxed = isTransportStream;
+      vf._nextPipeOwner = pipeOwner;
+      const ff = spawnRemux(selfUrl, { startSeconds: remuxStart, audioTrack, transcodeAudio: effTranscodeAudio, safeStereo: forceAudioSafe, relaxedProbe: initRelaxed, aacAdtsToAsc: wantAacAdtsFilter, seekExactKeyframe });
+      attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
+      wireRemuxAttempt(ff, initRelaxed, wantAacAdtsFilter, audioTrack, effTranscodeAudio);
+    } else {
+      vf._nextPipeOwner = pipeOwner;
+      const ff = spawnRemux(selfUrl, { startSeconds, audioTrack, transcodeAudio, safeStereo: forceAudioSafe });
+      attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
+      wireRemuxAttempt(ff, false, false, audioTrack, transcodeAudio);
     }
-    const audioMode = forceAudioSafe ? 'stereo-aac' : (transcodeAudio ? 'aac' : 'copy');
-    debug.log('play', `remux mount=${vf.id} start=${Math.round(startSeconds)}s track=${audioTrack} codec=${(aud && aud.codec) || '?'} ch=${(aud && aud.channels) || '?'} audio=${audioMode}`);
-    ctx.res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
-    // A spawn-level error ('error' event) is FATAL to the process if unhandled — never omit this.
-    ff.on('error', (e) => { debug.fail('remux', `${vf.id} could not start ffmpeg: ${e.message}`); try { ctx.res.destroy(); } catch {} });
-    ff.stdout.pipe(ctx.res);
-    let err = '';
-    ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); }); // keep the TAIL: the reason is the last line
-    // A response that closes while ffmpeg still runs: the viewer left (Back, a seek) or the link was
-    // cut (a proxy that drops an idle connection during a long pause). The kill below gives no exit
-    // code, so nothing else would say it. Idle = seconds since the viewer last took bytes.
-    let sentBytes = 0;
-    let lastSentAt = Date.now();
-    let ffDone = false;
-    ff.stdout.on('data', (c) => { sentBytes += c.length; lastSentAt = Date.now(); });
-    ff.on('close', (codeNum) => {
-      ffDone = true;
-      if (codeNum && !ctx.res.writableEnded) {
-        noteFfmpegDeath('remux', vf, codeNum, err, { startSeconds, audio: audioMode });
-        try { ctx.res.destroy(); } catch {}
-        return;
-      }
-      ctx.res.end();
-    });
-    ctx.res.once('close', () => {
-      if (ffDone) return;
-      const dur = vf._tracks && Number(vf._tracks.duration) > 0 ? Number(vf._tracks.duration) : 0;
-      const perSec = dur && vf.size ? vf.size / dur : 0;
-      const at = perSec ? `~${Math.round(startSeconds + sentBytes / perSec)}s` : `${Math.round(startSeconds)}s+`;
-      const line = `remux viewer left at ${at} after ${Math.round((Date.now() - lastSentAt) / 1000)}s idle (${(sentBytes / 1048576).toFixed(1)} MB sent from ${Math.round(startSeconds)}s) — "${String(vf.name || '').slice(0, 80)}"`;
-      debug.log('remux', `${vf.id} ${line}`);
-      story.noteMount(vf.id, line);
-    });
-    ctx.req.on('close', () => ff.kill('SIGKILL'));
   },
 
   // Full transcode (the codec wall): H.264+AAC ladder for clients that can't decode the
@@ -14107,42 +16022,156 @@ Object.assign(H, {
     if (is4kMount && !canTranscode4k()) {
       return send(ctx.res, 403, { error: '4K transcode needs a GPU encoder on this server' });
     }
+    const pipeOwner = mountPipeOwnerKey(ctx.claims && ctx.claims.uid, ctx.url.searchParams.get('ps'));
+    let activeFf = null;
+    let clientClosed = false;
+    let supersededSettled = false;
+    let sentBytes = 0;
+    let headersSent = false;
+    let ffDone = false;
+    let slotAcquired = false;
+    let slotReleased = false;
+    let audioFallbackUsed = false;
+    const releaseSlotOnce = () => { if (slotAcquired && !slotReleased) { slotReleased = true; releaseVideoTranscodeSlot(); } };
+    const settleSuperseded = () => {
+      if (supersededSettled) return;
+      supersededSettled = true;
+      if (!ffDone && activeFf) { try { activeFf.kill('SIGKILL'); } catch {} }
+      releaseSlotOnce();
+      if (!clientClosed && !ctx.res.writableEnded && !ctx.res.destroyed) {
+        if (!headersSent && !ctx.res.headersSent) send(ctx.res, 409, { error: 'superseded by newer playback request' });
+        else { try { ctx.res.end(); } catch {} }
+      }
+    };
+    const pipeGen = nextMountPipeGen(vf, pipeOwner, settleSuperseded, ctx.res);
     if (!tryAcquireVideoTranscodeSlot()) {
+      clearMountPipeWaiter(vf, pipeOwner, pipeGen);
       return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
     }
+    slotAcquired = true;
     vf._touched = Date.now();
     // Same idle-timeout disable as /api/remux — a client-paced transcode pipe must not inherit the
     // default 30s socket idle timeout, which killed it mid-buffer and forced a re-mount.
     try { ctx.res.setTimeout(0); if (ctx.res.socket) ctx.res.socket.setTimeout(0); } catch {}
-    const startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
+    let startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
+    if (!vf._tracks) hydrateCachedMountTracks(vf);
+    // Transcode always re-encodes audio to AAC and handles invalid indices via 0-byte fallback;
+    // warm tracks in background without stalling startup on FFprobe (7th Audit #10).
+    if (!vf._tracks && !vf._tracksProbe && detectFfprobe() && !probeFailedRecently(vf) && ctx.claims && ctx.claims.uid) {
+      probeMountTracks(vf, ctx.claims.uid).catch(() => {});
+    }
     const audioTrack = requestedAudioTrack(ctx, vf);
     // Same as /api/remux: a plain browser <video> sends audioSafe=1 → downmix to stereo AAC so a 5.1
     // source isn't played silent. Native ExoPlayer omits it and keeps 5.1.
     const forceAudioSafe = ctx.url.searchParams.get('audioSafe') === '1';
     const height = parseInt(ctx.url.searchParams.get('height') || '1080', 10);
     const hdr = (vf._tracks && vf._tracks.video && vf._tracks.video[0] && vf._tracks.video[0].hdr) || false;
-    const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
-    let ff;
-    try {
-      ff = spawnTranscode(selfUrl, { startSeconds, audioTrack, height: LADDER[height] ? height : 1080, hdr, safeStereo: forceAudioSafe });
-    } catch (e) {
-      releaseVideoTranscodeSlot();
-      return send(ctx.res, 503, { error: e.message || 'failed to start transcoder' });
+    if (!localMediaInput(vf) && (!server || !server.address())) {
+      clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+      releaseSlotOnce();
+      return send(ctx.res, 503, { error: 'server is shutting down' });
     }
-    trackVideoTranscodeProcess(ff);
-    attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
+    const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
     const audioMode = forceAudioSafe ? 'stereo-aac' : 'aac';
+    const isGone = () => clientClosed || ctx.res.destroyed || ctx.res.writableEnded || (ctx.req.destroyed && !ctx.req.complete) || mounts.get(vf.id) !== vf;
+    const isSuperseded = () => supersededSettled || !isMountPipeGenCurrent(vf, pipeOwner, pipeGen);
+    const finishIfInactive = () => {
+      if (isSuperseded()) { clearMountPipeWaiter(vf, pipeOwner, pipeGen); settleSuperseded(); return true; }
+      if (isGone()) { clearMountPipeWaiter(vf, pipeOwner, pipeGen); releaseSlotOnce(); return true; }
+      return false;
+    };
+    const onTcLeave = () => {
+      if (clientClosed) return;
+      clientClosed = true;
+      clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+      if (!ffDone && activeFf) try { activeFf.kill('SIGKILL'); } catch {}
+      if (!activeFf) releaseSlotOnce();
+    };
+    ctx.res.once('close', onTcLeave);
+    ctx.req.once('close', () => { if (!ctx.req.complete) onTcLeave(); });
+    if (finishIfInactive()) return;
+    const tcSniff = await sniffMountContainerAsync(vf);
+    if (finishIfInactive()) return;
+    const isTransportStream = tcSniff.container === 'mpegts' || (tcSniff.container === 'unknown' && /\.(?:m2ts|mts|ts)$/i.test(String(vf.name || '')));
     debug.log('play', `transcode mount=${vf.id} start=${Math.round(startSeconds)}s track=${audioTrack} height=${LADDER[height] ? height : 1080} hdr=${!!hdr} audio=${audioMode}`);
-    ctx.res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store' });
-    ff.on('error', (e) => { debug.fail('transcode', `${vf.id} could not start ffmpeg: ${e.message}`); try { ctx.res.destroy(); } catch {} });
-    ff.stdout.pipe(ctx.res);
-    let err = '';
-    ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); }); // keep the TAIL: the reason is the last line
-    ff.on('close', (codeNum) => {
-      if (codeNum && !ctx.res.writableEnded) noteFfmpegDeath('transcode', vf, codeNum, err, { startSeconds, audio: audioMode });
-      ctx.res.end();
-    });
-    ctx.req.on('close', () => ff.kill('SIGKILL'));
+    const startTranscodeAttempt = (relaxedProbe, curAudioTrack = audioTrack) => {
+      if (finishIfInactive()) return;
+      let ff;
+      try {
+        vf._nextPipeOwner = pipeOwner;
+        ff = (relaxedProbe || curAudioTrack !== audioTrack || isTransportStream)
+          ? spawnTranscode(selfUrl, { startSeconds, audioTrack: curAudioTrack, height: LADDER[height] ? height : 1080, hdr, safeStereo: forceAudioSafe, relaxedProbe, isTsInput: isTransportStream })
+          : spawnTranscode(selfUrl, { startSeconds, audioTrack, height: LADDER[height] ? height : 1080, hdr, safeStereo: forceAudioSafe });
+      } catch (e) {
+        vf._nextPipeOwner = undefined;
+        clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+        releaseSlotOnce();
+        if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 503, { error: e.message || 'failed to start transcoder' });
+        try { ctx.res.destroy(); } catch {}
+        return;
+      }
+      activeFf = ff;
+      ffDone = false;
+      attachMountFfmpegPipe(vf, ff, ctx.claims && ctx.claims.uid);
+      let err = '';
+      ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+      ff.on('error', (e) => {
+        ffDone = true;
+        clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+        releaseSlotOnce();
+        debug.fail('transcode', `${vf.id} could not start ffmpeg: ${e.message}`);
+        if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'transcode failed to start' });
+        try { ctx.res.destroy(); } catch {}
+      });
+      ff.stdout.on('data', (chunk) => {
+        if (finishIfInactive()) { try { ff.kill('SIGKILL'); } catch {} return; }
+        if (!headersSent) {
+          headersSent = true;
+          clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+          ctx.res.writeHead(200, {
+            'content-type': 'video/mp4',
+            'cache-control': 'no-store',
+            ...(startSeconds > 0 ? { 'x-triboon-start-offset': String(startSeconds) } : {}),
+          });
+        }
+        sentBytes += chunk.length;
+        if (!ctx.res.write(chunk)) {
+          ff.stdout.pause();
+          ctx.res.once('drain', () => { if (!clientClosed && !ffDone && ff.stdout) ff.stdout.resume(); });
+        }
+      });
+      ff.on('close', (codeNum) => {
+        ffDone = true;
+        if (!isGone() && !isSuperseded() && codeNum && sentBytes === 0 && !headersSent && !ctx.res.headersSent && !ctx.res.writableEnded) {
+          if (curAudioTrack > 0 && !audioFallbackUsed && /matches no streams|Stream map .*0:a:/i.test(err)) {
+            audioFallbackUsed = true;
+            const fbTrack = defaultAudioTrack(vf._tracks && vf._tracks.audio);
+            debug.log('transcode', `${vf.id} audio track ${curAudioTrack} not found; falling back to track ${fbTrack}`);
+            return startTranscodeAttempt(relaxedProbe, fbTrack);
+          }
+          if (!relaxedProbe) {
+            debug.log('transcode', `${vf.id} fast probe exited ${codeNum} with 0 bytes; retrying with relaxed probe`);
+            return startTranscodeAttempt(true, curAudioTrack);
+          }
+        }
+        clearMountPipeWaiter(vf, pipeOwner, pipeGen);
+        releaseSlotOnce();
+        if (isSuperseded()) { settleSuperseded(); return; }
+        if (isGone()) {
+          if (!ctx.res.writableEnded && !ctx.res.destroyed) { try { ctx.res.end(); } catch {} }
+          return;
+        }
+        if (codeNum && !ctx.res.writableEnded) {
+          noteFfmpegDeath('transcode', vf, codeNum, err, { startSeconds, audio: audioMode });
+          if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'transcode failed' });
+          try { ctx.res.destroy(); } catch {}
+          return;
+        }
+        if (!headersSent && !ctx.res.headersSent) return send(ctx.res, 502, { error: 'transcode produced no output' });
+        if (!ctx.res.writableEnded) ctx.res.end();
+      });
+    };
+    startTranscodeAttempt(isTransportStream);
   },
 
   // HLS output variant (Cast Phase 2, feature-flagged). AirPlay prefers m3u8 and a Custom Web
@@ -14166,16 +16195,31 @@ Object.assign(H, {
     if (!vf.streamable) return send(ctx.res, 409, { error: 'mount is not streamable', tags: vf.tags });
     if (!detectFfmpeg()) return send(ctx.res, 503, { error: 'ffmpeg not available on this server' });
     vf._touched = Date.now();
+    let hlsClientClosed = false;
+    const onHlsLeave = () => { hlsClientClosed = true; };
+    ctx.res.once('close', onHlsLeave);
+    ctx.req.once('close', () => { if (!ctx.req.complete) hlsClientClosed = true; });
+    const isHlsGone = () => hlsClientClosed || ctx.res.destroyed || ctx.res.writableEnded || (ctx.req.destroyed && !ctx.req.complete) || mounts.get(vf.id) !== vf;
+    if (isHlsGone()) return;
     const fsp = fs.promises;
     const os2 = require('os');
-    const startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
-    const audioTrack = requestedAudioTrack(ctx, vf);
+    let startSeconds = parseFloat(ctx.url.searchParams.get('start') || '0') || 0;
     let fileReq = ctx.m[3] ? String(ctx.m[3]) : '';
     // master.m3u8 is the Jellyfin play link. Keep every piece from the resume
     // point. A short rolling list that then ends was only the last few seconds
     // of the file, so the phone sat on a black picture at 0:00.
     const jellyfinPlaylist = fileReq === 'master.m3u8' || ctx.url.searchParams.get('vod') === '1';
     if (fileReq === 'master.m3u8') fileReq = '';
+    if (!vf._tracks) hydrateCachedMountTracks(vf);
+    if (!fileReq) {
+      await ensureTracksForNonDefaultAudio(ctx, vf);
+      if (isHlsGone()) return;
+    }
+    const rawAudioParam = ctx.url.searchParams.get('audio');
+    const rawAudioParsed = (rawAudioParam !== null && rawAudioParam !== '') ? parseInt(rawAudioParam, 10) : NaN;
+    const rawAudio = Number.isInteger(rawAudioParsed) && rawAudioParsed >= 0 ? rawAudioParsed : null;
+    const reqSid = String(ctx.url.searchParams.get('sid') || '').trim().slice(0, 64);
+    const audioTrack = requestedAudioTrack(ctx, vf);
     // Roku's native HLS player drops muxed audio inside fMP4 segments (audio="none"),
     // so Roku requests fmt=ts to get MPEG-TS HLS segments with stereo AAC-LC audio.
     const tsSegments = ctx.url.searchParams.get('fmt') === 'ts';
@@ -14200,7 +16244,21 @@ Object.assign(H, {
       || ((vf._tracks && vf._tracks.video && vf._tracks.video[0])
         && ((vf._tracks.video[0].height || 0) >= 1600 || (vf._tracks.video[0].width || 0) >= 3200));
     const userAllowsTranscode = !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
-    const copyKey = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : 'roll'}${tsSegments ? ':ts' : ''}`;
+    const hlsSniff = !fileReq ? await sniffMountContainerAsync(vf) : sniffMountContainer(vf);
+    if (!fileReq && isHlsGone()) return;
+    const hlsSniffAud = (hlsSniff.tsAudioCodecs && hlsSniff.tsAudioCodecs[audioTrack]) ? { codec: hlsSniff.tsAudioCodecs[audioTrack] } : undefined;
+    const aud = (vf._tracks && vf._tracks.audio && vf._tracks.audio[audioTrack]) || (audioTrack === 0 ? audioHintFromName(vf._releaseName || vf.name) : undefined);
+    // Same as /api/remux: iOS sends audioSafe=1 to FORCE stereo-AAC (Safari can't decode AC3/EAC3 in a
+    // local <video>, even inside HLS — its canPlayType over-reports Dolby for AirPlay/passthrough only).
+    const forceAudioSafe = ctx.url.searchParams.get('audioSafe') === '1';
+    const transcodeAudio = forceAudioSafe || !audioCopyOk(aud, vf._caps);
+    const hlsEffAud = aud || hlsSniffAud;
+    const hlsEffTranscodeAudio = (!aud && hlsSniffAud) ? (forceAudioSafe || !audioCopyOk(hlsSniffAud, vf._caps)) : transcodeAudio;
+    const reqAm = String(ctx.url.searchParams.get('am') || '').trim();
+    const copyAudioMode = (fileReq && /^(aac2|aac6|copy)$/.test(reqAm))
+      ? reqAm
+      : (forceAudioSafe ? 'aac2' : (hlsEffTranscodeAudio ? 'aac6' : 'copy'));
+    const copyKey = `${startKey}:${audioTrack}:${jellyfinPlaylist ? 'vod' : 'roll'}${tsSegments ? ':ts' : ''}:${copyAudioMode}`;
     // Auto-transcode video on MPEG-TS HLS when the source codec (e.g. XviD/MPEG-4, VC-1, VP9, AV1,
     // MPEG-2, Hi10P 10-bit H.264, or HEVC on an H.264-only device) cannot be stream-copied into Roku
     // MPEG-TS — avoiding a 20s stall on Candidate 0 before falling back. Never bifurcate an already-open
@@ -14210,6 +16268,55 @@ Object.assign(H, {
       && tsVideoCopyUnsafe(vf._tracks && vf._tracks.video && vf._tracks.video[0], `${vf._releaseName || ''} ${vf.name || ''}`, vf._caps || {})
       && videoTranscodeEnabled() && userAllowsTranscode && (!is4kHls || canTranscode4k()) && !!detectEncoder();
     const transcodeVideo = explicitTranscode || autoPromotedTs;
+    const hlsAudioMode = (fileReq && /^(aac2|aac6|copy)$/.test(reqAm))
+      ? reqAm
+      : (forceAudioSafe ? 'aac2' : ((hlsEffTranscodeAudio || transcodeVideo) ? 'aac6' : 'copy'));
+    const playSessionId = String(ctx.url.searchParams.get('ps') || '').trim().slice(0, 128);
+    const sessUid = ctx.claims && ctx.claims.uid;
+    const isStoppedPsFor = (uid, psId, s = null) => {
+      if (!psId) return false;
+      const psKey = `ps:${psId}`;
+      const scopedKey = `${uid || ''}:${psKey}`;
+      if (s && s.stoppedConsumers && (s.stoppedConsumers.has(scopedKey) || s.stoppedConsumers.has(psKey))) return true;
+      if (vf._stoppedPlaySessions && (vf._stoppedPlaySessions.has(scopedKey) || vf._stoppedPlaySessions.has(psKey))) return true;
+      return false;
+    };
+    const isStoppedPs = (s = null) => isStoppedPsFor(sessUid, playSessionId, s);
+    const touchHlsConsumer = (s) => {
+      if (!s) return false;
+      if (!s.consumers) s.consumers = new Map();
+      const cKey = playSessionId ? `ps:${playSessionId}` : `anon:${sessUid || ''}`;
+      // Delayed requests from an already-stopped PlaySessionId must NEVER resurrect it as
+      // an active consumer and pin FFmpeg/temp dirs after the last live device disconnects (7th Audit #4).
+      if (isStoppedPs(s)) return false;
+      const consumer = s.consumers.get(cKey) || {
+        uid: sessUid || '', playSessionId, deviceId: '', pending: 0, delivered: false,
+      };
+      consumer.lastSeen = Date.now();
+      s.consumers.set(cKey, consumer);
+      // Merely launching FFmpeg doesn't mean the player got a playlist.
+      // Count overlapping starts for the same viewer. A canceled refresh
+      // must never remove a reader that already received its first list.
+      if (!fileReq && !consumer.delivered) {
+        consumer.pending = (consumer.pending || 0) + 1;
+        const finish = () => {
+          ctx.res.removeListener('close', finish);
+          ctx.res.removeListener('finish', finish);
+          consumer.pending--;
+          if (ctx.res.writableFinished && ctx.res.statusCode === 200) consumer.delivered = true;
+          if (consumer.delivered || consumer.pending || s.consumers.get(cKey) !== consumer) return;
+          s.consumers.delete(cKey);
+          if (s.consumers.size || s.closed) return;
+          for (const [k, session] of vf._hls) {
+            if (session === s) vf._hls.delete(k);
+          }
+          closeHlsSession(s);
+        };
+        ctx.res.once('finish', finish);
+        ctx.res.once('close', finish);
+      }
+      return true;
+    };
     if (transcodeVideo) {
       if (!videoTranscodeEnabled()) {
         story.noteMount(vf.id, 'hls refused — video transcoding is disabled on this server');
@@ -14229,10 +16336,40 @@ Object.assign(H, {
       }
     }
 
-    // Per-mount HLS sessions, keyed by (start,audio,variant) so a seek or quality change spins up its own window.
+    // Per-mount HLS sessions, keyed by (start,audio,variant,audioMode) so audioSafe=1 and normal
+    // requests never cross-contaminate outputs (6th Audit #6). When an explicit `sid` is provided
+    // (issued playlist/segment URLs), ALWAYS resolve by immutable `sid` FIRST so a competing playlist
+    // or late FFprobe normalization can never silently switch an active URL to a different audio track (8th Audit #5).
     vf._hls = vf._hls || new Map();
     const variantKey = jellyfinPlaylist ? (transcodeVideo ? `vod-tc${height}` : 'vod') : (transcodeVideo ? `tc${height}` : 'roll');
-    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}`;
+    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}`;
+    const findHlsSession = () => {
+      if (reqSid) {
+        for (const s of vf._hls.values()) {
+          if (s && !s.closed && s.sid === reqSid && s.safeStereo === forceAudioSafe && s.tsSegments === tsSegments) {
+            return s;
+          }
+        }
+        // A segment/init URL pinned to a specific `sid` must never fall through to another session's output.
+        if (fileReq) return null;
+      }
+      const exact = vf._hls.get(key);
+      if (exact && !exact.closed) return exact;
+      if (rawAudio !== null && rawAudio !== audioTrack) {
+        const rawKey = `${startKey}:${rawAudio}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}`;
+        const byRaw = vf._hls.get(rawKey);
+        if (byRaw && !byRaw.closed) return byRaw;
+        for (const s of vf._hls.values()) {
+          if (s && !s.closed && s.startKey === startKey && s.variantKey === variantKey
+              && s.tsSegments === tsSegments && s.appleCopyVod === appleCopyVod
+              && s.safeStereo === forceAudioSafe && s.hlsAudioMode === hlsAudioMode
+              && s.requestedAudio === rawAudio) {
+            return s;
+          }
+        }
+      }
+      return null;
+    };
 
     // --- segment / init request: serve the file from the session dir with Range + CORS.
     if (fileReq) {
@@ -14240,9 +16377,9 @@ Object.assign(H, {
       if (!/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d{1,6}\.(?:m4s|ts)|index\.m3u8)$/.test(fileReq)) {
         return send(ctx.res, 404, { error: 'not found' });
       }
-      const sess = vf._hls.get(key);
+      const sess = findHlsSession();
       if (!sess) return send(ctx.res, 404, { error: 'no active HLS session' });
-      sess.lastAccess = Date.now();
+      if (touchHlsConsumer(sess)) sess.lastAccess = Date.now();
       let full = path.join(sess.dir, fileReq);
       if ((fileReq === 'pad.m4s' || fileReq === 'padinit.mp4') && !fs.existsSync(full)) {
         full = path.join(require('os').tmpdir(), 'triboon-hls-pad', fileReq);
@@ -14286,84 +16423,362 @@ Object.assign(H, {
     }
 
     // --- playlist request: (re)start ffmpeg for this window, wait for the playlist, serve it.
-    let sess = vf._hls.get(key);
-    if (!sess) {
-      const dir = await fsp.mkdtemp(path.join(os2.tmpdir(), 'triboon-hls-'));
-      // Re-check after awaiting mkdtemp: concurrent startup requests must reuse the first HLS
-      // session instead of spawning an orphaned ffmpeg process and leaking temp dirs.
-      const raced = vf._hls.get(key);
-      if (raced) {
-        fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-        sess = raced;
-      } else {
-        const aud = (vf._tracks && vf._tracks.audio && vf._tracks.audio[audioTrack]) || (audioTrack === 0 ? audioHintFromName(vf._releaseName || vf.name) : undefined);
-        // Same as /api/remux: iOS sends audioSafe=1 to FORCE stereo-AAC (Safari can't decode AC3/EAC3 in a
-        // local <video>, even inside HLS — its canPlayType over-reports Dolby for AirPlay/passthrough only).
-        const forceAudioSafe = ctx.url.searchParams.get('audioSafe') === '1';
-        const transcodeAudio = forceAudioSafe || !audioCopyOk(aud, vf._caps);
-        const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}`;
-        const vid = vf._tracks && vf._tracks.video && vf._tracks.video[0];
-        const hdr = !!(transcodeVideo && (
-          /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
-          || (vid && (vid.hdr || (vid.rangeType && vid.rangeType !== 'SDR') || /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || ''))))
-        ));
-        const allowVideoEncode = !appleCopyVod && videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
-        const holdSegs = jellyfinPlaylist || appleCopyVod;
-        const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && !tsSegments && allowVideoEncode);
-        let acquiredHlsSlot = false;
-        if (hlsWillEncodeVideo) {
-          if (!tryAcquireVideoTranscodeSlot()) {
-            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-            story.noteMount(vf.id, 'hls refused — server transcode limit reached');
-            return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
-          }
-          acquiredHlsSlot = true;
-        }
-        let ff;
-        // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
-        // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
-        // Apple native AVPlayer (vcopy=1) also keeps event segments with -c:v copy and 5.1 surround unless audioSafe=1.
-        try { ff = spawnHls(selfUrl, { startSeconds: sessionStart, audioTrack, transcodeAudio, transcodeVideo, height, hdr, safeStereo: forceAudioSafe, outDir: dir, segmentTime: 2, holdSegments: holdSegs, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4' }); }
-        catch (e) { if (acquiredHlsSlot) releaseVideoTranscodeSlot(); fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); story.noteMount(vf.id, `hls spawn failed — ${e.message}`); return send(ctx.res, 503, { error: e.message }); }
-        const releaseHlsSlot = acquiredHlsSlot ? trackVideoTranscodeProcess(ff) : null;
-        story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : (appleCopyVod ? 'vcopy' : 'copy')} audio=${transcodeAudio ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy'} start=${Math.round(sessionStart)}s`);
-        sess = {
-          dir, ff, vf, uid: ctx.claims && ctx.claims.uid, createdAt: Date.now(), hold: jellyfinPlaylist, tsSegments, input: selfUrl,
-          audioTrack, transcodeAudio, transcodeVideo, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, encodeAt: 0,
-          duration: knownDur, exited: false, exitCode: null, closed: false, releaseSlot: releaseHlsSlot,
-        };
-        let err = '';
-        ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
-        ff.on('error', (e) => {
-          sess.exited = true;
-          sess.exitCode = 1;
-          debug.fail('hls', `${vf.id} could not start ffmpeg: ${e.message}`);
-          if (!sess.list && vf._hls && vf._hls.get(key) === sess) {
-            vf._hls.delete(key);
-            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-          }
-        });
-        ff.on('close', (codeNum) => {
-          sess.exited = true;
-          sess.exitCode = codeNum == null ? 0 : codeNum;
-          if (codeNum) noteFfmpegDeath('hls', vf, codeNum, err, { startSeconds: sessionStart, audio: transcodeAudio ? 'stereo-aac' : 'copy' });
-          if (codeNum && !sess.list && vf._hls && vf._hls.get(key) === sess) {
-            vf._hls.delete(key);
-            fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
-          }
-        });
-        vf._hls.set(key, sess);
-        // Cap concurrent HLS windows per mount. Drop the one nobody has pulled from the
-        // longest; the oldest by birth may be the one still playing.
-        if (vf._hls.size > 4) {
-          const idle = [...vf._hls.entries()]
-            .filter(([k]) => k !== key)
-            .sort((a, b) => (a[1].lastAccess || a[1].createdAt) - (b[1].lastAccess || b[1].createdAt))[0];
-          if (idle) { closeHlsSession(idle[1]); vf._hls.delete(idle[0]); }
-        }
-      }
+    // A late playlist request carrying an already-stopped PlaySessionId must NEVER spawn a
+    // zero-consumer zombie FFmpeg window or extend an existing window's idle timer (8th Audit #5).
+    if (playSessionId && isStoppedPs()) {
+      return send(ctx.res, 404, { error: 'playback session stopped' });
     }
-    sess.lastAccess = Date.now();
+    if (isHlsGone()) return;
+    vf._hlsPending = vf._hlsPending || new Map();
+    const HLS_ACTIVE_CONSUMER_MS = 30000;
+    // Reserve the candidate while probing, but keep its segments available
+    // until we have capacity and a replacement process. Recheck for readers
+    // that may have joined the candidate during the probe.
+    const chooseWindow = (self = null) => {
+      const reserved = new Set();
+      let count = vf._hls.size;
+      for (const p of vf._hlsPending.values()) {
+        if (p === self) continue;
+        const victim = p.replaceKey && vf._hls.get(p.replaceKey);
+        if (victim && victim.sid === p.replaceSid) reserved.add(victim);
+        else count++;
+      }
+      if (count < 4) return null;
+      const nowTs = Date.now();
+      const myPsKey = playSessionId ? `ps:${playSessionId}` : '';
+      const candidates = [];
+      for (const [ek, es] of vf._hls.entries()) {
+        if (!es || ek === key || reserved.has(es)) continue;
+        if (es.consumers && es.consumers.size) {
+          for (const [ck, c] of [...es.consumers.entries()]) {
+            if (!c || (nowTs - (c.lastSeen || 0) > HLS_IDLE_MS)) es.consumers.delete(ck);
+          }
+        }
+        const activeConsumers = es.consumers
+          ? [...es.consumers.entries()].filter(([, c]) => c && (nowTs - (c.lastSeen || 0) <= HLS_ACTIVE_CONSUMER_MS))
+          : [];
+        const onlyMe = myPsKey && activeConsumers.length === 1 && activeConsumers[0][0] === myPsKey;
+        // A fast FFmpeg remux finishes (`es.exited = true, es.exitCode = 0`) long before the viewer
+        // finishes pulling segments from `es.dir`; only evict an exited window if it failed or never produced a playlist.
+        const failedExit = !!(es.exited && (!es.list || es.exitCode !== 0));
+        const evictable = es.closed || failedExit || activeConsumers.length === 0 || onlyMe;
+        if (evictable) candidates.push([ek, es, onlyMe ? 1 : 0]);
+      }
+      if (!candidates.length) return false;
+      candidates.sort((a, b) => (a[2] - b[2]) || ((a[1].lastAccess || a[1].createdAt || 0) - (b[1].lastAccess || b[1].createdAt || 0)));
+      return candidates[0];
+    };
+    let sess = findHlsSession();
+    while (!sess) {
+      if (isHlsGone()) return;
+      if (playSessionId && isStoppedPs()) return send(ctx.res, 404, { error: 'playback session stopped' });
+      const inflight = vf._hlsPending.get(key);
+      if (inflight) {
+        const joinToken = Symbol('hlsWaiter');
+        inflight.waiters.set(joinToken, { uid: sessUid, playSessionId });
+        const dropWaiter = () => { inflight.waiters.delete(joinToken); };
+        ctx.res.once('close', dropWaiter);
+        try {
+          const joined = await inflight.promise;
+          if (joined && !joined.closed) sess = joined;
+        } catch (err) {
+          if (err && err._httpStatus) {
+            if (!isHlsGone() && !ctx.res.headersSent) return send(ctx.res, err._httpStatus, { error: err.message }, err._httpHeaders);
+            return;
+          }
+        } finally {
+          dropWaiter();
+          ctx.res.removeListener('close', dropWaiter);
+        }
+        if (isHlsGone()) return;
+        if (playSessionId && isStoppedPs()) return send(ctx.res, 404, { error: 'playback session stopped' });
+        if (!sess) sess = findHlsSession();
+        if (sess) break;
+        continue;
+      }
+      // Reserve capacity synchronously BEFORE awaiting mkdtemp or ffprobeKeyframeAtOrBefore so
+      // parallel starts for distinct windows enforce the 4-window cap and parallel starts for
+      // the identical window coalesce into ONE FFmpeg process and temp dir (9th Audit #3).
+      const replace = chooseWindow();
+      if (replace === false) {
+        return send(ctx.res, 503, { error: 'Maximum concurrent HLS windows reached for this stream; please retry shortly' }, { 'retry-after': '5' });
+      }
+      const allowVideoEncode = !appleCopyVod && videoTranscodeEnabled() && !(ctx.user && ctx.user.policy && ctx.user.policy.allowTranscode === false);
+      const holdSegs = jellyfinPlaylist || appleCopyVod;
+      const hlsWillEncodeVideo = transcodeVideo || (jellyfinPlaylist && !tsSegments && allowVideoEncode);
+      // Acquire the video transcode slot BEFORE registering a pending reservation so a saturated
+      // transcode limit fails cleanly without ever sticking a rejected promise in `_hlsPending` (Round 10 #1).
+      let acquiredHlsSlot = false;
+      if (hlsWillEncodeVideo) {
+        if (!tryAcquireVideoTranscodeSlot()) {
+          story.noteMount(vf.id, 'hls refused — server transcode limit reached');
+          return send(ctx.res, 503, { error: 'Server transcode limit reached; try Direct Play or lower quality' });
+        }
+        acquiredHlsSlot = true;
+      }
+      const ownerToken = Symbol('hlsWaiter');
+      const waitersMap = new Map([[ownerToken, { uid: sessUid, playSessionId }]]);
+      const pendingRec = {
+        waiters: waitersMap, uid: sessUid, playSessionId, createdAt: Date.now(), promise: null,
+        replaceKey: replace?.[0], replaceSid: replace?.[1].sid,
+      };
+      const dropOwnerWaiter = () => { pendingRec.waiters.delete(ownerToken); };
+      ctx.res.once('close', dropOwnerWaiter);
+      const startupErr = (status, msg, hdrs) => Object.assign(new Error(msg), { _httpStatus: status, _httpHeaders: hdrs });
+      // Register in `_hlsPending` BEFORE invoking the async startup IIFE so even a synchronous
+      // throw before the first `await` is guaranteed to be cleaned up by `finally` (Round 10 #1).
+      vf._hlsPending.set(key, pendingRec);
+      pendingRec.promise = (async () => {
+        let dir = null;
+        let slotReleased = false;
+        const releaseHlsSlotOnce = () => { if (acquiredHlsSlot && !slotReleased) { slotReleased = true; releaseVideoTranscodeSlot(); } };
+        const cleanupStartup = () => {
+          releaseHlsSlotOnce();
+          if (dir) { fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); dir = null; }
+        };
+        try {
+          dir = await fsp.mkdtemp(path.join(os2.tmpdir(), 'triboon-hls-'));
+          if (pendingRec.waiters.size === 0 || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
+          const raced = findHlsSession();
+          if (raced) { cleanupStartup(); return raced; }
+          const selfUrl = selfMountStreamUrl(vf, ctx.claims.uid);
+          if (!selfUrl) { cleanupStartup(); throw startupErr(503, 'server is shutting down'); }
+          const vid = vf._tracks && vf._tracks.video && vf._tracks.video[0];
+          const hdr = !!(transcodeVideo && (
+            /\b(hdr|hdr10|dv|dovi|dolby\.?vision|hlg|bt2020|10bit)\b/i.test(String(vf._releaseName || vf.name || ''))
+            || (vid && (vid.hdr || (vid.rangeType && vid.rangeType !== 'SDR') || /smpte2084|arib-std-b67|bt2020/i.test(String(vid.colorTransfer || vid.colorPrimaries || ''))))
+          ));
+          const hlsIsTsInput = hlsSniff.container === 'mpegts' || (hlsSniff.container === 'unknown' && /\.(?:m2ts|mts|ts)$/i.test(String(vf.name || '')));
+          const hlsAudCodec = String((hlsEffAud && hlsEffAud.codec) || '').toLowerCase();
+          const hlsMayHaveAdts = hlsSniff.container === 'mpegts' || hlsSniff.container === 'adts'
+            || (hlsSniff.container === 'unknown' && (hlsIsTsInput || hlsAudCodec === 'aac'));
+          const hlsAacAdts = !tsSegments && !hlsEffTranscodeAudio && !transcodeVideo && hlsMayHaveAdts && (!hlsAudCodec || hlsAudCodec === 'aac');
+          let hlsStartSec = sessionStart;
+          let hlsSpawnStartSec = sessionStart;
+          let hlsSeekExactKf = false;
+          let hlsStartOriginKnown = hlsWillEncodeVideo || sessionStart === 0;
+          // Copy-video HLS boundary & origin alignment (8th Audit P1 + 9th Audit #2 + Round 10 #3):
+          // Resolve the exact keyframe at-or-before `sessionStart` across MKV/MP4/TS so MKV uses
+          // `-seek2any 1` (preventing a full GOP jump back), zero origins start cleanly at 0 without
+          // a +2ms TS overshoot, and EVERY copy-video HLS session knows its real decoded origin.
+          if (!hlsWillEncodeVideo && sessionStart > 0) {
+            const hlsMayBeMkv = hlsSniff.container === 'matroska' || (hlsSniff.container === 'unknown' && /\.(?:mkv|webm|mka)$/i.test(String(vf.name || '')));
+            let resolvedKf = null;
+            if (vf._knownKeyframes instanceof Set && vf._knownKeyframes.size) {
+              const wantMs = Math.round(sessionStart * 1000);
+              let bestKfMs = null;
+              let bestDiff = 26;
+              for (const km of vf._knownKeyframes) {
+                const diff = Math.abs(km - wantMs);
+                if (diff < bestDiff) { bestDiff = diff; bestKfMs = km; }
+              }
+              if (bestKfMs !== null) resolvedKf = bestKfMs / 1000;
+            }
+            if (resolvedKf === null && detectFfprobe()) {
+              vf._kfBefore = vf._kfBefore || new Map();
+              const kKey = Math.round(sessionStart * 1000);
+              let job = vf._kfBefore.get(kKey);
+              if (!job) {
+                job = ffprobeKeyframeAtOrBefore(selfUrl, sessionStart, { timeoutMs: 1200 }).catch(() => null);
+                vf._kfBefore.set(kKey, job);
+                job.then((k) => { if (!(Number.isFinite(k) && k >= 0)) vf._kfBefore.delete(kKey); });
+                if (vf._kfBefore.size > 400) vf._kfBefore.delete(vf._kfBefore.keys().next().value);
+              }
+              const probedKf = await job;
+              if (Number.isFinite(probedKf) && probedKf >= 0 && probedKf <= sessionStart + 0.015) {
+                vf._knownKeyframes = vf._knownKeyframes || new Set();
+                vf._knownKeyframes.add(Math.round(probedKf * 1000));
+                resolvedKf = Math.round(probedKf * 1000) / 1000;
+              }
+            }
+            if (resolvedKf !== null) {
+              hlsStartSec = resolvedKf;
+              hlsStartOriginKnown = true;
+              if (hlsMayBeMkv) {
+                hlsSpawnStartSec = resolvedKf;
+                hlsSeekExactKf = resolvedKf > 0.001;
+              } else {
+                // Non-MKV copy seek (`-noaccurate_seek`): nudge +2ms ONLY for positive keyframes;
+                // a +2ms nudge at `resolvedKf === 0` pushes MPEG-TS past the T=0 IDR into GOP 1!
+                hlsSpawnStartSec = resolvedKf > 0.001 ? (Math.round((resolvedKf + 0.002) * 1000) / 1000) : 0;
+                hlsSeekExactKf = false;
+              }
+            } else if (hlsIsTsInput && detectFfprobe()) {
+              // No preceding keyframe found in TS (e.g. stream starts mid-GOP): FFmpeg's TS demuxer
+              // will start at the first IDR >= sessionStart, so probe that true forward origin!
+              const fwdKf = await ffprobeKeyframeAtOrAfter(selfUrl, sessionStart, { timeoutMs: 1200 }).catch(() => null);
+              if (Number.isFinite(fwdKf) && fwdKf >= 0) {
+                hlsStartSec = Math.round(fwdKf * 1000) / 1000;
+                hlsStartOriginKnown = true;
+              }
+            }
+          }
+          if (pendingRec.waiters.size === 0 || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
+          const allWaitersStopped = [...pendingRec.waiters.values()].every((w) => w.playSessionId && isStoppedPsFor(w.uid, w.playSessionId));
+          if (allWaitersStopped) { cleanupStartup(); throw startupErr(404, 'playback session stopped'); }
+          const racedAfterProbe = findHlsSession();
+          if (racedAfterProbe) { cleanupStartup(); return racedAfterProbe; }
+          // 2 s segments keep time-to-first-frame down (Safari can start after the first segment).
+          // Jellyfin keeps the pieces (holdSegments) so a resume seek still has the start of the list.
+          // Apple native AVPlayer (vcopy=1) also keeps event segments with -c:v copy and 5.1 surround unless audioSafe=1.
+          const outDir = dir;
+          const spawnHlsAttempt = (useRelaxed, useAdts, curTrack = audioTrack, curTranscodeAud = hlsEffTranscodeAudio) => spawnHls(selfUrl, {
+            startSeconds: hlsSpawnStartSec, audioTrack: curTrack, transcodeAudio: curTranscodeAud, transcodeVideo, height, hdr, safeStereo: forceAudioSafe,
+            outDir, segmentTime: 2, holdSegments: holdSegs, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4',
+            relaxedProbe: useRelaxed, aacAdtsToAsc: useAdts, seekExactKeyframe: hlsSeekExactKf,
+          });
+          const victim = chooseWindow(pendingRec);
+          if (victim === false) {
+            cleanupStartup();
+            throw startupErr(503, 'Maximum concurrent HLS windows reached for this stream; please retry shortly', { 'retry-after': '5' });
+          }
+          let firstFf;
+          try { firstFf = spawnHlsAttempt(hlsIsTsInput, hlsAacAdts); }
+          catch (e) { cleanupStartup(); story.noteMount(vf.id, `hls spawn failed — ${e.message}`); throw startupErr(503, e.message); }
+          if (victim) {
+            vf._hls.delete(victim[0]);
+            closeHlsSession(victim[1]);
+          }
+          story.noteMount(vf.id, `hls start fmt=${tsSegments ? 'ts' : 'fmp4'} mode=${transcodeVideo ? `transcode(${height}p${autoPromotedTs ? ',auto' : ''})` : (appleCopyVod ? 'vcopy' : 'copy')} audio=${hlsEffTranscodeAudio ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy'} start=${Math.round(hlsStartSec)}s`);
+          const hlsSid = require('crypto').randomBytes(6).toString('hex');
+          const createdNow = Date.now();
+          const actualStart = (!tsSegments && jellyfinPlaylist) ? 0 : (hlsWillEncodeVideo ? sessionStart : (hlsStartOriginKnown ? hlsStartSec : null));
+          const createdSess = {
+            sid: hlsSid, dir: outDir, ff: firstFf, vf, uid: ctx.claims && ctx.claims.uid, createdAt: createdNow, lastAccess: createdNow, hold: jellyfinPlaylist, tsSegments, input: selfUrl,
+            audioTrack, requestedAudio: rawAudio !== null ? rawAudio : audioTrack, startKey, variantKey, appleCopyVod, hlsAudioMode,
+            transcodeAudio: hlsEffTranscodeAudio, transcodeVideo, safeStereo: forceAudioSafe, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, actualStart, actualStartExact: hlsStartOriginKnown, encodeAt: 0,
+            duration: knownDur, exited: false, exitCode: null, closed: false, releaseSlot: acquiredHlsSlot ? releaseHlsSlotOnce : null,
+            relaxedProbe: hlsIsTsInput, aacAdtsToAsc: hlsAacAdts, consumers: new Map(), stoppedConsumers: new Set(),
+          };
+          let hlsAudioFallbackUsed = false;
+          let hlsAdtsRejected = false;
+          let hlsForcedTranscode = false;
+          const wireHlsFfmpeg = (ff, useRelaxed, useAdts, curTrack = audioTrack, curTranscodeAud = hlsEffTranscodeAudio) => {
+            createdSess.ff = ff;
+            createdSess.relaxedProbe = useRelaxed;
+            createdSess.aacAdtsToAsc = useAdts;
+            createdSess.audioTrack = curTrack;
+            createdSess.transcodeAudio = curTranscodeAud;
+            let err = '';
+            ff.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+            ff.on('error', (e) => {
+              if (createdSess.ff !== ff) return;
+              createdSess.exited = true;
+              createdSess.exitCode = 1;
+              releaseHlsSlotOnce();
+              debug.fail('hls', `${vf.id} could not start ffmpeg: ${e.message}`);
+              if (!createdSess.list && vf._hls && vf._hls.get(key) === createdSess) {
+                vf._hls.delete(key);
+                fsp.rm(outDir, { recursive: true, force: true }).catch(() => {});
+              }
+            });
+            ff.on('close', (codeNum) => {
+              if (createdSess.ff !== ff) return;
+              if (codeNum && !createdSess.list && !createdSess.closed && vf._hls && vf._hls.get(key) === createdSess) {
+                if (curTrack > 0 && !hlsAudioFallbackUsed && /matches no streams|Stream map .*0:a:/i.test(err)) {
+                  hlsAudioFallbackUsed = true;
+                  hlsAdtsRejected = false;
+                  const fbTrack = defaultAudioTrack(vf._tracks && vf._tracks.audio);
+                  const fbSniffAud = (hlsSniff.tsAudioCodecs && hlsSniff.tsAudioCodecs[fbTrack]) ? { codec: hlsSniff.tsAudioCodecs[fbTrack] } : undefined;
+                  const fbAud = (vf._tracks && vf._tracks.audio && vf._tracks.audio[fbTrack]) || fbSniffAud || (fbTrack === 0 ? audioHintFromName(vf._releaseName || vf.name) : undefined);
+                  const fbTranscode = forceAudioSafe || !audioCopyOk(fbAud, vf._caps);
+                  const fbCodec = String((fbAud && fbAud.codec) || '').toLowerCase();
+                  const fbAdts = !tsSegments && !fbTranscode && !transcodeVideo && hlsMayHaveAdts && (!fbCodec || fbCodec === 'aac');
+                  try {
+                    const retryFf = spawnHlsAttempt(useRelaxed, fbAdts, fbTrack, fbTranscode);
+                    debug.log('hls', `${vf.id} audio track ${curTrack} not found; retrying HLS with track ${fbTrack}`);
+                    return wireHlsFfmpeg(retryFf, useRelaxed, fbAdts, fbTrack, fbTranscode);
+                  } catch {}
+                }
+                const adtsCodecRejected = useAdts && !hlsAdtsRejected && /aac_adtstoasc|not supported by the bitstream filter|Error initializing bitstream filter/i.test(err);
+                const needsAdtsFilter = !useAdts && !hlsAdtsRejected && !tsSegments && !curTranscodeAud && !transcodeVideo && /aac_adtstoasc|Malformed AAC bitstream/i.test(err);
+                const needsAudioEncode = !curTranscodeAud && !transcodeVideo && !hlsForcedTranscode && /Could not find tag for codec|not currently supported in container|experimental|Malformed AAC bitstream/i.test(err);
+                if (adtsCodecRejected) {
+                  hlsAdtsRejected = true;
+                  try {
+                    const retryFf = spawnHlsAttempt(useRelaxed, false, curTrack, curTranscodeAud);
+                    debug.log('hls', `${vf.id} retrying HLS spawn without aac_adtstoasc`);
+                    return wireHlsFfmpeg(retryFf, useRelaxed, false, curTrack, curTranscodeAud);
+                  } catch {}
+                } else if (needsAdtsFilter) {
+                  try {
+                    const retryFf = spawnHlsAttempt(useRelaxed, true, curTrack, curTranscodeAud);
+                    debug.log('hls', `${vf.id} retrying HLS spawn with aac_adtstoasc`);
+                    return wireHlsFfmpeg(retryFf, useRelaxed, true, curTrack, curTranscodeAud);
+                  } catch {}
+                } else if (!useRelaxed) {
+                  try {
+                    const retryFf = spawnHlsAttempt(true, useAdts, curTrack, curTranscodeAud);
+                    debug.log('hls', `${vf.id} retrying HLS spawn before playlist (relaxed=true adts=${useAdts})`);
+                    return wireHlsFfmpeg(retryFf, true, useAdts, curTrack, curTranscodeAud);
+                  } catch {}
+                } else if (useAdts && !hlsAdtsRejected) {
+                  hlsAdtsRejected = true;
+                  try {
+                    const retryFf = spawnHlsAttempt(true, false, curTrack, curTranscodeAud);
+                    debug.log('hls', `${vf.id} retrying HLS spawn after relaxed failure without aac_adtstoasc`);
+                    return wireHlsFfmpeg(retryFf, true, false, curTrack, curTranscodeAud);
+                  } catch {}
+                } else if (needsAudioEncode) {
+                  hlsForcedTranscode = true;
+                  try {
+                    const retryFf = spawnHlsAttempt(true, false, curTrack, true);
+                    debug.log('hls', `${vf.id} retrying HLS spawn with AAC audio encode`);
+                    return wireHlsFfmpeg(retryFf, true, false, curTrack, true);
+                  } catch {}
+                }
+              }
+              createdSess.exited = true;
+              createdSess.exitCode = codeNum == null ? 0 : codeNum;
+              releaseHlsSlotOnce();
+              // A completed EVENT window can stay readable for hours. It
+              // needs the files, not the ChildProcess, pipes or the request
+              // captured by the startup and retry handlers.
+              createdSess.ff = null;
+              createdSess.releaseSlot = null;
+              if (codeNum) noteFfmpegDeath('hls', vf, codeNum, err, { startSeconds: sessionStart, audio: curTranscodeAud ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy' });
+              if (codeNum && !createdSess.list && vf._hls && vf._hls.get(key) === createdSess) {
+                vf._hls.delete(key);
+                fsp.rm(outDir, { recursive: true, force: true }).catch(() => {});
+              }
+            });
+          };
+          wireHlsFfmpeg(firstFf, hlsIsTsInput, hlsAacAdts, audioTrack, hlsEffTranscodeAudio);
+          // If an older live session with a different `sid` occupies `key` (e.g. after audio-track
+          // normalization), re-key the older session under `sid:<old.sid>` only while preserving cap.
+          const prevAtKey = vf._hls.get(key);
+          if (prevAtKey && prevAtKey !== createdSess && !prevAtKey.closed && prevAtKey.sid) {
+            vf._hls.set(`sid:${prevAtKey.sid}`, prevAtKey);
+          }
+          vf._hls.set(key, createdSess);
+          dir = null; // ownership transferred to createdSess
+          return createdSess;
+        } catch (err) {
+          cleanupStartup();
+          throw err;
+        } finally {
+          if (vf._hlsPending && vf._hlsPending.get(key) === pendingRec) vf._hlsPending.delete(key);
+        }
+      })();
+      try {
+        const started = await pendingRec.promise;
+        if (started && !started.closed) sess = started;
+      } catch (err) {
+        if (err && err._httpStatus) {
+          if (!isHlsGone() && !ctx.res.headersSent) return send(ctx.res, err._httpStatus, { error: err.message }, err._httpHeaders);
+          return;
+        }
+        throw err;
+      } finally {
+        dropOwnerWaiter();
+        ctx.res.removeListener('close', dropOwnerWaiter);
+      }
+      if (isHlsGone()) return;
+      if (playSessionId && isStoppedPs()) return send(ctx.res, 404, { error: 'playback session stopped' });
+      if (!sess) sess = findHlsSession();
+    }
+    if (isHlsGone()) return;
+    if (touchHlsConsumer(sess)) sess.lastAccess = Date.now();
     if (knownDur > (sess.duration || 0)) sess.duration = knownDur;
     const playlistPath = path.join(sess.dir, 'index.m3u8');
     let raw;
@@ -14387,6 +16802,7 @@ Object.assign(H, {
     const waitTicks = resume ? (already ? 1 : 70) : (jellyfinPlaylist ? 200 : 100);
     raw = sess.list || null;
     for (let i = 0; i < waitTicks; i++) {
+      if (isHlsGone()) return;
       try {
         const next = await fsp.readFile(playlistPath, 'utf8');
         if (/#EXTINF:/.test(next)) { raw = next; sess.list = next; }
@@ -14497,7 +16913,11 @@ Object.assign(H, {
     const tc = transcodeVideo ? `&transcode=1&height=${height}` : '';
     const fmtQ = tsSegments ? '&fmt=ts' : '';
     const vcopyQ = appleCopyVod ? '&vcopy=1' : '';
-    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}${vcopyQ}`;
+    const safeQ = forceAudioSafe ? '&audioSafe=1' : '';
+    const amQ = `&am=${hlsAudioMode}`;
+    const psQ = playSessionId ? `&ps=${encodeURIComponent(playSessionId)}` : '';
+    const sidQ = sess && sess.sid ? `&sid=${encodeURIComponent(sess.sid)}` : '';
+    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}${vcopyQ}${safeQ}${amQ}${psQ}${sidQ}`;
     // Keep the movie id on every piece. The phone reads it from the address,
     // and a piece without one makes play say "source error".
     const movie = ctx.m[2] ? `/${ctx.m[2]}` : '';
@@ -14506,7 +16926,15 @@ Object.assign(H, {
     const origin = jellyfinPlaylist ? clientAddress(ctx) : '';
     const rewritten = raw.replace(/^(init\.mp4|padinit\.mp4|pad\.m4s|seg\d+\.(?:m4s|ts))$/gm, (m) => `${origin}/api/hls/${vf.id}${movie}/${m}${q}`)
       .replace(/URI="(init\.mp4|padinit\.mp4)"/g, (m, f) => `URI="${origin}/api/hls/${vf.id}${movie}/${f}${q}"`);
-    send(ctx.res, 200, rewritten, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
+    if (isHlsGone()) return;
+    const hlsHeaders = {
+      'content-type': 'application/vnd.apple.mpegurl',
+      'cache-control': 'no-store',
+      ...(sess && sess.actualStart !== null && sess.actualStart !== undefined && Number.isFinite(Number(sess.actualStart))
+        ? { 'x-triboon-start-offset': String(sess.actualStart) }
+        : {}),
+    };
+    send(ctx.res, 200, rewritten, hlsHeaders);
   },
 
   // Track listing (audio + subtitles + duration) via ffprobe — powers CC/audio menus and
@@ -14592,7 +17020,8 @@ Object.assign(H, {
       return vf._chapters ? send(ctx.res, 200, vf._chapters) : send(ctx.res, 404, { error: 'no chapter data' });
     }
     try {
-      const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.user.id, vf.id)}&priority=background`;
+      const selfUrl = selfMountStreamUrl(vf, ctx.user.id, '&priority=background');
+      if (!selfUrl) return send(ctx.res, 503, { error: 'server is shutting down' });
       const chaps = await probeChapters(selfUrl);
       vf._chapters = chaps; // cache (null included) so a chapterless book isn't re-probed every open
       if (!chaps) return send(ctx.res, 404, { error: 'no chapter data' });
@@ -14712,6 +17141,7 @@ Object.assign(H, {
     // popular other-episode file win.
     const rankSeason = searchSeason;
     const rankEpisode = searchEpisode;
+    const cardEpisode = translatedEpisode ? episodeParam : null;
     let subQuery = vf._subQuery || vf._q || releaseName || vf.name;
     if (translatedEpisode) {
       // The card's q carries its own number ("The Office S07E21"): give the query the file's number.
@@ -14757,7 +17187,7 @@ Object.assign(H, {
     // subMode is part of the cache key: an admin flipping the provider policy mid-mount must not
     // be served the previous mix from the per-mount variants cache. catalogId already carries the
     // resolved episode imdb (unique per episode), so drop the s/e suffix when we searched by it.
-    const searchBase = `${subMode}:${lang}:${catalogId}${hasSearchEpisode ? `:s${searchSeason}e${searchEpisode}` : ''}:${sdhPref}`; // style ranks the list (brief 134 S8)
+    const searchBase = `${subMode}:${lang}:${catalogId}${hasSearchEpisode ? `:s${searchSeason}e${searchEpisode}` : ''}${cardEpisode ? `:card${cardEpisode}` : ''}:${sdhPref}`; // style ranks the list (brief 134 S8)
     const subtitleFailure = (e) => {
       const noSubs = isNoSubtitleError(e);
       return {
@@ -14808,8 +17238,8 @@ Object.assign(H, {
               durationSeconds: vf._tracks && vf._tracks.duration, sdhPref, preferProvider,
               season: rankSeason, episode: rankEpisode,
             };
-            const usableOf = (rows) => usableVariants(rankSubs(rows, releaseName, rankOpts), { releaseName, season: rankSeason, episode: rankEpisode });
-            if (key && !wyzieActive && !hasConfidentAutoPick(usableOf(combined), { releaseName, season: rankSeason, episode: rankEpisode })) {
+            const usableOf = (rows) => usableVariants(rankSubs(rows, releaseName, rankOpts), { releaseName, season: rankSeason, episode: rankEpisode, cardEpisode });
+            if (key && !wyzieActive && !hasConfidentAutoPick(usableOf(combined), { releaseName, season: rankSeason, episode: rankEpisode, cardEpisode })) {
               try {
                 const wy = await searchOnlineSubs(subOpts);
                 if (Array.isArray(wy) && wy.length) combined = [...wy, ...osData];
@@ -14824,7 +17254,7 @@ Object.assign(H, {
               durationSeconds: vf._tracks && vf._tracks.duration, sdhPref, preferProvider,
               season: rankSeason, episode: rankEpisode,
             });
-            const variants = usableVariants(ranked, { releaseName, season: rankSeason, episode: rankEpisode }).slice(0, 12);
+            const variants = usableVariants(ranked, { releaseName, season: rankSeason, episode: rankEpisode, cardEpisode }).slice(0, 12);
             // Store under the fingerprint this search actually used. A list built before the
             // hash existed must not answer a later search that has the hash.
             const usedHash = (osData && osData.usedHash) || '';
@@ -14850,7 +17280,7 @@ Object.assign(H, {
           lang,
           // Brief 134 S1: the same rule the automatic pick obeys. False when every row names another
           // episode; the page then starts nothing on its own and does not call the top row recommended.
-          confident: hasConfidentAutoPick(variants, { releaseName, season: rankSeason, episode: rankEpisode, convertsAss: true }),
+          confident: hasConfidentAutoPick(variants, { releaseName, season: rankSeason, episode: rankEpisode, cardEpisode, convertsAss: true }),
           selectedId: (menu.find((v) => v.selected) || menu[0] || {}).id || null,
           variants: menu.map((v) => ({
             id: v.id, label: v.label, display: v.display, language: v.language,
@@ -14873,7 +17303,7 @@ Object.assign(H, {
       ]);
       if (clientGone) return;
     }
-    const cacheKey = variant ? `${lang}:${catalogId}:${variant}` : `${lang}:${catalogId}:auto:${sdhPref}:${vf._moviehash || 'nohash'}`;
+    const cacheKey = variant ? `${searchBase}:pick:${variant}` : `${searchBase}:auto:${vf._moviehash || 'nohash'}`;
     if (!vf._osCache.has(cacheKey)) {
       if (!vf._osInflight.has(cacheKey)) {
         const work = (async () => {
@@ -14910,14 +17340,14 @@ Object.assign(H, {
           // before the file hash arrived. Auto-pick already waited, so it searches with
           // the hash (or accepts nohash after the 8s ceiling).
           const pickedList = variant && vf._osSearchCache
-            ? [...vf._osSearchCache.values()].find((list) => (list || []).some((v) => v.id === variant))
+            ? [...vf._osSearchCache].find(([k, list]) => k.startsWith(searchBase + ':') && (list || []).some((v) => v.id === variant))?.[1]
             : null;
           const variants = pickedList || await getVariants({ hashWaitMs: variant ? 2500 : 0 });
           // Auto-select safety: never silently serve a confirmed wrong-episode sub. If the user
           // did NOT pick a specific version and nothing in the list is a confident match for this
           // file (right episode or generic), treat it as a clean no-subtitles miss instead of
           // feeding the wrong episode's dialogue. Explicit picks bypass this.
-          if (!variant && !hasConfidentAutoPick(variants, { releaseName, season: rankSeason, episode: rankEpisode })) {
+          if (!variant && !hasConfidentAutoPick(variants, { releaseName, season: rankSeason, episode: rankEpisode, cardEpisode })) {
             const e = new Error('No subtitles found for this title'); e.noSubtitles = true; e.permanent = true; throw e;
           }
           const chosen = variant ? variants.find((v) => v.id === variant) : variants[0];
@@ -15243,7 +17673,8 @@ Object.assign(H, {
         job = (async () => {
           const out = path.join(require('os').tmpdir(), `triboon-thumb-${key.replace(/[^a-z0-9]/gi, '_')}-${process.pid}.jpg`);
           try {
-            const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(ctx.claims.uid, vf.id)}&priority=background`;
+            const selfUrl = selfMountStreamUrl(vf, ctx.claims.uid, '&priority=background');
+            if (!selfUrl) return null;
             const ok = await makeThumb(selfUrl, out, bucket);
             if (!ok) return null;
             const b = fs.readFileSync(out);
@@ -15307,7 +17738,7 @@ Object.assign(H, {
     const vf = mounts.get(ctx.m[1]);
     if (!vf) return send(ctx.res, 404, { error: 'mount not found' });
     if (!mountAccessOk(ctx, vf)) return send(ctx.res, 404, { error: 'mount not found' });
-    const tap = mountSubtitleTap(vf);
+    const tap = mountSubtitleTap(vf, { force: true });
     if (!tap) return send(ctx.res, 404, { error: 'no file subtitles for this play', code: 'NO_SIDE' });
     vf._touched = Date.now();
     await ensureSubtitleTapHeader(vf, tap);
@@ -15460,7 +17891,7 @@ Object.assign(H, {
   // Range-proxy Music audio or a TMDB trailer: resolve (cached) the googlevideo URL, then pipe
   // its bytes with the client's Range header. googlevideo URLs are IP-locked + expire, so a
   // 403/410 means "stale" — we re-resolve and retry rather than failing the scrub.
-  proxyResolvedYoutube(ctx, id, resolveFn, failLabel, { rejectHls = false } = {}) {
+  proxyResolvedYoutube(ctx, id, resolveFn, failLabel, { rejectHls = false, chunkAudio = false } = {}) {
     // Disable HTTP idle timeout so pausing Music/trailers >30s never severs the socket.
     try { ctx.req.setTimeout(0); ctx.res.setTimeout(0); if (ctx.req.socket) ctx.req.socket.setTimeout(0); } catch {}
     const isHead = ctx.req.method === 'HEAD';
@@ -15549,13 +17980,28 @@ Object.assign(H, {
       for (const [k, v] of Object.entries(rec.headers || {})) {
         if (v !== undefined && v !== null && !/^host$/i.test(k)) baseHeaders[k] = String(v);
       }
+      // Browsers normally ask for bytes=0- (or the whole resource). Long audio
+      // responses can be rejected upstream even when the two-byte prefetch worked.
+      // Keep one player response, reading a single bounded range at a time.
+      const windowBytes = 1024 * 1024;
+      const requested = range && /^bytes=(\d+)-(\d*)$/i.exec(range.trim());
+      let cursor = requested ? Number(requested[1]) : 0;
+      let last = requested && requested[2] ? Number(requested[2]) : Number.MAX_SAFE_INTEGER;
+      const windowed = chunkAudio && !isHead && (!range || requested)
+        && Number.isSafeInteger(cursor) && Number.isSafeInteger(last) && last >= cursor;
+      let trackSize;
       if (range) baseHeaders.range = range;
+      const failUpstream = error => {
+        if (closed || ctx.res.destroyed) return;
+        if (ctx.res.headersSent) ctx.res.destroy();
+        else send(ctx.res, 502, { error });
+      };
       let initialPrivate = false;
       try { initialPrivate = isPrivateIptvHost(cleanUrlHostForPolicy(new URL(rec.url).hostname)); } catch {}
       const requestHop = (rawUrl, hops = 0, prevOrigin = null) => {
         if (closed || ctx.res.destroyed) return;
         if (hops > 5) {
-          if (!ctx.res.headersSent) send(ctx.res, 502, { error: 'too many upstream redirects' });
+          failUpstream('too many upstream redirects');
           return;
         }
         let u;
@@ -15564,10 +18010,12 @@ Object.assign(H, {
           if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('bad protocol');
           if (!initialPrivate && isPrivateIptvHost(cleanUrlHostForPolicy(u.hostname))) throw new Error('private host');
         } catch {
-          if (!ctx.res.headersSent) send(ctx.res, 502, { error: `invalid ${failLabel} url` });
+          failUpstream(`invalid ${failLabel} url`);
           return;
         }
         const hopHeaders = { ...baseHeaders };
+        const windowEnd = Math.min(last, cursor + windowBytes - 1);
+        if (windowed) hopHeaders.range = `bytes=${cursor}-${windowEnd}`;
         if (prevOrigin && u.origin !== prevOrigin) {
           delete hopHeaders.cookie;
           delete hopHeaders.authorization;
@@ -15576,6 +18024,7 @@ Object.assign(H, {
         // Pin IPv4 to match yt-dlp --force-ipv4 so IP-locked googlevideo URLs never 403 on dual-stack hosts.
         const reqOpts = { method: isHead ? 'HEAD' : 'GET', headers: hopHeaders, family: 4 };
         const upstream = client.request(u, reqOpts, (up) => {
+          if (closed || ctx.res.destroyed) { up.destroy(); return; }
           // Follow 301/302/303/307/308 redirects (googlevideo load-balances via 302) instead of
           // serving a 0-byte 200 OK that makes <audio> fire ended and skip the whole queue.
           if ([301, 302, 303, 307, 308].includes(up.statusCode) && up.headers.location) {
@@ -15589,8 +18038,50 @@ Object.assign(H, {
           if ((up.statusCode === 403 || up.statusCode === 410) && attempt + 1 < MAX_STREAM_ATTEMPTS && !ctx.res.headersSent) {
             up.resume(); return void retryLater(attempt);
           }
-          if (up.statusCode >= 400) { up.resume(); if (!ctx.res.headersSent) send(ctx.res, 502, { error: `upstream ${up.statusCode}` }); return; }
+          if (up.statusCode >= 400) { up.resume(); failUpstream(`upstream ${up.statusCode}`); return; }
           const h = { 'content-type': rec.mime, 'accept-ranges': 'bytes', 'cache-control': 'private, no-store' };
+          if (windowed && up.statusCode === 206) {
+            const part = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(up.headers['content-range'] || '');
+            const end = part && Number(part[2]), total = part && Number(part[3]);
+            const length = end - cursor + 1;
+            if (!part || !Number.isSafeInteger(total) || Number(part[1]) !== cursor
+                || length < 1 || end !== Math.min(windowEnd, total - 1)
+                || (trackSize !== undefined && total !== trackSize)
+                || (up.headers['content-length'] !== undefined && Number(up.headers['content-length']) !== length)) {
+              up.destroy();
+              return failUpstream('invalid audio range');
+            }
+            if (trackSize === undefined) {
+              trackSize = total;
+              last = Math.min(last, total - 1);
+              h['content-length'] = String(last - cursor + 1);
+              if (range) h['content-range'] = `bytes ${cursor}-${last}/${total}`;
+              ctx.res.writeHead(range ? 206 : 200, h);
+            }
+            let received = 0;
+            up.on('error', () => failUpstream('interrupted audio range'));
+            up.on('data', chunk => {
+              received += chunk.length;
+              if (received > length) { up.destroy(); return failUpstream('oversized audio range'); }
+              if (!ctx.res.write(chunk)) {
+                up.pause();
+                ctx.res.once('drain', () => up.resume());
+              }
+            });
+            up.once('end', () => {
+              if (closed || ctx.res.destroyed) return;
+              if (received !== length) return failUpstream('truncated audio range');
+              cursor = end + 1;
+              if (cursor > last) return ctx.res.end();
+              const next = () => requestHop(rec.url);
+              if (ctx.res.writableNeedDrain) ctx.res.once('drain', next);
+              else next();
+            });
+            return;
+          }
+          // A server that ignores Range may supply a whole file on the first
+          // request. Never append that file to an already-started response.
+          if (trackSize !== undefined) { up.destroy(); return failUpstream('lost audio range'); }
           for (const k of ['content-length', 'content-range']) if (up.headers[k]) h[k] = up.headers[k];
           ctx.res.writeHead(up.statusCode === 206 ? 206 : 200, h);
           if (isHead) { up.resume(); ctx.res.end(); return; }
@@ -15600,7 +18091,7 @@ Object.assign(H, {
         activeUpstream = upstream;
         upstream.setTimeout(20000, () => { try { upstream.destroy(new Error('upstream timeout')); } catch {} });
         upstream.on('error', () => {
-          if (closed || ctx.res.destroyed) return;
+          if (closed || ctx.res.destroyed || activeUpstream !== upstream) return;
           if (!ctx.res.headersSent && attempt + 1 < MAX_STREAM_ATTEMPTS) return void retryLater(attempt);
           if (!ctx.res.headersSent) send(ctx.res, 502, { error: `upstream ${failLabel} error` });
           else { try { ctx.res.destroy(); } catch {} }
@@ -15619,7 +18110,7 @@ Object.assign(H, {
     const id = ctx.m[1];
     if (ctx.claims.scope !== 'stream' || ctx.claims.sub !== `music:${id}`) return send(ctx.res, 401, { error: 'token not valid for this track' });
     if (!ytmusic.detectYtdlp()) return send(ctx.res, 503, { error: 'yt-dlp not available' });
-    H.proxyResolvedYoutube(ctx, id, (trackId, opts) => ytmusic.resolveStream(trackId, opts), 'track', { rejectHls: true });
+    H.proxyResolvedYoutube(ctx, id, (trackId, opts) => ytmusic.resolveStream(trackId, opts), 'track', { rejectHls: true, chunkAudio: true });
   },
   // Mint the URL immediately and start yt-dlp in the background so Trailer is already warm
   // by the time the <video> hits /stream. That is the "Loading trailer" wait.
@@ -15727,6 +18218,10 @@ Object.assign(H, {
       ytGooglePending.delete(ctx.user.id);
       if (res.state !== 'linked' || !res.token) return send(ctx.res, 200, { state: res.state || 'expired' });
       const accountName = await ytmusic.googleChannelInfo(res.token.access_token).catch(() => null);
+      settings.get();
+      if (settings.unreadable || store.freezeCriticalWrites) {
+        return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+      }
       settings.update((cur) => ({
         ...cur,
         ytGoogleTokens: {
@@ -15748,6 +18243,10 @@ Object.assign(H, {
     const raw = String(b.cookies || '').slice(0, 256 * 1024);
     const parsed = ytmusic.normalizeSessionInput(raw);
     if (!parsed.ok) return send(ctx.res, 400, { error: parsed.error });
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     settings.update((s) => {
       const issues = { ...(s.ytCookieIssues || {}) }; delete issues[ctx.user.id];
       return { ...s, ytCookies: { ...(s.ytCookies || {}), [ctx.user.id]: parsed.cookies }, ytCookieIssues: issues };
@@ -15759,6 +18258,10 @@ Object.assign(H, {
   musicUnlink: async (ctx) => {
     const b = await readJson(ctx.req).catch(() => ({}));
     const target = String((b && b.method) || 'all');
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites || store.restoreRecoveryBlocks('settings')) {
+      return send(ctx.res, 503, { error: 'Server settings are temporarily unavailable; try again later' });
+    }
     settings.update((s) => {
       const cookies = { ...(s.ytCookies || {}) };
       const issues = { ...(s.ytCookieIssues || {}) };
@@ -15824,7 +18327,7 @@ Object.assign(H, {
         return send(ctx.res, 200, { linked: true, linkSource: 'account', authMethod: 'cookies', playlists });
       } catch (e) {
         cookieErr = e;
-        if ((settings.get().ytCookies || {})[ctx.user.id]) {
+        if ((settings.get().ytCookies || {})[ctx.user.id] && !settings.unreadable && !store.freezeCriticalWrites) {
           settings.update((s) => ({
             ...s,
             ytCookieIssues: { ...(s.ytCookieIssues || {}), [ctx.user.id]: { at: Date.now(), message: String(e.message || e).slice(0, 160) } },
@@ -15942,13 +18445,25 @@ async function getValidGoogleMusicAccessToken(uid) {
       clientSecret: s.ytGoogleClientSecret,
       refreshToken: tok.refresh_token,
     });
-    settings.update((cur) => ({
-      ...cur,
-      ytGoogleTokens: {
-        ...(cur.ytGoogleTokens || {}),
-        [uid]: { ...((cur.ytGoogleTokens || {})[uid] || {}), ...fresh },
-      },
-    }));
+    let persisted = false;
+    settings.get();
+    if (settings.unreadable || store.freezeCriticalWrites) {
+      throw Object.assign(new Error('Server settings are temporarily unavailable'), { status: 503 });
+    }
+    settings.update((cur) => {
+      const existing = (cur.ytGoogleTokens || {})[uid];
+      // Guard against unlink / user-delete / re-link racing an in-flight token refresh.
+      if (!existing || existing.refresh_token !== tok.refresh_token) return cur;
+      persisted = true;
+      return {
+        ...cur,
+        ytGoogleTokens: {
+          ...(cur.ytGoogleTokens || {}),
+          [uid]: { ...existing, ...fresh },
+        },
+      };
+    });
+    if (!persisted) throw new Error('Google account was unlinked');
     return fresh.access_token;
   })().finally(() => {
     if (ytGoogleRefreshInflight.get(uid) === job) ytGoogleRefreshInflight.delete(uid);
@@ -16022,7 +18537,45 @@ function extendSubtitleResponseTimeout(ctx, ms) {
   try { ctx.res.once('finish', restore); ctx.res.once('close', restore); } catch {}
 }
 function subtitleVttHasCues(vtt) {
-  return /(?:^|\n)\s*(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3}\s+-->\s+(?:\d{1,2}:)?\d{2}:\d{2}\.\d{3}/.test(String(vtt || ''));
+  const lines = String(vtt || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  // Strict W3C WebVTT validation matching Chromium/Edge VTTParser (9th Audit #8):
+  // require WEBVTT header, strict (?:HH:)?MM:SS.mmm with MM<60 & SS<60, single -->, and visible non-markup text.
+  if (!/^WEBVTT(?:[ \t]|$)/.test(lines[0] || '')) return false;
+  const parseTs = (s) => {
+    const m = String(s || '').trim().match(/^(?:(\d{2,}):)?(\d{2}):(\d{2})\.(\d{3})$/);
+    if (!m) return NaN;
+    const h = m[1] !== undefined ? Number(m[1]) : 0;
+    const min = Number(m[2]);
+    const sec = Number(m[3]);
+    if (min >= 60 || sec >= 60) return NaN;
+    return h * 3600 + min * 60 + sec + Number(m[4]) / 1000;
+  };
+  for (let i = 1; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^(?:NOTE\b|STYLE\b|REGION\b)/i.test(trimmed)) {
+      while (i + 1 < lines.length && lines[i + 1].trim() !== '') i++;
+      continue;
+    }
+    if (!trimmed.includes('-->') || trimmed.indexOf('-->') !== trimmed.lastIndexOf('-->')) continue;
+    const [aRaw, bRest] = trimmed.split('-->');
+    const start = parseTs(aRaw);
+    const end = parseTs(String(bRest || '').trim().split(/\s+/)[0]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    let hasText = false;
+    while (i + 1 < lines.length && lines[i + 1].trim() !== '') {
+      if (lines[i + 1].includes('-->')) break;
+      const visible = lines[i + 1]
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+        .replace(/<\d{1,2}:\d{2}(?::\d{2})?\.\d{1,3}>/g, '')
+        .replace(/\{\\[^}]*\}/g, '')
+        .replace(/[\s\u00A0\u200B-\u200D\uFEFF]+/g, '');
+      if (visible.length > 0) hasText = true;
+      i++;
+    }
+    if (hasText) return true;
+  }
+  return false;
 }
 const SUBTITLE_FAILURE_TTL_MS = 10 * 60000;
 function recentSubtitleFailure(vf, track) {
@@ -16060,7 +18613,8 @@ function ensureSubtitleVtt(vf, track, uid, opts = {}) {
   if (recentFailure) return Promise.reject(new Error(recentFailure.message || 'embedded subtitle extraction recently failed'));
   vf._subJobs = vf._subJobs || new Map();
   if (vf._subJobs.has(track)) return vf._subJobs.get(track);
-  const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
+  const selfUrl = selfMountStreamUrl(vf, uid, '&priority=background');
+  if (!selfUrl) return Promise.reject(new Error('server is shutting down'));
   const timeoutMs = embeddedSubtitleTimeoutMs(opts.mode, vf);
   // The extraction reads the whole file at BACKGROUND NNTP priority — behind the active player's
   // read-ahead it can legitimately take several minutes for a 2 GB episode, and a flat 120 s clock
@@ -16149,6 +18703,7 @@ const ROUTES = [
   { m: 'GET', re: /^\/api\/server\/update$/, auth: 'admin', h: H.serverUpdateStatus },
   { m: 'POST', re: /^\/api\/server\/update$/, auth: 'admin', h: H.serverUpdateApply },
   { m: 'POST', re: /^\/api\/me\/password$/, auth: 'user', h: H.password },
+  { m: 'POST', re: /^\/api\/me\/logout-all$/, auth: 'user', h: H.logoutAll },
   { m: 'POST', re: /^\/api\/me\/totp\/setup$/, auth: 'admin', h: H.totpSetup },
   { m: 'POST', re: /^\/api\/me\/totp\/enable$/, auth: 'admin', h: H.totpEnable },
   { m: 'POST', re: /^\/api\/me\/totp\/disable$/, auth: 'admin', h: H.totpDisable },
@@ -16326,6 +18881,9 @@ async function jellyfinPlay(ctx, body) {
       ? playbackPolicyFor(ctx.user, body)
       : playbackPolicyFor(ctx.user, { ...body, maxResolutionRank: JELLYFIN_MAX_RANK });
     if (!allow4k) policy.noResolutionWiden = true;
+    if (jfMatLevel < 4 && !(await maturityAllowed)) return { status: 403, body: { error: 'restricted' } };
+    // Use the same local-library fallback below without starting a remote mount.
+    if (isMovieUnreleased(body, body.mediaType)) throw new Error('Coming soon');
     const { session, vf, candidate, attempts, searchMs } = await pipeline.play(
       { ...playSearchParams(body), resumeFrac: Math.max(0, Math.min(0.98, Number(body.resumeFrac) || 0)) },
       policy
@@ -16375,6 +18933,9 @@ async function jellyfinPlay(ctx, body) {
         if (localPlayed && localPlayed.status === 200) return localPlayed;
       }
     }
+    if (isMovieUnreleased(body, body.mediaType)) {
+      return { status: 404, body: { error: 'Coming soon', unreleased: true, releaseDate: body.earliestReleaseDate || '' } };
+    }
     return { status: 502, body: { error: e.message || 'play failed' } };
   }
 }
@@ -16387,6 +18948,7 @@ function jellyfinPrepare(ctx, body) {
     if (jfMatLevel < 4 && !(await maturityAllowsPlay(jfMatLevel, body.tmdbId, body.mediaType).catch(() => jfMatLevel > 2))) return;
     const spec = { ...body };
     Object.assign(spec, await catalogFactsFor(spec.year, spec.tmdbId, spec.mediaType, spec.season, spec.ep));
+    if (isMovieUnreleased(spec, spec.mediaType)) return;
     const allow4k = settings.peek().jellyfinAllow4k === true && spec.allow4k === true;
     const policy = allow4k
       ? playbackPolicyFor(ctx.user, spec)
@@ -16528,16 +19090,24 @@ function probeFailedRecently(vf, now = Date.now()) {
 }
 // One shared track probe per mount: the web CC/audio menus and the Jellyfin
 // track list ask at the same moment on a fresh Play.
+function hydrateCachedMountTracks(target) {
+  if (!target || target._tracks) return target && target._tracks;
+  const remembered = recallProbe(probeCacheKey(target.name, target.size));
+  if (!remembered) return null;
+  target._tracks = { available: true, ...remembered, releaseSubs: publicReleaseSubs(target) };
+  noteRuntimeCheck(target);
+  return target._tracks;
+}
 function probeMountTracks(vf, uid) {
   if (vf._tracks) return Promise.resolve(vf._tracks);
-  const remembered = recallProbe(probeCacheKey(vf.name, vf.size));
-  if (remembered) {
-    vf._tracks = { available: true, ...remembered, releaseSubs: publicReleaseSubs(vf) };
-    return Promise.resolve(vf._tracks);
-  }
+  const remembered = hydrateCachedMountTracks(vf);
+  if (remembered) return Promise.resolve(remembered);
   if (probeFailedRecently(vf)) return Promise.reject(new Error('track probe failed a moment ago'));
   if (!vf._tracksProbe) {
-    const selfUrl = localMediaInput(vf) || `http://127.0.0.1:${server.address().port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
+    const localIn = localMediaInput(vf);
+    const addr = server.address();
+    if (!localIn && (!addr || !addr.port)) return Promise.reject(new Error('server closed'));
+    const selfUrl = localIn || `http://127.0.0.1:${addr.port}/api/stream/${vf.id}?t=${auth.streamToken(uid, vf.id)}&priority=background`;
     vf._tracksProbe = probeTracks(selfUrl).then((t) => {
       rememberProbe(probeCacheKey(vf.name, vf.size), t);
       vf._tracks = { available: true, ...t, releaseSubs: publicReleaseSubs(vf) };
@@ -16644,13 +19214,27 @@ async function jellyfinSubtitleBody(ctx, mountId, streamIndex) {
     // Words line up with the voices after play has started. A release subtitle
     // that already matches the file is not sent through this.
     if (process.env.TRIBOON_SKIP_USENET !== '1' && detectSubSync()) {
+      const ac = new AbortController();
+      const onClose = () => ac.abort();
+      if (ctx.req && typeof ctx.req.once === 'function') ctx.req.once('close', onClose);
+      if (ctx.res && typeof ctx.res.once === 'function') ctx.res.once('close', onClose);
+      let timer;
       try {
         const synced = await Promise.race([
-          onDemandSubSync(vf, vtt, ctx.user.id, Math.max(0, Number(vf._jellyfinSubAt) || 0), 0),
-          new Promise((resolve) => setTimeout(() => resolve(null), 12000)),
+          subSyncStop.run({ signal: ac.signal, slices: 0, audioSec: 0 }, () =>
+            onDemandSubSync(vf, vtt, ctx.user.id, Math.max(0, Number(vf._jellyfinSubAt) || 0), 0)
+          ),
+          new Promise((resolve) => {
+            timer = setTimeout(() => { ac.abort(); resolve(null); }, 12000);
+          }),
         ]);
         if (synced && synced.vtt) return synced.vtt;
       } catch {}
+      finally {
+        clearTimeout(timer);
+        if (ctx.req && typeof ctx.req.off === 'function') ctx.req.off('close', onClose);
+        if (ctx.res && typeof ctx.res.off === 'function') ctx.res.off('close', onClose);
+      }
     }
     return vtt;
   }
@@ -16660,8 +19244,12 @@ async function jellyfinSubtitleBody(ctx, mountId, streamIndex) {
   vf._releaseSubCache = vf._releaseSubCache || new Map();
   const id = String(hit.releaseId);
   if (!vf._releaseSubCache.has(id)) {
-    const buf = await vf.readReleaseSub(id);
-    vf._releaseSubCache.set(id, releaseSubtitleToVtt(buf, sub.ext, sub.lang || ''));
+    try {
+      const buf = await vf.readReleaseSub(id);
+      vf._releaseSubCache.set(id, releaseSubtitleToVtt(buf, sub.ext, sub.lang || ''));
+    } catch {
+      return null;
+    }
   }
   return vf._releaseSubCache.get(id);
 }
@@ -16738,9 +19326,12 @@ async function jellyfinLocalPlay(ctx, libId, idx) {
   };
 }
 
-function jellyfinWatchGet(ctx, key, canonKey) {
+function jellyfinWatchGet(ctx, key, canonKey, { forWrite = false } = {}) {
   if (!ctx || !ctx.user || !key) return null;
   const all = store.read('watch', {});
+  if (forWrite && store.readFailed('watch')) {
+    throw Object.assign(new Error('watch history temporarily unavailable'), { status: 503 });
+  }
   const ids = jellyfinWatchProfileIds(ctx.user);
   const canon = (typeof canonKey === 'string' && canonKey) ? canonKey : canonicalLocalWatchKey(key, null, { trustPosition: true });
   const own = watchRowForKeyFromProfiles(all, ctx.user.id, ids, canon);
@@ -16762,51 +19353,79 @@ function jellyfinWatchSave(ctx, key, patch) {
   // Jellyfin ids name the item at a scan position NOW: save under that item's stable key, so the
   // app and Triboon share one row (brief 99).
   key = canonicalLocalWatchKey(key, null, { trustPosition: true });
-  const position = Math.max(0, Math.round(Number(patch.position) || 0));
+  const favoriteOnly = patch.userData && patch.position === undefined && patch.watched === undefined;
+  const requestedPosition = Math.max(0, Math.round(Number(patch.position) || 0));
   const duration = Math.max(0, Math.round(Number(patch.duration) || 0));
-  const storeKey = `${ctx.user.id}:${jellyfinWatchStoreProfile(ctx.user, key)}:${key}`;
+  const unwatch = patch.userData && patch.watched === false && !requestedPosition;
   // The server's note of the library item, as for page saves (a stable key only: the app's catalog
   // items are not a library copy).
   const stamp = localWatchStamp(ctx, key, null);
   let becameWatched = false;
   let becameUnwatched = false;
   let stillWatchedElsewhere = false;
-  let watchedNow = false;
   let prevWasTrakt = false;
-  let savedMeta = null;
+  let profile, saved;
   store.update('watch', {}, (all) => {
+    profile = jellyfinWatchStoreProfile(ctx.user, key, all);
+    const storeKey = `${ctx.user.id}:${profile}:${key}`;
     const prev = all[storeKey] || {};
-    const keptDuration = duration || prev.duration || 0;
-    const watched = typeof patch.watched === 'boolean' ? patch.watched : (keptDuration > 0 && position / keptDuration > 0.92);
-    watchedNow = watched;
+    // UserData lookups can be slow. Fill in missing information, never replace
+    // newer title, duration or playback fields with an old snapshot.
+    const keptDuration = patch.userData ? prev.duration || duration : duration || prev.duration || 0;
+    const meta = patch.userData ? { ...patch.meta, ...prev.meta } : { ...prev.meta, ...patch.meta };
+    let position = requestedPosition;
+    if (patch.position === undefined) {
+      position = unwatch ? 0 : (patch.watched && keptDuration) || prev.position || 0;
+    }
+    const watched = patch.userData
+      ? (patch.watched ?? !!prev.watched)
+      : (keptDuration > 0 && position / keptDuration > 0.92);
     prevWasTrakt = !!prev.fromTrakt;
     becameWatched = watched && !prev.watched;
     becameUnwatched = patch.watched === false && !!prev.watched;
-    savedMeta = {
-      ...sanitizeStoredMediaMeta(clientWatchMeta({ ...(prev.meta || {}), ...(patch.meta || {}) })),
-      ...(stamp || (prev.meta && prev.meta.localKey ? { localKey: prev.meta.localKey, relPath: prev.meta.relPath } : {})),
-    };
-    all[storeKey] = {
+    saved = {
+      ...(favoriteOnly ? prev : {}),
       position,
       duration: keptDuration,
       watched,
       favorite: typeof patch.favorite === 'boolean' ? patch.favorite : !!prev.favorite,
-      meta: savedMeta,
-      updatedAt: nextStamp(),
+      meta: {
+        ...sanitizeStoredMediaMeta(clientWatchMeta(meta)),
+        ...(stamp || (prev.meta && prev.meta.localKey ? { localKey: prev.meta.localKey, relPath: prev.meta.relPath } : {})),
+      },
+      updatedAt: (favoriteOnly && prev.updatedAt) || nextStamp(),
     };
-    if (Number(prev.traktPct) > 0) all[storeKey].traktPct = Number(prev.traktPct);
-    if (prev.fromTrakt) all[storeKey].fromTrakt = true;
-    if (becameUnwatched) stillWatchedElsewhere = keyStillWatchedOnAccount(all, ctx.user.id, key);
+    // An explicit unwatch is a local decision even if Trakt returns an older
+    // snapshot after acknowledging the removal. New playback clears this flag.
+    if (unwatch) saved.historyCleared = true;
+    const isNew = !all[storeKey];
+    all[storeKey] = saved;
+    if (isNew) pruneUserWatchRows(all, ctx.user.id);
+    if (!favoriteOnly) noteTraktLocalMut(watchLocalMutSeq, ctx.user.id, key);
+    if (unwatch || becameUnwatched) stillWatchedElsewhere = keyStillWatchedOnAccount(all, ctx.user.id, key);
     return all;
   });
-  if (becameWatched || (watchedNow && prevWasTrakt && !watchStats.hasFinish(store, ctx.user.id, key))) {
+  // Fail truthfully when the store refuses to mutate an unreadable watch table (Round 10 #7).
+  if (!saved || store.readFailed('watch')) {
+    const err = new Error('watch history temporarily unavailable');
+    err.status = 503;
+    throw err;
+  }
+  if (becameWatched || (!favoriteOnly && saved.watched && prevWasTrakt && !watchStats.hasFinish(store, ctx.user.id, key))) {
     watchStats.recordFinish(store, {
-      userId: ctx.user.id, key, meta: savedMeta || patch.meta, duration: 0,
+      userId: ctx.user.id, key, meta: saved.meta, duration: 0,
     });
   } else if (becameUnwatched && !stillWatchedElsewhere) {
     watchStats.removeFinish(store, { userId: ctx.user.id, key });
+    // A Jellyfin series flag is independent of the child episodes. A bare
+    // show sent to Trakt would remove history across all its seasons.
+    const item = unwatch && Trakt.itemFor(key);
+    if (item && (item.movie || item.episode) && trakt.status(ctx.user.id).linked) {
+      trakt.history(ctx.user.id, key, false, { profile });
+    }
   }
   invalidateJellyfinNextCatalog(ctx.user.id);
+  return saved;
 }
 
 function jellyfinWatchRows(ctx) {
@@ -17023,12 +19642,32 @@ function jellyfinLocalFacets(ctx, libId) {
   return libraryDb.facets(libId);
 }
 
+function jellyfinIsPlaySessionStopped(mountId, uid, playSessionId) {
+  const ps = String(playSessionId || '').trim();
+  if (!ps) return false;
+  const vf = mountId ? mounts.get(String(mountId)) : null;
+  if (!vf || !(vf._stoppedPlaySessions instanceof Set)) return false;
+  const psKey = `ps:${ps}`;
+  return vf._stoppedPlaySessions.has(`${uid || ''}:${psKey}`) || vf._stoppedPlaySessions.has(psKey);
+}
+
 // Tear down active HLS ffmpeg sessions owned by this viewer when a Jellyfin client sends
 // DELETE /Videos/ActiveEncodings or POST /Sessions/Playing/Stopped, so software libx264
 // doesn't burn CPU + /tmp disk + NNTP bandwidth for 45+ minutes after playback stops.
-function jellyfinStopPlayback(ctx, mountId) {
+function rememberStoppedHlsConsumer(sess, key) {
+  if (!(sess.stoppedConsumers instanceof Set)) sess.stoppedConsumers = new Set();
+  sess.stoppedConsumers.add(key);
+  // Same bound as the mount-level stop history. A popular shared window
+  // can outlive thousands of device sessions.
+  if (sess.stoppedConsumers.size > 400) sess.stoppedConsumers.delete(sess.stoppedConsumers.values().next().value);
+}
+
+function jellyfinStopPlayback(ctx, mountId, opts = {}) {
   const uid = ctx && ctx.user && ctx.user.id;
   if (!uid) return;
+  const psId = String((opts && opts.playSessionId) || '').trim();
+  const devId = String((opts && opts.deviceId) || '').trim();
+  const onlyAnonymous = !!(opts && opts.onlyAnonymous);
   let targets;
   if (mountId) {
     const found = mounts.get(String(mountId));
@@ -17037,35 +19676,89 @@ function jellyfinStopPlayback(ctx, mountId) {
   } else {
     targets = [...mounts.values()];
   }
+  const psKey = psId ? `ps:${psId}` : '';
+  const scopedPsKey = psKey ? `${uid}:${psKey}` : '';
+  const anonKey = `anon:${uid}`;
   for (const vf of targets) {
-    if (!vf || !vf._hls || !vf._hls.size) continue;
+    if (!vf) continue;
+    if (psKey) {
+      if (!(vf._stoppedPlaySessions instanceof Set)) vf._stoppedPlaySessions = new Set();
+      vf._stoppedPlaySessions.add(scopedPsKey);
+      while (vf._stoppedPlaySessions.size > 400) vf._stoppedPlaySessions.delete(vf._stoppedPlaySessions.values().next().value);
+    }
+    if (!vf._hls || !vf._hls.size) continue;
     for (const [k, sess] of [...vf._hls.entries()]) {
-      if (sess && (!sess.uid || sess.uid === uid)) {
-        closeHlsSession(sess);
-        vf._hls.delete(k);
+      if (!sess) continue;
+      // Multi-account shared HLS sessions carry consumers from different `uid`s even though
+      // `sess.uid` is the first viewer's id (8th Audit #5): authorize per consumer `c.uid`,
+      // NEVER skip a shared session just because another user created it, and NEVER detach
+      // another user's consumers!
+      if (psKey) {
+        rememberStoppedHlsConsumer(sess, scopedPsKey);
+        if (sess.consumers && sess.consumers.size > 0) {
+          const c = sess.consumers.get(psKey);
+          if (!c || (c.uid && c.uid !== uid)) continue;
+          sess.consumers.delete(psKey);
+          if (sess.consumers.size > 0) continue;
+        } else if (sess.uid && sess.uid !== uid) {
+          continue;
+        }
+      } else if (onlyAnonymous) {
+        // Under-scoped MediaSourceId-only stop: never kill tracked ps:-owned sessions; detach only
+        // anonymous consumers belonging to this user.
+        if (!sess.consumers || !sess.consumers.has(anonKey)) continue;
+        sess.consumers.delete(anonKey);
+        if (sess.consumers.size > 0) continue;
+      } else if (devId && sess.consumers && sess.consumers.size > 0) {
+        let removed = false;
+        for (const [ck, c] of [...sess.consumers.entries()]) {
+          if (c && (!c.uid || c.uid === uid) && c.deviceId && c.deviceId === devId) {
+            sess.consumers.delete(ck);
+            rememberStoppedHlsConsumer(sess, `${uid}:${ck}`);
+            removed = true;
+          }
+        }
+        if (!removed || sess.consumers.size > 0) continue;
+      } else if (sess.consumers && sess.consumers.size > 0) {
+        // Unscoped stop (e.g. bare DELETE /Videos/ActiveEncodings): detach ONLY this user's
+        // consumers, preserving other accounts sharing the same HLS window (8th Audit #5).
+        let removed = false;
+        for (const [ck, c] of [...sess.consumers.entries()]) {
+          if (c && (!c.uid || c.uid === uid)) {
+            sess.consumers.delete(ck);
+            if (ck.startsWith('ps:')) {
+              rememberStoppedHlsConsumer(sess, `${uid}:${ck}`);
+            }
+            removed = true;
+          }
+        }
+        if (!removed || sess.consumers.size > 0) continue;
+      } else if (sess.uid && sess.uid !== uid) {
+        continue;
       }
+      closeHlsSession(sess);
+      vf._hls.delete(k);
     }
   }
 }
 
-function jellyfinLiveTvEnabled(user) {
+function jellyfinLiveTvEnabled(user, ctx = null) {
   const s = settings.peek();
   if (s.jellyfinLiveTv !== true || !user) return false;
+  if (!iptvAllowedForProfile(user, null, ctx)) return false;
   return iptvSourcesForUser(user, s).length > 0;
 }
 
 async function jellyfinLiveChannels(ctx) {
-  if (!ctx || !ctx.user || !jellyfinLiveTvEnabled(ctx.user)) return [];
+  if (!ctx || !ctx.user || !jellyfinLiveTvEnabled(ctx.user, ctx)) return [];
   const s = settings.peek();
   let state;
   try { state = await ensureIptvChannelStateForUser(ctx.user); } catch { return []; }
   const favs = new Set((store.read('iptvfavs', {})[ctx.user.id]) || []);
-  const hiddenGroups = ctx.user.role === 'admin' ? null : new Set(s.iptvHiddenGroups || []);
-  const hideAdult = accountMaturityCapOf(ctx.user) < 4;
+  const matLevel = profileLevelFor(ctx.user, null, ctx);
   const out = [];
   for (const ch of (state && state.channels) || []) {
-    if (!ch || (hiddenGroups && hiddenGroups.size && iptvGroupHiddenGlobally(ch, hiddenGroups))) continue;
-    if (hideAdult && isAdultIptvChannel(ch)) continue;
+    if (!ch || iptvChannelHiddenFor(ctx.user, ch, s, matLevel)) continue;
     const nativeMime = ch.nativeMime || iptvNativeMime(ch.nativeUrl || ch.url);
     out.push({
       idx: ch.idx,
@@ -17119,6 +19812,9 @@ function jellyfinLivePrograms(ctx, channels, { from, to } = {}) {
 
 function jellyfinLivePlayUrls(ctx, ch) {
   if (!ctx || !ctx.user || !ch) return null;
+  if (!iptvAllowedForProfile(ctx.user, null, ctx)) return null;
+  const matLevel = profileLevelFor(ctx.user, null, ctx);
+  if (iptvChannelHiddenFor(ctx.user, ch, settings.peek(), matLevel)) return null;
   const channelScope = `iptv:${ch.idx}:${ch.id}`;
   const token = auth.streamToken(ctx.user.id, channelScope);
   const cid = encodeURIComponent(ch.id);
@@ -17136,13 +19832,20 @@ function jellyfinLivePlayUrls(ctx, ch) {
 function jellyfinLiveFavorite(ctx, ch, wantFav) {
   if (!ctx || !ctx.user || !ch || !ch.id) return false;
   let on = false;
+  let favMutated = false;
   store.update('iptvfavs', {}, (all) => {
+    favMutated = true;
     const list = new Set(all[ctx.user.id] || []);
     if (wantFav) { list.add(ch.id); on = true; }
     else { list.delete(ch.id); on = false; }
     all[ctx.user.id] = [...list];
     return all;
   });
+  if (!favMutated || store.readFailed('iptvfavs')) {
+    const err = new Error('favorites temporarily unavailable');
+    err.status = 503;
+    throw err;
+  }
   return on;
 }
 
@@ -17291,7 +19994,7 @@ async function jellyfinLiveLogo(uuid, idForChannel) {
 const mediaAppDeps = {
   auth, settings, send, readJson, throttled, clientIp, tmdb, loginIpLocked, noteLoginFailure, directGrantAddress,
   jellyfinPlay, jellyfinPrepare, jellyfinStream, jellyfinLocalPlay, jellyfinNextCatalog, jellyfinCoverFile: jellyfinCoverCustom,
-  jellyfinSubtitleStreams, jellyfinSubtitleBody, jellyfinSubtitleWarm, jellyfinTracks, jellyfinStopPlayback,
+  jellyfinSubtitleStreams, jellyfinSubtitleBody, jellyfinSubtitleWarm, jellyfinTracks, jellyfinStopPlayback, jellyfinIsPlaySessionStopped,
   jellyfinLiveTvEnabled, jellyfinLiveChannels, jellyfinLivePrograms, jellyfinLivePlayUrls, jellyfinLiveFavorite, jellyfinLiveLogo,
   localLibraries: jellyfinLocalLibraries,
   localPage: jellyfinLocalPage,
@@ -17427,7 +20130,10 @@ const server = http.createServer(async (req, res) => {
         if (!claims) return reject(401, { error: 'authentication required' });
         ctx.claims = claims;
         ctx.user = auth.getUser(claims.uid);
-        if (!ctx.user) return reject(401, { error: 'unknown user' });
+        if (!ctx.user) {
+          if (auth.usersUnreadable()) return reject(503, { error: 'user data temporarily unavailable' });
+          return reject(401, { error: 'unknown user' });
+        }
         if (!auth.claimsValidForUser(claims, ctx.user)) return reject(401, { error: 'session expired' });
         if (route.auth === 'admin' && !profileCanUseAdmin(ctx.user, ctx)) return reject(403, { error: 'admin only' });
       }
@@ -17466,7 +20172,10 @@ const server = http.createServer(async (req, res) => {
         const grant = !claims && route.kind === 'video' ? directGrantUser(directGrantAddress(ctx), url, ctx.m[1]) : null;
         if (grant) {
           ctx.user = auth.getUser(grant.uid);
-          if (!ctx.user) return reject(401, { error: 'unknown user' });
+          if (!ctx.user) {
+            if (auth.usersUnreadable()) return reject(503, { error: 'user data temporarily unavailable' });
+            return reject(401, { error: 'unknown user' });
+          }
           if ((ctx.user.sessionEpoch || 0) !== grant.epoch) return reject(401, { error: 'session expired' });
           ctx.directGrant = true;
           ctx.directGrantMountId = grant.mountId || '';
@@ -17487,7 +20196,10 @@ const server = http.createServer(async (req, res) => {
         if (!claims) return reject(401, { error: 'authentication required' });
         ctx.claims = claims;
         ctx.user = auth.getUser(claims.uid);
-        if (!ctx.user) return reject(401, { error: 'unknown user' });
+        if (!ctx.user) {
+          if (auth.usersUnreadable()) return reject(503, { error: 'user data temporarily unavailable' });
+          return reject(401, { error: 'unknown user' });
+        }
         if (!auth.claimsValidForUser(claims, ctx.user)) return reject(401, { error: 'session expired' });
       }
       return await route.h(ctx);
@@ -17663,6 +20375,10 @@ function sweep(now = Date.now()) {
       if (sess && now - (sess.lastAccess || sess.createdAt || 0) > HLS_IDLE_MS) {
         closeHlsSession(sess);
         vf._hls.delete(k);
+      } else if (sess && sess.consumers) {
+        for (const [id, reader] of sess.consumers) {
+          if (!reader || (!reader.pending && now - reader.lastSeen > HLS_IDLE_MS)) sess.consumers.delete(id);
+        }
       }
     }
   }
@@ -17704,7 +20420,14 @@ function sweep(now = Date.now()) {
     const oldest = [...geoCache.entries()].sort((a, b) => ((a[1] && a[1].at) || 0) - ((b[1] && b[1].at) || 0));
     for (const [key] of oldest.slice(0, geoCache.size - 500)) geoCache.delete(key);
   }
-  if (evicted.length) {
+  const poolNow = pool;
+  let hasGhostViewerShare = false;
+  if (poolNow && poolNow._viewerShares && poolNow._viewerShares.size) {
+    for (const vid of poolNow._viewerShares.keys()) {
+      if (!mounts.has(vid)) { hasGhostViewerShare = true; break; }
+    }
+  }
+  if (evicted.length || hasGhostViewerShare) {
     pipeline.rebalancePlaybackWindows(now);
   }
   auth.sweepQuickConnect();
@@ -17768,9 +20491,16 @@ if (require.main === module) {
     } catch (e) { console.error('[boot] temp scrub failed:', e && e.message); }
     if (debug.enabled()) console.log(`[debug] server debug logging ON${debug.envForced() ? ' (TRIBOON_DEBUG)' : ' (Settings)'}`);
     try { getPool(); } catch { /* no provider configured yet — fine */ }
-    // Probe GPU encoders in the background now. Doing it on the first Play froze the whole server
-    // for up to ~75 s after every restart (spawnSync probes waiting out their timeouts).
-    warmEncoder().then((enc) => { if (enc) console.log(`[boot] transcode encoder: ${enc.kind}`); }).catch(() => {});
+    // Probe FFmpeg/GPU encoders independently from optional Music/subSync binaries so slow
+    // yt-dlp/Python probes on cold boot never delay hardware encoder readiness (NEW-4M).
+    Promise.all([
+      detectFfmpegAsync(),
+      detectFfprobeAsync(),
+      supportsFfmpegHttpOptionAsync(),
+    ]).then(() => warmEncoder().then((enc) => { if (enc) console.log(`[boot] transcode encoder: ${enc.kind}`); })).catch(() => {});
+    detectSubSyncAsync().catch(() => {});
+    ytmusic.detectYtdlpAsync().catch(() => {});
+    ytmusic.detectYtMusicApiAsync().catch(() => {});
     // Startup should stay responsive first. Stale Live TV caches are served instantly on demand;
     // the heavy network refresh can begin after login/playback/TV navigation have settled.
     scheduleIptvWarmSoon('startup', IPTV_STARTUP_WARM_DELAY_MS, { skipGuide: true });
@@ -17836,6 +20566,10 @@ async function shutdown() {
   });
 }
 
+// Boot synchronous initialization is complete: switch Store into non-blocking runtime mode so
+// ordinary HTTP requests never stall the Node event loop with synchronous Atomics.wait retries (7th Audit #8).
+store.enterRuntimeMode();
+
 module.exports = {
   server, mounts, pipeline, getPool, shutdown, sweep, releasePlaySession, releaseUserPlaySessions, sharedUserPlay, resumeFracFromBody,
   beginMountPlayerRead, endMountPlayerRead,
@@ -17843,7 +20577,7 @@ module.exports = {
   ROUTES: ROUTES.concat(JELLYFIN_ROUTES), auth, settings, store,
   warmIptvCaches, msUntilNextIptvWarm, rewriteIptvHlsPlaylist,
   normalizeIp, isPrivateIp, clientIpForGeo, geoLocate, geoCacheKey, viewerGeolocationEnabled,
-  autoScanTick, playbackActiveForAutoScan, liveStreamsForTest: () => activeIptvLiveStreams,
+  autoScanTick, playbackActiveForAutoScan, playbackActiveForServerUpdate, liveStreamsForTest: () => activeIptvLiveStreams,
   subSyncForTest: (engine) => {
     const was = { ...subSyncEngine };
     if (engine) Object.assign(subSyncEngine, engine);

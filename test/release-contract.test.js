@@ -96,6 +96,33 @@ test('release contract: every package verification/release entrypoint exists in 
     'npm test explicitly lists every top-level test suite and cannot auto-run fixture generators');
   assert.doesNotMatch(pkg.scripts.test, /gen-fixtures|test\/fixtures/,
     'npm test never mutates the checkout by executing fixture helpers');
+  // 6th Audit #8: required Android helper & audit-invariants suite must exist in every checkout
+  // and be tracked in git for CI / release cuts (enforced in CI or TRIBOON_STRICT_TRACKED=1).
+  const requiredNewReleaseFiles = [
+    'android/app/src/main/java/app/triboon/tv/NativeDuration.java',
+    'android/app/src/test/java/app/triboon/tv/NativeDurationTest.java',
+    'test/audit-invariants.test.js',
+  ];
+  for (const rel of requiredNewReleaseFiles) {
+    assert.ok(fs.existsSync(path.join(root, rel)), `required release file exists: ${rel}`);
+  }
+  if (fs.existsSync(path.join(root, '.git')) && (process.env.CI || process.env.GITHUB_ACTIONS || process.env.TRIBOON_STRICT_TRACKED === '1')) {
+    for (const rel of [...listedTests, ...requiredNewReleaseFiles]) {
+      assert.doesNotThrow(() => execFileSync('git', ['ls-files', '--error-unmatch', rel], { cwd: root, stdio: 'ignore' }),
+        `required release/test file must be tracked in git: ${rel}`);
+    }
+  }
+  const gitignoreLines = read('.gitignore').split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  assert.ok(gitignoreLines.includes('AGENTS.md'), 'AGENTS.md is local-only via .gitignore');
+  for (const rel of listedTests) {
+    if (rel === 'test/release-contract.test.js') continue;
+    const src = read(rel);
+    assert.doesNotMatch(
+      src,
+      /\b(?:read|readFileSync|existsSync|join)\s*\([^)]*['"`]AGENTS\.md['"`]/,
+      `${rel} must not read gitignored local file AGENTS.md (breaks clean CI checkouts)`
+    );
+  }
   assert.match(read('bench/verify-before-update.ps1'),
     /android-tv-stress\.ps1[\s\S]+-Device \$AndroidDevice[\s\S]+-InstallApk/,
     'the full gate installs the APK it just built before emulator stress');
@@ -297,8 +324,8 @@ test('release contract: tag artifacts publish only after provenance and native g
     'main publishes only latest/sha images');
   assert.match(workflow, /docker-main:[\s\S]+needs: \[test, android, windows-client\]/,
     'main cannot publish a container from a commit whose native Windows client does not compile');
-  assert.match(workflow, /docker-release:[\s\S]+needs: \[release-preflight, release-apk, release-windows-server, windows-client\][\s\S]+type=semver/,
-    'the semver image waits for every native release artifact');
+  assert.match(workflow, /docker-release:[\s\S]+needs: \[release-preflight, release-apk, release-windows-server, release-app-bundle, windows-client\][\s\S]+type=semver/,
+    'the semver image waits for every native release artifact including the app update bundle');
   assert.match(workflow, /docker-release:[\s\S]+Revalidate current main before publishing the immutable image[\s\S]+git rev-parse origin\/main[\s\S]+GITHUB_SHA[\s\S]+type=semver/,
     'the semver image revalidates main immediately before its publish job');
   assert.match(workflow, /verify-public-container-main:[\s\S]+needs: docker-main[\s\S]+Verify anonymous latest manifest, revision, health, and API version[\s\S]+imagetools inspect --raw[\s\S]+linux\/amd64[\s\S]+linux\/arm64[\s\S]+org\.opencontainers\.image\.revision[\s\S]+\/api\/server/,

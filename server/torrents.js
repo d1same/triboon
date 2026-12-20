@@ -867,11 +867,12 @@ function makeSearchCacheKey(params = {}) {
   const mediaType = inferMediaType(params);
   const imdb = normImdbId(params.imdbid || params.imdbId || '');
   const qNorm = String(params.q || '').trim().toLowerCase().replace(/\s+/g, ' ');
-  const s = Number.isInteger(Number(params.season)) ? Number(params.season) : '';
-  const e = Number.isInteger(Number(params.ep)) ? Number(params.ep) : '';
+  const yr = !imdb && params.year != null && params.year !== '' && Number.isInteger(Number(params.year)) ? String(Number(params.year)) : '';
+  const s = params.season != null && params.season !== '' && Number.isInteger(Number(params.season)) ? Number(params.season) : '';
+  const e = params.ep != null && params.ep !== '' && Number.isInteger(Number(params.ep)) ? Number(params.ep) : '';
   const animeFlag = params.isAnime || mediaType === 'anime' ? '1' : '0';
   const mode = isBareEpisodeQuery(params.q) ? 'imdbonly' : 'full';
-  return `${mediaType}|${imdb || qNorm}|${s}|${e}|${animeFlag}|${mode}`;
+  return `${mediaType}|${imdb || (yr ? `${qNorm}:${yr}` : qNorm)}|${s}|${e}|${animeFlag}|${mode}`;
 }
 
 async function searchBuiltInTorrents(rawConfig, params = {}, { timeoutMs = DEFAULT_SOURCE_TIMEOUT_MS, quorumGraceMs = FAST_QUORUM_GRACE_MS, signal = null, httpFn = null, bypassCache = false, now = Date.now() } = {}) {

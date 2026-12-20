@@ -356,15 +356,32 @@ function httpsFetchBuffer(rawUrl, opts = {}) {
         }
         const chunks = [];
         let total = 0;
+        let settled = false;
+        const failRes = (err) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
         res.on('data', (chunk) => {
+          if (settled) return;
           total += chunk.length;
           if (total > maxBytes) {
-            req.destroy(new Error(`Update download exceeded ${maxBytes} bytes limit`));
+            const limitErr = new Error(`Update download exceeded ${maxBytes} bytes limit`);
+            req.destroy(limitErr);
+            failRes(limitErr);
             return;
           }
           chunks.push(chunk);
         });
+        res.on('error', (err) => failRes(err || new Error('Update download stream error')));
+        res.on('aborted', () => failRes(new Error('Update download aborted before completion')));
+        res.on('close', () => {
+          if (!settled && !res.complete) failRes(new Error('Update download closed before completion'));
+        });
         res.on('end', () => {
+          if (settled) return;
+          if (!res.complete) return failRes(new Error('Update download ended incomplete'));
+          settled = true;
           if (sc !== 200) {
             return reject(new Error(`HTTP ${sc} from ${parsed.hostname}`));
           }
@@ -435,8 +452,12 @@ function retryFsOp(fn, attempts = 6, delayMs = 60) {
       if (!err || (err.code !== 'EPERM' && err.code !== 'EBUSY' && err.code !== 'EACCES') || i === attempts - 1) {
         throw err;
       }
-      const until = Date.now() + delayMs * (i + 1);
-      while (Date.now() < until) { /* brief synchronous backoff for Windows AV/handle release */ }
+      const waitMs = delayMs * (i + 1);
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs); }
+      catch {
+        const until = Date.now() + waitMs;
+        while (Date.now() < until) { /* fallback if SharedArrayBuffer unavailable */ }
+      }
     }
   }
   throw lastErr;
@@ -509,14 +530,23 @@ async function checkForServerUpdate(opts = {}) {
   }
 }
 
+function assertPlaybackIdle(isPlaybackActive) {
+  if (!isPlaybackActive?.()) return;
+  const err = new Error('Someone is watching. Try updating again after playback stops.');
+  err.statusCode = 409;
+  err.code = 'PLAYBACK_ACTIVE';
+  throw err;
+}
+
 async function applyServerUpdate(opts = {}) {
+  assertPlaybackIdle(opts.isPlaybackActive);
   const support = detectSelfUpdateSupport(opts);
   if (!support.supported) {
     const err = new Error(`In-place server update is not supported on this install (${support.reason})`);
     err.statusCode = 400;
     throw err;
   }
-  if (_state.inProgress) {
+  if (_state.inProgress || _state.stage === 'restarting') {
     const err = new Error('A server update is already in progress');
     err.statusCode = 409;
     throw err;
@@ -531,6 +561,7 @@ async function applyServerUpdate(opts = {}) {
 
   _state = { inProgress: true, stage: 'resolving', lastError: null, lastUpdatedTo: null };
   let swapped = false;
+  const oldDirs = [];
 
   try {
     const tag = opts.tag ? normalizeTag(opts.tag) : await resolveLatestTag({ fetchBuffer: fetcher });
@@ -594,6 +625,13 @@ async function applyServerUpdate(opts = {}) {
       }
     }
 
+    // A viewer may have started during the download or synchronous syntax checks. Let
+    // pending heartbeats run before the final check. No awaits between here and the swap.
+    if (opts.isPlaybackActive) {
+      await new Promise((resolve) => setImmediate(resolve));
+      assertPlaybackIdle(opts.isPlaybackActive);
+    }
+
     // Snapshot current app code for instant automatic rollback if anything fails mid-swap.
     _state.stage = 'backing-up';
     retryFsOp(() => fs.rmSync(backupDir, { recursive: true, force: true }));
@@ -614,7 +652,6 @@ async function applyServerUpdate(opts = {}) {
     // Swap staged server/, web/, and metadata files into appRoot (never touching data/, node.exe, bin/, or xml).
     _state.stage = 'applying';
     swapped = true;
-    const oldDirs = [];
     for (const dirName of ['server', 'web']) {
       const liveDir = path.join(appRoot, dirName);
       const stagedSub = path.join(stagingDir, dirName);
@@ -652,27 +689,55 @@ async function applyServerUpdate(opts = {}) {
       changedRuntimes: runtimeCheck.changedRuntimes,
     };
   } catch (err) {
-    if (swapped && fs.existsSync(backupDir)) {
-      try {
+    const rollbackErrors = [];
+    if (swapped) {
+      const restoredDirs = new Set();
+      // First restore any already-moved original directories atomically via renameSync.
+      for (const { dirName, oldTmp } of [...oldDirs].reverse()) {
+        if (!fs.existsSync(oldTmp)) continue;
+        const live = path.join(appRoot, dirName);
+        try {
+          if (fs.existsSync(live)) retryFsOp(() => fs.rmSync(live, { recursive: true, force: true }));
+          retryFsOp(() => fs.renameSync(oldTmp, live));
+          restoredDirs.add(dirName);
+        } catch (rbErr) {
+          rollbackErrors.push(`${dirName} rename rollback failed: ${rbErr && rbErr.message ? rbErr.message : rbErr}`);
+        }
+      }
+      if (fs.existsSync(backupDir)) {
         for (const dirName of ['server', 'web']) {
+          if (restoredDirs.has(dirName)) continue;
           const bk = path.join(backupDir, dirName);
           const live = path.join(appRoot, dirName);
-          if (fs.existsSync(bk)) {
-            try { retryFsOp(() => fs.rmSync(live, { recursive: true, force: true })); } catch {}
+          if (!fs.existsSync(bk)) continue;
+          try {
+            if (fs.existsSync(live)) retryFsOp(() => fs.rmSync(live, { recursive: true, force: true }));
             copyTreeSync(bk, live);
+          } catch (rbErr) {
+            rollbackErrors.push(`${dirName} copy rollback failed: ${rbErr && rbErr.message ? rbErr.message : rbErr}`);
           }
         }
         for (const rel of ['package.json', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'licenses/THIRD-PARTY-NOTICES.md', 'licenses/windows-dependencies.lock.json']) {
           const bk = path.join(backupDir, ...rel.split('/'));
-          if (fs.existsSync(bk)) {
+          if (!fs.existsSync(bk)) continue;
+          try {
             const live = path.join(appRoot, ...rel.split('/'));
             fs.mkdirSync(path.dirname(live), { recursive: true });
             retryFsOp(() => fs.copyFileSync(bk, live));
+          } catch (rbErr) {
+            rollbackErrors.push(`${rel} rollback failed: ${rbErr && rbErr.message ? rbErr.message : rbErr}`);
           }
         }
-      } catch {}
+      }
     }
-    _state = { inProgress: false, stage: 'error', lastError: err.message, lastUpdatedTo: null };
+    if (rollbackErrors.length) {
+      const rbSummary = rollbackErrors.join('; ');
+      err.rollbackError = rbSummary;
+      err.message = `${err.message} (rollback incomplete: ${rbSummary})`;
+    }
+    _state = err.code === 'PLAYBACK_ACTIVE' && !swapped
+      ? { inProgress: false, stage: 'idle', lastError: null, lastUpdatedTo: null }
+      : { inProgress: false, stage: 'error', lastError: err.message, lastUpdatedTo: null };
     throw err;
   } finally {
     try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}

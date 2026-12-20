@@ -3654,7 +3654,7 @@ dependencies = [
 
 [[package]]
 name = "triboon-px8"
-version = "3.7.22"
+version = "3.8.0"
 dependencies = [
  "libmpv2",
  "native-tls",

@@ -205,7 +205,9 @@ Flow (`/api/ossubs/:mount`):
   non-matched subs. Any failure falls back to the unsynced track — auto-sync can never regress.
 - `/api/server` reports `subSync`. When alass is absent, `subSync` is false and none of this runs.
 
-Docker includes `gcompat` plus the alass v2.0.0 static binary; `/api/server`
+Docker includes `gcompat` plus the alass v2.0.0 static binary on `linux/amd64`
+(`linux/arm64` omits the upstream x86_64 static binary so `subSync` safely
+reports `false` unless an admin supplies an ARM64 `alass` binary); `/api/server`
 reports whether it was detected. OpenSubtitles remains an optional hash-exact
 provider, while Wyzie plus alass provides a key-authenticated release-ranked
 alternative.

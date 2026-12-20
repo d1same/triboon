@@ -10,11 +10,8 @@ struct TVActorView: View {
     @State private var detail: TMDBPersonDetail?
     @State private var isLoading = true
 
-    private var filmography: [TMDBTitle] {
-        detail?.filmography ?? []
-    }
-
     var body: some View {
+        let filmography = detail?.filmography ?? []
         ZStack(alignment: .topLeading) {
             TVTheme.ink.ignoresSafeArea()
 
@@ -102,7 +99,7 @@ struct TVActorView: View {
                                 columns: [GridItem(.adaptive(minimum: appState.posterWidth, maximum: appState.posterWidth + 24), spacing: 22)],
                                 spacing: 26
                             ) {
-                                ForEach(filmography) { title in
+                                ForEach(filmography, id: \.watchKey) { title in
                                     NavigationLink {
                                         TVDetailView(appState: appState, item: title)
                                     } label: {

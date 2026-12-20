@@ -109,7 +109,7 @@ function freshDom() {
 const focused = () => doc.querySelectorAll('.focus');
 
 const NAMES = [
-  'markFocusGone', 'episodeMarkFocusPlan', 'seasonMarkFocusSeason', 'renderedEpisodeCardByKey',
+  'captureOwner', 'applyBulkWatchCache', 'postWatchBulkChunked', 'markFocusGone', 'episodeMarkFocusPlan', 'seasonMarkFocusSeason', 'renderedEpisodeCardByKey',
   'focusDetailMarkCard', 'focusSeasonCardAfterMark', 'keepRowScroll', 'appendAllSeasonsTab',
   'focusRenderedDetailEpisode', 'setLocalEpisodeWatched', 'openLocalShowSeasonEpisodes',
   'localEpisodeGroupWatched', 'markLocalEpisodeGroupWatched', 'isLocalSeasonWatched', 'renderLocalShowSeasonGrid',

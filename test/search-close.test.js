@@ -9,6 +9,40 @@ const path = require('node:path');
 const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
 const idx = fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
 
+test('Sign-in, searches and filters have accessible names, including after leaving Watchlist', () => {
+  for (const id of ['liName', 'liPass', 'liCode']) {
+    assert.match(ui, new RegExp('<label for="' + id + '">[^<]+</label><input id="' + id + '"'));
+  }
+  for (const id of ['searchInput', 'musicSearch', 'abSearch', 'genreSel', 'sortSel']) {
+    assert.match(ui, new RegExp('<(?:input|select) id="' + id + '"[^>]+aria-label="[^"]+"'));
+  }
+  const reset = ui.slice(ui.indexOf("if (v !== 'watchlist' && $('sortSel').dataset.mode"), ui.indexOf("setSortOptions('tmdb');", ui.indexOf("if (v !== 'watchlist' && $('sortSel').dataset.mode")));
+  assert.ok(reset.includes("$('genreSel').setAttribute('aria-label', 'Filter by genre')"));
+  assert.ok(reset.includes("$('sortSel').setAttribute('aria-label', 'Sort titles')"));
+});
+
+test('Search mic accepts printable player shortcuts as the first character, including with background music', () => {
+  const slice = (from, to) => {
+    const a = ui.indexOf(from), b = ui.indexOf(to, a);
+    assert.ok(a >= 0 && b > a, from);
+    return ui.slice(a, b);
+  };
+  const filter = slice('const onSearchMicPrintable =', "if ($('pwModal').classList.contains('open'))");
+  const space = ui.split('\n').find(line => line.includes("k === ' '") && line.includes('S.musicCur') && line.includes('musicToggle()'));
+  assert.ok(space);
+  const route = new Function('S', 'document', '$', 'k', 'e', 'musicToggle',
+    filter + '\n' + space + '\nreturn "continue";');
+  const mic = { classList: { contains: () => false } };
+  const other = { classList: { contains: () => false } };
+  const key = (k, focused = true, mods = {}) => route({ view: 'search', musicCur: {} },
+    { activeElement: focused ? mic : other }, id => id === 'micBtn' ? mic : other, k, mods, () => 'toggle');
+  for (const k of 'FWZfwz0123456789[] A') assert.equal(key(k), 'continue', k);
+  assert.equal(key(' ', false), 'toggle');
+  assert.equal(key('f', false), undefined);
+  assert.equal(key('w', true, { ctrlKey: true }), undefined);
+  assert.equal(key('ChannelUp'), undefined);
+});
+
 function words(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
 }

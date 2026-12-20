@@ -77,10 +77,14 @@ final class IOSMediaSessionController {
         }
     }
 
+    func invalidateAudioSession() {
+        isActive = false
+    }
+
     private func activateAudioSessionIfNeeded() {
-        guard !isActive else { return }
+        let session = AVAudioSession.sharedInstance()
+        guard !isActive || session.category != .playback else { return }
         do {
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
             try session.setActive(true)
             isActive = true
@@ -326,6 +330,7 @@ final class IOSVoiceSearchController {
         recognitionTask?.cancel()
         recognitionTask = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
     }
 
     deinit {

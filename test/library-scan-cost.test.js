@@ -185,7 +185,7 @@ test('the scan reads file sizes without holding the server: a slow size read on 
     const t0 = Date.now();
     const server = await httpJson(srv.port, 'GET', '/api/server', null);
     assert.strictEqual(server.status, 200);
-    assert.ok(Date.now() - t0 < 1000, 'the server answers while a size read is still pending');
+    assert.ok(Date.now() - t0 < 1000, 'the server answers promptly while a size read is still pending');
     const mid = await httpJson(srv.port, 'GET', `/api/libraries/${id}/scanstatus`, null, admin);
     assert.ok(mid.json.running, 'the scan is still waiting on the size read');
     release();

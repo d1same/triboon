@@ -24,21 +24,38 @@ const NAMES = [
   // Brief 143: the gate asks which way this play can show a file track.
   'fileSubTransport', 'fileSubUsable', 'fileSubSideCodec', 'fileSubAll',
 ];
-function load(uiPath, env) {
+const COMPILED_CACHE = new Map();
+function compileUi(uiPath) {
+  const st = fs.statSync(uiPath);
+  const cacheKey = `${uiPath}:${st.mtimeMs}:${st.size}`;
+  const hit = COMPILED_CACHE.get(cacheKey);
+  if (hit) return hit;
   const ui = fs.readFileSync(uiPath, 'utf8');
   const srcs = [];
-  for (const n of NAMES) { const s = fnSource(ui, n); if (s) srcs.push(s); }
-  const body = `${srcs.join('\n')}\nreturn { ${NAMES.filter((n) => fnSource(ui, n)).join(', ')} };`;
-  return new Function('S', 'localStorage', 'clientCaps', 'currentPlayerKind', 'prefLang', 'prefCcStyle', 'langCode', 'langName',
+  const found = [];
+  for (const n of NAMES) {
+    const s = fnSource(ui, n);
+    if (s) { srcs.push(s); found.push(n); }
+  }
+  const body = `${srcs.join('\n')}\nreturn { ${found.join(', ')} };`;
+  const factory = new Function('S', 'localStorage', 'clientCaps', 'currentPlayerKind', 'prefLang', 'prefCcStyle', 'langCode', 'langName',
     'subtitleListConfident', 'bestSubtitleVariantRel', 'subtitleMiss', 'LANG_3TO2', 'subChoiceKey', 'loadSubChoice', 'profilePrefKey',
-    'prefAudioLang', 'audioLangKey', 'subtitleImdbId', 'loadSubChoiceLabel', 'SERVER_SUBTITLE_EXTRACTION_ROWS', 'LANG_NAMES', 'FORCED_RIDE_MODE', body)(
+    'prefAudioLang', 'audioLangKey', 'subtitleImdbId', 'loadSubChoiceLabel', 'SERVER_SUBTITLE_EXTRACTION_ROWS', 'LANG_NAMES', 'FORCED_RIDE_MODE', body);
+  const forcedRideMode = (ui.match(/^const FORCED_RIDE_MODE = '([a-z-]+)';$/m) || [])[1] || 'always';
+  const entry = { factory, forcedRideMode };
+  COMPILED_CACHE.set(cacheKey, entry);
+  return entry;
+}
+function load(uiPath, env) {
+  const { factory, forcedRideMode } = compileUi(uiPath);
+  return factory(
     env.S, env.localStorage, env.clientCaps, env.currentPlayerKind, env.prefLang, () => env.ccStyle || 'dialogue',
     (l) => String(l || '').toLowerCase(), // like the page: "en" stays "en", "eng" stays "eng"
     (l) => ({ eng: 'English', fra: 'French', jpn: 'Japanese', kor: 'Korean' })[String(l || '').toLowerCase()] || String(l || ''),
     () => true, (l) => `os:${l}:best`, () => '', { eng: 'en', fra: 'fr', fre: 'fr', jpn: 'ja', kor: 'ko', chi: 'zh' }, () => 'k', () => env.saved || '',
     (n) => `triboon.${n}`, () => env.alang || '', null, () => 'tt0000001',
     () => env.label || '', false, { eng: 'English', fre: 'French', jpn: 'Japanese', kor: 'Korean' },
-    ((ui.match(/^const FORCED_RIDE_MODE = '([a-z-]+)';$/m) || [])[1] || 'always'));
+    forcedRideMode);
 }
 function scenario(uiPath, sc) {
   const store = { 'triboon.subtitleMode': sc.mode === 'always' ? 'always' : 'manual' };

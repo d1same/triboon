@@ -17,6 +17,14 @@ const ACTIVE_CERT_STATES = new Set([
   'Published',
 ]);
 
+const FAILED_SUBMISSION_STATES = new Set([
+  'CommitFailed',
+  'PreProcessingFailed',
+  'CertificationFailed',
+  'ReleaseFailed',
+  'PublishingFailed',
+]);
+
 function isActiveCertificationState(status) {
   return ACTIVE_CERT_STATES.has(String(status || '').trim());
 }
@@ -56,6 +64,7 @@ function parseArgs(argv) {
     clientSecret: process.env.MS_STORE_CLIENT_SECRET || '',
     msixPath: '',
     commit: true,
+    replaceDraft: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -66,6 +75,7 @@ function parseArgs(argv) {
     else if (a === '--client-secret') out.clientSecret = next();
     else if (a === '--msix') out.msixPath = next();
     else if (a === '--draft-only') out.commit = false;
+    else if (a === '--replace-draft') out.replaceDraft = true;
   }
   return out;
 }
@@ -99,11 +109,20 @@ function createSubmissionZip(msixPath) {
   const zipPath = path.join(dir, `${base}.submission.zip`);
   if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
   if (process.platform === 'win32') {
-    execFileSync('pwsh', [
+    const psArgs = [
       '-NoProfile',
       '-Command',
       `Compress-Archive -LiteralPath '${absMsix.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`,
-    ], { stdio: 'inherit' });
+    ];
+    try {
+      execFileSync('pwsh', psArgs, { stdio: 'inherit' });
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        execFileSync('powershell', psArgs, { stdio: 'inherit' });
+      } else {
+        throw err;
+      }
+    }
   } else {
     execFileSync('zip', ['-j', zipPath, absMsix], { stdio: 'inherit' });
   }
@@ -130,15 +149,29 @@ async function publishMsix(opts) {
   const pending = appRes.json.pendingApplicationSubmission;
   if (pending && pending.id) {
     const pendSub = await fetchJson(`${API_BASE}/${appId}/submissions/${pending.id}`, { headers: authHeader });
-    const st = pendSub.json && pendSub.json.status;
+    if (!pendSub.ok || !pendSub.json) {
+      throw new Error(`Fetch pending Microsoft Store submission ${pending.id} failed (${pendSub.status}): ${pendSub.text}`);
+    }
+    const st = String(pendSub.json.status || '').trim();
+    if (!st) {
+      throw new Error(`Pending Microsoft Store submission ${pending.id} returned missing status; refusing to delete unknown submission.`);
+    }
     if (isActiveCertificationState(st)) {
       console.log(`::notice::Microsoft Store submission ${pending.id} is currently in "${st}". Microsoft only allows one active submission at a time; skipping upload until certification finishes.`);
       return { skipped: true, reason: st, submissionId: pending.id };
     }
-    if (st === 'CommitFailed' && pendSub.json && pendSub.json.statusDetails) {
+    const replaceable = !!(opts.replaceDraft && (st === 'PendingCommit' || FAILED_SUBMISSION_STATES.has(st)));
+    if (st === 'PendingCommit' && !opts.replaceDraft) {
+      console.log(`::notice::Microsoft Store submission ${pending.id} is an existing draft (PendingCommit); skipping to avoid deleting manual Partner Center edits (pass --replace-draft to override).`);
+      return { skipped: true, reason: 'PendingCommit', submissionId: pending.id };
+    }
+    if (st === 'CommitFailed' && pendSub.json.statusDetails) {
       console.log(`Previous submission ${pending.id} CommitFailed details: ${JSON.stringify(pendSub.json.statusDetails)}`);
     }
-    console.log(`Deleting existing draft submission ${pending.id} (status=${st || 'PendingCommit'}) before creating fresh clone...`);
+    if (!replaceable) {
+      throw new Error(`Pending Microsoft Store submission ${pending.id} has unexpected status "${st}"; refusing to delete (pass --replace-draft to override failed drafts).`);
+    }
+    console.log(`Deleting existing draft submission ${pending.id} (status=${st}) before creating fresh clone...`);
     const delRes = await fetchJson(`${API_BASE}/${appId}/submissions/${pending.id}`, {
       method: 'DELETE',
       headers: authHeader,
@@ -162,56 +195,72 @@ async function publishMsix(opts) {
   const sub = createRes.json;
   const subId = sub.id;
   const uploadUrl = sub.fileUploadUrl;
-  if (!uploadUrl) {
-    throw new Error(`Submission ${subId} did not return a fileUploadUrl`);
-  }
   console.log(`Created Partner Center submission ${subId}`);
 
-  // 3. Update submission metadata to replace previous MSIX packages with the new one
-  const updatedPayload = prepareSubmissionPayload(sub, msixName);
-  const putRes = await fetchJson(`${API_BASE}/${appId}/submissions/${subId}`, {
-    method: 'PUT',
-    headers: { ...authHeader, 'Content-Type': 'application/json' },
-    body: JSON.stringify(updatedPayload),
-  });
-  if (!putRes.ok) {
-    throw new Error(`Update submission ${subId} failed (${putRes.status}): ${putRes.text}`);
-  }
-
-  // 4. Zip MSIX and upload to Azure Blob SAS URL
-  const zipPath = createSubmissionZip(opts.msixPath);
   try {
-    const zipBytes = fs.readFileSync(zipPath);
-    console.log(`Uploading ${msixName} zip (${(zipBytes.length / 1024 / 1024).toFixed(2)} MB) to Partner Center blob storage...`);
-    const blobRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: {
-        'x-ms-blob-type': 'BlockBlob',
-        'Content-Type': 'application/zip',
-      },
-      body: zipBytes,
-    });
-    if (!blobRes.ok) {
-      throw new Error(`Azure Blob upload failed (${blobRes.status}): ${await blobRes.text()}`);
+    if (!uploadUrl) {
+      throw new Error(`Submission ${subId} did not return a fileUploadUrl`);
     }
-  } finally {
-    if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-  }
 
-  // 5. Commit submission for certification
-  if (opts.commit) {
-    const commitRes = await fetchJson(`${API_BASE}/${appId}/submissions/${subId}/commit`, {
-      method: 'POST',
-      headers: authHeader,
+    // 3. Update submission metadata to replace previous MSIX packages with the new one
+    const updatedPayload = prepareSubmissionPayload(sub, msixName);
+    const putRes = await fetchJson(`${API_BASE}/${appId}/submissions/${subId}`, {
+      method: 'PUT',
+      headers: { ...authHeader, 'Content-Type': 'application/json' },
+      body: JSON.stringify(updatedPayload),
     });
-    if (!commitRes.ok) {
-      throw new Error(`Commit submission ${subId} failed (${commitRes.status}): ${commitRes.text}`);
+    if (!putRes.ok) {
+      throw new Error(`Update submission ${subId} failed (${putRes.status}): ${putRes.text}`);
     }
-    console.log(`Committed Microsoft Store submission ${subId} (${msixName}) for certification!`);
-  } else {
-    console.log(`Saved Microsoft Store draft submission ${subId} (${msixName}) without committing.`);
+
+    // 4. Zip MSIX and upload to Azure Blob SAS URL
+    const zipPath = createSubmissionZip(opts.msixPath);
+    try {
+      const zipBytes = fs.readFileSync(zipPath);
+      console.log(`Uploading ${msixName} zip (${(zipBytes.length / 1024 / 1024).toFixed(2)} MB) to Partner Center blob storage...`);
+      const blobRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: {
+          'x-ms-blob-type': 'BlockBlob',
+          'Content-Type': 'application/zip',
+        },
+        body: zipBytes,
+      });
+      if (!blobRes.ok) {
+        throw new Error(`Azure Blob upload failed (${blobRes.status}): ${await blobRes.text()}`);
+      }
+    } finally {
+      if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+    }
+
+    // 5. Commit submission for certification
+    if (opts.commit) {
+      const commitRes = await fetchJson(`${API_BASE}/${appId}/submissions/${subId}/commit`, {
+        method: 'POST',
+        headers: authHeader,
+      });
+      if (!commitRes.ok) {
+        throw new Error(`Commit submission ${subId} failed (${commitRes.status}): ${commitRes.text}`);
+      }
+      console.log(`Committed Microsoft Store submission ${subId} (${msixName}) for certification!`);
+    } else {
+      console.log(`Saved Microsoft Store draft submission ${subId} (${msixName}) without committing.`);
+    }
+    return { skipped: false, submissionId: subId, msixName, committed: opts.commit };
+  } catch (err) {
+    // Best-effort cleanup of the fresh draft created by THIS run so a mid-upload failure
+    // does not leave an empty Partner Center draft blocking subsequent releases.
+    try {
+      const cleanRes = await fetchJson(`${API_BASE}/${appId}/submissions/${subId}`, {
+        method: 'DELETE',
+        headers: authHeader,
+      });
+      if (cleanRes.ok) {
+        console.log(`Cleaned up incomplete Microsoft Store draft submission ${subId} after error.`);
+      }
+    } catch {}
+    throw err;
   }
-  return { skipped: false, submissionId: subId, msixName, committed: opts.commit };
 }
 
 if (require.main === module) {

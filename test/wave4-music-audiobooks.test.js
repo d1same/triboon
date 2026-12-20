@@ -10,6 +10,218 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// Run the actual browser handlers with deferred media/network completions, without a live account.
+const audioUiSource = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+function audioHandlers(names, deps) {
+  const src = audioUiSource;
+  const defs = names.map((name) => {
+    const at = src.indexOf('function ' + name + '(');
+    assert.ok(at >= 0, name);
+    return src.slice(src.lastIndexOf('\n', at) + 1, src.indexOf('\n}', at) + 2);
+  });
+  return new Function(...Object.keys(deps), defs.join('\n') + '\nreturn {' + names.join(',') + '};')(...Object.values(deps));
+}
+
+test('audio handoff: stop cancels a pending skip, late mix and stale play rejection', async () => {
+  const S = { view: 'music', musicQueue: [{}, {}], musicCur: {}, musicIdx: 0 };
+  const noop = () => {};
+  const mix = Promise.withResolvers(), play = Promise.withResolvers();
+  const events = [], timers = new Set();
+  const el = { classList: { add: noop, remove: noop } };
+  const h = audioHandlers(['safeMusicPlay', 'finalizeMusicTrackFailure', 'startMusicFeed', 'closeMusicPlayer'], {
+    S, $: () => el, document: { body: el }, mAudio: { play: () => play.promise, pause: noop, removeAttribute: noop, load: noop },
+    api: () => mix.promise, toast: (msg) => events.push(msg), setPlayIcon: () => events.push('icon'),
+    setTimeout: (cb) => { timers.add(cb); return cb; }, clearTimeout: (cb) => timers.delete(cb),
+    musicNext: () => events.push('skip'), playMusic: () => events.push('mix'),
+    clearMusicSleep: noop, clearMusicMediaSession: noop, markMusicCur: noop,
+  });
+  h.safeMusicPlay();
+  const loading = h.startMusicFeed({ query: 'mix' });
+  h.finalizeMusicTrackFailure();
+  assert.equal(timers.size, 1);
+  h.closeMusicPlayer();
+  events.length = 0;
+  for (const fire of timers) fire();
+  play.reject(new Error('late failure'));
+  mix.resolve({ results: [{}] });
+  await loading;
+  assert.deepEqual(events, []);
+  assert.equal(S.musicQueue.length, 0);
+});
+
+test('audio handoff: next joins playlist prefetch in background and respects user track changes', async () => {
+  for (const changed of [false, true]) {
+    const tracks = [{}], page = Promise.withResolvers();
+    const S = { view: 'music', musicPlaylist: { tracks, hasMore: true, offset: 1 }, musicQueue: tracks, musicIdx: 0, _musicPlayTicket: 1 };
+    let requests = 0, advanced = 0;
+    const h = audioHandlers(['loadMusicPlaylistPage', 'musicQueueCanExtend', 'extendMusicQueueThenNext'], {
+      S, MUSIC_PAGE_SIZE: 1, api: () => { requests++; return page.promise; }, $: () => null,
+      musicNext: () => advanced++, toast: assert.fail,
+    });
+    const warming = h.loadMusicPlaylistPage();
+    assert.equal(h.musicQueueCanExtend(tracks), true);
+    S.view = 'home';
+    const next = h.extendMusicQueueThenNext(true);
+    if (changed) S._musicPlayTicket++;
+    page.resolve({ results: [{}] });
+    await Promise.all([warming, next]);
+    assert.equal(requests, 1);
+    assert.equal(tracks.length, 2);
+    assert.equal(advanced, changed ? 0 : 1);
+  }
+});
+
+test('audio handoff: opening Music home preserves a playing playlist, manual play enables stream refresh', async () => {
+  const tracks = [{}];
+  const S = { musicQueue: tracks, musicPlaylist: { tracks, hasMore: true }, _musicAutoplayWanted: false };
+  const h = audioHandlers(['showMusicHome', 'musicQueueCanExtend', 'safeMusicPlay'], {
+    S, $: () => ({ classList: { remove() {} } }), syncMusicClear() {}, mAudio: { play: async () => {} },
+  });
+  h.showMusicHome();
+  assert.equal(h.musicQueueCanExtend(tracks), true);
+  await h.safeMusicPlay();
+  assert.equal(S._musicAutoplayWanted, true);
+});
+
+test('audio handoff: chapter zero overrides resume and a changed book releases the late mount', async () => {
+  const AB = { asin: 'A', detailReq: 1 }, mount = Promise.withResolvers(), released = [];
+  let resumes = 0, requested = 0;
+  const h = audioHandlers(['abStartPlay'], {
+    AB, S: { view: 'audiobooks' }, $: () => ({ classList: { contains: () => true } }),
+    captureOwner: () => ({ same: () => true }), abHasExternalSources: () => true,
+    abResumePos: async () => { resumes++; return 90; },
+    api: () => { requested++; return mount.promise; }, releasePlaybackSession: (sid) => released.push(sid),
+  });
+  const playing = h.abStartPlay({ title: 'A' }, null, 0);
+  await Promise.resolve();
+  assert.equal(requested, 1);
+  AB.asin = 'B';
+  AB.detailReq++;
+  mount.resolve({ sessionId: 'A-session' });
+  await playing;
+  assert.equal(resumes, 0);
+  assert.deepEqual(released, ['A-session']);
+  assert.equal(AB.now, undefined);
+});
+
+test('audio handoff: cancelling public audio during resume preserves the previous book', async () => {
+  const previous = { book: { title: 'Current' } }, AB = { now: previous, sessionId: 'current' };
+  const S = { view: 'audiobooks' }, resume = Promise.withResolvers(), released = [];
+  const h = audioHandlers(['abPlayPubaudio'], {
+    AB, S, $: () => ({ classList: { contains: () => false } }), toast: () => {},
+    api: async () => ({ tracks: [{ url: 'file' }] }), abResumePos: () => resume.promise,
+    releasePlaybackSession: (sid) => released.push(sid),
+  });
+  const playing = h.abPlayPubaudio({ title: 'New', source: 'free', id: '1' });
+  await Promise.resolve();
+  S.view = 'home';
+  resume.resolve({ track: 0 });
+  await playing;
+  assert.equal(AB.now, previous);
+  assert.deepEqual(released, []);
+});
+
+test('audio handoff: D-pad can reach mini Stop and return to covers, yielding to fullscreen music', () => {
+  let focus = 'abMini', musicOpen = false;
+  const clicked = [];
+  const h = audioHandlers(['abHandleKey'], {
+    AB: { zone: 'abMini' }, S: { view: 'audiobooks' },
+    $: (id) => ({ id, click: () => clicked.push(id), classList: { contains: (c) =>
+      c === 'focus' ? focus === id : (id === 'abMini' && c === 'show') || (id === 'musicNow' && musicOpen) } }),
+    applyFocus: (el) => { focus = el.id; }, restoreAbSelection: () => { focus = 'cover'; },
+  });
+  const key = (k) => h.abHandleKey({ preventDefault() {}, stopPropagation() {} }, k);
+  for (const k of ['ArrowRight', 'ArrowRight', 'ArrowLeft', 'Enter', 'ArrowRight', 'Enter']) assert.equal(key(k), true);
+  assert.deepEqual(clicked, ['abMiniPlay', 'abMiniStop']);
+  assert.equal(focus, 'cover');
+  musicOpen = true;
+  assert.equal(key('ArrowRight'), false);
+});
+
+test('audio handoff: desktop shortcuts seek once, TV arrows navigate and seek ten seconds only on the slider', () => {
+  const audio = { currentTime: 60, duration: 300 };
+  const AB = { pZone: 'transport', pIdx: 2 };
+  let tv = false, desktop;
+  const document = { addEventListener: (key, handler) => { desktop = handler; } };
+  const $ = (id) => id === 'abAudio' ? audio : { classList: { contains: () => id === 'abPlayer' } };
+  const abIsTv = () => tv;
+  const at = audioUiSource.indexOf("document.addEventListener('keydown'", audioUiSource.indexOf('// Desktop/browser keyboard shortcuts while the audiobook'));
+  const end = audioUiSource.indexOf('\n  });', at);
+  assert.ok(at > 0 && end > at);
+  new Function('document', '$', 'abIsTv', 'audio', audioUiSource.slice(at, end + 6))(document, $, abIsTv, audio);
+  const h = audioHandlers(['abHandleKey', 'abPlayerKey'], {
+    AB, $, abIsTv, AB_TRANSPORT: ['prev', 'back', 'play', 'forward', 'next'],
+    abPlayerFocus: (zone, idx) => { AB.pZone = zone; AB.pIdx = idx; },
+  });
+  const key = (key) => {
+    let prevented = false;
+    const e = { key, preventDefault() { prevented = true; }, stopPropagation() {} };
+    assert.equal(h.abHandleKey(e, key), true);
+    desktop(e);
+    return prevented;
+  };
+  assert.equal(key('Tab'), false);
+  assert.equal(key('Enter'), false);
+  key('ArrowUp');
+  key('ArrowRight');
+  assert.deepEqual([audio.currentTime, AB.pZone, AB.pIdx], [90, 'transport', 2]);
+  tv = true;
+  key('ArrowRight');
+  assert.deepEqual([audio.currentTime, AB.pIdx], [90, 3]);
+  key('ArrowUp');
+  key('ArrowRight');
+  assert.deepEqual([audio.currentTime, AB.pZone], [100, 'seek']);
+});
+
+test('audio handoff: DOM media keys route to active audiobook even before the native session starts', () => {
+  const calls = [], AB = { now: {} };
+  const h = audioHandlers(['musicTransport', 'abNativeTransport'], {
+    S: {}, AB, $: () => ({ play: async () => calls.push('play'), pause: () => calls.push('pause') }),
+    abJumpChapter: (dir) => calls.push(dir), stopAudiobook: () => { calls.push('stop'); AB.now = null; },
+  });
+  for (const action of ['play', 'pause', 'next', 'prev', 'stop']) assert.equal(h.musicTransport(action), true);
+  assert.equal(h.musicTransport('next'), false);
+  assert.deepEqual(calls, ['play', 'pause', 1, -1, 'stop']);
+});
+
+test('audio handoff: rapid chapter changes keep only one metadata handler and cannot seek a new book', async () => {
+  const pending = Promise.withResolvers(), listeners = new Set();
+  const audio = { currentTime: 0, play: () => pending.promise,
+    addEventListener: (type, fn) => listeners.add(fn), removeEventListener: (type, fn) => listeners.delete(fn) };
+  const AB = { now: { multi: true, tracks: [{ url: 'first' }, { url: 'second' }] } };
+  const h = audioHandlers(['abLoadTrack', 'abClearPendingSeek'], {
+    AB, $: (id) => id === 'abAudio' ? audio : {}, abTrackLabel: () => '', updateAbMini() {},
+  });
+  for (let i = 0; i < 50; i++) h.abLoadTrack(i % 2, 90);
+  assert.equal(listeners.size, 1);
+  AB.now = { multi: false };
+  h.abClearPendingSeek();
+  pending.resolve();
+  await pending.promise;
+  assert.equal(listeners.size, 0);
+  assert.equal(audio.currentTime, 0);
+});
+
+test('audio handoff: genre navigation and asynchronously inserted shelves honor the visible selection', () => {
+  let focused = null, clicked = null;
+  const el = (id) => ({ id, dataset: {}, click() { clicked = id; }, classList: { contains: (c) => c === 'focus' && focused && focused.id === id } });
+  const chips = [el('all'), el('history')], cards = [el('inserted'), el('original')];
+  chips[0].nextElementSibling = chips[1];
+  const AB = { zone: 'abSearch', focusIdx: 0 }, search = el('abSearch'), document = { activeElement: search };
+  const bar = { offsetParent: {}, querySelector: (q) => q.endsWith('.focus') ? focused : chips[0] };
+  const $ = (id) => id === 'abSearch' ? search : id === 'abGenres' ? bar : el(id);
+  const h = audioHandlers(['abHandleKey', 'abFocusGenre'], {
+    AB, S: { view: 'audiobooks' }, document, $, abBrowseCards: () => cards,
+    applyFocus: (item) => { focused = item; document.activeElement = null; },
+  });
+  const key = (k) => h.abHandleKey({ preventDefault() {}, stopPropagation() {} }, k);
+  for (const k of ['ArrowDown', 'ArrowRight', 'Enter']) assert.equal(key(k), true);
+  assert.equal(clicked, 'history');
+  AB.zone = 'ab'; focused = cards[1];
+  assert.equal(key('Enter'), true);
+  assert.equal(clicked, 'original');
+});
+
 test('wave4: scoreAudiobook honors health verdicts and disqualifies 7z/iso containers', () => {
   const ranked = rankAudiobooks([
     { name: 'Author - Book [M4B] Unabridged', sizeBytes: 400e6, health: 'missing' },

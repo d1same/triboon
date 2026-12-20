@@ -17,6 +17,7 @@ const { getNzbStore } = require('./nzb-store');
 const { getSegmentDisk } = require('./segment-cache');
 const { runByteCheck } = require('./byte-check');
 const episodeOrder = require('./episode-order');
+const { episodeInfo } = require('./nzb');
 const { HttpRangeVfs } = require('./http-vfs');
 const { checkDebridCachedDetailed, searchTorBox, searchDebridCloud, resolveDebridCandidate, canWarmDebridWithoutCloudClutter } = require('./debrid');
 const { searchBuiltInTorrents, hasEnabledBuiltInSource, normalizeBuiltInTorrentConfig } = require('./torrents');
@@ -37,7 +38,7 @@ function foldDiacritics(s) {
 }
 
 // Split a search query into title words + structured parts (year, SxxEyy).
-function tokenizeWanted(q) {
+function tokenizeWanted(q, seriesYear) {
   const out = { words: [], year: null, s: null, e: null };
   // Catalog titles spell "&" but scene names spell "and" (Law & Order → Law.and.Order) — the "&"
   // produced NO token, so `law, order` could never consecutively match `law, and, order` and whole
@@ -55,7 +56,9 @@ function tokenizeWanted(q) {
     const t = toks[i];
     const m = /^s(\d{1,2})e(\d{1,3})$/.exec(t);
     if (m) { out.s = +m[1]; out.e = +m[2]; continue; }
-    if (i === lastYearIdx) { out.year = +t; continue; }
+    // "Space: 1999" first aired in 1975. A year in a series title is part of
+    // the title when the catalog already supplied a different first-air year.
+    if (i === lastYearIdx && (!seriesYear || +t === +seriesYear)) { out.year = +t; continue; }
     // Apostrophes vanish in scene names ("Dont") but every OTHER separator becomes a word break —
     // fusing "spider-noir" into "spidernoir" could never match "Spider.Noir.S01E01" (release names
     // normalize all punctuation to spaces), so the title was unfindable.
@@ -133,10 +136,10 @@ function episodeOrdinalAlias(unique) {
   return unique;
 }
 
-function parseWantedTitle(q) {
+function parseWantedTitle(q, seriesYear) {
   const raw = String(q || '');
-  const out = tokenizeWanted(raw);
-  out.aliasWords = aliasWordsIfSafe(out, episodeOrdinalAlias(tokenizeWanted(catalogUniqueRaw(raw))));
+  const out = tokenizeWanted(raw, seriesYear);
+  out.aliasWords = aliasWordsIfSafe(out, episodeOrdinalAlias(tokenizeWanted(catalogUniqueRaw(raw), seriesYear)));
   out.branded = out.aliasWords.length > 0;
   return out;
 }
@@ -160,13 +163,8 @@ function isEpisodeCollectionName(name, wantedEpisode) {
   const s = Number(wantedEpisode && wantedEpisode.s);
   const e = Number(wantedEpisode && wantedEpisode.e);
   if (!Number.isInteger(s) || s < 0 || !Number.isInteger(e) || e <= 0) return false;
-  const norm = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-  const range = /\bs0?(\d{1,2})e0?(\d{1,3})\s*e0?(\d{1,3})\b/.exec(norm);
-  const inMultiEpisodeRange = !!(range && +range[1] === s
-    && +range[2] < +range[3] && +range[2] <= e && e <= +range[3]);
-  const seasonToken = new RegExp(`\\b(s0?${s}|season\\s?0?${s})\\b`).test(norm);
-  const anyEpisodeToken = /\b(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)\s?\d{1,3}|e\d{1,3})\b/.test(norm);
-  return inMultiEpisodeRange || (seasonToken && !anyEpisodeToken);
+  const info = episodeInfo(name, s, e);
+  return info.pack || (info.matched && info.multiple);
 }
 
 // NZB XML and health verdicts are release-wide, but a mounted virtual file is not: one season-pack
@@ -176,12 +174,27 @@ function mountIdentity(candidate, mountOpts = {}) {
   const we = mountOpts && mountOpts.wantedEpisode;
   const s = Number(we && we.s), e = Number(we && we.e);
   const hasEpisode = Number.isInteger(s) && s >= 0 && Number.isInteger(e) && e > 0;
+  const eTo = hasEpisode && Number.isInteger(Number(we && we.eTo)) ? Number(we.eTo) : 0;
+  const rawIdx = candidate ? candidate.fileIdx : null;
+  const fileIdx = rawIdx !== null && rawIdx !== undefined && rawIdx !== '' && typeof rawIdx !== 'boolean'
+    && Number.isInteger(Number(rawIdx)) && Number(rawIdx) >= 0 ? Number(rawIdx) : '';
+  const fileHint = candidate && candidate.fileHint ? String(candidate.fileHint).trim().toLowerCase() : '';
+  // Always scope non-episode Debrid mounts by wantedTitle/wantedYear (even when fileHint or fileIdx
+  // is present) so a stale/unmatched hint on a multi-movie pack can never alias Movie A onto Movie B (Issue 01).
+  const isDebridMovie = !hasEpisode && candidate && candidate.sourceKind === 'debrid';
+  const wantedTitle = isDebridMovie ? String((mountOpts && mountOpts.wantedTitle) || '').trim().toLowerCase() : '';
+  const wantedYear = isDebridMovie ? String((mountOpts && mountOpts.wantedYear) || '') : '';
   return JSON.stringify([
     String(candidate && candidate.nzbUrl || ''),
     hasEpisode ? 1 : 0, // keep a movie distinct from S00E00-like/default numeric sentinels
     hasEpisode ? s : 0,
     hasEpisode ? e : 0,
+    eTo,
     mountOpts && mountOpts.audiobook ? 1 : 0,
+    fileIdx,
+    fileHint,
+    wantedTitle,
+    wantedYear,
   ]);
 }
 // What may legally follow the title in a scene name: year, SxxEyy/NxMM, resolution, source/
@@ -258,6 +271,16 @@ function shortTitleQuery(paramsQ, wanted) {
   return q && q.toLowerCase() !== current.toLowerCase() ? q : '';
 }
 
+// Use the same number on the wire and in the verifier, including fallback searches.
+// The structured selection may have changed seasons or been translated to air order.
+function episodeQueryFor(params) {
+  const q = String(params.q || '').trim();
+  const we = wantedEpisodeOf(params);
+  if (!we || params.season == null || params.season === '') return q;
+  const se = `S${String(we.s).padStart(2, '0')}E${String(we.e).padStart(2, '0')}`;
+  const token = /\b(?:S\d{1,2}[ ._-]*E\d{1,3}(?:\s*-?\s*E\d{1,3})*|\d{1,2}x\d{1,3})\b/i;
+  return token.test(q) ? q.replace(token, se) : `${q} ${se}`.trim();
+}
 function sanitizeIndexerQuery(q) {
   return foldDiacritics(String(q || '')).replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
@@ -624,6 +647,7 @@ function releaseMatches(name, wanted, opts = {}) {
       .replace(/\bu\.s\b/g, 'us').replace(/\bu\.k\b/g, 'uk')
       .replace(/['’`]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ') + ' ');
   const toks = norm.trim().split(' ');
+  let yearText = norm;
   if (wanted.words.length) {
     const variants = [wanted.words];
     if (wanted.aliasWords && wanted.aliasWords.length) variants.push(wanted.aliasWords);
@@ -640,11 +664,16 @@ function releaseMatches(name, wanted, opts = {}) {
     for (const words of variants) {
       const ti = titleWordsMatchFromStart(toks, words, matchOpts);
       if (ti < 0) continue;
-      const after = toks[ti];
+      // An explicit edition still disambiguates when the release puts its year first.
+      const after = wanted.s !== null && /^(?:19|20)\d{2}$/.test(toks[ti]) && sceneCountry(toks[ti + 1])
+        ? toks[ti + 1] : toks[ti];
       if (after !== undefined && (COUNTRY_EDITION.has(after) || after === 'gb')) {
         if (!countryTagMatches(after, wanted, words)) continue;
         sawCountry = true;
       } else if (after !== undefined && !STRUCTURAL_AFTER_TITLE.test(after)) continue;
+      if (wanted.s !== null && wanted.year && words.some((w) => /^(?:19|20)\d{2}$/.test(w))) {
+        yearText = toks.slice(ti).join(' ');
+      }
       matched = true;
       break;
     }
@@ -652,43 +681,19 @@ function releaseMatches(name, wanted, opts = {}) {
     if (!sawCountry && !untaggedEditionOk(norm, wanted, opts)) return false;
   }
   if (wanted.s !== null) {
-    const s = wanted.s, e = wanted.e;
-    const exact = new RegExp(`\\b(s0?${s}\\s?e0?${e}|${s}x0?${e})\\b`);
-    if (!exact.test(norm)) {
-      // Not the exact episode — but ACCEPT a source that CONTAINS it, so a show only posted as a whole
-      // season still plays (the mount then selects the episode file). Two forms, both keeping the season
-      // EXACT (s0?2 never matches s03) and still rejecting a DIFFERENT single episode:
-      //  - a multi-episode RANGE covering it: S02E01-E08 → norm "s02e01 e08" (the 'e' prefix on the
-      //    second number is what distinguishes a real range from a trailing "1080p"); and
-      //  - a whole-season PACK: the exact season token with NO single-episode token anywhere.
-      // Two or more episodes in one file: S02E01-E08 (a range) or S01E01E02E03 (a glued list).
-      const range = /\bs0?(\d{1,2})((?:\s*e0?\d{1,3}){2,})\b/.exec(norm);
-      const rangeEps = range ? [...range[2].matchAll(/e0?(\d{1,3})/g)].map((m) => +m[1]) : [];
-      // Glued (S01E01E03) is a LIST of episodes; spaced (S02E01 E08, from a hyphen) is a RANGE.
-      const gluedList = range ? !/\s/.test(range[2]) : false;
-      const inRange = !!(range && +range[1] === s && rangeEps.length >= 2
-        && (rangeEps.includes(e) || (!gluedList && rangeEps.length === 2 && rangeEps[0] <= e && e <= rangeEps[1])));
-      const seasonToken = new RegExp(`\\b(s0?${s}|season\\s?0?${s})\\b`).test(norm);
-      // DETACHED episode: season and episode split by other tokens ("S02 720p E05", "S02 Episode 5").
-      // Accept ONLY when the standalone episode number is the WANTED one — a DIFFERENT detached episode
-      // ("S02 720p E07") must NOT slip through the pack reading below and auto-play the wrong episode.
-      const detachedExact = seasonToken && new RegExp(`\\b(e0?${e}|(?:ep|episode)\\s?0?${e})\\b`).test(norm);
-      // Any single-episode marker — glued, spaced, verbose ("Episode 7"/"EP07"), OR a standalone "E##" —
-      // disqualifies the whole-season-PACK reading, so a different single episode is never mistaken for a
-      // pack. (Keep the ep-marker forms in sync with scoring.js isSeasonPack.)
-      const anyEpToken = /\b(s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)\s?\d{1,3}|e\d{1,3})\b/.test(norm);
-      if (!inRange && !detachedExact && !(seasonToken && !anyEpToken)) return false;
-    }
+    // Only a matching episode/list/range or a whole season can supply this file.
+    const info = episodeInfo(unwrapped, wanted.s, wanted.e);
+    if (!info.matched && !info.pack) return false;
   }
   if (wanted.year) {
-    const years = [...norm.matchAll(/\b(19|20)\d{2}\b/g)].map((m) => +m[0]);
+    const years = [...yearText.matchAll(/\b(19|20)\d{2}\b/g)].map((m) => +m[0]);
     if (years.length) {
       if (wanted.s !== null) {
         // Episode air year AFTER SxxExx (The.Simpsons.S35E05.2024) must not reject a
         // long-running show whose catalog year is first-air (1989). Only a remake-style
         // year BETWEEN title and episode (The.Office.2024.S01E01) is a hard reject —
         // and only on early seasons, where that year is the remake, not the air year.
-        const split = norm.split(/\b(?:s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3})\b/);
+        const split = yearText.split(/\b(?:s\d{1,2}\s?e\d{1,3}|\d{1,2}x\d{1,3})\b/);
         const beforeEp = String(split[0] || '');
         const remakeYears = [...beforeEp.matchAll(/\b(19|20)\d{2}\b/g)].map((m) => +m[0]);
         // Another SHOW with this exact name started at that neighbouring year (Utopia AU 2014 next
@@ -789,16 +794,21 @@ function tallyNamedEpisodes(list, wanted, params, into) {
   const seasonEpisodes = wanted && wanted.seasonEpisodes;
   const s = Number(params && params.season), e = Number(params && params.ep);
   if (!Array.isArray(seasonEpisodes) || !seasonEpisodes.length || !Number.isInteger(s) || !Number.isInteger(e)) return into;
-  const exact = new RegExp(`(?:^|[^a-z0-9])s0?${s}e0?${e}(?![0-9]|e\\d)`, 'i');
   const plain = { ...wanted, episodeTitle: '', otherEpisodeTitles: [] };
   for (const r of list || []) {
     const name = r && r.name;
-    if (!name || !exact.test(String(name).replace(/[._]/g, ' '))) continue;
-    if (!releaseMatches(name, plain)) continue; // another show
+    const info = episodeInfo(name, s, e);
+    if (!info.matched || info.multiple || !releaseQualifies(r, plain, params)) continue;
     const pos = episodeOrder.positionalTitle(name);
     if (!pos.length) continue;
+    const relPart = typeof episodeOrder.releasePartNumber === 'function' ? episodeOrder.releasePartNumber(name) : null;
     for (const row of seasonEpisodes) {
-      if (row && row.name && episodeOrder.titleNames(pos, row.name)) into[row.n] = (into[row.n] || 0) + 1;
+      if (!row || !row.name || !episodeOrder.titleNames(pos, row.name)) continue;
+      if (relPart != null && typeof episodeOrder.partNumber === 'function') {
+        const rowPart = episodeOrder.partNumber(row.name);
+        if (rowPart != null && rowPart !== relPart) continue;
+      }
+      into[row.n] = (into[row.n] || 0) + 1;
     }
   }
   return into;
@@ -1179,6 +1189,10 @@ function streamNeedMbps(vf) {
 
 function mountAheadBytes(vf) {
   if (!vf) return null;
+  if (typeof vf.aheadCacheBytes === 'function') {
+    const a = vf.aheadCacheBytes();
+    if (Number.isFinite(a)) return Math.max(0, a);
+  }
   if (typeof vf.aheadCacheBytes !== 'function' && Number.isFinite(vf.aheadCacheBytes)) {
     return Math.max(0, vf.aheadCacheBytes);
   }
@@ -1923,12 +1937,17 @@ function mountVerdictForError(e) {
   return 'mount-failed';
 }
 
-async function probeFirstArticle(pool, msgId) {
+async function probeFirstArticle(pool, msgId, { priority = 'startup', signal = null } = {}) {
   const ac = new AbortController();
   let timer;
+  const onAbort = () => ac.abort();
+  if (signal) {
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   try {
     return await Promise.race([
-      pool.stat(msgId, 'startup', { signal: ac.signal, throwIfUnreachable: true, parallel: true })
+      pool.stat(msgId, priority, { signal: ac.signal, throwIfUnreachable: true, parallel: priority === 'startup' })
         .then((ok) => ok ? 'present' : 'missing')
         .catch((e) => {
           if (e && e.code === 'ABORT_ERR') return 'timeout';
@@ -1946,6 +1965,7 @@ async function probeFirstArticle(pool, msgId) {
     ]);
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
     ac.abort();
   }
 }
@@ -2401,8 +2421,14 @@ class Pipeline {
               if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
               const h = String(r.infoHash).toLowerCase();
               if (!checkedHashes.has(h)) continue;
-              r._cacheChecked = new Set(detail.checkedTypes);
-              const hitProvs = new Set();
+              const checkedForHash = r._cacheChecked instanceof Set ? new Set(r._cacheChecked) : new Set();
+              if (detail.checkedByProvider instanceof Map) {
+                for (const [ptype, pset] of detail.checkedByProvider.entries()) {
+                  if (pset && pset.has(h)) checkedForHash.add(ptype);
+                }
+              }
+              if (checkedForHash.size) r._cacheChecked = checkedForHash;
+              const hitProvs = new Set(r._cachedOn instanceof Set ? r._cachedOn : []);
               for (const [ptype, pset] of detail.byProvider.entries()) {
                 if (pset.has(h)) hitProvs.add(ptype);
               }
@@ -2425,6 +2451,49 @@ class Pipeline {
     return { newCount, aborted: false };
   }
 
+  _catalogIdentity(params = {}, policy = {}) {
+    const clean = (v) => {
+      const s = String(v ?? '').trim().toLowerCase();
+      return s || '';
+    };
+    const yrRaw = parseInt(params.year || policy.wantedYear, 10);
+    return {
+      imdbid: clean(params.imdbid || policy.imdbid),
+      tvdbid: clean(params.tvdbid || policy.tvdbid),
+      tmdbId: clean(params.tmdbId || policy.catalogTmdbId || policy.tmdbId),
+      year: (Number.isInteger(yrRaw) && yrRaw > 1880 && yrRaw < 2100) ? yrRaw : null,
+      mediaType: clean(params.mediaType || policy.mediaType),
+      originCountry: clean(params.originCountry || policy.originCountry),
+    };
+  }
+
+  _catalogIdentityConflicts(a, b) {
+    if (!a || !b) return false;
+    if (a.imdbid && b.imdbid && a.imdbid !== b.imdbid) return true;
+    if (a.tvdbid && b.tvdbid && a.tvdbid !== b.tvdbid) return true;
+    if (a.tmdbId && b.tmdbId && a.tmdbId !== b.tmdbId) return true;
+    if (a.year && b.year && Math.abs(a.year - b.year) > 1) return true;
+    if (a.mediaType && b.mediaType && a.mediaType !== b.mediaType) return true;
+    if (a.originCountry && b.originCountry && a.originCountry !== b.originCountry) return true;
+    return false;
+  }
+
+  _hasCatalogIds(params = {}, policy = {}) {
+    return !!(params.imdbid || params.tvdbid || params.tmdbId || policy.catalogTmdbId);
+  }
+
+  _enrichedSearchParams(params = {}, policy = {}) {
+    const yrRaw = parseInt(params.year || policy.wantedYear, 10);
+    const year = (Number.isInteger(yrRaw) && yrRaw > 1880 && yrRaw < 2100) ? yrRaw : undefined;
+    const tmdbId = params.tmdbId || policy.catalogTmdbId || undefined;
+    const mediaType = params.mediaType || policy.mediaType || undefined;
+    const originCountry = params.originCountry || policy.originCountry || undefined;
+    if (year === params.year && tmdbId === params.tmdbId && mediaType === params.mediaType && originCountry === params.originCountry) {
+      return params;
+    }
+    return { ...params, year, tmdbId, mediaType, originCountry };
+  }
+
   _searchCacheKey(params, opts = {}) {
     const clean = (v) => {
       const s = String(v ?? '').trim();
@@ -2434,6 +2503,7 @@ class Pipeline {
       const n = Number(v);
       return Number.isInteger(n) && n > 0 ? String(n) : clean(v);
     };
+    const yrRaw = parseInt(params.year, 10);
     return JSON.stringify([
       clean(params.q),
       opts.ignoreCatalogIds ? undefined : clean(params.imdbid),
@@ -2442,7 +2512,7 @@ class Pipeline {
       episodePart(params.ep),
       // Catalog year is the remake lock (The Office 2005 vs 2024). Keep it on the key so a
       // yearless search cannot reuse a 2005-filtered hit, or the other way around.
-      Number.isInteger(params.year) ? params.year : undefined,
+      (Number.isInteger(yrRaw) && yrRaw > 1880 && yrRaw < 2100) ? yrRaw : undefined,
       // A 4K Play fans out an extra 2160p query. Do not reuse a 1080p-only cache hit.
       opts.wantUhd ? 1 : undefined,
       // Aka/original-title queries must not reuse a title-only hit that missed those files.
@@ -2452,6 +2522,9 @@ class Pipeline {
         const dp = this._enabledDebridProviders();
         return dp.length ? dp.map((p) => `${p.type}:${p.useSearch === false ? 0 : 1}`).join(',') : undefined;
       })(),
+      opts.ignoreCatalogIds ? undefined : clean(params.tmdbId),
+      clean(params.mediaType),
+      clean(params.originCountry),
     ]);
   }
 
@@ -2459,7 +2532,7 @@ class Pipeline {
   // opening a second full-width source race on top of the Details warmup.
   _prepareJobKey(params, policy = {}, opts = {}) {
     return JSON.stringify([
-      this._searchCacheKey(params, opts),
+      this._searchCacheKey(this._enrichedSearchParams(params, policy), opts),
       this._currentSourcePriority(),
       policy.maxResolutionRank ?? null,
       policy.adminMaxResolutionRank ?? null,
@@ -2482,22 +2555,26 @@ class Pipeline {
 
   _findTitlePrepare(params, policy = {}) {
     const key = this._prepareJobKey(params, policy);
+    const reqId = this._catalogIdentity(params, policy);
     let rec = this.titlePrepareInflight.get(key);
-    if (!rec && (params.imdbid || params.tvdbid)) {
-      rec = this.titlePrepareInflight.get(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
+    if (!rec && this._hasCatalogIds(params, policy)) {
+      const cand = this.titlePrepareInflight.get(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
+      if (cand && !this._catalogIdentityConflicts(reqId, cand.identity)) rec = cand;
     }
     return rec || null;
   }
 
-  _titleIdentity(params = {}) {
-    return [params.q, params.imdbid, params.tvdbid, params.season, params.ep]
+  _titleIdentity(params = {}, policy = {}) {
+    const yrRaw = parseInt(params.year || policy.wantedYear, 10);
+    const year = (Number.isInteger(yrRaw) && yrRaw > 1880 && yrRaw < 2100) ? String(yrRaw) : '';
+    return [params.q, params.imdbid, params.tvdbid, params.tmdbId || policy.catalogTmdbId, year, params.season, params.ep]
       .map((v) => String(v || '').trim().toLowerCase()).join('|');
   }
 
   // damaged: the byte check proved the file itself broken, so it is never a backup again.
-  _noteDiedForTitle(params, candidate, { damaged = false } = {}) {
-    const id = this._titleIdentity(params || {});
-    if (!candidate || !id || id === '||||') return;
+  _noteDiedForTitle(params, candidate, { damaged = false, policy = {} } = {}) {
+    const id = this._titleIdentity(params || {}, policy || {});
+    if (!candidate || !id || /^\|+$/.test(id)) return;
     const now = Date.now();
     const list = (this.diedForTitle.get(id) || []).filter((d) => now - d.at < DIED_FOR_TITLE_MS);
     list.push({ pickKey: candidate.pickKey || '', name: candidate.name ? normTitle(candidate.name) : '', at: now, damaged: !!damaged });
@@ -2507,9 +2584,12 @@ class Pipeline {
   }
 
   // false, true (it died for this title) or 'damaged' (the byte check proved the file broken).
-  _diedForTitle(params, candidate) {
+  _diedForTitle(params, candidate, policy = {}) {
     if (!candidate) return false;
-    const list = this.diedForTitle && this.diedForTitle.get(this._titleIdentity(params || {}));
+    const list = this.diedForTitle && (
+      this.diedForTitle.get(this._titleIdentity(params || {}, policy || {}))
+      || (policy && Object.keys(policy).length ? this.diedForTitle.get(this._titleIdentity(params || {})) : null)
+    );
     if (!list) return false;
     const now = Date.now();
     const name = candidate.name ? normTitle(candidate.name) : '';
@@ -2522,31 +2602,49 @@ class Pipeline {
   // The byte check runs after the switch, so a backup may already be warming on the broken file.
   _onByteCheckVerdict(params, policy, candidate, verdict) {
     if (!verdict || verdict.fault !== 'file' || !candidate) return;
-    this._noteDiedForTitle(params, candidate, { damaged: true });
+    this._noteDiedForTitle(params, candidate, { damaged: true, policy });
     this._clearTitleStandby(params || {}, policy || {}, candidate.pickKey);
+    const targetId = this._titleIdentity(params || {}, policy || {});
     for (const s of this.sessions.values()) {
       if (s && s.standby && s.standby.candidate && s.standby.candidate.pickKey === candidate.pickKey
-          && this._titleIdentity(s.query || {}) === this._titleIdentity(params || {})) s.standby = null;
+          && this._titleIdentity(s.query || {}, s.policy || {}) === targetId) s.standby = null;
     }
   }
 
   // The same order with this title's dead files moved to the end, so they are tried only when
   // nothing else is left.
-  _deferDied(params, list) {
+  _deferDied(params, list, policy = {}) {
     if (!Array.isArray(list) || !this.diedForTitle || !this.diedForTitle.size) return list;
     const keep = [];
     const died = [];
-    for (const c of list) (this._diedForTitle(params, c) ? died : keep).push(c);
+    for (const c of list) (this._diedForTitle(params, c, policy) ? died : keep).push(c);
     return died.length ? [...keep, ...died] : list;
+  }
+
+  _isLiveMountHealthy(live, candidate) {
+    if (!live || !live.streamable || live._closed) return false;
+    if (live._runtimeMismatch) return false;
+    if (live.health && live.health.verdict === 'blocked') return false;
+    if (typeof live.deadPieceCount === 'function' && live.deadPieceCount() > 0) return false;
+    if (candidate) {
+      const v = lookupVerdict(this.verdicts, candidate);
+      if (v && DEAD_RELEASE_VERDICTS.has(v.verdict)) return false;
+    }
+    return true;
   }
 
   _rememberTitlePrepared(params, policy, vf, candidate, opts = {}) {
     if (!vf || !candidate) return;
-    const rec = { vf, candidate, at: Date.now(), titleId: this._titleIdentity(params), noHigherRank: !!opts.noHigherRank };
+    const rec = {
+      vf, candidate, at: Date.now(),
+      titleId: this._titleIdentity(params, policy),
+      identity: this._catalogIdentity(params, policy),
+      noHigherRank: !!opts.noHigherRank,
+    };
     const k1 = this._prepareJobKey(params, policy);
     this.titlePreparedReady.delete(k1);
     this.titlePreparedReady.set(k1, rec);
-    if (params.imdbid || params.tvdbid) {
+    if (this._hasCatalogIds(params, policy)) {
       const k2 = this._prepareJobKey(params, policy, { ignoreCatalogIds: true });
       this.titlePreparedReady.delete(k2);
       this.titlePreparedReady.set(k2, rec);
@@ -2558,8 +2656,8 @@ class Pipeline {
   // Same title, different policy. Leaving both live splits the pool and 502s the new Play.
   forgetMismatchedPrepared(params, policy = {}) {
     const keepKey = this._prepareJobKey(params, policy);
-    const titleId = this._titleIdentity(params);
-    if (!titleId || titleId === '||||') return 0;
+    const titleId = this._titleIdentity(params, policy);
+    if (!titleId || /^\|+$/.test(titleId)) return 0;
     const keepRec = this.titlePreparedReady.get(keepKey);
     const keepId = keepRec && keepRec.vf && keepRec.vf.id;
     let dropped = 0;
@@ -2586,13 +2684,17 @@ class Pipeline {
 
   _standbyKeys(params, policy = {}) {
     const keys = [this._prepareJobKey(params, policy)];
-    if (params.imdbid || params.tvdbid) keys.push(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
+    if (this._hasCatalogIds(params, policy)) keys.push(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
     return keys;
   }
 
   _rememberTitleStandby(params, policy, vf, candidate) {
     if (!vf || !candidate) return;
-    const rec = { vf, candidate, at: Date.now(), titleId: this._titleIdentity(params) };
+    const rec = {
+      vf, candidate, at: Date.now(),
+      titleId: this._titleIdentity(params, policy),
+      identity: this._catalogIdentity(params, policy),
+    };
     for (const key of this._standbyKeys(params, policy)) {
       this.titlePreparedStandby.delete(key);
       this.titlePreparedStandby.set(key, rec);
@@ -2601,11 +2703,15 @@ class Pipeline {
   }
 
   _findTitleStandby(params, policy = {}) {
-    for (const key of this._standbyKeys(params, policy)) {
+    const keys = this._standbyKeys(params, policy);
+    const reqId = this._catalogIdentity(params, policy);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       const rec = this.titlePreparedStandby.get(key);
       if (!rec) continue;
+      if (i > 0 && this._catalogIdentityConflicts(reqId, rec.identity)) continue;
       const live = rec.vf && rec.vf.id ? this.mounts.get(rec.vf.id) : null;
-      if (!live || !live.streamable) {
+      if (!this._isLiveMountHealthy(live, rec.candidate)) {
         this.titlePreparedStandby.delete(key);
         continue;
       }
@@ -2617,17 +2723,26 @@ class Pipeline {
 
   // The title's warmed copy is the file that just died: drop the record (not the mount, which the
   // session may still hold), so the next prepare warms another copy instead of answering with it.
-  _clearTitlePrepared(params, pickKey) {
-    const titleId = this._titleIdentity(params || {});
-    if (!pickKey || !titleId || titleId === '||||') return;
+  _clearTitlePrepared(params, policyOrPickKey, maybePickKey) {
+    const hasPolicy = typeof policyOrPickKey === 'object' && policyOrPickKey !== null;
+    const policy = hasPolicy ? policyOrPickKey : {};
+    const pickKey = hasPolicy ? maybePickKey : policyOrPickKey;
+    const titleId = this._titleIdentity(params || {}, policy);
+    const bareId = hasPolicy ? this._titleIdentity(params || {}) : null;
+    if (!pickKey || !titleId || /^\|+$/.test(titleId)) return;
     for (const [key, rec] of [...this.titlePreparedReady]) {
-      if (rec && rec.titleId === titleId && rec.candidate && rec.candidate.pickKey === pickKey) this.titlePreparedReady.delete(key);
+      const matchId = rec && (rec.titleId === titleId || (bareId && rec.titleId === bareId));
+      if (matchId && rec.candidate && rec.candidate.pickKey === pickKey) this.titlePreparedReady.delete(key);
     }
   }
 
-  _clearOtherTitlePrepared(params, keepPickKey) {
-    const titleId = this._titleIdentity(params || {});
-    if (!titleId || titleId === '||||') return;
+  _clearOtherTitlePrepared(params, policyOrKeepKey, maybeKeepKey) {
+    const hasPolicy = typeof policyOrKeepKey === 'object' && policyOrKeepKey !== null;
+    const policy = hasPolicy ? policyOrKeepKey : {};
+    const keepPickKey = hasPolicy ? maybeKeepKey : policyOrKeepKey;
+    const titleId = this._titleIdentity(params || {}, policy);
+    const bareId = hasPolicy ? this._titleIdentity(params || {}) : null;
+    if (!titleId || /^\|+$/.test(titleId)) return;
     let dropped = 0;
     const dropMountIfUnheld = (vf) => {
       if (!vf || !vf.id) return;
@@ -2641,7 +2756,8 @@ class Pipeline {
       dropped++;
     };
     for (const [key, rec] of [...this.titlePreparedReady]) {
-      if (rec && rec.titleId === titleId && (!keepPickKey || !rec.candidate || rec.candidate.pickKey !== keepPickKey)) {
+      const matchId = rec && (rec.titleId === titleId || (bareId && rec.titleId === bareId));
+      if (matchId && (!keepPickKey || !rec.candidate || rec.candidate.pickKey !== keepPickKey)) {
         this.titlePreparedReady.delete(key);
         dropMountIfUnheld(rec.vf);
       }
@@ -2798,16 +2914,23 @@ class Pipeline {
 
   _findTitlePreparedReady(params, policy = {}) {
     const keys = [this._prepareJobKey(params, policy)];
-    if (params.imdbid || params.tvdbid) {
+    if (this._hasCatalogIds(params, policy)) {
       keys.push(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
     }
-    for (const key of keys) {
+    const reqId = this._catalogIdentity(params, policy);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       const rec = this.titlePreparedReady.get(key);
       if (!rec) continue;
+      if (i > 0 && this._catalogIdentityConflicts(reqId, rec.identity)) continue;
       const live = rec.vf && rec.vf.id ? this.mounts.get(rec.vf.id) : null;
       // Eviction is the TTL. A 3-minute clock used to drop a parked RAM mount while the
       // file was still live, so Resume remounted + re-parsed the NZB (~8s) for no reason.
       if (!live || !live.streamable) {
+        this.titlePreparedReady.delete(key);
+        continue;
+      }
+      if (!this._isLiveMountHealthy(live, rec.candidate)) {
         this.titlePreparedReady.delete(key);
         continue;
       }
@@ -3038,8 +3161,14 @@ class Pipeline {
       }
       const perActiveMb = Math.max(big ? 64 : 32, Math.floor(totalMb * share));
       cacheMaxBytes = perActiveMb * 1024 * 1024;
+      const firstVolPartSize = Array.isArray(vf.vols)
+        ? Number((vf.vols.find((v) => v && Number(v.partSize) > 0) || {}).partSize) || 0
+        : 0;
       const segmentBytes = Number(vf.partSize)
-        || (Array.isArray(vf.segments) && vf.segments.length ? Math.ceil((vf.size || 0) / vf.segments.length) : 0);
+        || firstVolPartSize
+        || (Array.isArray(vf.segments) && vf.segments.length ? Math.ceil((vf.size || 0) / vf.segments.length) : 0)
+        || (Number(vf.segmentCount) > 0 && Number(vf.size) > 0 ? Math.ceil(vf.size / vf.segmentCount) : 0)
+        || 750000;
       if (Number.isFinite(segmentBytes) && segmentBytes > 0) {
         cacheMax = Math.max(cacheMax, Math.ceil(cacheMaxBytes / segmentBytes));
       }
@@ -3059,6 +3188,23 @@ class Pipeline {
     if (win.cacheMaxBytes < previousCacheMaxBytes) {
       vf._warmedResumeFrac = null;
       vf._warmedResumeRange = null;
+      vf._warmedResumeUrgentRange = null;
+      vf._warmedResumeBackRange = null;
+      vf._warmedResumeTailRange = null;
+      vf._fullHeadWarmedBytes = 0;
+      vf._headUrgentWarmedBytes = 0;
+      vf._headTailWarmedFrom = null;
+      vf._headTailWarmedTo = 0;
+      vf._warmedHeadIntervals = [];
+      vf._tailWarmedBytes = 0;
+      vf._tailEofWarmed = false;
+      vf._tailEofWarmedBytes = 0;
+      vf._tailBodyWarmedFrom = null;
+      vf._tailBodyWarmedTo = 0;
+      vf._warmedTailIntervals = [];
+      vf._fullHeadWarmed = false;
+      vf._fullHeadHot = false;
+      vf._playbackWarmupStarted = false;
     }
     for (const v of (vf.vols || [vf])) {
       if (typeof v.applyPlaybackWindow === 'function') v.applyPlaybackWindow(win);
@@ -3099,6 +3245,7 @@ class Pipeline {
   _warmPreparedDiskWindows(vf, params) {
     const disk = getSegmentDisk();
     if (!disk || !disk.enabled || !vf) return;
+    if (!vf._preparedOnly || mountHasActivePlayback(vf)) return;
     this._quietOtherPreparedWarms(vf);
     const frac = Number(params && params.resumeFrac) || 0;
     this._startPlaybackWarmup(vf, vf._playWin, frac, { hot: false });
@@ -3141,6 +3288,23 @@ class Pipeline {
     if (prepared.cacheMaxBytes < previousCacheMaxBytes) {
       vf._warmedResumeFrac = null;
       vf._warmedResumeRange = null;
+      vf._warmedResumeUrgentRange = null;
+      vf._warmedResumeBackRange = null;
+      vf._warmedResumeTailRange = null;
+      vf._fullHeadWarmedBytes = 0;
+      vf._headUrgentWarmedBytes = 0;
+      vf._headTailWarmedFrom = null;
+      vf._headTailWarmedTo = 0;
+      vf._warmedHeadIntervals = [];
+      vf._tailWarmedBytes = 0;
+      vf._tailEofWarmed = false;
+      vf._tailEofWarmedBytes = 0;
+      vf._tailBodyWarmedFrom = null;
+      vf._tailBodyWarmedTo = 0;
+      vf._warmedTailIntervals = [];
+      vf._fullHeadWarmed = false;
+      vf._fullHeadHot = false;
+      vf._playbackWarmupStarted = false;
     }
     for (const v of (vf.vols || [vf])) {
       if (typeof v.applyPlaybackWindow === 'function') v.applyPlaybackWindow(prepared);
@@ -3177,115 +3341,259 @@ class Pipeline {
     const warmMb = (big && !othersPlaying) ? 96 : 32;
     const warmBytes = Math.min(size, capBytes || Infinity, warmMb * 1024 * 1024);
     if (!Number.isFinite(warmBytes) || warmBytes <= 0) return;
+    const hot = opts && opts.hot === true;
+    // Exact sorted disjoint-interval tracker (7th Audit #12): merges ONLY overlapping or touching
+    // byte spans so short/partial reads never bridge un-fetched gaps via min/max collapsing.
+    const recordWarmedInterval = (list, s, e) => {
+      if (!(e > s)) return list;
+      const out = [];
+      let curS = s;
+      let curE = e;
+      let inserted = false;
+      for (const iv of list) {
+        if (iv.end < curS) {
+          out.push(iv);
+        } else if (iv.start > curE) {
+          if (!inserted) { out.push({ start: curS, end: curE }); inserted = true; }
+          out.push(iv);
+        } else {
+          curS = Math.min(curS, iv.start);
+          curE = Math.max(curE, iv.end);
+        }
+      }
+      if (!inserted) out.push({ start: curS, end: curE });
+      return out.length > 24 ? out.slice(-24) : out;
+    };
+    const contiguousFrom = (list, origin) => {
+      for (const iv of list) {
+        if (iv.start <= origin && iv.end > origin) return iv.end;
+      }
+      return origin;
+    };
+    const contiguousTo = (list, targetEnd) => {
+      for (const iv of list) {
+        if (iv.end >= targetEnd && iv.start < targetEnd) return targetEnd - iv.start;
+      }
+      return 0;
+    };
+    const rangeCovered = (list, from, to) => {
+      if (!(to > from)) return true;
+      return list.some((iv) => iv.start <= from && iv.end >= to);
+    };
+    if (!Array.isArray(vf._warmedHeadIntervals)) vf._warmedHeadIntervals = [];
+    if (!Array.isArray(vf._warmedTailIntervals)) vf._warmedTailIntervals = [];
+    const recomputeHeadCoverage = () => {
+      const contig = contiguousFrom(vf._warmedHeadIntervals, 0);
+      vf._fullHeadWarmedBytes = contig;
+      vf._headUrgentWarmedBytes = contig;
+    };
+    const recomputeTailCoverage = () => {
+      const contigTail = contiguousTo(vf._warmedTailIntervals, size);
+      vf._tailWarmedBytes = contigTail;
+      vf._tailEofWarmedBytes = contigTail;
+      vf._tailEofWarmed = contigTail > 0;
+    };
+    const recomputeResumeCoverage = () => {
+      const u = vf._warmedResumeUrgentRange;
+      if (!u || !(u.end > u.start)) return;
+      let cStart = u.start;
+      let cEnd = u.end;
+      const b = vf._warmedResumeBackRange;
+      if (b && b.end >= cStart && b.start < cStart) cStart = b.start;
+      const t = vf._warmedResumeTailRange;
+      if (t && t.start <= cEnd && t.end > cEnd) cEnd = t.end;
+      vf._warmedResumeRange = { start: cStart, end: cEnd, at: Date.now(), hot: !!u.hot, completed: u.completed !== false };
+    };
     const warm = (key, from, to, priority = 'readAhead') => {
       if (!(to > from)) return;
-      this._cancelPlaybackWarmup(vf, key);
+      this._cancelPlaybackWarmup(vf, key, { replacing: true });
       if (!(vf._playbackWarmupJobs instanceof Map)) vf._playbackWarmupJobs = new Map();
       const controller = new AbortController();
-      const job = { controller, timer: null, promise: null };
+      const job = { key, from, to, priority, hot, controller, timer: null, promise: null, completed: false };
       const run = () => {
         job.timer = null;
         job.promise = (async () => {
           const warmPriority = priority || 'readAhead';
-          for await (const _chunk of vf.read(from, to, {
-            priority: warmPriority,
-            signal: controller.signal,
-            pin: key === 'resume' || key === 'resume:tail',
-          })) {
-            // Only a short first-picture slice stays on startup/seek. The old path put the
-            // whole 4K head+tail+resume window on that lane, so a 1080p seek next to it waited.
+          let cur = from;
+          let yieldRetries = 0;
+          let completedLoop = false;
+          while (cur < to && !controller.signal.aborted && !vf._closed) {
+            try {
+              for await (const chunk of vf.read(cur, to, {
+                priority: warmPriority,
+                signal: controller.signal,
+                pin: key === 'resume' || key === 'resume:tail' || key === 'resume:back',
+              })) {
+                cur += chunk ? chunk.length : 0;
+                if (controller.signal.aborted || vf._closed) break;
+              }
+              completedLoop = true;
+              break;
+            } catch (err) {
+              if (!controller.signal.aborted && !vf._closed && err && err.code === 'ABORT_ERR' && yieldRetries++ < 3) {
+                await new Promise((r) => setTimeout(r, 40));
+                continue;
+              }
+              throw err;
+            }
+          }
+          const actualEnd = Math.min(to, cur);
+          const full = actualEnd >= to;
+          // Credit only exact bytes actually yielded by vf.read (6th Audit #19 + 7th Audit #12):
+          // short/partial reads stay disjoint and never claim un-fetched gaps as warm.
+          if (!controller.signal.aborted && !vf._closed && completedLoop && actualEnd > from) {
+            job.completed = full;
+            if (key === 'head' || key === 'head:tail') {
+              vf._warmedHeadIntervals = recordWarmedInterval(vf._warmedHeadIntervals, from, actualEnd);
+              if (key === 'head' && hot && full) vf._fullHeadHot = true;
+              recomputeHeadCoverage();
+            } else if (key === 'tail' || key === 'tail:eof') {
+              vf._warmedTailIntervals = recordWarmedInterval(vf._warmedTailIntervals, from, actualEnd);
+              recomputeTailCoverage();
+            } else if (key === 'resume') {
+              vf._warmedResumeUrgentRange = { start: from, end: actualEnd, hot: !!(hot && full), completed: full };
+              recomputeResumeCoverage();
+            } else if (key === 'resume:back') {
+              vf._warmedResumeBackRange = { start: from, end: actualEnd };
+              recomputeResumeCoverage();
+            } else if (key === 'resume:tail') {
+              vf._warmedResumeTailRange = { start: from, end: actualEnd };
+              recomputeResumeCoverage();
+            }
           }
         })().catch(() => {}).finally(() => {
-          // VFS read-ahead is fire-and-forget. Ending the explicit generator does not mean its
-          // trailing article fetches ended, so close this warm job's signal on normal completion too.
-          // Shared fetches remain alive when an active player is still a consumer.
           if (!controller.signal.aborted) controller.abort();
           if (vf._playbackWarmupJobs && vf._playbackWarmupJobs.get(key) === job) {
             vf._playbackWarmupJobs.delete(key);
           }
+          if (key === 'resume' && !job.completed && vf._warmedResumeRange && vf._warmedResumeRange.job === job) {
+            vf._warmedResumeRange = null;
+          }
         });
       };
       vf._playbackWarmupJobs.set(key, job);
-      if (opts && opts.hot === true) {
+      if (key === 'resume') {
+        vf._warmedResumeRange = { start: from, end: to, at: Date.now(), hot: !!hot, completed: false, job };
+      }
+      if (hot) {
         run();
       } else {
         job.timer = setTimeout(run, 150);
         if (job.timer && typeof job.timer.unref === 'function') job.timer.unref();
       }
     };
-    // RESUME WINDOW. A Continue-Watching resume makes the player seek straight to a DEEP mid-file byte
-    // offset that the head/tail warm never primed — that cold window is the 20-30s resume wait on
-    // Android (and worse for big 4K multi-volume RARs). Warm it on the SAME read-ahead lane + cap as
-    // head/tail. resumeFrac (resume seconds / duration) comes from the client, which knows the
-    // duration; the server's _tracks aren't probed yet at prepare/play, so we can't compute it here.
-    // Allowed once per distinct resume position even if the head/tail warm already ran (the position
-    // can change between focuses). Worst case (no/odd frac) it simply doesn't fire — never a regression.
     const frac = Number(resumeFrac) || 0;
     const resuming = frac > 0.02 && frac < 0.985;
+    const jobs = vf._playbackWarmupJobs instanceof Map ? vf._playbackWarmupJobs : null;
     if (!resuming) {
       this._cancelPlaybackWarmup(vf, 'resume');
+      this._cancelPlaybackWarmup(vf, 'resume:back');
       this._cancelPlaybackWarmup(vf, 'resume:tail');
       vf._warmedResumeFrac = null;
       vf._warmedResumeRange = null;
+      vf._warmedResumeUrgentRange = null;
+      vf._warmedResumeBackRange = null;
+      vf._warmedResumeTailRange = null;
     }
     if (resuming) {
       const target = Math.max(0, Math.min(size - 1, Math.floor(size * frac)));
       const previous = vf._warmedResumeRange;
-      const safety = Math.max(1, Math.floor(warmBytes * 0.1));
-      const hot = opts && opts.hot === true;
-      // A details-page disk save uses the slow lane. That must not count as "already
-      // covered", or Play never moves the Continue Watching spot onto the fast lane.
-      const covered = previous && (!hot || previous.hot) && Date.now() - (Number(previous.at) || 0) < RESUME_WARM_COVERAGE_TTL_MS
+      const prevSpan = previous ? Math.max(0, previous.end - previous.start) : 0;
+      const safety = Math.max(1, Math.min(Math.floor(warmBytes * 0.1), Math.floor(prevSpan * 0.2)));
+      const covered = previous && previous.completed === true && (!hot || previous.hot)
+        && Date.now() - (Number(previous.at) || 0) < RESUME_WARM_COVERAGE_TTL_MS
         && target >= previous.start + safety && target < previous.end - safety;
-      if (!covered) {
+      const activeResume = jobs && jobs.get('resume');
+      const activeSpan = activeResume ? Math.max(0, activeResume.to - activeResume.from) : 0;
+      const activeSafety = Math.max(1, Math.min(Math.floor(warmBytes * 0.1), Math.floor(activeSpan * 0.2)));
+      const activeFresh = !(previous && previous.job === activeResume
+        && Date.now() - (Number(previous.at) || 0) >= RESUME_WARM_COVERAGE_TTL_MS);
+      const resumeInFlightCovers = !!(activeResume && activeFresh && (!hot || !activeResume.timer) && !activeResume.controller.signal.aborted
+        && (!hot || activeResume.hot)
+        && target >= activeResume.from + activeSafety && target < activeResume.to - activeSafety);
+      if (!covered && !resumeInFlightCovers) {
         vf._warmedResumeFrac = frac;
-        const back = Math.floor(warmBytes * 0.3); // start well BEFORE the estimate to absorb VBR time→byte drift
+        vf._warmedResumeUrgentRange = null;
+        vf._warmedResumeBackRange = null;
+        vf._warmedResumeTailRange = null;
+        const back = Math.floor(warmBytes * 0.3); // absorb VBR time→byte drift
         const start = Math.max(0, Math.min(Math.max(0, size - warmBytes), target - back));
         const end = Math.min(size, start + warmBytes);
-        vf._warmedResumeRange = { start, end, at: Date.now(), hot };
         if (hot) {
-          const urgent = Math.min(end, start + (big ? 16 : 8) * 1024 * 1024);
-          warm('resume', start, urgent, 'seek');
-          if (end > urgent) warm('resume:tail', urgent, end, 'readAhead');
+          const urgentSpan = (big ? 16 : 8) * 1024 * 1024;
+          const leadBack = Math.floor(urgentSpan * 0.25); // 4 MB (4K) / 2 MB (1080p) before target
+          const urgentStart = Math.max(start, Math.min(Math.max(start, end - urgentSpan), target - leadBack));
+          const urgentEnd = Math.min(end, urgentStart + urgentSpan);
+          warm('resume', urgentStart, urgentEnd, 'seek');
+          if (end > urgentEnd) warm('resume:tail', urgentEnd, end, 'readAhead');
+          if (urgentStart > start) warm('resume:back', start, urgentStart, 'readAhead');
         } else {
           warm('resume', start, end, 'readAhead');
         }
       }
     }
-    // HEAD: a fresh start plays from the head (full warm); a resume only needs the container header
-    // parsed (its body is the resume window above), so warm just a small head there to keep the cache
-    // budget close to the non-resume head+tail. Start Over / a later 0:00 play may reuse a mount
-    // that was prepared for Resume — that mount only has the small header, so expand to a full head
-    // instead of leaving 0:00 cold.
     const headBytes = resuming ? Math.min(warmBytes, (big ? 16 : 8) * 1024 * 1024) : warmBytes;
-    const needFullHead = !resuming && !vf._fullHeadWarmed;
-    if (vf._playbackWarmupStarted && !needFullHead) return;
-    const firstWarm = !vf._playbackWarmupStarted;
+    const headUrgentWarmed = Number(vf._headUrgentWarmedBytes) || 0;
+    const headWarmedBytes = Number(vf._fullHeadWarmedBytes) || 0;
+    const headCovered = headWarmedBytes >= headBytes;
+    const activeHead = jobs && jobs.get('head');
+    const activeHeadTail = jobs && jobs.get('head:tail');
+    const headTailRunning = !!(activeHeadTail && !activeHeadTail.timer && !activeHeadTail.controller.signal.aborted && activeHeadTail.to >= headBytes);
+    const fullHeadRunningCold = !!(activeHead && (!hot || !activeHead.timer) && !activeHead.controller.signal.aborted && activeHead.to >= headBytes);
+    const tailBytes = Math.min(size, capBytes || Infinity, (big ? 48 : 24) * 1024 * 1024);
+    const wantTail = tailBytes > 0 && size - tailBytes > warmBytes;
+    const eofSlice = Math.min(tailBytes, 4 * 1024 * 1024);
+    const tailEofCovered = !wantTail || (Number(vf._tailEofWarmedBytes) || 0) >= eofSlice;
+    const tailCovered = !wantTail || ((Number(vf._tailWarmedBytes) || 0) >= tailBytes && tailEofCovered);
+    const activeTail = jobs && jobs.get('tail');
+    const activeTailEof = jobs && jobs.get('tail:eof');
+    const tailBodyToCheck = size - eofSlice > size - tailBytes ? size - eofSlice : size;
+    const tailBodyStartCheck = contiguousFrom(vf._warmedTailIntervals, size - tailBytes);
+    const tailNeedFrom = (tailBodyStartCheck > size - tailBytes && tailBodyStartCheck < tailBodyToCheck) ? tailBodyStartCheck : (size - tailBytes);
+    const tailRunning = !!(activeTail && (!hot || !activeTail.timer) && !activeTail.controller.signal.aborted
+      && activeTail.from <= tailNeedFrom && activeTail.to >= (hot ? tailBodyToCheck : size));
+    const tailEofRunning = !!(activeTailEof && (!hot || !activeTailEof.timer) && !activeTailEof.controller.signal.aborted);
     vf._playbackWarmupStarted = true;
-    const hot = opts && opts.hot === true;
     if (hot && !resuming) {
       const urgent = Math.min(headBytes, (big ? 16 : 8) * 1024 * 1024);
-      warm('head', 0, urgent, 'startup');
-      if (headBytes > urgent) warm('head:tail', urgent, headBytes, 'readAhead');
-    } else {
+      const headUrgentRunning = !!(activeHead && !activeHead.timer && !activeHead.controller.signal.aborted && activeHead.hot && activeHead.to >= urgent);
+      if ((headUrgentWarmed < urgent || !vf._fullHeadHot) && !headUrgentRunning) {
+        warm('head', 0, urgent, 'startup');
+      }
+      if (headBytes > urgent && !headCovered && !headTailRunning) {
+        warm('head:tail', urgent, headBytes, 'readAhead');
+      }
+    } else if (hot && resuming) {
+      const hdrUrgent = Math.min(headBytes, 4 * 1024 * 1024);
+      const hdrRunning = !!(activeHead && !activeHead.timer && !activeHead.controller.signal.aborted && activeHead.hot && activeHead.to >= hdrUrgent);
+      if (headUrgentWarmed < hdrUrgent && !hdrRunning) warm('head', 0, hdrUrgent, 'startup');
+      if (headBytes > hdrUrgent && !headCovered && !headTailRunning) {
+        warm('head:tail', hdrUrgent, headBytes, 'readAhead');
+      }
+    } else if (!headCovered && !fullHeadRunningCold) {
       warm('head', 0, headBytes, 'readAhead');
     }
-    if (!resuming) vf._fullHeadWarmed = true;
-    if (!firstWarm) return;
-    // TAIL warm — the decisive fix for "plays fine, then buffers after a minute". The browser fMP4
-    // remux (ffmpeg) AND Android ExoPlayer both parse the container INDEX before they can stream:
-    // mkv Cues / mp4 moov, which for WEB-DL releases usually sits at the END of the file. ffmpeg
-    // seeks there on its first reads via HTTP Range; a COLD tail turns each parse-seek into a
-    // multi-second uncached fetch, so the remux trickles at 4-12 Mbps for ~30s (below the play
-    // bitrate → the player's startup buffer drains → buffering) before it finally streams. Measured
-    // live: warming head+tail cut a 36s / 21 Mbps cold remux start to <4s / 240 Mbps. Fired
-    // concurrently with the head warm (own timer), bounded by the cache cap, and skipped when it
-    // would overlap the head warm (small files).
-    const tailBytes = Math.min(size, capBytes || Infinity, (big ? 48 : 24) * 1024 * 1024);
-    if (tailBytes > 0 && size - tailBytes > warmBytes) warm('tail', size - tailBytes, size, 'readAhead');
+    if (!resuming && headCovered) vf._fullHeadWarmed = true;
+    if (wantTail && !tailCovered) {
+      if (hot) {
+        if (eofSlice > 0 && !tailEofCovered && !tailEofRunning) {
+          warm('tail:eof', size - eofSlice, size, 'startup');
+        }
+        const tailBodyTo = size - eofSlice > size - tailBytes ? size - eofSlice : size;
+        const tailBodyCovered = rangeCovered(vf._warmedTailIntervals, size - tailBytes, tailBodyTo);
+        if (!tailBodyCovered && !tailRunning) {
+          // Skip any already-warmed prefix inside the body window so retries fetch only missing gaps.
+          const bodyStart = contiguousFrom(vf._warmedTailIntervals, size - tailBytes);
+          const reqFrom = (bodyStart > size - tailBytes && bodyStart < tailBodyTo) ? bodyStart : (size - tailBytes);
+          warm('tail', reqFrom, tailBodyTo, 'readAhead');
+        }
+      } else if (!tailRunning) {
+        warm('tail', size - tailBytes, size, 'readAhead');
+      }
+    }
   }
 
-  _cancelPlaybackWarmup(vf, key) {
+  _cancelPlaybackWarmup(vf, key, { replacing = false } = {}) {
     const jobs = vf && vf._playbackWarmupJobs;
     if (!(jobs instanceof Map)) return false;
     const job = jobs.get(key);
@@ -3293,6 +3601,18 @@ class Pipeline {
     jobs.delete(key);
     if (job.timer) clearTimeout(job.timer);
     if (job.controller && !job.controller.signal.aborted) job.controller.abort();
+    if (!replacing && !job.completed) {
+      if (key === 'head' || key === 'head:tail') {
+        vf._fullHeadWarmed = false;
+        if (key === 'head') vf._fullHeadHot = false;
+      } else if (key === 'resume' || key === 'resume:tail' || key === 'resume:back') {
+        vf._warmedResumeFrac = null;
+        vf._warmedResumeRange = null;
+        vf._warmedResumeUrgentRange = null;
+        vf._warmedResumeBackRange = null;
+        vf._warmedResumeTailRange = null;
+      }
+    }
     return true;
   }
 
@@ -3445,11 +3765,14 @@ class Pipeline {
     // When every enabled Debrid provider supports instant cache checks and explicitly confirmed
     // a torrent is NOT cached, demote it below verified cached Debrid & healthy Usenet copies.
     const enabledDebrid = this._enabledDebridProviders();
+    const enabledTypes = [...new Set(enabledDebrid.map((p) => p.type))];
     const hasUncheckableDebrid = enabledDebrid.some((p) => p.type !== 'torbox' && p.type !== 'premiumize' && p.type !== 'easydebrid');
     const scored = candidates.map((c) => {
       if (c.sourceKind !== 'debrid' || c.score <= -5000) return c;
-      const confirmedUncached = !c.cached && !hasUncheckableDebrid
-        && c._cacheChecked instanceof Set && c._cacheChecked.size > 0;
+      // Only penalize as confirmedUncached when EVERY enabled Debrid provider type returned a valid
+      // negative verdict for this hash — never penalize when one provider returned 503/timeout (Issue 04).
+      const confirmedUncached = !c.cached && !hasUncheckableDebrid && enabledTypes.length > 0
+        && c._cacheChecked instanceof Set && enabledTypes.every((t) => c._cacheChecked.has(t));
       if (confirmedUncached) {
         return { ...c, score: c.score - 250 };
       }
@@ -3637,7 +3960,7 @@ class Pipeline {
     const seenNamed = new Set();
     const noteNamed = (list) => tallyNamedEpisodes((list || []).filter((r) => {
       const n = r && r.name && String(r.name).toLowerCase();
-      if (!n || seenNamed.has(n)) return false;
+      if (!n || seenNamed.has(n) || !catalogIdentityMatches(r, params)) return false;
       seenNamed.add(n);
       return true;
     }), wanted, params, namedEpisodes);
@@ -3669,7 +3992,17 @@ class Pipeline {
         if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
         const h = String(r.infoHash).toLowerCase();
         if (!checkedHashes.has(h)) continue;
-        r._cacheChecked = new Set(detail.checkedTypes);
+        // Only mark providers whose cache-check batch actually returned 2xx for this hash — never
+        // blacklist Debrid candidates for 2h when a 1200ms timeout or transient 5xx occurred.
+        const verifiedTypes = new Set();
+        if (detail.checkedByProvider instanceof Map) {
+          for (const [ptype, pchecked] of detail.checkedByProvider.entries()) {
+            if (pchecked && pchecked.has(h)) verifiedTypes.add(ptype);
+          }
+        } else {
+          for (const ptype of detail.checkedTypes) verifiedTypes.add(ptype);
+        }
+        if (verifiedTypes.size) r._cacheChecked = verifiedTypes;
         const hitProvs = new Set();
         for (const [ptype, pset] of detail.byProvider.entries()) {
           if (pset.has(h)) hitProvs.add(ptype);
@@ -3938,80 +4271,13 @@ class Pipeline {
     // Scene names never carry punctuation — "Tom Clancy's Jack Ryan: Ghost War" must reach
     // the indexer as "Tom Clancys Jack Ryan Ghost War" or it finds nothing. Hyphens split into
     // spaces too: "Spider-Noir" found nothing while "Spider Noir" matched 30 releases.
-    const sanitize = (q) => foldDiacritics(String(q || '')).replace(/['’`]/g, '').replace(/[:&,!?./\\()\[\]\-_;]+/g, ' ').replace(/\s+/g, ' ').trim();
-    // The indexer query and the title verifier are DELIBERATELY derived from different strings.
-    // sanitize() strips "&" (scene names never carry it) for the cleanest indexer query, but the
-    // verifier needs "&" turned into the skippable word "and" (His & Hers → his/and/hers) so real
-    // releases spelled His.and.Hers still pass releaseMatches — parseWantedTitle does that on the
-    // ORIGINAL query. Parsing the SANITIZED query instead dropped the "&" before the conversion
-    // could run, so every "and"-spelled release was rejected and only one loose source survived.
     const origParams = params;
     const origPolicy = policy;
-    const rawQ = String(params.q || '');
-    params = { ...params, q: sanitize(rawQ) };
-    const season = Number(params.season);
-    const ep = Number(params.ep);
-    let verifyQ = rawQ;
-    // An episode card sends its own query with the TMDB number in it ("The Office S06E15") next to
-    // season/ep. ep is the number to search: the release number (catalogFactsFor) or a title-evidence
-    // hop. A token for the same season but another episode is rewritten to ep, or the indexer and the
-    // verifier kept asking for the TMDB number (3.5.4 second check). Equal numbers change nothing.
-    if (Number.isInteger(season) && Number.isInteger(ep) && season >= 0 && ep > 0) {
-      const token = /\bS(\d{1,2})\s*E(\d{1,3})(?:\s*-?\s*E\d{1,3})*\b/i;
-      const se = `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}`;
-      const fix = (q) => {
-        const m = token.exec(q);
-        return m && Number(m[1]) === season && Number(m[2]) !== ep ? q.replace(token, se) : q;
-      };
-      params.q = fix(params.q);
-      verifyQ = fix(verifyQ);
-    }
-    if (Number.isInteger(season) && Number.isInteger(ep) && season >= 0 && ep > 0 && !/\bS\d{1,2}\s*E\d{1,3}\b/i.test(params.q)) {
-      const se = ` S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}`;
-      params.q = `${params.q}${se}`.trim();
-      verifyQ = `${verifyQ}${se}`.trim();
-    }
-    const wanted = parseWantedTitle(verifyQ);
-    // Episode Play sends year=2005 on the body, not in q ("The Office S01E01"). Without this
-    // copy, The.Office.2024 still matches the title+episode and can outrank the US original.
-    if (wanted && !wanted.year && policy.wantedYear) wanted.year = policy.wantedYear;
-    // Catalog media type: a film request never matches SxxEyy releases, year or not.
-    if (wanted && wanted.s === null && policy.mediaType === 'movie') wanted.movie = true;
-    if (widenSearch !== false && params.aliases && params.aliases.length) {
-      wanted.akaWords = params.aliases
-        .map((a) => parseWantedTitle(a).words)
-        .filter((words) => words && words.length);
-    }
-    // Server-side catalog facts (index.js catalogFactsFor): TMDB alternative titles that START with
-    // the catalog title (Dune: Part One, F1: The Movie, Star Wars: Episode IV - A New Hope) verify
-    // releases the plain title rejected on the structural boundary; other same-title films' years
-    // stop the ±1 drift tolerance from picking Nosferatu 2023 for Nosferatu 2024. Verify-only: no
-    // extra indexer queries are spent on them.
-    if (wanted && Array.isArray(policy.akaTitles) && policy.akaTitles.length) {
-      const extra = policy.akaTitles.map((a) => parseWantedTitle(a).words).filter((w) => w && w.length);
-      if (extra.length) wanted.akaWords = (wanted.akaWords || []).concat(extra);
-    }
-    if (wanted && Array.isArray(policy.otherYears) && policy.otherYears.length) {
-      wanted.otherYears = policy.otherYears.map(Number).filter((y) => Number.isInteger(y) && y !== wanted.year);
-    }
-    // Catalog country (TMDB origin: GB → uk). The Office UK must not verify as The.Office.US.
-    if (wanted && sceneCountry(policy.originCountry)) wanted.country = sceneCountry(policy.originCountry);
-    if (wanted && typeof policy.hasDominantSibling === 'boolean') wanted.hasDominantSibling = policy.hasDominantSibling;
-    // Pass the wanted title to scoring so nationality words inside English titles ("The Italian Job",
-    // "The French Dispatch") are never misread as foreign-dub audio tags.
+    // Keep the original punctuation for matching ("Law & Order" also matches
+    // "Law.and.Order"). Only sanitize the query sent to the indexer.
+    const wanted = this._buildWanted(params, policy, { widenSearch });
+    params = { ...params, q: sanitizeIndexerQuery(episodeQueryFor(params)) };
     if (params.q && !policy.wantedTitle) policy = { ...policy, wantedTitle: params.q };
-    // Runner (2026) and The Runner (2026) share a year and differ by one article. When the
-    // catalog lookup found that other work, the article is no longer optional.
-    if (wanted && Array.isArray(policy.articleSiblings) && policy.articleSiblings.length) {
-      wanted.blockedArticles = new Set(policy.articleSiblings.map((a) => String(a || '').toLowerCase()).filter(Boolean));
-    }
-    // Same-season episode titles. Used only to reject a release that names a different episode.
-    // Absent on movies and on any play where TMDB did not return the season list.
-    if (wanted && policy.episodeTitle) wanted.episodeTitle = String(policy.episodeTitle);
-    if (wanted && Array.isArray(policy.otherEpisodeTitles) && policy.otherEpisodeTitles.length) {
-      wanted.otherEpisodeTitles = policy.otherEpisodeTitles.map((t) => String(t || '')).filter(Boolean).slice(0, 40);
-    }
-    if (wanted && Array.isArray(policy.seasonEpisodes) && policy.seasonEpisodes.length) wanted.seasonEpisodes = policy.seasonEpisodes;
     // TV episode context for scoring: a whole-season PACK must not be size-cap-disqualified — only ONE
     // episode streams from it (it's still size-SHAPED, so it stays a low-ranked fallback below singles).
     // Scoped to episode requests; movies/season-less searches never get wantedEpisode → unaffected.
@@ -4031,14 +4297,20 @@ class Pipeline {
     const hasPickTarget = !!(params.pickKey || params.pick);
     const matchesPick = (r) => !!r && ((params.pickKey && candidateKey(r) === params.pickKey) || (params.pick && r.name === params.pick));
     const needAllSources = !!(includeAllSources || explicitPick);
-    const key = this._searchCacheKey(params, { wantUhd, akaQueries, widenSearch });
-    const titleKey = this._searchCacheKey(params, { ignoreCatalogIds: true, wantUhd, akaQueries, widenSearch });
+    const cacheParams = this._enrichedSearchParams(params, policy);
+    const reqId = this._catalogIdentity(cacheParams, policy);
+    const hasIds = this._hasCatalogIds(cacheParams, policy);
+    const key = this._searchCacheKey(cacheParams, { wantUhd, akaQueries, widenSearch });
+    const titleKey = this._searchCacheKey(cacheParams, { ignoreCatalogIds: true, wantUhd, akaQueries, widenSearch });
     const maxAgeMs = allowStale ? Number.POSITIVE_INFINITY : SEARCH_FRESH_MS;
     let fromCache = false;
     let hit = bypassCache ? null : this._getFreshSearchHit(key, maxAgeMs);
-    if (!hit && !bypassCache && (params.imdbid || params.tvdbid)) {
-      hit = this._getFreshSearchHit(titleKey, maxAgeMs);
-      if (hit) this._rememberSearchHit(key, hit);
+    if (!hit && !bypassCache && hasIds) {
+      const cand = this._getFreshSearchHit(titleKey, maxAgeMs);
+      if (cand && !this._catalogIdentityConflicts(reqId, cand.identity)) {
+        hit = cand;
+        this._rememberSearchHit(key, hit);
+      }
     }
     // Never reuse a Usenet-only or Debrid-only fast-path cache hit when the caller needs all
     // sources (Sources drawer or manual pick), or when sourcePriority switched to the deferred side.
@@ -4070,10 +4342,15 @@ class Pipeline {
     // in-flight wantUhd=true search eliminates duplicate concurrent fanouts on every Detail page.
     const altExtra = widenSearch === false ? [] : widenSearchQueries(params.q, wanted, { wantUhd: !wantUhd, aliases: params.aliases });
     const altAka = altExtra.length ? altExtra.concat(['size-desc']) : altExtra;
-    const altKey = this._searchCacheKey(params, { wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
-    const altTitleKey = this._searchCacheKey(params, { ignoreCatalogIds: true, wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
-    const lookupAltHit = (ageMs = Number.POSITIVE_INFINITY) => this._getFreshSearchHit(altKey, ageMs)
-      || ((params.imdbid || params.tvdbid) ? this._getFreshSearchHit(altTitleKey, ageMs) : null);
+    const altKey = this._searchCacheKey(cacheParams, { wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
+    const altTitleKey = this._searchCacheKey(cacheParams, { ignoreCatalogIds: true, wantUhd: !wantUhd, akaQueries: altAka, widenSearch });
+    const lookupAltHit = (ageMs = Number.POSITIVE_INFINITY) => {
+      const exact = this._getFreshSearchHit(altKey, ageMs);
+      if (exact) return exact;
+      if (!hasIds) return null;
+      const cand = this._getFreshSearchHit(altTitleKey, ageMs);
+      return (cand && !this._catalogIdentityConflicts(reqId, cand.identity)) ? cand : null;
+    };
     if (!hit && !wantUhd && !bypassCache) {
       const uhdHit = lookupAltHit(maxAgeMs);
       if (uhdHit && !hitNeedsRefetch(uhdHit)) hit = uhdHit;
@@ -4099,21 +4376,29 @@ class Pipeline {
       const inflightTitleKey = useAllBucket ? `${titleKey}|all` : titleKey;
       let pending = this.searchInflight.get(inflightKey);
       let pendingKey = inflightKey;
-      if (!pending && (params.imdbid || params.tvdbid)) {
-        pending = this.searchInflight.get(inflightTitleKey);
-        pendingKey = inflightTitleKey;
+      if (!pending && hasIds) {
+        const candPending = this.searchInflight.get(inflightTitleKey);
+        if (candPending && !this._catalogIdentityConflicts(reqId, candPending.identity)) {
+          pending = candPending;
+          pendingKey = inflightTitleKey;
+        }
       }
       if (!pending && !wantUhd) {
         const uhdInflightKey = useAllBucket ? `${altKey}|all` : altKey;
         const uhdInflightTitleKey = useAllBucket ? `${altTitleKey}|all` : altTitleKey;
-        pending = this.searchInflight.get(uhdInflightKey)
-          || ((params.imdbid || params.tvdbid) ? this.searchInflight.get(uhdInflightTitleKey) : null);
+        let uhdPending = this.searchInflight.get(uhdInflightKey);
+        if (!uhdPending && hasIds) {
+          const candUhd = this.searchInflight.get(uhdInflightTitleKey);
+          if (candUhd && !this._catalogIdentityConflicts(reqId, candUhd.identity)) uhdPending = candUhd;
+        }
+        pending = uhdPending || null;
         if (pending) pendingKey = uhdInflightKey;
       }
       if (pending) this.metrics.searchInflightJoins++;
       if (!pending) {
         pending = this._fetchSearchHit(ixs, params, wanted, timeoutMs, { wantUhd, widenSearch, includeAllSources: fetchAll })
           .then((fresh) => {
+            if (fresh && typeof fresh === 'object') fresh.identity = reqId;
             if (!fresh.skipCache) {
               this._rememberSearchHit(key, fresh);
               this._rememberSearchHit(titleKey, fresh);
@@ -4121,6 +4406,7 @@ class Pipeline {
             return fresh;
           })
           .finally(() => this.searchInflight.delete(inflightKey));
+        pending.identity = reqId;
         this.searchInflight.set(inflightKey, pending);
       }
       hit = await pending;
@@ -4138,6 +4424,13 @@ class Pipeline {
         results = mergeQualifiedResults(results, altHit.results, (r) => releaseQualifies(r, wanted, params));
       }
     }
+    // A wrong-number hit may still contain excellent-looking untitled releases.
+    // Only the confirmed retry should spend a grab while following a title mismatch.
+    const tmdbE = policy.tmdbEpisode && Number(policy.tmdbEpisode.e);
+    const named = hit.namedEpisodes || {};
+    const confirmed = !!(tmdbE && named[tmdbE]);
+    const evidence = tmdbE && !policy._episodeEvidenceRetry ? episodeNumberEvidence(named, tmdbE) : null;
+    const canPrefetch = !evidence && (!policy._episodeEvidenceRetry || confirmed);
     // Deep prefetch: warm the TOP candidate's NZB in the background while the user is still
     // looking at the title page. Track it per quality policy: warming the 1080p top pick
     // must not prevent a later 4K toggle from warming the UHD top pick too.
@@ -4154,7 +4447,7 @@ class Pipeline {
       policy.browserHevc === false ? 0 : null, // DEV-1: warm the top pick FOR this browser too
     ]);
     if (!hit.prefetchedKeys) hit.prefetchedKeys = new Set();
-    if (!hit.prefetchedKeys.has(prefetchKey)) {
+    if (canPrefetch && !hit.prefetchedKeys.has(prefetchKey)) {
       hit.prefetchedKeys.add(prefetchKey);
       const top = this._applySourcePriority(rankReleases(results.map((r) => ({ ...r })), policy))
         .find((c) => c.score > -5000);
@@ -4179,10 +4472,6 @@ class Pipeline {
     // search the number they point to, up to 4 hops (two merged two-parters before the episode need
     // more than one: E05 names TMDB E03, E07 names E04, E08 names E04 again, E09 is the one). Keep a
     // number only when its own names confirm the chosen episode.
-    const tmdbE = policy.tmdbEpisode && Number(policy.tmdbEpisode.e);
-    const named = hit.namedEpisodes || {};
-    const confirmed = !!(tmdbE && named[tmdbE]);
-    const evidence = tmdbE && !policy._episodeEvidenceRetry ? episodeNumberEvidence(named, tmdbE) : null;
     if (evidence) {
       const tried = new Set([Number(origParams.ep)]);
       let at = Number(origParams.ep);
@@ -4368,7 +4657,11 @@ class Pipeline {
             if (r.sourceKind !== 'debrid' || !r.infoHash) continue;
             const h = String(r.infoHash).toLowerCase();
             if (!checkedSet.has(h)) continue;
-            r._cacheChecked = new Set(detail.checkedTypes);
+            const verifiedTypes = new Set();
+            for (const [ptype, pchecked] of detail.checkedByProvider.entries()) {
+              if (pchecked && pchecked.has(h)) verifiedTypes.add(ptype);
+            }
+            if (verifiedTypes.size) r._cacheChecked = verifiedTypes;
             const hitProvs = new Set();
             for (const [ptype, pset] of detail.byProvider.entries()) if (pset.has(h)) hitProvs.add(ptype);
             if (hitProvs.size) { r.cached = true; r._cachedOn = hitProvs; }
@@ -4462,7 +4755,7 @@ class Pipeline {
   // Mid-play abandon: always demote THIS nzb so the next warmup skips it. Title/fingerprint
   // stay movie-only so one episode stall cannot blacklist a season pack's siblings.
   _recordPlaybackFailed(candidate, { episodeScoped = false } = {}) {
-    if (!candidate) return;
+    if (!candidate || !this.verdicts) return;
     // Counted for diagnostics only. It stays a demotion (-800), never `blocked`: a client-reported
     // failure can come from one bad Wi-Fi or throttled line, and `blocked` is a house-wide 6 h skip
     // (for a season pack, every episode in it).
@@ -4491,17 +4784,19 @@ class Pipeline {
     const liveId = this.mountByUrl.get(identity);
     if (liveId) {
       const live = this.mounts.get(liveId);
-      // A mount that already holds an unreadable piece is not a source: re-joining it re-serves
-      // the same dead spot. Drop it so this Play builds (or picks) a fresh one.
-      const deadLive = live && ((live.health && live.health.verdict === 'blocked')
-        || (typeof live.deadPieceCount === 'function' && live.deadPieceCount() > 0));
-      // The same NZB would mount again and die at the same piece (it failed on every provider),
-      // and detaching the mount would leave other viewers on it running a second copy. Skip it.
-      if (deadLive) return { fail: 'blocked: live mount holds an unreadable piece' };
-      if (live && live.streamable) {
-        live._touched = Date.now();
-        if (candidate.name) live._releaseName = candidate.name;
-        return { vf: live };
+      if (live && !live._closed) {
+        // A mount that already holds an unreadable piece is not a source: re-joining it re-serves
+        // the same dead spot. Skip it so this Play picks another source.
+        const deadLive = live._runtimeMismatch || (live.health && live.health.verdict === 'blocked')
+          || (typeof live.deadPieceCount === 'function' && live.deadPieceCount() > 0);
+        // The same NZB would mount again and die at the same piece (it failed on every provider),
+        // and detaching the mount would leave other viewers on it running a second copy. Skip it.
+        if (deadLive) return { fail: 'blocked: live mount holds an unreadable piece' };
+        if (live.streamable) {
+          live._touched = Date.now();
+          if (candidate.name) live._releaseName = candidate.name;
+          return { vf: live };
+        }
       }
       this.mountByUrl.delete(identity);
     }
@@ -4550,7 +4845,10 @@ class Pipeline {
       record.promise = Promise.resolve()
         .then(() => this._tryCandidateFresh(candidate, runOpts))
         .then((result) => {
-          if (result && result.vf && !result.fail) result.vf._mountIdentity = identity;
+          if (result && result.vf && !result.fail) {
+            result.vf._mountIdentity = identity;
+            result.vf._sharedConsumers = record.consumers;
+          }
           return result;
         })
         .finally(() => {
@@ -4691,6 +4989,10 @@ class Pipeline {
         readReleaseSub: resolved.readReleaseSub,
       });
       await vf.probe({ signal: mountOpts.signal, timeoutMs: 8000 });
+      if (mountOpts.signal && mountOpts.signal.aborted) {
+        try { vf.close(); } catch {}
+        return { fail: 'cancelled: source race loser' };
+      }
       const stub = this.enforceFeatureSize && !mountOpts.audiobook && stubFeatureReason(
         Number(vf.size) || 0, vf.name || candidate.name || '', Number(candidate.sizeBytes) || 0);
       if (stub) {
@@ -4814,7 +5116,10 @@ class Pipeline {
       const probeMsg = probeTarget.msgId;
       probeEpisodeScoped = probeTarget.episodeScoped;
       if (probeMsg) {
-        probePromise = probeFirstArticle(this.pool(), probeMsg).then((verdict) => {
+        const probePriority = typeof mountOpts.startupLane === 'function'
+          ? mountOpts.startupLane()
+          : (mountOpts.startupPriority === 'prepare' ? 'background' : 'startup');
+        probePromise = probeFirstArticle(this.pool(), probeMsg, { priority: probePriority, signal: mountOpts.signal || null }).then((verdict) => {
           const probeMs = Date.now() - probeT0;
           this.metrics.firstProbeMs += probeMs;
           this.metrics.firstProbeMaxMs = Math.max(this.metrics.firstProbeMaxMs, probeMs);
@@ -5009,6 +5314,10 @@ class Pipeline {
       triage,
       new Promise((r) => setTimeout(r, GATE_MS, 'timeout')),
     ]);
+    if (mountOpts.signal && mountOpts.signal.aborted) {
+      if (typeof vf.close === 'function') { try { vf.close(); } catch {} }
+      return { fail: 'cancelled: source race loser' };
+    }
     const gateMs = Date.now() - gateT0;
     this.metrics.healthGateMs += gateMs;
     this.metrics.healthGateMaxMs = Math.max(this.metrics.healthGateMaxMs, gateMs);
@@ -5064,8 +5373,9 @@ class Pipeline {
   // a second-chance round (brief 148) re-runs exactly the same chain on the merged search.
   async _playableWithFallbacks(params, policy, candidates, { softExact = true } = {}) {
     const explicitPick = (params.pickKey || params.pick) && !params.pinnedResume;
-    let playable = this._playableCandidates(candidates, params);
-    if (explicitPick) return { playable, candidates };
+    let playable = this._playableCandidates(candidates, params, policy);
+    let widened = false;
+    if (explicitPick) return { playable, candidates, widened };
     // Exact 4K (or any exact rank) with no playable match: try labelled matching-res releases
     // that are only soft-penalized (probe-timeout, small short-film) before relaxing to 1080p.
     // Hard disqualifies (−100000: missing, encrypted, sample <80MB, not-the-movie) stay out.
@@ -5084,15 +5394,19 @@ class Pipeline {
       const relaxed = { ...policy };
       delete relaxed.exactResolutionRank;
       const retry = await this.search(params, relaxed);
-      playable = this._playableCandidates(retry.candidates, params);
-      if (playable.length) candidates = retry.candidates;
+      playable = this._playableCandidates(retry.candidates, params, relaxed);
+      if (playable.length) {
+        candidates = retry.candidates;
+        widened = true;
+      }
     }
     if (!playable.length) {
       const wide = await this._widenPlayable(params, policy, playable, candidates);
       playable = wide.playable;
       if (wide.candidates && wide.candidates.length) candidates = wide.candidates;
+      if (playable.length) widened = true;
     }
-    return { playable, candidates };
+    return { playable, candidates, widened };
   }
 
   // Nothing playable after every fallback, and an indexer missed the deadline: give it one
@@ -5108,14 +5422,54 @@ class Pipeline {
     return { ...next, errors: again.errors };
   }
 
-  async play(params, policy = {}, mountOpts = {}, playOpts = {}) {
-    const _we = wantedEpisodeOf(params);
-    mountOpts = {
-      ...mountOpts,
+  // Shared wanted-title builder used by BOTH search() and usenet_first DMCA rescue so remake
+  // locks, year constraints, country tags, article siblings, and episode titles are never stripped.
+  _buildWanted(params = {}, policy = {}, { widenSearch = true } = {}) {
+    const seriesYear = wantedEpisodeOf(params) ? Number(policy.wantedYear || params.year) : null;
+    const wanted = parseWantedTitle(episodeQueryFor(params), seriesYear);
+    if (wanted && !wanted.year && (policy.wantedYear || params.year)) {
+      const yr = parseInt(policy.wantedYear || params.year, 10);
+      if (Number.isInteger(yr) && yr > 1880 && yr < 2100) wanted.year = yr;
+    }
+    if (wanted && wanted.s === null && policy.mediaType === 'movie') wanted.movie = true;
+    if (wanted && widenSearch !== false && Array.isArray(params.aliases) && params.aliases.length) {
+      wanted.akaWords = params.aliases.map((a) => parseWantedTitle(a, seriesYear).words).filter((w) => w && w.length);
+    }
+    if (wanted && Array.isArray(policy.akaTitles) && policy.akaTitles.length) {
+      const extra = policy.akaTitles.map((a) => parseWantedTitle(a, seriesYear).words).filter((w) => w && w.length);
+      if (extra.length) wanted.akaWords = (wanted.akaWords || []).concat(extra);
+    }
+    if (wanted && Array.isArray(policy.otherYears) && policy.otherYears.length) {
+      wanted.otherYears = policy.otherYears.map(Number).filter((y) => Number.isInteger(y) && y !== wanted.year);
+    }
+    if (wanted && sceneCountry(policy.originCountry)) wanted.country = sceneCountry(policy.originCountry);
+    if (wanted && typeof policy.hasDominantSibling === 'boolean') wanted.hasDominantSibling = policy.hasDominantSibling;
+    if (wanted && Array.isArray(policy.articleSiblings) && policy.articleSiblings.length) {
+      wanted.blockedArticles = new Set(policy.articleSiblings.map((a) => String(a || '').toLowerCase()).filter(Boolean));
+    }
+    if (wanted && policy.episodeTitle) wanted.episodeTitle = String(policy.episodeTitle);
+    if (wanted && Array.isArray(policy.otherEpisodeTitles) && policy.otherEpisodeTitles.length) {
+      wanted.otherEpisodeTitles = policy.otherEpisodeTitles.map((t) => String(t || '')).filter(Boolean).slice(0, 40);
+    }
+    if (wanted && Array.isArray(policy.seasonEpisodes) && policy.seasonEpisodes.length) wanted.seasonEpisodes = policy.seasonEpisodes;
+    return wanted;
+  }
+
+  _mountMetaOpts(params = {}, policy = {}, baseOpts = {}) {
+    const _we = wantedEpisodeOf(params || {});
+    return {
+      ...baseOpts,
       ...(_we ? { wantedEpisode: _we } : {}),
-      wantedTitle: mountOpts.wantedTitle || policy.wantedTitle || (params && params.q) || '',
-      wantedYear: mountOpts.wantedYear || policy.wantedYear || (params && params.year) || null,
-      hideCam: camScoringEnabled(policy.customScoring),
+      wantedTitle: baseOpts.wantedTitle || (policy && policy.wantedTitle) || (params && params.q) || '',
+      wantedYear: baseOpts.wantedYear || (policy && policy.wantedYear) || (params && params.year) || null,
+      hideCam: camScoringEnabled(policy && policy.customScoring),
+    };
+  }
+
+  async play(params, policy = {}, mountOpts = {}, playOpts = {}) {
+    mountOpts = {
+      ...this._mountMetaOpts(params, policy, mountOpts),
+      ...(playOpts && playOpts.signal && !mountOpts.signal ? { signal: playOpts.signal } : {}),
     };
     this.forgetMismatchedPrepared(params, policy);
     // A smash-Play after a false-empty prepare must re-search now, not wait out the fail TTL.
@@ -5191,10 +5545,12 @@ class Pipeline {
       // When a manual Sources pick succeeds, evict any older prepared warmup (e.g. Usenet) for this
       // title so pressing Resume / Continue Watching next time never jumps back to the old source.
       if (explicitPick && r && r.candidate && r.candidate.pickKey) {
-        this._clearOtherTitlePrepared(params, r.candidate.pickKey);
+        this._clearOtherTitlePrepared(params, policy, r.candidate.pickKey);
       }
       return r;
     } catch (e) {
+      this.sessions.delete(session.id);
+      if (mountOpts.signal && mountOpts.signal.aborted) throw e;
       // Owner rule: keep trying the preferred resolution until one works; ONLY when EVERY healthy
       // 4K source is exhausted (all rotted/removed/incomplete) fall back to the best lower-res
       // release instead of failing. The 4K toggle sets exactResolutionRank, which scores every
@@ -5219,7 +5575,7 @@ class Pipeline {
             useBuiltIn ? searchDebridCloud(enabledDebrid, { timeoutMs: 1200, signal: mountOpts.signal, httpFn: this.debridHttpFn }).catch(() => []) : Promise.resolve([]),
           ]);
           const memHit = this.debridMemory ? this.debridMemory.lookup({ imdbId: params.imdbid, season: params.season, ep: params.ep }) : [];
-          const wanted = parseWantedTitle(String(params.q || ''), params.year);
+          const wanted = this._buildWanted(params, policy);
           const qualifies = (r) => releaseQualifies(r, wanted, params);
           let rescued = [];
           rescued = mergeQualifiedResults(rescued, memHit, qualifies);
@@ -5236,7 +5592,15 @@ class Pipeline {
                 for (const r of rescued) {
                   const h = r.infoHash ? String(r.infoHash).toLowerCase() : '';
                   if (!h || !checkedHashes.has(h)) continue;
-                  r._cacheChecked = new Set(detail.checkedTypes);
+                  const verifiedTypes = new Set();
+                  if (detail.checkedByProvider instanceof Map) {
+                    for (const [ptype, pchecked] of detail.checkedByProvider.entries()) {
+                      if (pchecked && pchecked.has(h)) verifiedTypes.add(ptype);
+                    }
+                  } else {
+                    for (const ptype of detail.checkedTypes) verifiedTypes.add(ptype);
+                  }
+                  if (verifiedTypes.size) r._cacheChecked = verifiedTypes;
                   const hitProvs = new Set();
                   for (const [ptype, pset] of detail.byProvider.entries()) if (pset.has(h)) hitProvs.add(ptype);
                   if (hitProvs.size) { r.cached = true; r._cachedOn = hitProvs; }
@@ -5248,7 +5612,7 @@ class Pipeline {
               return { ...r, health: v ? (v.verdict === 'ok' ? 'verified' : v.verdict) : undefined };
             });
             const scored = this._applySourcePriority(rankReleases(enriched, policy)).map((c) => ({ ...c, pickKey: candidateKey(c) }));
-            let fbDebrid = this._playableCandidates(scored, params);
+            let fbDebrid = this._playableCandidates(scored, params, policy);
             if (fbDebrid.length) {
               fbDebrid = this._orderForPipe(fbDebrid, policy);
               fbDebrid = this._orderForPicture(fbDebrid, policy);
@@ -5256,9 +5620,14 @@ class Pipeline {
               const sRescue = new PlaySession(params, fbDebrid);
               sRescue.policy = policy;
               this.sessions.set(sRescue.id, sRescue);
-              const r = await this._advance(sRescue, mountOpts, { width: 1 });
-              if (r && typeof r === 'object') r.searchMs = searchMs;
-              return r;
+              try {
+                const r = await this._advance(sRescue, mountOpts, { width: 1 });
+                if (r && typeof r === 'object') r.searchMs = searchMs;
+                return r;
+              } catch (rescueErr) {
+                this.sessions.delete(sRescue.id);
+                throw rescueErr;
+              }
             }
           }
         }
@@ -5271,7 +5640,7 @@ class Pipeline {
         && this._usenetIndexers(this.indexers()).length) {
         const rzT0 = Date.now();
         const full = await this.search(params, policy, { includeAllSources: true, bypassCache: true });
-        let fbUsenet = this._playableCandidates(full.candidates, params).filter((c) => c.sourceKind !== 'debrid');
+        let fbUsenet = this._playableCandidates(full.candidates, params, policy).filter((c) => c.sourceKind !== 'debrid');
         if (fbUsenet.length) {
           fbUsenet = this._orderForPipe(fbUsenet, policy);
           fbUsenet = this._orderForPicture(fbUsenet, policy);
@@ -5279,9 +5648,14 @@ class Pipeline {
           const sRescue = new PlaySession(params, fbUsenet);
           sRescue.policy = policy;
           this.sessions.set(sRescue.id, sRescue);
-          const r = await this._advance(sRescue, mountOpts, { width });
-          if (r && typeof r === 'object') r.searchMs = searchMs;
-          return r;
+          try {
+            const r = await this._advance(sRescue, mountOpts, { width });
+            if (r && typeof r === 'object') r.searchMs = searchMs;
+            return r;
+          } catch (rescueErr) {
+            this.sessions.delete(sRescue.id);
+            throw rescueErr;
+          }
         }
       }
       if (policy.exactResolutionRank != null) {
@@ -5289,7 +5663,7 @@ class Pipeline {
         delete relaxed.exactResolutionRank;
         const retry = await this.search(params, relaxed);
         const tried = new Set(playable.map((c) => c.pickKey));
-        let fallback = this._playableCandidates(retry.candidates, params).filter((c) => !tried.has(c.pickKey));
+        let fallback = this._playableCandidates(retry.candidates, params, relaxed).filter((c) => !tried.has(c.pickKey));
         if (fallback.length) {
           if (!explicitPick) fallback = this._orderForPipe(fallback, relaxed);
           if (!explicitPick && !params.pinnedResume) fallback = this._orderForPicture(fallback, relaxed);
@@ -5297,12 +5671,17 @@ class Pipeline {
           s2.policy = relaxed;
           this.sessions.set(s2.id, s2);
           const fbWidth = (fallback[0] && fallback[0].sourceKind === 'debrid') ? 1 : width;
-          const r = await this._advance(s2, mountOpts, { width: fbWidth });
-          if (r && r.vf && r.candidate && this._prepareJobKey(params, relaxed) !== this._prepareJobKey(params, policy)) {
-            this._rememberTitlePrepared(params, policy, r.vf, r.candidate, { noHigherRank: true });
+          try {
+            const r = await this._advance(s2, mountOpts, { width: fbWidth });
+            if (r && r.vf && r.candidate && this._prepareJobKey(params, relaxed) !== this._prepareJobKey(params, policy)) {
+              this._rememberTitlePrepared(params, policy, r.vf, r.candidate, { noHigherRank: true });
+            }
+            r.relaxedResolution = policy.exactResolutionRank; // signal the UI a lower res was substituted
+            return r;
+          } catch (fbErr) {
+            this.sessions.delete(s2.id);
+            throw fbErr;
           }
-          r.relaxedResolution = policy.exactResolutionRank; // signal the UI a lower res was substituted
-          return r;
         }
       }
       throw e;
@@ -5327,7 +5706,7 @@ class Pipeline {
     if (ready && !userChose && !this._fitsPipe(ready.candidate, policy)) ready = null;
     // The warmed file is the one that just died for this title: Play searches and walks instead,
     // where that file is tried only as the last copy left.
-    if (ready && !userChose && this._diedForTitle(params, ready.candidate)) {
+    if (ready && !userChose && this._diedForTitle(params, ready.candidate, policy)) {
       console.log('[play] skip prepared ' + (ready.candidate && ready.candidate.name || '') + ' (it died for this title)');
       ready = null;
     }
@@ -5348,21 +5727,26 @@ class Pipeline {
     session.cursor = 1;
     this.sessions.set(session.id, session);
     const committed = this._commitMount(session, ready.candidate, ready.vf, [], mountOpts);
-    // Ranked backups can wait. First frame must not sit behind an indexer fan-out.
+    // Ranked backups can wait. First frame must not sit behind an indexer fan-out,
+    // but attach the promise to `session` so an early advance() awaits backups instead of failing
+    // with 0 candidates, and never skip rank 0..readyIdx-1 or clobber an already-advanced session.
     const userChose = (params.pickKey || params.pick) && !params.pinnedResume;
-    this.search(params, policy, { allowStale: true }).then(({ candidates }) => {
+    session._backupSearchPromise = this.search(params, policy, { allowStale: true }).then(({ candidates }) => {
       if (session.released) return;
-      let extra = this._playableCandidates(candidates, params);
+      let extra = this._playableCandidates(candidates, params, policy);
       if (!userChose) extra = this._orderForPipe(extra, policy);
       if (!userChose && !params.pinnedResume) extra = this._orderForPicture(extra, policy);
-      if (!extra.some((c) => c.pickKey === ready.candidate.pickKey)) {
-        extra = [ready.candidate, ...extra];
-      }
       if (!extra.length) return;
-      session.candidates = extra;
-      const readyIdx = extra.findIndex((c) => c.pickKey === ready.candidate.pickKey);
-      session.cursor = readyIdx >= 0 ? readyIdx + 1 : 1;
-      this._attachStandby(session, params, policy, mountOpts);
+      const ordered = [ready.candidate, ...extra.filter((c) => c && c.pickKey !== ready.candidate.pickKey)];
+      if (!session._advanced) {
+        session.candidates = ordered;
+        session.cursor = 1;
+        this._attachStandby(session, params, policy, mountOpts);
+      } else {
+        const seen = new Set((session.candidates || []).map((c) => c && c.pickKey).filter(Boolean));
+        const unseen = ordered.filter((c) => c && !seen.has(c.pickKey) && !this._diedForTitle(params, c, policy));
+        if (unseen.length) session.candidates = [...(session.candidates || []), ...unseen];
+      }
     }).catch(() => {});
     return committed;
   }
@@ -5387,11 +5771,16 @@ class Pipeline {
     session.audiobook = true;
     this.sessions.set(session.id, session);
     const width = (params.pickKey || params.pick) ? 1 : PLAY_RACE_WIDTH;
-    return await this._advance(session, { ...mountOpts, audiobook: true }, { width });
+    try {
+      return await this._advance(session, { ...mountOpts, audiobook: true }, { width });
+    } catch (e) {
+      this.sessions.delete(session.id);
+      throw e;
+    }
   }
 
-  _playableCandidates(candidates, params = {}) {
-    const autoPlayable = this._deferDied(params, (candidates || []).filter((c) => c.score > -5000));
+  _playableCandidates(candidates, params = {}, policy = {}) {
+    const autoPlayable = this._deferDied(params, (candidates || []).filter((c) => c.score > -5000), policy);
     if (!params.pickKey && !params.pick) return autoPlayable;
     let picked = (candidates || []).find((c) => params.pickKey && c.pickKey === params.pickKey)
       || (candidates || []).find((c) => params.pick && c.name === params.pick);
@@ -5410,7 +5799,7 @@ class Pipeline {
       const overResCap = !!(picked && (picked.reasons || []).some((r) => /^over-cap /.test(String(r))));
       // A pin on the file that just died for this title is not owed either.
       const pinOk = picked && !this._hardDeadCandidate(picked) && picked.health !== 'wrong-runtime' && !overResCap
-        && !this._diedForTitle(params, picked);
+        && !this._diedForTitle(params, picked, policy);
       if (!pinOk) return autoPlayable;
       return [picked, ...autoPlayable.filter((c) => c.pickKey !== picked.pickKey)];
     }
@@ -5563,14 +5952,14 @@ class Pipeline {
     const uhdPolicy = { ...policy, preferResolutionRank: 4 };
     delete uhdPolicy.exactResolutionRank;
     const uhd = await this.search(params, uhdPolicy);
-    let next = this._playableCandidates(uhd.candidates, params);
+    let next = this._playableCandidates(uhd.candidates, params, uhdPolicy);
     if (next.length) {
       console.log('[play] 1080 empty, reused 4K search');
       return { playable: next, candidates: uhd.candidates, widened: true };
     }
     const relaxed = { ...uhdPolicy, maxResolutionRank: ceiling };
     const fallback = await this.search(params, relaxed);
-    next = this._playableCandidates(fallback.candidates, params);
+    next = this._playableCandidates(fallback.candidates, params, relaxed);
     if (next.length) {
       console.log('[play] 1080 empty, fell back to best available');
       return { playable: next, candidates: fallback.candidates, widened: true };
@@ -5579,20 +5968,10 @@ class Pipeline {
   }
 
   async prepare(params, policy = {}, mountOpts = {}) {
-    const _we = wantedEpisodeOf(params);
-    mountOpts = {
-      ...mountOpts,
-      ...(_we ? { wantedEpisode: _we } : {}),
-      wantedTitle: mountOpts.wantedTitle || policy.wantedTitle || (params && params.q) || '',
-      wantedYear: mountOpts.wantedYear || policy.wantedYear || (params && params.year) || null,
-      hideCam: camScoringEnabled(policy.customScoring),
-    };
+    mountOpts = this._mountMetaOpts(params, policy, mountOpts);
     this.forgetMismatchedPrepared(params, policy);
     const key = this._prepareJobKey(params, policy);
-    let existing = this.titlePrepareInflight.get(key);
-    if (!existing && (params.imdbid || params.tvdbid)) {
-      existing = this.titlePrepareInflight.get(this._prepareJobKey(params, policy, { ignoreCatalogIds: true }));
-    }
+    const existing = this._findTitlePrepare(params, policy);
     const attachSignal = (rec, sig) => {
       if (!sig || !rec || !rec.controller) return;
       const onAbort = () => {
@@ -5618,7 +5997,7 @@ class Pipeline {
       throw e;
     }
     const controller = new AbortController();
-    const rec = { promise: null, controller, callers: 1, promoted: false };
+    const rec = { promise: null, controller, callers: 1, promoted: false, identity: this._catalogIdentity(params, policy) };
     attachSignal(rec, callerSignal);
     const runOpts = { ...mountOpts, signal: controller.signal };
     rec.promise = this._runPrepare(params, policy, runOpts).then((r) => {
@@ -5669,8 +6048,7 @@ class Pipeline {
       //    at zero API cost instead of reporting a prepare miss.
       const liveId = this.mountByUrl.get(mountIdentity(topDebrid, topOpts));
       const live = liveId ? this.mounts.get(liveId) : null;
-      const deadLive = live && (live._closed || (live.health && live.health.verdict === 'blocked'));
-      if (live && live.streamable && !deadLive) {
+      if (this._isLiveMountHealthy(live, topDebrid)) {
         live._touched = Date.now();
         if (topDebrid.name) live._releaseName = topDebrid.name;
         const remPolicy = this._rememberPolicyForCandidate(policy, topDebrid);
@@ -5750,8 +6128,8 @@ class Pipeline {
       delete relaxed.exactResolutionRank;
       const retry = await this.search(params, relaxed);
       const tried = new Set(playable.map((c) => c.pickKey));
-      const fallback = this._playableCandidates(retry.candidates, params).filter((c) => !tried.has(c.pickKey));
-      if (fallback.length) done = await tryList(fallback);
+      const fallback = this._playableCandidates(retry.candidates, params, relaxed).filter((c) => !tried.has(c.pickKey));
+      if (fallback.length) done = await tryList(fallback, { noHigherRank: true });
     }
     if (done) return { ...done, attempts, prepared: true };
     return { candidate: playable[0], attempts, prepared: false };
@@ -5954,7 +6332,11 @@ class Pipeline {
           r.cleanupParent();
           if (i !== winnerIndex) {
             if (r.controller && !r.controller.signal.aborted) r.controller.abort();
-            if (r.vf && !this.mounts.has(r.vf.id) && typeof r.vf.close === 'function') {
+            const idKey = (r.vf && r.vf._mountIdentity) || (r.candidate ? mountIdentity(r.candidate, mountOpts) : '');
+            const sharedRec = idKey ? this.prepareInflight.get(idKey) : null;
+            const hasOtherConsumer = !!(sharedRec && sharedRec.consumers > 0)
+              || !!(r.vf && (Number(r.vf._sharedConsumers) || 0) > 1);
+            if (r.vf && !hasOtherConsumer && !this.mounts.has(r.vf.id) && typeof r.vf.close === 'function') {
               try { r.vf.close(); } catch {}
             }
           }
@@ -6110,7 +6492,7 @@ class Pipeline {
     const cursor = Math.max(0, Math.min(list.length, Number(session.cursor) || 0));
     const ahead = [];
     const died = [];
-    list.slice(cursor).forEach((c) => (this._diedForTitle(session.query, c) ? died : ahead).push(c));
+    list.slice(cursor).forEach((c) => (this._diedForTitle(session.query, c, session.policy || {}) ? died : ahead).push(c));
     if (!died.length) return;
     session.candidates = [...list.slice(0, cursor), ...ahead, ...died];
   }
@@ -6131,8 +6513,7 @@ class Pipeline {
     const { resumeFrac, ...rest } = mountOpts;
     const frac = Number(resumeFrac);
     if (Number.isFinite(frac) && frac > 0 && frac < 1) session.query = { ...(session.query || {}), resumeFrac: frac };
-    const _we = wantedEpisodeOf(session.query);
-    const nextOpts = _we ? { ...rest, wantedEpisode: _we } : rest;
+    const nextOpts = this._mountMetaOpts(session.query || {}, session.policy || {}, rest);
     if (session.audiobook) nextOpts.audiobook = true;
     const kept = {
       candidates: session.candidates, cursor: session.cursor,
@@ -6160,10 +6541,16 @@ class Pipeline {
     // press-play resume point: a source dying at minute 70 used to warm the file HEAD while the
     // player seeked deep — re-introducing the exact cold-resume stall the resume warm was built
     // to kill. resumeFrac rides session.query, which _commitMount already feeds the warmup.
+    session._advanced = true;
     const { resumeFrac, cause, reason, ...rest } = mountOpts;
     const frac = Number(resumeFrac);
     if (Number.isFinite(frac) && frac > 0 && frac < 1) {
       session.query = { ...(session.query || {}), resumeFrac: frac };
+    }
+    // If this session joined a prepared mount and its background backup search is still running,
+    // wait briefly for backups before failing with 0 remaining candidates.
+    if (session._backupSearchPromise && (session.candidates || []).length <= 1) {
+      await Promise.race([session._backupSearchPromise, new Promise((r) => setTimeout(r, 4000))]).catch(() => {});
     }
     // Thread the wanted episode back in so an auto-advance of a season PACK still mounts the REQUESTED
     // episode (session.query carries season/ep). Without this, advance() dropped it and a pack advanced
@@ -6196,27 +6583,41 @@ class Pipeline {
       }
       if (!stallOnly) this._recordPlaybackFailed(session.activeCandidate, { episodeScoped: !!_we });
       // For this title, whatever the cause: the walk, the backup and the prepared copy move past it.
-      this._noteDiedForTitle(session.query, session.activeCandidate);
+      this._noteDiedForTitle(session.query, session.activeCandidate, { policy: session.policy || {} });
       this._deferDiedInSession(session);
       this._clearTitleStandby(session.query || {}, session.policy || {}, session.activeCandidate.pickKey);
-      this._clearTitlePrepared(session.query || {}, session.activeCandidate.pickKey);
+      this._clearTitlePrepared(session.query || {}, session.policy || {}, session.activeCandidate.pickKey);
       session.activeCandidate = null;
     }
     const nextOpts = _we ? { ...rest, wantedEpisode: _we } : rest;
+    Object.assign(nextOpts, this._mountMetaOpts(session.query || {}, session.policy || {}, nextOpts));
     if (session.audiobook) nextOpts.audiobook = true;
     // session.standby only holds a copy warmed before this Play. One armed after it sits in the title
-    // list, and missing it sent every switch through a cold search and mount.
-    const warm = session.standby || this._findTitleStandby(session.query || {}, session.policy || {});
+    // list, and missing it sent every switch through a cold search and mount. Validate BOTH attached
+    // session.standby and title-cached standby through _isLiveMountHealthy so a standby that became
+    // blocked or gained dead pieces while parked is skipped instead of committed (Issue 11).
+    let warm = null;
+    const attached = session.standby;
+    session.standby = null;
+    if (attached && attached.vf && attached.candidate) {
+      const attachedLive = this.mounts.get(attached.vf.id);
+      if (this._isLiveMountHealthy(attachedLive, attached.candidate)) {
+        warm = attached;
+      } else {
+        this._clearTitleStandby(session.query || {}, session.policy || {}, attached.candidate.pickKey);
+      }
+    }
+    if (!warm) warm = this._findTitleStandby(session.query || {}, session.policy || {});
     const standby = warm && warm.vf && this.mounts.get(warm.vf.id);
     debug.log('play', `switch backup: ${standby ? `ready "${String(warm.candidate && warm.candidate.name || '').slice(0, 80)}"` : `none, ${(session.candidates || []).length} candidates`}`);
     // The standby was warmed before anyone asked about the screen. A switch that lands on Dolby
     // Vision a TV cannot show turns the picture green, so it walks the screen-ordered list instead.
     const greenStandby = standby && warm.candidate && (session.policy || {}).dolbyVision === false
       && this._isDolbyVisionRelease(warm.candidate);
-    const diedStandby = !!(standby && warm.candidate && this._diedForTitle(session.query, warm.candidate));
-    if (standby && standby.streamable && warm.candidate && standby.id !== session.currentMountId && !greenStandby && !diedStandby) {
+    const diedStandby = !!(standby && warm.candidate && this._diedForTitle(session.query, warm.candidate, session.policy || {}));
+    if (standby && warm.candidate && this._isLiveMountHealthy(standby, warm.candidate)
+        && standby.id !== session.currentMountId && !greenStandby && !diedStandby) {
       const committed = this._commitMount(session, warm.candidate, standby, [], nextOpts);
-      session.standby = null;
       return committed;
     }
     return this._advance(session, nextOpts, { width: RECOVERY_RACE_WIDTH });
@@ -6237,4 +6638,5 @@ module.exports = {
   householdConnPressure, preparedHouseHasRoom, preparedPeekSockets, autoStreamCap, cacheNeedWeight,
   playbackRamFraction, playbackCacheCapMb,
   AUTO_BASE_CONNS,
+  mountIdentity,
 };

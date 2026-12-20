@@ -668,6 +668,23 @@ test('office US: catalog year on an episode query rejects the 2024 remake', () =
   assert.ok(!releaseMatches('The Office (2024) S01E01 (1080p AMZN WEB-DL H265)', wanted));
 });
 
+test('catalog TV verification keeps numeric titles and checks editions after a release year', () => {
+  const { Pipeline } = require('../server/pipeline');
+  const wanted = (title, year, country, aliases) => Pipeline.prototype._buildWanted(
+    { q: title, season: 1, ep: 2, aliases }, { wantedYear: year, originCountry: country });
+  const space = wanted('Space: 1999', 1975, 'uk', ['Space: 1999']);
+  assert.equal(space.year, 1975);
+  assert.ok(releaseMatches('Space.1999.S01E02.720p.BluRay', space));
+  assert.ok(!releaseMatches('Space.1975.S01E02.720p.BluRay', space));
+  const numbers = wanted('1923', 2022, 'us');
+  assert.ok(releaseMatches('1923.S01E02.1080p.WEB-DL', numbers));
+  assert.ok(!releaseMatches('1923.1995.S01E02.1080p.WEB-DL', numbers));
+  const office = wanted('The Office S02E01', 2005, 'us');
+  assert.ok(releaseMatches('The.Office.2005.US.S01E02.720p.WEB-DL', office));
+  assert.ok(!releaseMatches('The.Office.2005.UK.S01E02.720p.WEB-DL', office));
+  assert.ok(!releaseMatches('The.Office.US.S02E01.720p.WEB-DL', office));
+});
+
 test('long-running TV: first-air year must not reject a current-season air year', () => {
   const simpsons = parseWantedTitle('the simpsons s35e05');
   assert.equal(simpsons.year, null);
@@ -731,11 +748,11 @@ test('another country\'s remake follows the same rule', () => {
 });
 
 test('catalog identity: tagged remake is rejected even when the filename has no year', () => {
-  const params = { imdbid: 'tt0386679' };
+  const params = { imdbid: 'tt0386676' };
   assert.ok(catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb' }, params),
     'untagged NZB still allowed; year/name decide');
-  assert.ok(catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb', imdb: 'tt0386679' }, params));
-  assert.ok(catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb', imdb: '0386679' }, params));
+  assert.ok(catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb', imdb: 'tt0386676' }, params));
+  assert.ok(catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb', imdb: '0386676' }, params));
   assert.ok(!catalogIdentityMatches({ name: 'The.Office.S01E01.1080p.WEB-DL-NTb', imdb: 'tt31806028' }, params),
     '2024 remake IMDb must not play for the 2005 show');
   assert.ok(!catalogIdentityMatches({ tvdbid: '999999' }, { tvdbid: '73255' }));

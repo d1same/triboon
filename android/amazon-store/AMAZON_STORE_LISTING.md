@@ -26,6 +26,7 @@ Triboon builds a dedicated, lightweight **Amazon Appstore APK** (`app.triboon.tv
   Key Features:
   • Designed for the Fire TV remote with instant D-pad spatial navigation and Quick Connect 6-digit QR/code sign-in
   • Hardware-accelerated native Media3 / ExoPlayer playback for your personal movies, shows, and live TV libraries
+  • Listen to audiobooks when enabled by your server administrator. Requires Triboon server and Fire TV client 3.8.0 or later.
   • Adaptive direct play, remux, and transcoding matched to your Fire TV hardware
   • Multi-profile support with watch history and resume sync across all your screens
   • Subtitles, audio track selection, and Picture-in-Picture support

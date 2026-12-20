@@ -79,7 +79,7 @@ jobs:
   play-signed-aab:
     name: Build & publish signed Play Store AAB
     needs: [play-policy-check]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_signed)
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.build_signed)
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -142,12 +142,20 @@ jobs:
           retention-days: 30
           if-no-files-found: error
       - name: Publish signed AAB to Google Play Console
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_to_play)
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_to_play)
         env:
           GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_TRACK: ${{ inputs.track || 'alpha' }}
+          REPO_NAME: ${{ github.repository }}
+          RELEASE_REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_to_play }}
         run: |
           if [ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" ]; then
+            if [ "$PUBLISH_REQUESTED" = "true" ] || { [ "$EVENT_NAME" = "push" ] && [ "$REPO_NAME" = "d1same/triboon" ] && [[ "$RELEASE_REF" == refs/tags/v* ]]; }; then
+              echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON missing for Google Play publish on $RELEASE_REF"
+              exit 1
+            fi
             echo "::notice::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not set; skipping automatic Google Play upload. Download the Triboon-Play-AAB artifact or add the secret to enable automatic releases."
             exit 0
           fi

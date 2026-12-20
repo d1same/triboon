@@ -64,6 +64,7 @@ public struct BridgeVodPayload: Codable, Sendable {
     public let url: String
     public let backdropUrl: String?
     public let start: Double?
+    public let startFraction: Double?
     public let startOffset: Double?
     public let kind: String?
     public let mime: String?
@@ -89,15 +90,17 @@ public struct BridgeLiveFallback: Codable, Sendable {
 
 public struct BridgeLiveChannelChoice: Codable, Identifiable, Equatable, Sendable {
     public let idx: Int
+    public let chid: String?
     public let name: String
     public let group: String?
     public let fav: Bool?
     public let current: Bool?
 
-    public var id: Int { idx }
+    public var id: String { (chid?.isEmpty == false ? chid! : String(idx)) }
 
-    public init(idx: Int, name: String, group: String? = nil, fav: Bool? = nil, current: Bool? = nil) {
+    public init(idx: Int, chid: String? = nil, name: String, group: String? = nil, fav: Bool? = nil, current: Bool? = nil) {
         self.idx = idx
+        self.chid = chid
         self.name = name
         self.group = group
         self.fav = fav
@@ -126,6 +129,7 @@ public struct BridgeLivePayload: Codable, Sendable {
     public let fallbacks: [BridgeLiveFallback]?
     public let channels: [BridgeLiveChannelChoice]?
     public let guide: Bool?
+    public let catchup: Bool?
 
     public init(
         title: String? = nil,
@@ -136,7 +140,8 @@ public struct BridgeLivePayload: Codable, Sendable {
         fallbackMime: String? = nil,
         fallbacks: [BridgeLiveFallback]? = nil,
         channels: [BridgeLiveChannelChoice]? = nil,
-        guide: Bool? = nil
+        guide: Bool? = nil,
+        catchup: Bool? = nil
     ) {
         self.title = title
         self.source = source
@@ -147,6 +152,7 @@ public struct BridgeLivePayload: Codable, Sendable {
         self.fallbacks = fallbacks
         self.channels = channels
         self.guide = guide
+        self.catchup = catchup
     }
 
     public func candidateURLs(baseOrigin: String) -> [URL] {

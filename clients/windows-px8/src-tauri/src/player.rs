@@ -11,7 +11,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{IpAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -151,6 +151,8 @@ pub struct VodPayload {
     #[serde(default)]
     file_subtitles_active: bool,
     #[serde(default)]
+    audio_choices: Vec<Value>,
+    #[serde(default)]
     audio_track_rows: Vec<Value>,
     #[serde(default)]
     remux_url: String,
@@ -161,6 +163,8 @@ pub struct VodPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LivePayload {
+    #[serde(default)]
+    windows_live_id: u64,
     #[serde(default = "default_live_title")]
     title: String,
     #[serde(default)]
@@ -176,6 +180,8 @@ pub struct LivePayload {
     fallbacks: Vec<MediaChoice>,
     #[serde(default)]
     guide: bool,
+    #[serde(default)]
+    catchup: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -784,6 +790,7 @@ struct VodRequest {
     percent_resume: bool,
     preferred_audio_language: String,
     file_subtitles_active: bool,
+    audio_choices: Vec<Value>,
     audio_track_rows: Vec<Value>,
     remux_url: String,
     transcode_url: String,
@@ -797,10 +804,12 @@ struct PlaybackCandidate {
 
 #[derive(Debug, Clone)]
 struct LiveRequest {
+    windows_live_id: u64,
     title: String,
     source: String,
     candidates: Vec<PlaybackCandidate>,
     guide: bool,
+    catchup: bool,
 }
 
 fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String> {
@@ -885,6 +894,7 @@ fn validate_vod(payload: VodPayload, server: &str) -> Result<VodRequest, String>
         percent_resume: payload.percent_resume,
         preferred_audio_language: payload.preferred_audio_language.chars().take(16).collect(),
         file_subtitles_active: payload.file_subtitles_active,
+        audio_choices: payload.audio_choices.into_iter().take(MAX_CHOICES).collect(),
         audio_track_rows: payload.audio_track_rows.into_iter().take(64).collect(),
         remux_url: optional_vod_url(&payload.remux_url, server, "remux")?,
         transcode_url: optional_vod_url(&payload.transcode_url, server, "transcode")?,
@@ -946,10 +956,12 @@ fn validate_live(payload: LivePayload, server: &str) -> Result<LiveRequest, Stri
         return Err("no safe Live TV candidate is available".into());
     }
     Ok(LiveRequest {
+        windows_live_id: payload.windows_live_id,
         title: payload.title,
         source: payload.source,
         candidates,
         guide: payload.guide,
+        catchup: payload.catchup,
     })
 }
 
@@ -1239,6 +1251,7 @@ enum UpdateAction {
     AudioChoices {
         tracks: Vec<Value>,
         active_id: String,
+        active_label: String,
         other_versions: Option<Vec<Value>>,
     },
     OtherVersions(Vec<Value>),
@@ -1369,30 +1382,12 @@ fn parse_update(kind: &str, payload: Value, server: &str) -> Result<UpdateAction
             payload, "choices",
         )?)),
         "audio_choices" => {
-            let mut tracks = Vec::new();
-            let mut active_id = String::new();
-            if let Some(choices) = payload.get("choices").and_then(Value::as_array) {
-                for row in choices.iter().take(MAX_CHOICES) {
-                    let Some(obj) = row.as_object() else { continue };
-                    let Some(idx) = obj.get("index").and_then(Value::as_i64) else { continue };
-                    let label = obj
-                        .get("label")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .chars()
-                        .take(180)
-                        .collect::<String>();
-                    if label.is_empty() {
-                        continue;
-                    }
-                    let id = format!("web:{idx}");
-                    if obj.get("selected").and_then(Value::as_bool) == Some(true) {
-                        active_id = id.clone();
-                    }
-                    tracks.push(json!({ "id": id, "label": label }));
-                }
-            }
+            let choices = payload
+                .get("choices")
+                .and_then(Value::as_array)
+                .map(|rows| rows.as_slice())
+                .unwrap_or(&[]);
+            let (tracks, active_id, active_label) = parse_server_audio_choices(choices);
             let other_versions = payload
                 .get("otherVersions")
                 .and_then(Value::as_array)
@@ -1400,6 +1395,7 @@ fn parse_update(kind: &str, payload: Value, server: &str) -> Result<UpdateAction
             Ok(UpdateAction::AudioChoices {
                 tracks,
                 active_id,
+                active_label,
                 other_versions,
             })
         }
@@ -1530,6 +1526,8 @@ struct PlayerUiState {
     has_quality_choices: bool,
     message: String,
     hot: bool,
+    #[serde(skip)]
+    server_audio_tracks: bool,
 }
 
 impl Default for PlayerUiState {
@@ -1582,6 +1580,7 @@ impl Default for PlayerUiState {
             has_quality_choices: false,
             message: String::new(),
             hot: false,
+            server_audio_tracks: false,
         }
     }
 }
@@ -1625,6 +1624,9 @@ struct WindowedBounds {
 }
 
 pub(crate) struct PlayerController {
+    // Native ordering is independent of the catalog page's callback IDs.
+    // Closing the player window must also cancel a tune awaiting DNS.
+    playback_intent: AtomicU64,
     actor: Mutex<Option<ActorHandle>>,
     last_ui: Arc<Mutex<PlayerUiState>>,
     guide_pip: Arc<Mutex<Option<GuideRect>>>,
@@ -1635,6 +1637,7 @@ pub(crate) struct PlayerController {
 impl Default for PlayerController {
     fn default() -> Self {
         Self {
+            playback_intent: AtomicU64::new(0),
             actor: Mutex::new(None),
             last_ui: Arc::new(Mutex::new(PlayerUiState::default())),
             guide_pip: Arc::new(Mutex::new(None)),
@@ -1645,6 +1648,24 @@ impl Default for PlayerController {
 }
 
 impl PlayerController {
+    fn next_playback_intent(&self) -> u64 {
+        self.playback_intent
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    fn finish_live_validation(
+        &self,
+        intent: u64,
+        result: Result<LiveRequest, String>,
+        start: impl FnOnce(LiveRequest) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.playback_intent.load(Ordering::SeqCst) != intent {
+            return Ok(());
+        }
+        result.and_then(start)
+    }
+
     fn publish_ui(&self, app: &tauri::AppHandle, state: PlayerUiState) {
         publish_ui(app, &self.last_ui, state);
     }
@@ -1708,6 +1729,7 @@ impl PlayerController {
     }
 
     pub(crate) fn close(&self, app: &tauri::AppHandle, notify: bool) -> Result<(), String> {
+        self.next_playback_intent();
         if self
             .send(app, PlayerCommand::Close { notify }, false)
             .is_err()
@@ -1718,6 +1740,7 @@ impl PlayerController {
     }
 
     pub(crate) fn shutdown(&self, app: &tauri::AppHandle) {
+        self.next_playback_intent();
         let _ = self.send(app, PlayerCommand::Shutdown, false);
         let handle = self.actor.lock().ok().and_then(|mut actor| actor.take());
         if let Some(mut handle) = handle {
@@ -2058,7 +2081,22 @@ fn clear_cast_stop(slot: &Arc<Mutex<Option<Arc<AtomicBool>>>>) {
     }
 }
 
+static LAST_NATIVE_SUB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn eval_callback(app: &tauri::AppHandle, name: &str, args: Vec<Value>) {
+    let sub_seq = if name == "__tvNativeFileSubtitleFailed" || name == "__tvNativeSubtitleSelect" {
+        let cur = LAST_NATIVE_SUB_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+        (cur > 0).then_some(cur)
+    } else {
+        None
+    };
+    eval_callback_with_sub_seq(app, name, sub_seq, args);
+}
+
+fn eval_callback_with_sub_seq(app: &tauri::AppHandle, name: &str, sub_seq: Option<u64>, args: Vec<Value>) {
+    if let Some(s) = sub_seq {
+        LAST_NATIVE_SUB_SEQ.store(s, std::sync::atomic::Ordering::Relaxed);
+    }
     let Some(main) = app.get_webview_window(CONNECT_WINDOW_LABEL) else {
         return;
     };
@@ -2074,8 +2112,11 @@ fn eval_callback(app: &tauri::AppHandle, name: &str, args: Vec<Value>) {
         .map(|value| serde_json::to_string(&value).unwrap_or_else(|_| "null".into()))
         .collect::<Vec<_>>()
         .join(",");
+    let seq_prefix = sub_seq
+        .map(|s| format!("window.__tvNativeLastSubSeq={s};"))
+        .unwrap_or_default();
     let script = format!(
-        "(()=>{{const f=window[{name_json}];if(typeof f==='function')return f({args});}})()"
+        "(()=>{{{seq_prefix}const f=window[{name_json}];if(typeof f==='function')return f({args});}})()"
     );
     let _ = main.eval(script);
 }
@@ -2089,6 +2130,7 @@ pub fn windows_player_show_loading(
     mut payload: LoadingPayload,
 ) -> Result<(), String> {
     let server = require_catalog_origin(&window, &state)?;
+    controller.next_playback_intent();
     validate_text(&payload.title, "title", MAX_TEXT)?;
     payload.backdrop_url = validated_optional_artwork(&payload.backdrop_url, &server)?;
     show_player(&app)?;
@@ -2104,13 +2146,14 @@ pub fn windows_player_play_vod(
     payload: VodPayload,
 ) -> Result<(), String> {
     let server = require_catalog_origin(&window, &state)?;
+    controller.next_playback_intent();
     let request = validate_vod(payload, &server)?;
     show_player(&app)?;
     controller.send(&app, PlayerCommand::PlayVod(request), true)
 }
 
 #[tauri::command]
-pub async fn windows_player_play_live(
+pub fn windows_player_play_live(
     app: tauri::AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -2118,18 +2161,50 @@ pub async fn windows_player_play_live(
     payload: LivePayload,
 ) -> Result<(), String> {
     let server = require_catalog_origin(&window, &state)?;
-    let server_for_dns = server.clone();
-    let mut request = tauri::async_runtime::spawn_blocking(move || validate_live(payload, &server_for_dns))
-        .await
-        .map_err(|_| "live stream validation failed".to_string())??;
-    // Opening the guide stays on windows_player_open_guide. A channel pick must play
-    // like the Live TV page: the full player chrome, not a leftover PiP slot.
-    if request.guide {
-        request.guide = false;
-        eval_callback(&app, "__tvNativeGuideClosed", vec![json!(0)]);
+    // Reserve in IPC arrival order, before scheduling any work. DNS resolution
+    // stays off the UI thread. Commit the winner on the main thread so Back,
+    // VOD and subsequent tunes cannot interleave with the window transition.
+    let intent = controller.next_playback_intent();
+    let live_id = payload.windows_live_id;
+    tauri::async_runtime::spawn_blocking(move || {
+        if app.state::<PlayerController>().playback_intent.load(Ordering::SeqCst) != intent {
+            return;
+        }
+        let result = validate_live(payload, &server);
+        let handle = app.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let controller = app.state::<PlayerController>();
+            let started = controller.finish_live_validation(intent, result, |mut request| {
+                if require_catalog_origin(&window, &app.state::<AppState>())? != server {
+                    return Ok(());
+                }
+                // Opening the guide stays on windows_player_open_guide. A channel
+                // pick always plays full size, not in a leftover PiP slot.
+                if request.guide {
+                    request.guide = false;
+                    eval_callback(&app, "__tvNativeGuideClosed", vec![json!(0)]);
+                }
+                show_player(&app)?;
+                controller.send(&app, PlayerCommand::PlayLive(request), true)
+            });
+            if started.is_err() {
+                live_error(&app, live_id, "Windows player could not start Live TV");
+            }
+        });
+    });
+    Ok(())
+}
+
+fn live_error(app: &tauri::AppHandle, live_id: u64, message: &str) {
+    if live_id == 0 {
+        eval_callback(app, "__tvNativeLiveError", vec![json!(message)]);
+    } else {
+        eval_callback(
+            app,
+            "__triboonWindowsLiveError",
+            vec![json!(live_id), json!(message)],
+        );
     }
-    show_player(&app)?;
-    controller.send(&app, PlayerCommand::PlayLive(request), true)
 }
 
 #[tauri::command]
@@ -2380,12 +2455,16 @@ enum SessionMode {
 struct NativeSession {
     mode: SessionMode,
     token: u64,
+    windows_live_id: u64,
     kind: String,
     candidates: Vec<PlaybackCandidate>,
     candidate_index: usize,
     start: f64,
     start_offset: f64,
     start_fraction: f64,
+    percent_resume_remounting: bool,
+    pending_percent_seek_target: Option<f64>,
+    is_catchup: bool,
     duration_hint: f64,
     buffer_goal_sec: u32,
     subtitle: SubtitleRequest,
@@ -2400,6 +2479,7 @@ struct NativeSession {
     playback_restarted: bool,
     video_reconfigured: bool,
     subtitle_attached: bool,
+    subtitle_seq: u64,
     ended: bool,
     error_sent: bool,
     requested_playing: bool,
@@ -2425,9 +2505,53 @@ struct NativeSession {
     ui: PlayerUiState,
 }
 
+fn parse_server_audio_choices(choices: &[Value]) -> (Vec<Value>, String, String) {
+    let mut tracks = Vec::new();
+    let mut active_id = String::new();
+    let mut active_label = String::new();
+    for row in choices.iter().take(MAX_CHOICES) {
+        let Some(obj) = row.as_object() else { continue };
+        let Some(idx) = obj.get("index").and_then(Value::as_i64) else { continue };
+        let label = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(180)
+            .collect::<String>();
+        if label.is_empty() {
+            continue;
+        }
+        let id = format!("web:{idx}");
+        if obj.get("selected").and_then(Value::as_bool) == Some(true) {
+            active_id = id.clone();
+            active_label = label.clone();
+        }
+        tracks.push(json!({ "id": id, "label": label }));
+    }
+    if active_label.is_empty() {
+        if let Some(first) = tracks.first() {
+            active_label = first
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+        }
+    }
+    (tracks, active_id, active_label)
+}
+
 impl NativeSession {
     fn from_vod(request: VodRequest) -> Self {
         let fresh_play = !request.quiet_seek;
+        let is_server_seek = matches!(request.kind.as_str(), "remux" | "transcode");
+        let (server_tracks, server_audio_id, server_audio_label) = if is_server_seek {
+            parse_server_audio_choices(&request.audio_choices)
+        } else {
+            (Vec::new(), String::new(), String::new())
+        };
+        let has_server_audio_tracks = server_tracks.len() > 1;
         let episode_focus_index = request
             .episode_choices
             .iter()
@@ -2456,6 +2580,22 @@ impl NativeSession {
             episode_focus_index,
             has_next: request.has_next,
             has_quality_choices: request.quality_choices,
+            audio_tracks: if has_server_audio_tracks {
+                server_tracks
+            } else {
+                Vec::new()
+            },
+            audio_id: if has_server_audio_tracks {
+                server_audio_id
+            } else {
+                String::new()
+            },
+            audio_label: if has_server_audio_tracks {
+                server_audio_label
+            } else {
+                String::new()
+            },
+            server_audio_tracks: has_server_audio_tracks,
             audio_rows: request.audio_track_rows.clone(),
             message: if request.percent_resume {
                 "Resuming".into()
@@ -2467,6 +2607,7 @@ impl NativeSession {
         Self {
             mode: SessionMode::Vod,
             token: request.token,
+            windows_live_id: 0,
             kind: request.kind,
             candidates: vec![PlaybackCandidate {
                 url: request.url,
@@ -2476,6 +2617,9 @@ impl NativeSession {
             start: request.start,
             start_offset: request.start_offset,
             start_fraction: request.start_fraction,
+            percent_resume_remounting: false,
+            pending_percent_seek_target: None,
+            is_catchup: false,
             duration_hint: request.duration,
             buffer_goal_sec: request.buffer_goal_sec,
             subtitle: request.subtitle,
@@ -2489,6 +2633,7 @@ impl NativeSession {
             playback_restarted: false,
             video_reconfigured: false,
             subtitle_attached: false,
+            subtitle_seq: 0,
             ended: false,
             error_sent: false,
             requested_playing: true,
@@ -2512,15 +2657,24 @@ impl NativeSession {
     }
 
     fn from_live(request: LiveRequest) -> Self {
+        let is_catchup = request.catchup
+            || request
+                .candidates
+                .first()
+                .is_some_and(|c| c.url.contains("/api/iptv/catchup-"));
         Self {
             mode: SessionMode::Live,
             token: 0,
+            windows_live_id: request.windows_live_id,
             kind: "live".into(),
             candidates: request.candidates,
             candidate_index: 0,
             start: 0.0,
             start_offset: 0.0,
             start_fraction: 0.0,
+            percent_resume_remounting: false,
+            pending_percent_seek_target: None,
+            is_catchup,
             duration_hint: 0.0,
             buffer_goal_sec: LIVE_READAHEAD_SECS as u32,
             subtitle: SubtitleRequest {
@@ -2535,6 +2689,7 @@ impl NativeSession {
             },
             preferred_audio_language: String::new(),
             file_subtitles_active: false,
+            subtitle_seq: 0,
             remux_url: String::new(),
             transcode_url: String::new(),
             ready: false,
@@ -2595,6 +2750,48 @@ impl NativeSession {
         } else {
             0.0
         }
+    }
+
+    const MIN_PERCENT_RESUME_DURATION: f64 = 30.0;
+
+    fn is_hls_candidate(&self) -> bool {
+        self.candidates
+            .get(self.candidate_index)
+            .map(|c| c.url.contains("/api/hls/") || c.url.to_ascii_lowercase().contains(".m3u8"))
+            .unwrap_or(false)
+    }
+
+    fn reliable_percent_resume_duration(&self) -> Option<f64> {
+        // Server-seek/HLS streams initially report provisional duration (~8s of generated fragments).
+        // Wait for a trustworthy catalog/probe duration >= 30s before consuming start_fraction (Issue 15).
+        let dur = if self.server_seek() || self.is_hls_candidate() {
+            self.duration_hint
+        } else {
+            self.duration_hint.max(self.last_duration)
+        };
+        if dur.is_finite() && dur >= Self::MIN_PERCENT_RESUME_DURATION {
+            Some(dur)
+        } else {
+            None
+        }
+    }
+
+    fn take_percent_resume_target(&mut self) -> Option<(f64, f64)> {
+        if self.mode != SessionMode::Vod || !(self.start_fraction > 0.0) {
+            return None;
+        }
+        if self.last_position > 30.0 {
+            self.start_fraction = 0.0;
+            return None;
+        }
+        let dur = self.reliable_percent_resume_duration()?;
+        let target = (self.start_fraction * dur).clamp(0.0, dur);
+        self.start_fraction = 0.0;
+        Some((target, dur))
+    }
+
+    fn should_preserve_server_audio_tracks(&self) -> bool {
+        self.server_seek() && self.ui.server_audio_tracks && self.ui.audio_tracks.len() > 1
     }
 
     fn display_duration(&self, raw_duration: f64) -> f64 {
@@ -2704,8 +2901,15 @@ fn actor_loop(
                 break;
             }
         }
+        let mut close_catchup_eof = false;
         if let Some(active) = session.as_mut() {
             tick_session(&app, &mpv, active, &shared);
+            if should_close_catchup_after_eof(active) {
+                close_catchup_eof = true;
+            }
+        }
+        if close_catchup_eof {
+            close_session(&app, &mpv, &mut session, true, &shared);
         }
     }
 }
@@ -2734,10 +2938,11 @@ fn actor_loop(
                 publish_ui(&app, &shared, state);
             }
             PlayerCommand::PlayLive(request) => {
+                let live_id = request.windows_live_id;
                 let mut state = NativeSession::from_live(request).ui;
                 state.event_type = "error".into();
                 state.message = "native libmpv support is not included in this build".into();
-                eval_callback(&app, "__tvNativeLiveError", vec![json!(state.message)]);
+                live_error(&app, live_id, &state.message);
                 publish_ui(&app, &shared, state);
             }
             PlayerCommand::Close { notify } => close_without_engine(&app, &shared, notify),
@@ -2819,7 +3024,7 @@ fn actor_init_failed(
                 publish_ui(app, shared, state);
             }
             Ok(PlayerCommand::PlayLive(request)) => {
-                eval_callback(app, "__tvNativeLiveError", vec![json!(safe)]);
+                live_error(app, request.windows_live_id, safe);
                 let mut state = NativeSession::from_live(request).ui;
                 state.event_type = "error".into();
                 state.message = safe.into();
@@ -2979,7 +3184,7 @@ fn load_session(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> Result<(), S
         && !session.server_seek()
         && start <= 0.0
         && session.start_fraction > 0.0
-        && session.duration_hint > 0.0
+        && session.duration_hint >= NativeSession::MIN_PERCENT_RESUME_DURATION
     {
         start = session.start_fraction * session.duration_hint;
         session.start_fraction = 0.0;
@@ -3078,7 +3283,23 @@ fn apply_subtitle(
         mpv.set_property("sid", "no").map_err(|e| e.to_string())?;
         return Ok(());
     }
-    let _ = mpv.command("sub-remove", &[]);
+    // Capture currently selected external subtitle track id BEFORE adding the new track so a
+    // failed `sub-add` leaves the previous working external subtitle intact instead of wiping it (9th Audit #8).
+    let prev_external_sid: Option<i64> = {
+        let count = property::<i64>(mpv, "track-list/count").unwrap_or(0).clamp(0, 256);
+        let mut found = None;
+        for index in 0..count {
+            let prefix = format!("track-list/{index}");
+            if property::<String>(mpv, &format!("{prefix}/type")).as_deref() == Some("sub")
+                && property::<bool>(mpv, &format!("{prefix}/external")).unwrap_or(false)
+                && property::<bool>(mpv, &format!("{prefix}/selected")).unwrap_or(false)
+            {
+                found = property::<i64>(mpv, &format!("{prefix}/id"));
+                break;
+            }
+        }
+        found
+    };
     let label = if subtitle.label.is_empty() {
         "Triboon subtitles"
     } else {
@@ -3096,6 +3317,10 @@ fn apply_subtitle(
             format!("could not load subtitle: {e}")
         }
     })?;
+    if let Some(old_sid) = prev_external_sid {
+        let old_id = old_sid.to_string();
+        let _ = mpv.command("sub-remove", &[old_id.as_str()]);
+    }
     mpv.set_property("sub-delay", subtitle_delay(subtitle.shift, stream_offset))
         .map_err(|e| e.to_string())?;
     mpv.set_property("sub-scale", subtitle_scale(&subtitle.size))
@@ -3202,6 +3427,13 @@ fn current_file_eof(start_seen: bool, file_loaded: bool, reason: libmpv2::EndFil
     start_seen && file_loaded && reason == libmpv2::mpv_end_file_reason::Eof
 }
 
+// With keep-open=yes libmpv holds the final frame and may never send EndFile. Use its
+// playback EOF flag, never a timestamp estimate (remux durations can be provisional).
+#[cfg(all(feature = "player", target_os = "windows"))]
+fn held_frame_eof(start_seen: bool, file_loaded: bool, reached: bool, seeking: bool) -> bool {
+    start_seen && file_loaded && reached && !seeking
+}
+
 // mpv gave up on the file (could not open it, or the decoder died mid-play). Before this
 // was read, that end-file fell through to "startup timed out" or "stalled while
 // buffering" three seconds later — a wrong reason in the server log every time.
@@ -3217,6 +3449,7 @@ fn drain_session_events(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> (boo
     while let Some(event) = mpv.wait_event(0.0) {
         match event {
             Ok(libmpv2::events::Event::StartFile) => {
+                eof = false;
                 session.start_seen = true;
                 session.file_loaded = false;
                 session.playback_restarted = false;
@@ -3295,10 +3528,25 @@ fn tick_session(
     let width = property::<i64>(mpv, "video-out-params/w").unwrap_or(0);
     let height = property::<i64>(mpv, "video-out-params/h").unwrap_or(0);
 
-    // Do not overwrite the resume position with 0.0 while the new file is still opening/seeking.
-    if session.file_loaded || raw_pos_opt.is_some_and(|p| p > 0.0) {
-        session.last_raw_pos = raw_position.max(0.0);
-        session.last_position = session.display_position(session.last_raw_pos).max(0.0);
+    let now = Instant::now();
+    // Do not overwrite the resume position with 0.0 while the new file is still opening/seeking
+    // or while waiting for a server-seek percent-resume replacement.
+    let holding_percent_seek = session.percent_resume_remounting
+        || session
+            .pending_percent_seek_target
+            .is_some_and(|target| {
+                let disp = session.display_position(raw_position.max(0.0));
+                disp < (target - 5.0).max(0.0)
+                    && now.duration_since(session.loaded_at) < Duration::from_secs(6)
+            });
+    if session.pending_percent_seek_target.is_some() && !holding_percent_seek {
+        session.pending_percent_seek_target = None;
+    }
+    if !holding_percent_seek {
+        if session.file_loaded || raw_pos_opt.is_some_and(|p| p > 0.0) {
+            session.last_raw_pos = raw_position.max(0.0);
+            session.last_position = session.display_position(session.last_raw_pos).max(0.0);
+        }
     }
     session.last_duration = session.display_duration(raw_duration).max(0.0);
     session.ui.pos = session.last_position;
@@ -3307,8 +3555,9 @@ fn tick_session(
     session.ui.playing = !paused && !buffering && session.ready;
     session.ui.buffering = buffering || !session.ready;
 
-    let now = Instant::now();
     if !session.ready
+        && !session.percent_resume_remounting
+        && session.pending_percent_seek_target.is_none()
         && session.file_loaded
         && (session.playback_restarted
             || session.video_reconfigured
@@ -3317,29 +3566,38 @@ fn tick_session(
             || height > 0
             || raw_position > 0.0)
     {
-        if session.start_fraction > 0.0 && session.last_duration > 0.0 {
-            let target = session.start_fraction * session.last_duration;
-            session.start_fraction = 0.0;
-            if session.server_seek() {
-                let _ = mpv.set_property("pause", true);
-                eval_callback(
-                    app,
-                    "__tvNativeVideoSeek",
-                    vec![
-                        json!(target),
-                        json!(session.last_duration),
-                        json!(true),
-                        json!(session.token),
-                        json!(true),
-                    ],
-                );
+        if let Some((target, dur)) = session.take_percent_resume_target() {
+            if target > 1.0 {
+                if session.server_seek() {
+                    session.percent_resume_remounting = true;
+                    session.loaded_at = now;
+                    session.last_position = target;
+                    session.ui.pos = target;
+                    session.ui.buffering = true;
+                    session.ui.message = "Resuming".into();
+                    let _ = mpv.set_property("pause", true);
+                    eval_callback(
+                        app,
+                        "__tvNativeVideoSeek",
+                        vec![
+                            json!(target),
+                            json!(dur),
+                            json!(false),
+                            json!(session.token),
+                            json!(true),
+                        ],
+                    );
+                    publish_ui(app, shared, session.ui.clone());
+                    return;
+                }
+                let target_string = format!("{target:.3}");
+                let _ = mpv.command("seek", &[target_string.as_str(), "absolute+keyframes"]);
+                session.pending_percent_seek_target = Some(target);
+                session.loaded_at = now;
+                session.last_position = target;
+                session.ui.pos = target;
                 return;
             }
-            let target_string = format!("{target:.3}");
-            let _ = mpv.command("seek", &[target_string.as_str(), "absolute+keyframes"]);
-            session.last_position = target;
-            session.ui.pos = target;
-            return;
         }
         session.ready = true;
         session.ready_at = Some(Instant::now());
@@ -3374,9 +3632,10 @@ fn tick_session(
         session.last_side_sub_reload = Some(now);
         if apply_subtitle(mpv, &session.subtitle, session.subtitle_stream_offset()).is_err() {
             if session.subtitle.file.is_some() {
-                eval_callback(
+                eval_callback_with_sub_seq(
                     app,
                     "__tvNativeFileSubtitleFailed",
+                    Some(session.subtitle_seq),
                     vec![json!(session.subtitle.rel), json!("track not found or did not match"), json!(session.token)],
                 );
             }
@@ -3423,7 +3682,16 @@ fn tick_session(
         }
     }
 
-    if eof && session.ready && session.requested_playing {
+    let held_eof = session.ready && session.requested_playing && {
+        let reached = property::<bool>(mpv, "eof-reached").unwrap_or(false);
+        held_frame_eof(
+            session.start_seen,
+            session.file_loaded,
+            reached,
+            reached && property::<bool>(mpv, "seeking").unwrap_or(false),
+        )
+    };
+    if (eof || held_eof) && session.ready && session.requested_playing {
         flush_progress(app, Some(session));
         if session.mode == SessionMode::Vod {
             session.ended = true;
@@ -3442,8 +3710,20 @@ fn tick_session(
                 ],
             );
             publish_ui(app, shared, session.ui.clone());
+        } else if session.is_catchup {
+            // Natural archive completion: mark ended so actor_loop calls close_session()
+            // (which stops mpv, restores the visible catalog window BEFORE __tvNativeLiveClosed,
+            // and never restarts or triggers live fallback).
+            session.ended = true;
+            session.ui.event_type = "ended".into();
+            session.ui.playing = false;
+            session.ui.buffering = false;
+            publish_ui(app, shared, session.ui.clone());
         } else if !try_live_fallback(mpv, session) {
             notify_error(app, session, "live stream ended");
+            publish_ui(app, shared, session.ui.clone());
+        } else {
+            publish_ui(app, shared, session.ui.clone());
         }
         return;
     }
@@ -3517,6 +3797,7 @@ fn tick_session(
         publish_ui(app, shared, session.ui.clone());
     }
 
+    let mut needs_publish = false;
     if session.ready && now.duration_since(session.last_progress) >= Duration::from_secs(1) {
         session.last_progress = now;
         session.ui.event_type = "progress".into();
@@ -3531,7 +3812,7 @@ fn tick_session(
                 ],
             );
         }
-        publish_ui(app, shared, session.ui.clone());
+        needs_publish = true;
     }
     if now.duration_since(session.last_stats) >= Duration::from_secs(2) {
         session.last_stats = now;
@@ -3542,6 +3823,9 @@ fn tick_session(
             "__tvNativeVideoStats",
             vec![stats, json!(session.token)],
         );
+        needs_publish = true;
+    }
+    if needs_publish {
         publish_ui(app, shared, session.ui.clone());
     }
 }
@@ -3559,7 +3843,9 @@ fn update_stats(mpv: &libmpv2::Mpv, session: &mut NativeSession) {
         && !matches!(normalized.as_str(), "no" | "none" | "software" | "disabled");
     session.ui.video_codec = property::<String>(mpv, "video-codec").unwrap_or_default();
     session.ui.audio_codec = property::<String>(mpv, "audio-codec-name").unwrap_or_default();
-    session.ui.audio_label = property::<String>(mpv, "audio-codec-name").unwrap_or_default();
+    if !session.ui.server_audio_tracks || session.ui.audio_label.is_empty() {
+        session.ui.audio_label = property::<String>(mpv, "audio-codec-name").unwrap_or_default();
+    }
     update_audio_tracks(mpv, &mut session.ui);
     maybe_leave_audio_description(mpv, session);
     session.ui.width = property::<i64>(mpv, "video-out-params/w").unwrap_or(0);
@@ -3682,7 +3968,9 @@ fn maybe_leave_audio_description(mpv: &libmpv2::Mpv, session: &mut NativeSession
         if let Ok(track_id) = id.parse::<i64>() {
             if mpv.set_property("aid", track_id).is_ok() {
                 session.ui.audio_id = id;
-                update_audio_tracks(mpv, &mut session.ui);
+                if !session.should_preserve_server_audio_tracks() {
+        update_audio_tracks(mpv, &mut session.ui);
+    }
             }
         }
     }
@@ -3736,6 +4024,9 @@ fn paired_audio_row_labels(rows: &[Value], tracks: &[Value]) -> Option<Vec<Strin
 
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn update_audio_tracks(mpv: &libmpv2::Mpv, ui: &mut PlayerUiState) {
+    if ui.server_audio_tracks && ui.audio_tracks.len() > 1 {
+        return;
+    }
     let previous = ui.audio_id.clone();
     let count = property::<i64>(mpv, "track-list/count")
         .unwrap_or(0)
@@ -3887,13 +4178,21 @@ fn notify_error(app: &tauri::AppHandle, session: &mut NativeSession, message: &s
             ],
         );
     } else {
-        eval_callback(app, "__tvNativeLiveError", vec![json!(message)]);
+        live_error(app, session.windows_live_id, &message);
     }
+}
+
+fn should_close_catchup_after_eof(session: &NativeSession) -> bool {
+    session.mode == SessionMode::Live && session.is_catchup && session.ended
+}
+
+fn live_fallback_allowed(mode: SessionMode) -> bool {
+    mode == SessionMode::Live
 }
 
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn try_live_fallback(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> bool {
-    if session.mode != SessionMode::Live {
+    if !live_fallback_allowed(session.mode) {
         return false;
     }
     while session.candidate_index + 1 < session.candidates.len() {
@@ -4042,8 +4341,12 @@ fn handle_control(
             active.requested_playing = paused;
             let _ = mpv.set_property("pause", !paused);
         }
-        ControlAction::SeekAbsolute(target) => request_seek(app, mpv, active, target, false, false),
+        ControlAction::SeekAbsolute(target) => {
+            active.start_fraction = 0.0;
+            request_seek(app, mpv, active, target, false, false);
+        }
         ControlAction::SeekRelative(delta) => {
+            active.start_fraction = 0.0;
             let target =
                 (active.last_position + delta)
                     .max(0.0)
@@ -4095,6 +4398,8 @@ fn handle_control(
         ControlAction::Subtitle(subtitle) => {
             let rel = subtitle.rel.clone();
             if subtitle.is_off() {
+                active.subtitle_seq = active.subtitle_seq.saturating_add(1);
+                let sub_seq = active.subtitle_seq;
                 let _ = mpv.set_property("sid", "no");
                 active.subtitle = SubtitleRequest {
                     rel: String::new(),
@@ -4106,32 +4411,131 @@ fn handle_control(
                     startup: false,
                     file: None,
                 };
+                active.ui.subtitle_rel = String::new();
+                active.ui.subtitle_label = String::new();
+                eval_callback_with_sub_seq(
+                    app,
+                    "__tvNativeSubtitleSelect",
+                    Some(sub_seq),
+                    vec![
+                        json!(rel),
+                        json!(active.last_position),
+                        json!(active.last_duration),
+                        json!(active.token),
+                    ],
+                );
             } else {
-                if apply_subtitle(mpv, &subtitle, active.subtitle_stream_offset()).is_err() && subtitle.file.is_some() {
-                    eval_callback(
+                active.subtitle_seq = active.subtitle_seq.saturating_add(1);
+                let sub_seq = active.subtitle_seq;
+                if subtitle.file.is_some() {
+                    // Notify JS selection BEFORE attempting embedded file-subtitle apply so a synchronous
+                    // failure matches `p.subTrack === rel` and triggers online fallback cleanly (8th Audit P1 + Round 10 #4).
+                    eval_callback_with_sub_seq(
                         app,
-                        "__tvNativeFileSubtitleFailed",
-                        vec![json!(subtitle.rel), json!("track not found or did not match"), json!(active.token)],
+                        "__tvNativeSubtitleSelect",
+                        Some(sub_seq),
+                        vec![
+                            json!(rel),
+                            json!(active.last_position),
+                            json!(active.last_duration),
+                            json!(active.token),
+                        ],
                     );
+                    if apply_subtitle(mpv, &subtitle, active.subtitle_stream_offset()).is_err() {
+                        let _ = mpv.set_property("sid", "no");
+                        let keep_size = active.subtitle.size.clone();
+                        active.subtitle = SubtitleRequest {
+                            rel: String::new(),
+                            url: String::new(),
+                            lang: String::new(),
+                            label: String::new(),
+                            shift: 0.0,
+                            size: keep_size,
+                            startup: false,
+                            file: None,
+                        };
+                        active.ui.subtitle_rel = String::new();
+                        active.ui.subtitle_label = String::new();
+                        eval_callback_with_sub_seq(
+                            app,
+                            "__tvNativeFileSubtitleFailed",
+                            Some(sub_seq),
+                            vec![json!(subtitle.rel), json!("track not found or did not match"), json!(active.token)],
+                        );
+                    } else {
+                        active.subtitle = subtitle.clone();
+                        active.ui.subtitle_rel = rel.clone();
+                        active.ui.subtitle_label = if rel.is_empty() {
+                            String::new()
+                        } else {
+                            subtitle.label
+                        };
+                    }
+                } else {
+                    // External/online or side-file subtitle: verify `apply_subtitle` succeeds BEFORE
+                    // recording it as active or notifying JS, so a failed `sub-add` never records a
+                    // broken choice as succeeded (9th Audit #8).
+                    match apply_subtitle(mpv, &subtitle, active.subtitle_stream_offset()) {
+                        Ok(()) => {
+                            active.subtitle = subtitle.clone();
+                            active.ui.subtitle_rel = rel.clone();
+                            active.ui.subtitle_label = if rel.is_empty() {
+                                String::new()
+                            } else {
+                                subtitle.label
+                            };
+                            eval_callback_with_sub_seq(
+                                app,
+                                "__tvNativeSubtitleSelect",
+                                Some(sub_seq),
+                                vec![
+                                    json!(rel),
+                                    json!(active.last_position),
+                                    json!(active.last_duration),
+                                    json!(active.token),
+                                ],
+                            );
+                        }
+                        Err(err) => {
+                            if rel.starts_with("fs:") || subtitle.url.contains("/api/filesub/") {
+                                let _ = mpv.set_property("sid", "no");
+                                let keep_size = active.subtitle.size.clone();
+                                active.subtitle = SubtitleRequest {
+                                    rel: String::new(),
+                                    url: String::new(),
+                                    lang: String::new(),
+                                    label: String::new(),
+                                    shift: 0.0,
+                                    size: keep_size,
+                                    startup: false,
+                                    file: None,
+                                };
+                                active.ui.subtitle_rel = String::new();
+                                active.ui.subtitle_label = String::new();
+                                eval_callback_with_sub_seq(
+                                    app,
+                                    "__tvNativeSubtitleSelect",
+                                    Some(sub_seq),
+                                    vec![
+                                        json!(rel),
+                                        json!(active.last_position),
+                                        json!(active.last_duration),
+                                        json!(active.token),
+                                    ],
+                                );
+                                eval_callback_with_sub_seq(
+                                    app,
+                                    "__tvNativeFileSubtitleFailed",
+                                    Some(sub_seq),
+                                    vec![json!(subtitle.rel), json!(err), json!(active.token)],
+                                );
+                            } else {
+                                active.ui.message = err;
+                            }
+                        }
+                    }
                 }
-                active.subtitle = subtitle.clone();
             }
-            active.ui.subtitle_rel = rel.clone();
-            active.ui.subtitle_label = if rel.is_empty() {
-                String::new()
-            } else {
-                subtitle.label
-            };
-            eval_callback(
-                app,
-                "__tvNativeSubtitleSelect",
-                vec![
-                    json!(rel),
-                    json!(active.last_position),
-                    json!(active.last_duration),
-                    json!(active.token),
-                ],
-            );
         }
         ControlAction::SubtitleShowAll => eval_callback(
             app,
@@ -4218,19 +4622,36 @@ fn handle_control(
             if active.mode == SessionMode::Live {
                 active.candidate_index = 0;
             }
-            if active.mode == SessionMode::Vod
-                && active.last_position > 1.0
-                && active.start_offset <= 0.0
-            {
-                active.start = active.last_position;
-            }
-            if let Err(error) = load_session(mpv, active) {
-                if !(active.mode == SessionMode::Live && try_live_fallback(mpv, active)) {
-                    notify_error(
-                        app,
-                        active,
-                        &format!("native playback retry failed: {error}"),
-                    );
+            if active.mode == SessionMode::Vod && active.server_seek() && active.last_position > 1.0 {
+                let _ = mpv.command("stop", &[]);
+                active.ready = false;
+                active.start_seen = false;
+                active.file_loaded = false;
+                active.playback_restarted = false;
+                active.video_reconfigured = false;
+                active.percent_resume_remounting = true;
+                active.loaded_at = Instant::now();
+                active.buffering_since = None;
+                active.ui.event_type = "loading".into();
+                active.ui.playing = false;
+                active.ui.buffering = true;
+                active.ui.message.clear();
+                request_seek(app, mpv, active, active.last_position, true, false);
+            } else {
+                if active.mode == SessionMode::Vod
+                    && active.last_position > 1.0
+                    && active.start_offset <= 0.0
+                {
+                    active.start = active.last_position;
+                }
+                if let Err(error) = load_session(mpv, active) {
+                    if !(active.mode == SessionMode::Live && try_live_fallback(mpv, active)) {
+                        notify_error(
+                            app,
+                            active,
+                            &format!("native playback retry failed: {error}"),
+                        );
+                    }
                 }
             }
         }
@@ -4374,12 +4795,17 @@ fn handle_update(
         UpdateAction::AudioChoices {
             tracks,
             active_id,
+            active_label,
             other_versions,
         } => {
             if active.server_seek() && tracks.len() > 1 {
                 active.ui.audio_tracks = tracks;
+                active.ui.server_audio_tracks = true;
                 if !active_id.is_empty() {
                     active.ui.audio_id = active_id;
+                }
+                if !active_label.is_empty() {
+                    active.ui.audio_label = active_label;
                 }
             }
             if let Some(rows) = other_versions {
@@ -4419,9 +4845,49 @@ fn handle_update(
             }
         }
         UpdateAction::Duration(duration) => {
-            active.duration_hint = duration;
-            active.last_duration = duration;
-            active.ui.duration = duration;
+            if !(duration.is_finite() && duration > 0.0) {
+                return;
+            }
+            if duration > active.duration_hint {
+                active.duration_hint = duration;
+            }
+            let effective = active.display_duration(active.last_duration);
+            active.last_duration = effective;
+            active.ui.duration = effective;
+            if active.ready {
+                if let Some((target, dur)) = active.take_percent_resume_target() {
+                    if target > 1.0 {
+                        if active.server_seek() {
+                            active.percent_resume_remounting = true;
+                            active.ready = false;
+                            active.loaded_at = Instant::now();
+                            active.last_position = target;
+                            active.ui.pos = target;
+                            active.ui.buffering = true;
+                            active.ui.message = "Resuming".into();
+                            let _ = mpv.set_property("pause", true);
+                            eval_callback(
+                                app,
+                                "__tvNativeVideoSeek",
+                                vec![
+                                    json!(target),
+                                    json!(dur),
+                                    json!(false),
+                                    json!(active.token),
+                                    json!(true),
+                                ],
+                            );
+                        } else {
+                            active.loaded_at = Instant::now();
+                            active.pending_percent_seek_target = Some(target);
+                            let target_string = format!("{target:.3}");
+                            let _ = mpv.command("seek", &[target_string.as_str(), "absolute+keyframes"]);
+                            active.last_position = target;
+                            active.ui.pos = target;
+                        }
+                    }
+                }
+            }
         }
         UpdateAction::EpisodeChoices {
             choices,
@@ -4777,6 +5243,17 @@ mod tests {
 
     #[test]
     #[cfg(all(feature = "player", target_os = "windows"))]
+    fn held_final_frame_needs_current_loaded_file_and_completed_seek() {
+        assert!(!held_frame_eof(false, false, true, false));
+        assert!(!held_frame_eof(true, false, true, false));
+        assert!(!held_frame_eof(false, true, true, false));
+        assert!(!held_frame_eof(true, true, false, false));
+        assert!(!held_frame_eof(true, true, true, true));
+        assert!(held_frame_eof(true, true, true, false));
+    }
+
+    #[test]
+    #[cfg(all(feature = "player", target_os = "windows"))]
     fn an_end_file_error_is_a_player_error_not_a_timeout() {
         let error = libmpv2::mpv_end_file_reason::Error;
         assert!(current_file_failed(true, error), "mpv gave up on our file");
@@ -4913,9 +5390,59 @@ mod tests {
     }
 
     #[test]
+    fn late_live_validation_cannot_replace_a_newer_channel_or_report_an_old_error() {
+        let controller = PlayerController::default();
+        let first = controller.next_playback_intent();
+        let second = controller.next_playback_intent();
+        let request = |id: u64| {
+            let payload = serde_json::from_value(json!({
+                "windowsLiveId": id,
+                "url": format!("{}/api/iptv/stream/{id}?t=abc", server())
+            }))
+            .unwrap();
+            validate_live(payload, server()).unwrap()
+        };
+        let mut started = Vec::new();
+        for (intent, result) in [
+            (second, Ok(request(2))),
+            (first, Ok(request(1))),
+            (first, Err("obsolete error".into())),
+        ] {
+            controller
+                .finish_live_validation(intent, result, |channel| {
+                    started.push(NativeSession::from_live(channel).windows_live_id);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(started, vec![2]);
+    }
+
+    #[test]
+    fn cancelled_live_validation_cannot_reopen_the_player() {
+        let controller = PlayerController::default();
+        let pending = controller.next_playback_intent();
+        let payload = serde_json::from_value(json!({
+            "url": format!("{}/api/iptv/stream/1?t=abc", server())
+        }))
+        .unwrap();
+        let request = validate_live(payload, server()).unwrap();
+        assert_eq!(request.windows_live_id, 0);
+        let current = controller.next_playback_intent();
+        controller
+            .finish_live_validation(pending, Ok(request), |_| panic!("reopened cancelled player"))
+            .unwrap();
+        let error = controller
+            .finish_live_validation(current, Err("current error".into()), |_| panic!())
+            .unwrap_err();
+        assert_eq!(error, "current error");
+    }
+
+    #[test]
     fn live_request_keeps_a_safe_server_fallback_when_provider_url_is_rejected() {
         let request = validate_live(
             LivePayload {
+                windows_live_id: 0,
                 title: "Channel".into(),
                 source: "Provider".into(),
                 url: "http://192.168.1.10/live".into(),
@@ -4924,6 +5451,7 @@ mod tests {
                 fallback_mime: "video/mp4".into(),
                 fallbacks: Vec::new(),
                 guide: false,
+                catchup: false,
             },
             server(),
         )
@@ -5030,6 +5558,7 @@ mod tests {
             percent_resume: false,
             preferred_audio_language: String::new(),
             file_subtitles_active: false,
+            audio_choices: Vec::new(),
             audio_track_rows: Vec::new(),
             remux_url: String::new(),
             transcode_url: String::new(),
@@ -5075,5 +5604,116 @@ mod tests {
         assert_eq!(back_cache_bytes(64 * MIB), 16 * MIB);
         assert_eq!(back_cache_bytes(192 * MIB), 32 * MIB);
         assert_eq!(back_cache_bytes(768 * MIB), 64 * MIB);
+    }
+
+    #[test]
+    fn percent_resume_waits_for_real_duration_past_provisional_8s() {
+        let request = VodRequest {
+            title: "Movie".into(),
+            episode_label: String::new(),
+            source: String::new(),
+            delivery: String::new(),
+            url: format!("{}/api/remux/a?t=x", server()),
+            backdrop_url: String::new(),
+            start: 0.0,
+            start_offset: 0.0,
+            kind: "remux".into(),
+            quality_label: "4K".into(),
+            size: 0,
+            duration: 0.0,
+            start_fraction: 0.45,
+            buffer_goal_sec: 30,
+            token: 11,
+            quality_choices: true,
+            has_next: false,
+            subtitle: SubtitleRequest {
+                rel: String::new(),
+                url: String::new(),
+                lang: String::new(),
+                label: String::new(),
+                shift: 0.0,
+                size: String::new(),
+                startup: false,
+                file: None,
+            },
+            subtitle_choices: Vec::new(),
+            episode_choices: Vec::new(),
+            quiet_seek: false,
+            percent_resume: false,
+            preferred_audio_language: String::new(),
+            file_subtitles_active: false,
+            audio_choices: vec![
+                json!({ "index": 0, "label": "English 5.1", "selected": true }),
+                json!({ "index": 1, "label": "French 5.1", "selected": false }),
+            ],
+            audio_track_rows: vec![
+                json!({ "id": 0, "label": "English 5.1", "selected": true }),
+                json!({ "id": 1, "label": "French 5.1", "selected": false }),
+            ],
+            remux_url: String::new(),
+            transcode_url: String::new(),
+        };
+        let mut session = NativeSession::from_vod(request);
+        assert!(session.should_preserve_server_audio_tracks());
+        assert_eq!(session.ui.audio_id, "web:0");
+        assert_eq!(session.ui.audio_label, "English 5.1");
+        session.ui.server_audio_tracks = false;
+        assert!(!session.should_preserve_server_audio_tracks());
+        session.ui.server_audio_tracks = true;
+        assert!(session.should_preserve_server_audio_tracks());
+        // Provisional 8s fragment duration on remux must NOT consume start_fraction.
+        session.last_duration = 8.0;
+        assert!(session.take_percent_resume_target().is_none());
+        assert_eq!(session.start_fraction, 0.45);
+        // Real 6000s probe duration arrives -> seeks to 2700s and consumes start_fraction once.
+        session.duration_hint = 6000.0;
+        let (target, dur) = session.take_percent_resume_target().expect("should resolve");
+        assert!((target - 2700.0).abs() < 0.01);
+        assert_eq!(dur, 6000.0);
+        assert_eq!(session.start_fraction, 0.0);
+        assert!(session.take_percent_resume_target().is_none());
+    }
+
+    #[test]
+    fn live_catchup_flag_is_preserved_from_payload_or_url() {
+        let live_req = LiveRequest {
+            windows_live_id: 17,
+            title: "News · Archive".into(),
+            source: "News".into(),
+            candidates: vec![PlaybackCandidate {
+                url: format!("{}/api/iptv/catchup-stream/0?t=abc", server()),
+                host_header: String::new(),
+            }],
+            guide: false,
+            catchup: false,
+        };
+        let session = NativeSession::from_live(live_req);
+        assert_eq!(session.windows_live_id, 17);
+        assert!(session.is_catchup);
+
+        let flagged = LiveRequest {
+            windows_live_id: 0,
+            title: "Sports · Archive".into(),
+            source: "Sports".into(),
+            candidates: vec![PlaybackCandidate {
+                url: format!("{}/api/iptv/stream/0?t=abc", server()),
+                host_header: String::new(),
+            }],
+            guide: false,
+            catchup: true,
+        };
+        let mut session = NativeSession::from_live(flagged);
+        assert!(session.is_catchup);
+        assert!(!should_close_catchup_after_eof(&session));
+        session.ended = true;
+        assert!(
+            should_close_catchup_after_eof(&session),
+            "natural catch-up EOF must signal actor loop to call close_session (show_catalog + __tvNativeLiveClosed)"
+        );
+        assert!(
+            live_fallback_allowed(SessionMode::Live),
+            "catch-up startup/network errors must still allow candidate fallback to archive remux"
+        );
+        assert!(!live_fallback_allowed(SessionMode::Vod));
     }
 }

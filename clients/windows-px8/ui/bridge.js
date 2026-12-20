@@ -141,6 +141,14 @@
     try { callback.apply(window, Array.isArray(args) ? args : []); } catch {}
   }
 
+  // A native validation error can reach the WebView after another channel
+  // has already been selected. Only the current tune may change the UI.
+  let liveIntent = 0;
+  function liveError(id, message) {
+    if (id === liveIntent) callPage('__tvNativeLiveError', [message]);
+  }
+  Object.defineProperty(window, '__triboonWindowsLiveError', { value: liveError });
+
   const bridge = {
     __triboonWindowsBridge: true,
 
@@ -158,6 +166,7 @@
     },
 
     changeServer() {
+      liveIntent++;
       return invokeQuiet('windows_change_server', {});
     },
 
@@ -175,6 +184,7 @@
 
     showVideoLoading(raw) {
       const payload = parsePayload(raw, 'Loading');
+      liveIntent++;
       return invokeQuiet('windows_player_show_loading', { payload }, () => {
         callPage('__tvNativeVideoClosed', [0, 0, false, Number(payload.playbackToken || 0)]);
       });
@@ -182,6 +192,7 @@
 
     playVideo(raw) {
       const payload = sanitizeVodPayload(raw);
+      liveIntent++;
       return invokeQuiet('windows_player_play_vod', { payload }, () => {
         callPage('__tvNativeVideoError', [
           'Windows player could not start',
@@ -194,15 +205,16 @@
 
     playLive(raw) {
       const payload = sanitizeLivePayload(raw);
-      return invokeQuiet('windows_player_play_live', { payload }, () => {
-        callPage('__tvNativeLiveError', ['Windows player could not start Live TV']);
+      const windowsLiveId = ++liveIntent;
+      return invokeQuiet('windows_player_play_live', { payload: { ...payload, windowsLiveId } }, () => {
+        liveError(windowsLiveId, 'Windows player could not start Live TV');
       });
     },
 
     playerToast(message) {
       return playerControl('toast', { message: String(message || '').slice(0, 180) });
     },
-    closeVideo() { return playerControl('close'); },
+    closeVideo() { liveIntent++; return playerControl('close'); },
     pauseVideo() { return playerControl('pause'); },
     toggleVideo() { return playerControl('toggle'); },
     play() { return playerControl('play'); },

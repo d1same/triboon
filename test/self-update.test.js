@@ -281,6 +281,92 @@ test('self-update: rejects SHA-256 mismatch, syntax error, downgrade, and incomp
   }
 });
 
+test('self-update defers before downloading and before replacing files, then retries once idle', async () => {
+  selfUpdate.resetSelfUpdateStateForTest();
+  const dir = makeTempInstall();
+  const backup = path.join(dir, '.update-backup');
+  fs.mkdirSync(backup);
+  fs.writeFileSync(path.join(backup, 'previous'), 'keep');
+  const bundle = makeFakeBundle('3.6.25');
+  const hash = crypto.createHash('sha256').update(bundle).digest('hex');
+  let watching = true, startDuringDownload = true, downloads = 0;
+  const opts = {
+    appRoot: dir, platform: 'win32', inContainer: false, tag: 'v3.6.25',
+    isPlaybackActive: () => watching,
+    fetchBuffer: async (url) => {
+      downloads++;
+      if (url.endsWith('/SHA256SUMS.txt')) return { body: Buffer.from(hash + '  triboon-app-v3.6.25.tar.gz\n') };
+      if (startDuringDownload) watching = true;
+      return { body: bundle };
+    },
+  };
+  const busy = { statusCode: 409, code: 'PLAYBACK_ACTIVE' };
+  try {
+    await assert.rejects(selfUpdate.applyServerUpdate(opts), busy);
+    assert.strictEqual(downloads, 0);
+    watching = false;
+    await assert.rejects(selfUpdate.applyServerUpdate(opts), busy);
+    assert.strictEqual(downloads, 2);
+    assert.strictEqual(fs.readFileSync(path.join(backup, 'previous'), 'utf8'), 'keep');
+    assert.match(fs.readFileSync(path.join(dir, 'server', 'index.js'), 'utf8'), /3\.6\.24/);
+    assert.strictEqual(fs.readdirSync(dir).some(n => n.startsWith('.update-staging-')), false);
+    await assert.rejects(selfUpdate.applyServerUpdate(opts), busy);
+    assert.strictEqual(downloads, 2);
+    watching = false;
+    startDuringDownload = false;
+    const result = await selfUpdate.applyServerUpdate(opts);
+    assert.strictEqual(result.restarting, true);
+    assert.strictEqual(result.to, '3.6.25');
+    await assert.rejects(selfUpdate.applyServerUpdate(opts), /already in progress/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    selfUpdate.resetSelfUpdateStateForTest();
+  }
+});
+
+test('admin update POST protects fresh VOD and live viewers, not completed players or cached mounts', async () => {
+  const srv = await bootServer();
+  try {
+    const admin = await setupAdmin(srv.port);
+    const activity = async (data) => {
+      const r = await httpJson(srv.port, 'POST', '/api/activity', {
+        sessionId: 'update-test', type: 'movie', state: 'watching', title: 'Private title', ...data,
+      }, admin);
+      assert.strictEqual(r.status, 200);
+    };
+    const checkBusy = async () => {
+      assert.strictEqual(srv.playbackActiveForServerUpdate(), true);
+      const r = await httpJson(srv.port, 'POST', '/api/server/update', {}, admin);
+      assert.strictEqual(r.status, 409);
+      assert.strictEqual(r.json.code, 'PLAYBACK_ACTIVE');
+      assert.strictEqual(r.json.retryAfterSec, 60);
+      assert.strictEqual(r.headers['retry-after'], '60');
+      assert.doesNotMatch(r.raw, /Private title/);
+    };
+    await activity({ position: 999, duration: 1000 });
+    await checkBusy(); // rounded 100% is not the end
+    assert.strictEqual(srv.playbackActiveForServerUpdate(Date.now() + 46000), false);
+    await activity({ position: 1000, duration: 1000 });
+    assert.strictEqual(srv.playbackActiveForServerUpdate(), false);
+    await activity({ type: 'live', position: 600, duration: 600 });
+    await checkBusy();
+    await activity({ state: 'stopped' });
+    assert.strictEqual(srv.playbackActiveForServerUpdate(), false);
+    srv.liveStreamsForTest().set('update-live', {});
+    await checkBusy();
+    srv.liveStreamsForTest().delete('update-live');
+    const vf = { id: 'update-vod', streamable: true, _activeStreamReads: 1, _playbackTouched: Date.now() };
+    srv.mounts.set(vf.id, vf);
+    await checkBusy();
+    vf._activeStreamReads = 0;
+    assert.strictEqual(srv.playbackActiveForServerUpdate(), false);
+  } finally {
+    srv.liveStreamsForTest().delete('update-live');
+    srv.mounts.delete('update-vod');
+    await srv.shutdown();
+  }
+});
+
 test('self-update HTTP route: GET /api/server/update and ?fresh=1 answer 200 without ctx.q crash (Issue #87)', async () => {
   const srv = await bootServer();
   try {
@@ -306,4 +392,50 @@ test('self-update UI contract: server updates live in one single panel under Ser
   assert.match(ui, /#apkUpdateStatus\.updateAvail,#srvUpdateStatus\.updateAvail\{/, 'server update availability hint shares the amber highlight style');
   assert.match(ui, /\.btn\[hidden\]\{display:none!important\}/, 'hidden buttons like #srvUpdateNowBtn and #srvUpdateExeBtn actually hide over .btn display:inline-flex');
   assert.match(ui, /if \(isSrv && key === 'server'\) loadServerUpdateStatus\(false\);/, 'switching to Server -> Status refreshes server update status automatically');
+});
+
+test('self-update (NEW-20): mid-swap rename failure atomically restores prior server dir, service xml resets failure counter, installer cleans .update-*', async () => {
+  selfUpdate.resetSelfUpdateStateForTest();
+  const dir = makeTempInstall('3.6.24');
+  const origRename = fs.renameSync;
+  try {
+    const bundle = makeFakeBundle('3.6.25');
+    const sha = crypto.createHash('sha256').update(bundle).digest('hex');
+    let webSwapAttempted = false;
+    fs.renameSync = function patchedRename(src, dst) {
+      // Let `server` swap succeed, then fail swapping `web` to prove atomic rollback restores `server`!
+      if (!webSwapAttempted && String(dst).endsWith(`${path.sep}web`) && String(src).includes('.update-staging-')) {
+        webSwapAttempted = true;
+        const e = new Error('Simulated mid-swap EIO');
+        e.code = 'EIO';
+        throw e;
+      }
+      return origRename.call(fs, src, dst);
+    };
+    await assert.rejects(
+      () => selfUpdate.applyServerUpdate({
+        appRoot: dir, platform: 'win32', inContainer: false, skipSyntaxCheck: true,
+        fetchBuffer: async (url) => {
+          if (url.endsWith('/releases/latest')) return { statusCode: 302, finalUrl: 'https://github.com/d1same/triboon/releases/tag/v3.6.25', body: Buffer.alloc(0) };
+          if (url.endsWith('SHA256SUMS.txt')) return { statusCode: 200, finalUrl: url, body: Buffer.from(`${sha}  triboon-app-v3.6.25.tar.gz\n`) };
+          return { statusCode: 200, finalUrl: url, body: bundle };
+        },
+      }),
+      /Simulated mid-swap EIO/
+    );
+    assert.strictEqual(webSwapAttempted, true);
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version, '3.6.24');
+    assert.match(fs.readFileSync(path.join(dir, 'server', 'index.js'), 'utf8'), /3\.6\.24/, 'server/index.js restored to original 3.6.24 after mid-swap failure');
+    assert.match(fs.readFileSync(path.join(dir, 'web', 'index.html'), 'utf8'), /3\.6\.24/, 'web/index.html restored to original 3.6.24 after mid-swap failure');
+
+    // Service XML resets SCM failure counter and Inno installer cleans .update-* leftovers
+    const xml = fs.readFileSync(path.join(__dirname, '..', 'installer', 'windows', 'triboon-service.xml'), 'utf8');
+    assert.match(xml, /<resetfailure>1 hour<\/resetfailure>/);
+    const iss = fs.readFileSync(path.join(__dirname, '..', 'installer', 'windows', 'Triboon.iss'), 'utf8');
+    assert.match(iss, /\.update-\*/);
+  } finally {
+    fs.renameSync = origRename;
+    fs.rmSync(dir, { recursive: true, force: true });
+    selfUpdate.resetSelfUpdateStateForTest();
+  }
 });

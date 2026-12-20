@@ -1,5 +1,6 @@
 'use strict';
 const episodeOrder = require('./episode-order');
+const { episodeInfo } = require('./nzb');
 // TRaSH-Guides-style release scoring (clean-room, our own weights). A release name is parsed
 // into attributes, then scored by weighted custom formats. Triboon adds signals the arrs lack:
 // streamability (store RAR beats 🐢 compressed beats blocked) and live health verdicts.
@@ -648,16 +649,14 @@ function scoreRelease(candidate, policy = {}) {
   // "Niagara" = release S06E04 + S06E05). A release holding both parts plays the whole episode;
   // a Part 1 file alone stays a fallback.
   const span = policy.wantedEpisode;
+  const episode = span && Number.isInteger(+span.s) && Number.isInteger(+span.e)
+    ? episodeInfo(candidate.name, +span.s, +span.e) : null;
   let coversTwoParter = false;
   let partOneOfTwoOnly = false;
-  if (span && Number.isInteger(+span.eTo) && +span.eTo > +span.e) {
-    const n = String(candidate.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-    const s = +span.s, a = +span.e, b = +span.eTo;
-    const list = new RegExp(`\\bs0?${s}((?:\\s?e0?\\d{1,3}){2,})\\b`).exec(n);
-    const eps = list ? [...list[1].matchAll(/e0?(\d{1,3})/g)].map((m) => +m[1]) : [];
-    coversTwoParter = eps.length >= 2 && (eps.includes(a) && eps.includes(b) || (eps.length === 2 && eps[0] <= a && b <= eps[1]));
+  if (episode && episode.matched && Number.isInteger(+span.eTo) && +span.eTo > +span.e) {
+    coversTwoParter = episode.multiple && episodeInfo(candidate.name, +span.s, +span.eTo).matched;
     if (coversTwoParter) add('whole two-part episode', 150);
-    else if (new RegExp(`\\bs0?${s}\\s?e0?${a}\\b`).test(n)) { partOneOfTwoOnly = true; add('part 1 of 2 only', -60); }
+    else { partOneOfTwoOnly = true; add('part 1 of 2 only', -60); }
   }
   // Episode title confirmation: when a release explicitly carries the wanted episode title right
   // after SxxEyy, prefer it over untitled releases. Critical on shifted seasons (e.g. The Office
@@ -703,28 +702,10 @@ function scoreRelease(candidate, policy = {}) {
     // Sources drawer nor auto-played. 4K has its own cap; everything else (incl. unknown res,
     // which COULD be a mislabeled monster) falls under the 1080p cap.
     const hardCap = a.resolutionRank >= 4 && a.resolution !== 'unknown' ? policy.maxSizeGb4k : policy.maxSizeGb1080;
-    // A whole-season PACK requested for one episode isn't judged by its full-season size — only that one
-    // episode streams. Exempt it from the HARD cap (it's still size-SHAPED below, so it stays a low-ranked
-    // fallback beneath single-episode releases). Scoped to episode requests + a pack-shaped name (exact
-    // wanted-season token, no single-episode token), so movies / non-episode requests are unaffected.
-    const we = policy.wantedEpisode;
-    let capExempt = false;
-    if (we && Number.isInteger(+we.s) && Number.isInteger(+we.e)) {
-      const ws = +we.s, wep = +we.e;
-      // A whole-season PACK (season token + NO single-episode token, incl. verbose "Episode 7"/"EP07"),
-      // OR a covering multi-episode RANGE (S02E01-E08 with start<=wanted<=end) — both stream ONE episode,
-      // so the full-season size mustn't disqualify them. Matches what releaseMatches accepts; keep in sync.
-      const pack = new RegExp(`\\b(s0?${ws}|season[ ._-]?0?${ws})\\b`, 'i').test(candidate.name)
-        && !/\b(s\d{1,2}[ ._-]?e\d{1,3}|\d{1,2}x\d{1,3}|(?:episode|ep)[ ._-]?\d{1,3})\b/i.test(candidate.name);
-      const rm = new RegExp(`\\bs0?${ws}[ ._-]?e0?(\\d{1,3})[ ._-]*e0?(\\d{1,3})\\b`, 'i').exec(candidate.name);
-      const inRange = !!(rm && +rm[1] <= wep && wep <= +rm[2]);
-      capExempt = pack || inRange;
-      // One episode was asked for. A whole-season pack means a bigger NZB to fetch and parse and a
-      // file to locate inside it before the first byte — slower start for the same picture. Keep the
-      // pack as a real fallback, but an equal-quality single episode must win (Adolescence and Task
-      // auto-picked the Vyndros S01 pack over the identical NF/AMZN single).
-      if (pack) add('season pack for one episode', -80);
-    }
+    // Only a collection covering the target episode escapes the full-release size cap.
+    // Prefer an equally good single because a whole season costs more to fetch and parse.
+    const capExempt = episode && (episode.pack || (episode.multiple && episode.matched));
+    if (episode && episode.pack) add('season pack for one episode', -80);
     if (hardCap && gb > hardCap && !capExempt) add(`over-size-cap ${gb.toFixed(1)}GB>${hardCap}GB`, -100000);
     // Targets sized for instant start (NZB fetch+parse time scales with release size):
     // 4K ≈ 15GB (good HDR WEB-DL territory), 1080p ≈ 8GB, 720p ≈ 3.5GB. Penalty past 1.6×,

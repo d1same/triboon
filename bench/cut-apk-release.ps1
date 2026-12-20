@@ -28,6 +28,12 @@ if ($gradle -notmatch "versionName\s*=\s*`"$([regex]::Escape($ver))`"") {
 }
 Write-Host "== Triboon release $tag ==" -ForegroundColor Cyan
 
+# 6th Audit #8: refuse cutting a release if any required test suite or Android Java source is untracked.
+$untrackedRequired = @(& git ls-files --others --exclude-standard -- "test/*.test.js" "android/app/src/*.java" "android/app/src/**/*.java")
+if ($LASTEXITCODE -eq 0 -and $untrackedRequired.Count -gt 0) {
+  throw "Untracked required source/test files must be committed before release: $($untrackedRequired -join ', ')"
+}
+
 if ($Publish) {
   $dirty = @(& git status --porcelain --untracked-files=all)
   if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw "Publishing requires a completely clean worktree." }

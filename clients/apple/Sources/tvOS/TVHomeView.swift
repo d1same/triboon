@@ -100,6 +100,7 @@ private enum TVNavTab: Hashable {
 struct TVHomeView: View {
     @ObservedObject var appState: TVAppState
     @State private var selectedTab: TVNavTab = .home
+    @State private var watchlistSelection = WatchlistSelection()
     @State private var showScreensaver = false
     @State private var idleTimerTask: Task<Void, Never>?
     @FocusState private var focusedRailItem: TVNavTab?
@@ -143,7 +144,7 @@ struct TVHomeView: View {
                 case .home:
                     NavigationStack { TVHomeShelfTab(appState: appState, focusScope: shellFocusScope) }
                 case .watchlist:
-                    NavigationStack { TVWatchlistTab(appState: appState) }
+                    NavigationStack { TVWatchlistTab(appState: appState, selection: $watchlistSelection) }
                 case .discover:
                     NavigationStack { TVDiscoverTab(appState: appState) }
                 case .calendar:
@@ -196,6 +197,9 @@ struct TVHomeView: View {
             if selectedTab != .settings && !keys.contains(selectedTab.menuKey) {
                 selectedTab = .home
             }
+            if let item = focusedRailItem, item != .settings && !keys.contains(item.menuKey) {
+                focusedRailItem = selectedTab
+            }
         }
         .overlay(alignment: .topTrailing) {
             TVTopClockView()
@@ -213,6 +217,7 @@ struct TVHomeView: View {
             idleTimerTask = nil
         }
         .onChange(of: selectedTab) { _, _ in resetScreensaverTimer() }
+        .onChange(of: appState.activeProfileId) { _, _ in watchlistSelection = WatchlistSelection() }
         .onChange(of: railExpanded) { wasExpanded, isExpanded in
             resetScreensaverTimer()
             if !wasExpanded && isExpanded {
@@ -778,7 +783,7 @@ private struct TVHomeShelfTab: View {
                 tmdbId: meta.tmdbId,
                 episodeCount: nil
             )
-            await appState.playLocalItem(libId: libId, item: item, resumeAt: row.position)
+            await appState.playLocalItem(libId: libId, item: item, resumeAt: row.position, startFraction: row.resumeFraction)
             return
         }
         if let meta = row.meta, let tmdbId = meta.tmdbId {
@@ -799,9 +804,9 @@ private struct TVHomeShelfTab: View {
             )
             if meta.type == "tv", let s = meta.season, let e = meta.episode {
                 let ep = TMDBEpisode(id: nil, episodeNumber: e, seasonNumber: s, name: meta.episodeTitle, overview: nil, stillPath: nil, runtime: nil, airDate: nil)
-                await appState.playCatalogEpisode(show: title, season: s, episode: ep, resumeAt: row.position)
+                await appState.playCatalogEpisode(show: title, season: s, episode: ep, resumeAt: row.position, startFraction: row.resumeFraction)
             } else {
-                await appState.playCatalogMovie(title, resumeAt: row.position)
+                await appState.playCatalogMovie(title, resumeAt: row.position, startFraction: row.resumeFraction)
             }
         }
     }
@@ -1230,26 +1235,58 @@ private struct TVCalendarTab: View {
 
 private struct TVWatchlistTab: View {
     @ObservedObject var appState: TVAppState
-    @State private var verifiedItems: [TMDBTitle] = []
-    @State private var isVerifying = false
+    @Binding var selection: WatchlistSelection
+
+    // A profile change or a same-count replacement must invalidate the previous verification.
+    private struct Input: Equatable {
+        let profile: String
+        let level: Int
+        let rows: [WatchlistItem]
+    }
+    @State private var loaded: Input?
+    @State private var allowed: [WatchlistItem] = []
+    @State private var items: [WatchlistItem] = []
 
     private var columns: [GridItem] {
         [GridItem(.adaptive(minimum: appState.posterWidth, maximum: appState.posterWidth + 14), spacing: 22)]
     }
 
-    private var displayedItems: [TMDBTitle] {
-        appState.isRestrictedProfile ? verifiedItems : appState.watchlist.compactMap { $0.toTMDBTitle() }
+    private func segments<Option: Hashable & RawRepresentable>(_ options: [Option], value: Binding<Option>) -> some View where Option.RawValue == String {
+        HStack(spacing: 4) {
+            ForEach(options, id: \.self) { option in
+                Button(option.rawValue) { value.wrappedValue = option }
+                    .buttonStyle(TVQuietSegmentButtonStyle(selected: value.wrappedValue == option))
+                    .accessibilityAddTraits(value.wrappedValue == option ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(TVTheme.line, lineWidth: 1))
+        .focusSection()
     }
 
     var body: some View {
-        let items = displayedItems
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 26) {
+        let input = Input(profile: appState.activeProfileId,
+                          level: appState.isRestrictedProfile ? (appState.activeProfile?.effectiveLevel ?? -1) : 4,
+                          rows: appState.watchlist)
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
                 Text("Watchlist")
                     .font(.system(size: 36, weight: .bold))
                     .foregroundStyle(TVTheme.text)
-
-                if isVerifying && items.isEmpty {
+                if loaded == input {
+                    Text(items.count == 1 ? "1 title" : "\(items.count) titles")
+                        .font(.system(size: 20))
+                        .foregroundStyle(TVTheme.muted)
+                }
+            }
+            HStack(spacing: 22) {
+                segments(WatchlistSelection.Filter.allCases, value: $selection.filter)
+                Spacer()
+                segments(WatchlistSelection.Sort.allCases, value: $selection.sort)
+            }
+            ScrollView(.vertical, showsIndicators: false) {
+                if loaded != input {
                     HStack(spacing: 16) {
                         ProgressView()
                         Text("Loading Watchlist...")
@@ -1261,10 +1298,11 @@ private struct TVWatchlistTab: View {
                         Image(systemName: "bookmark")
                             .font(.system(size: 48))
                             .foregroundStyle(TVTheme.muted)
-                        Text("Your watchlist is empty")
+                        Text(allowed.isEmpty ? "Your watchlist is empty" :
+                             selection.filter == .shows ? "No TV shows in your watchlist" : "No movies in your watchlist")
                             .font(.title3.bold())
                             .foregroundStyle(TVTheme.text)
-                        Text("Open any movie or show and press the bookmark icon to save it here.")
+                        Text(allowed.isEmpty ? "Open any movie or show and press the bookmark icon to save it here." : "Choose All titles to see everything you saved.")
                             .font(.callout)
                             .foregroundStyle(TVTheme.muted)
                     }
@@ -1276,69 +1314,77 @@ private struct TVWatchlistTab: View {
                     .padding(.top, 80)
                 } else {
                     LazyVGrid(columns: columns, spacing: 28) {
-                        ForEach(items) { item in
-                            NavigationLink {
-                                TVDetailView(appState: appState, item: item)
-                            } label: {
-                                TVPosterCard(
-                                    title: item.displayTitle,
-                                    subtitle: item.year.map(String.init),
-                                    imageURL: item.posterURL(),
-                                    progress: nil,
-                                    posterWidth: appState.posterWidth,
-                                    rating: item.voteAverage,
-                                    quietCaption: true
-                                )
+                        ForEach(items) { entry in
+                            if let item = entry.toTMDBTitle() {
+                                NavigationLink {
+                                    TVDetailView(appState: appState, item: item)
+                                } label: {
+                                    TVPosterCard(
+                                        title: item.displayTitle,
+                                        subtitle: item.year.map(String.init),
+                                        imageURL: item.posterURL(),
+                                        progress: nil,
+                                        posterWidth: appState.posterWidth,
+                                        rating: item.voteAverage,
+                                        quietCaption: true
+                                    )
+                                }
+                                .buttonStyle(TVQuietCardButtonStyle())
                             }
-                            .buttonStyle(TVQuietCardButtonStyle())
                         }
                     }
+                    .padding(.top, 12)
+                    .padding(.bottom, 70)
                 }
             }
-            .padding(.top, 46)
-            .padding(.horizontal, 44)
-            .padding(.bottom, 70)
+            .id(selection)
         }
+        .padding(.top, 46)
+        .padding(.horizontal, 44)
         .background(TVTheme.ink.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: "\(appState.activeProfileId)|\(appState.watchlist.count)") {
-            guard appState.isRestrictedProfile, let api = appState.api else {
-                verifiedItems = []
-                isVerifying = false
-                return
+        .onChange(of: selection) { _, choice in
+            items = choice.apply(to: allowed)
+        }
+        .task(id: input) {
+            guard loaded != input else { return }
+            let candidates = input.rows.filter { $0.toTMDBTitle() != nil }
+            let rows: [WatchlistItem]
+            if input.level < 4 {
+                rows = await verify(candidates)
+            } else {
+                rows = candidates
             }
-            let candidates = appState.watchlist.compactMap { $0.toTMDBTitle() }
-            isVerifying = true
-            defer { isVerifying = false }
-            let allowed: [TMDBTitle] = await withTaskGroup(of: (Int, TMDBTitle?).self) { group in
-                var results: [(Int, TMDBTitle)] = []
-                var nextIdx = 0
-                let maxConcurrent = 6
-                func enqueue() {
-                    guard nextIdx < candidates.count else { return }
-                    let idx = nextIdx
-                    let item = candidates[idx]
-                    nextIdx += 1
-                    group.addTask {
-                        guard !Task.isCancelled else { return (idx, nil) }
-                        let kind = item.isTV ? "tv" : "movie"
-                        if (try? await api.fetchTMDBSummary(mediaType: kind, tmdbId: item.id)) != nil {
-                            return (idx, item)
-                        }
-                        return (idx, nil)
-                    }
+            guard !Task.isCancelled else { return }
+            allowed = rows
+            items = selection.apply(to: rows)
+            loaded = input
+        }
+    }
+
+    private func verify(_ candidates: [WatchlistItem]) async -> [WatchlistItem] {
+        guard let api = appState.api else { return [] }
+        return await withTaskGroup(of: Int?.self) { group in
+            var approved = IndexSet()
+            var next = 0
+            func enqueue() {
+                guard next < candidates.count else { return }
+                let index = next
+                next += 1
+                group.addTask {
+                    guard !Task.isCancelled, let item = candidates[index].toTMDBTitle() else { return nil }
+                    let kind = item.isTV ? "tv" : "movie"
+                    let summary = try? await api.fetchTMDBSummary(mediaType: kind, tmdbId: item.id)
+                    return summary == nil ? nil : index
                 }
-                for _ in 0..<min(maxConcurrent, candidates.count) { enqueue() }
-                while let (idx, ok) = await group.next() {
-                    if Task.isCancelled { break }
-                    if let ok { results.append((idx, ok)) }
-                    enqueue()
-                }
-                return results.sorted { $0.0 < $1.0 }.map(\.1)
             }
-            if !Task.isCancelled {
-                verifiedItems = allowed
+            for _ in 0..<min(6, candidates.count) { enqueue() }
+            for await index in group {
+                if Task.isCancelled { break }
+                if let index { approved.insert(index) }
+                enqueue()
             }
+            return approved.map { candidates[$0] }
         }
     }
 }
@@ -2473,10 +2519,8 @@ private struct TVSearchTab: View {
                             appState.recordSearch(trimmedQuery)
                             if let api = appState.api, let origin = appState.serverOrigin {
                                 appState.stopPlayback(saveProgress: true)
-                                let savedPos = appState.watchRow(forKey: "audiobook:\(book.id)")?.position ?? 0
                                 audio.playAudiobook(
                                     book,
-                                    resumeAt: savedPos,
                                     api: api,
                                     profileId: appState.activeProfileId,
                                     baseOrigin: origin,

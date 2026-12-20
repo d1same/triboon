@@ -7,6 +7,7 @@
 const http = require('http');
 const https = require('https');
 const { stripSubjectWrapper } = require('./newznab');
+const { episodeInName, episodeLikeName, episodeSidecarMatches } = require('./nzb');
 const { openUpstreamRequest } = require('./http-vfs');
 
 const debridHttpsAgent = new https.Agent({
@@ -122,7 +123,7 @@ function isVideoFile(name) {
   return VIDEO_EXT_RE.test(n) && !SAMPLE_OR_EXTRA_RE.test(n);
 }
 
-const MOVIE_PACK_STRUCTURAL_RE = /^(?:(?:19|20)\d{2}|(?:2160|1080|720|576|480)[pi]|4k|uhd|hdr\d*|10bit|dv|dovi|sdr|x26[45]|h26[45]|hevc|avc|av1|xvid|divx|web|webrip|webdl|bluray|blu|ray|bd|bdrip|brrip|bdremux|remux|dvdrip|dvd|hdtv|amzn|nf|dsnp|atvp|hmax|imax|extended|directors|unrated|uncut|remastered|proper|repack|complete|multi|dual|eng|en|ita|fre|ger|spa|rus|mkv|mp4|m4v|avi|mov|ts)$/;
+const MOVIE_PACK_STRUCTURAL_RE = /^(?:(?:19|20)\d{2}|(?:2160|1080|720|576|480)[pi]|4k|uhd|hdr\d*|10bit|dv|dovi|sdr|x26[45]|h26[45]|hevc|avc|av1|xvid|divx|web|webrip|webdl|bluray|blu|ray|bd|bdrip|brrip|bdremux|remux|dvdrip|dvd|hdtv|amzn|nf|dsnp|atvp|hmax|imax|extended|directors|unrated|uncut|remastered|theatrical|edition|cut|dc|ee|special|ultimate|final|open|matte|proper|repack|complete|multi|dual|eng|en|ita|fre|ger|spa|rus|mkv|mp4|m4v|avi|mov|ts)$/;
 
 function normalizeMovieTokens(str) {
   return String(str || '')
@@ -136,34 +137,79 @@ function normalizeMovieTokens(str) {
     .filter(Boolean);
 }
 
-function movieFileMatchesTitle(filePath, wantedTitle, wantedYear = null) {
+function isStrictTrue(v) {
+  return v === true || v === 1;
+}
+
+function matchMovieFileTitle(filePath, wantedTitle, wantedYear = null) {
   const base = String(filePath || '').split(/[\\/]/).pop().replace(VIDEO_EXT_RE, '');
   const fToks = normalizeMovieTokens(base);
   const qToksRaw = normalizeMovieTokens(wantedTitle);
-  if (!fToks.length || !qToksRaw.length) return false;
-  let y = Number(wantedYear) || null;
-  const qToks = [...qToksRaw];
-  if (qToks.length > 1 && /^(19|20)\d{2}$/.test(qToks[qToks.length - 1])) {
-    const trailingY = Number(qToks.pop());
-    if (!y) y = trailingY;
-  }
+  if (!fToks.length || !qToksRaw.length) return null;
+  const maxReleaseYear = new Date().getFullYear() + 2;
+  const y = Number(wantedYear) || null;
   const articles = new Set(['the', 'a', 'an', 'and']);
-  let fi = 0;
-  if (articles.has(fToks[fi]) && qToks[0] !== fToks[fi]) fi++;
-  for (let qi = 0; qi < qToks.length; qi++) {
-    const qw = qToks[qi];
-    const fw = fToks[fi];
-    if (fw === qw) { fi++; continue; }
-    if (articles.has(qw) && qToks[qi + 1] && fToks[fi] === qToks[qi + 1]) continue;
-    return false;
-  }
-  const after = fToks[fi];
-  if (after !== undefined && !MOVIE_PACK_STRUCTURAL_RE.test(after)) return false;
+
+  const tryMatch = (qToks, yearToCheck) => {
+    let fi = 0;
+    if (articles.has(fToks[fi]) && qToks[0] !== fToks[fi]) fi++;
+    for (let qi = 0; qi < qToks.length; qi++) {
+      const qw = qToks[qi];
+      const fw = fToks[fi];
+      if (fw === qw) { fi++; continue; }
+      if (articles.has(qw) && qToks[qi + 1] && fToks[fi] === qToks[qi + 1]) continue;
+      return null;
+    }
+    const after = fToks[fi];
+    if (after !== undefined) {
+      if (!MOVIE_PACK_STRUCTURAL_RE.test(after)) return null;
+      // A future 4-digit token immediately following a title (e.g. "2049" after "Blade Runner")
+      // is part of a sequel's title, never a release year.
+      if (/^(19|20)\d{2}$/.test(after) && Number(after) > maxReleaseYear) return null;
+    }
+    // Only inspect 4-digit year tokens AFTER the true matched title index `fi` so both title-internal
+    // numbers (Blade Runner 2049, Wonder Woman 1984) and appended release years ("Dune 1984" with
+    // wantedYear=1984, or omitted leading articles like "The Matrix") score consistently (7th Audit #13).
+    const suffixYears = fToks.slice(fi).filter((t) => /^(19|20)\d{2}$/.test(t)).map(Number);
+    if (yearToCheck) {
+      if (suffixYears.length && !suffixYears.some((fy) => Math.abs(fy - yearToCheck) <= 1)) return null;
+      const yearMatch = suffixYears.some((fy) => fy === yearToCheck) ? 2 : (suffixYears.length ? 1 : 0);
+      return { matched: true, yearMatch };
+    }
+    return { matched: true, yearMatch: 0 };
+  };
+
+  // Only strip a trailing 4-digit token from wantedTitle when it actually matches wantedYear
+  // (appended release year like "Dune 1984" with wantedYear=1984), NEVER when it is a distinct
+  // numeric title suffix like "Blade Runner 2049" (2017) or "Wonder Woman 1984" (2020) (6th Audit #3).
   if (y) {
-    const fileYears = fToks.filter((t, idx) => idx > 0 && /^(19|20)\d{2}$/.test(t)).map(Number);
-    if (fileYears.length && !fileYears.some((fy) => Math.abs(fy - y) <= 1)) return false;
+    if (qToksRaw.length > 1 && /^(19|20)\d{2}$/.test(qToksRaw[qToksRaw.length - 1])) {
+      const trailingY = Number(qToksRaw[qToksRaw.length - 1]);
+      if (Math.abs(trailingY - y) <= 1) {
+        return tryMatch(qToksRaw.slice(0, -1), y);
+      }
+    }
+    return tryMatch(qToksRaw, y);
   }
-  return true;
+  const direct = tryMatch(qToksRaw, null);
+  if (direct) {
+    const lastTok = qToksRaw[qToksRaw.length - 1];
+    if (qToksRaw.length > 1 && /^(19|20)\d{2}$/.test(lastTok) && Number(lastTok) <= maxReleaseYear) {
+      return { matched: true, yearMatch: 2 };
+    }
+    return direct;
+  }
+  if (qToksRaw.length > 1 && /^(19|20)\d{2}$/.test(qToksRaw[qToksRaw.length - 1])) {
+    const trailingY = Number(qToksRaw[qToksRaw.length - 1]);
+    if (trailingY <= maxReleaseYear) {
+      return tryMatch(qToksRaw.slice(0, -1), trailingY);
+    }
+  }
+  return null;
+}
+
+function movieFileMatchesTitle(filePath, wantedTitle, wantedYear = null) {
+  return Boolean(matchMovieFileTitle(filePath, wantedTitle, wantedYear));
 }
 
 // Pick the right video (or single-file audiobook) file from a Debrid multi-file torrent.
@@ -197,42 +243,60 @@ function pickDebridFile(files, wantedEpisode = null, { audiobook = false, wanted
   if (wantedEpisode && Number.isInteger(wantedEpisode.s) && Number.isInteger(wantedEpisode.e)) {
     const s = wantedEpisode.s;
     const e = wantedEpisode.e;
-    const s2 = String(s).padStart(2, '0');
-    const e2 = String(e).padStart(2, '0');
-    const patterns = [
-      new RegExp(`\\bS0?${s}\\s*[._-]?\\s*E0?${e}(?!\\d)`, 'i'),
-      new RegExp(`\\b${s}x0?${e}(?!\\d)`, 'i'),
-      new RegExp(`\\bS${s2}E${e2}\\b`, 'i'),
-    ];
-    const matched = pool.filter((f) => patterns.some((re) => re.test(f.name)));
+    const matched = pool.filter((f) => episodeInName(f.name, s, e));
     if (matched.length) {
       return matched.sort((a, b) => b.size - a.size)[0];
     }
-    // Single-file episode torrent whose inner filename omits SxxEyy
-    if (pool.length === 1) return pool[0];
+    // Single-file episode torrent whose inner filename omits SxxEyy — never accept an explicitly wrong episode!
+    if (pool.length === 1 && !episodeLikeName(pool[0].name, s)) return pool[0];
     return null;
   }
 
   // Movie mode: honor exact filename / fileIdx hint (e.g. Torrentio multi-movie pack selection),
-  // and guard multi-movie collection packs so Trilogy packs never blindly play the largest sequel.
+  // and guard multi-movie collection packs so Trilogy/Remake packs never blindly play the wrong movie.
+  const bySize = [...pool].sort((a, b) => b.size - a.size);
+  const topSize = bySize[0] ? (bySize[0].size || 0) : 0;
+  const features = bySize.length >= 2
+    ? bySize.filter((f) => f.size >= 300e6 || (topSize > 0 && f.size >= topSize * 0.35))
+    : [];
+  const isMultiFeaturePack = features.length >= 2;
   const wantBase = String(wantedFileName || '').trim().split(/[\\/]/).pop().toLowerCase();
+  const hasExplicitIdx = wantedFileIdx !== null && wantedFileIdx !== '' && Number.isInteger(Number(wantedFileIdx)) && Number(wantedFileIdx) >= 0;
+  const parsedIdx = hasExplicitIdx ? Number(wantedFileIdx) : -1;
   if (wantBase) {
     const byName = pool.find((f) => f.name.split(/[\\/]/).pop().toLowerCase() === wantBase);
-    if (byName) return byName;
+    // Validate stale filename hints on multi-feature packs against wantedTitle/wantedYear just like byIdx (6th Audit #3).
+    if (byName && (!isMultiFeaturePack || !wantedTitle || movieFileMatchesTitle(byName.name, wantedTitle, wantedYear))) {
+      return byName;
+    }
   }
-  if (Number.isInteger(wantedFileIdx) && wantedFileIdx >= 0) {
-    const byIdx = pool.find((f) => f.idx === wantedFileIdx);
-    if (byIdx) return byIdx;
+  if (hasExplicitIdx) {
+    const byIdx = pool.find((f) => f.idx === parsedIdx);
+    // On multi-feature packs where providers flatten file lists in a different order than
+    // BitTorrent indices, verify byIdx against wantedTitle/wantedYear before trusting it.
+    if (byIdx && (!isMultiFeaturePack || !wantedTitle || movieFileMatchesTitle(byIdx.name, wantedTitle, wantedYear))) {
+      return byIdx;
+    }
   }
-  const bySize = [...pool].sort((a, b) => b.size - a.size);
-  if (wantedTitle && bySize.length >= 2) {
-    const topSize = bySize[0].size || 0;
-    const features = bySize.filter((f) => f.size >= 300e6 || (topSize > 0 && f.size >= topSize * 0.35));
-    if (features.length >= 2) {
-      const matched = features.filter((f) => movieFileMatchesTitle(f.name, wantedTitle, wantedYear));
-      if (matched.length) return matched[0];
+  if (isMultiFeaturePack) {
+    if (wantedTitle) {
+      const matched = [];
+      for (const f of features) {
+        const m = matchMovieFileTitle(f.name, wantedTitle, wantedYear);
+        if (m) matched.push({ f, yearMatch: m.yearMatch });
+      }
+      if (matched.length) {
+        const bestYearMatch = matched.reduce((mx, x) => Math.max(mx, x.yearMatch), 0);
+        if (bestYearMatch > 0) {
+          const dated = matched.find((x) => x.yearMatch === bestYearMatch);
+          if (dated) return dated.f;
+        }
+        return matched[0].f;
+      }
       return null;
     }
+    // Fail closed if an explicit filename/index hint missed on a multi-feature pack without title context.
+    if (wantBase || hasExplicitIdx) return null;
   }
   return bySize[0];
 }
@@ -246,19 +310,7 @@ function pickDebridSubtitles(files, videoName = '', wantedEpisode = null) {
     }))
     .filter((f) => SUB_EXT_RE.test(f.path) && f.size > 0 && f.size <= 5 * 1024 * 1024);
   if (!list.length) return [];
-  const episodeKey = wantedEpisode && Number.isInteger(wantedEpisode.s) && Number.isInteger(wantedEpisode.e)
-    ? (n) => {
-      const s = wantedEpisode.s;
-      const e = wantedEpisode.e;
-      const se = new RegExp(`\\bS0?${s}\\s*[._-]?\\s*E0?${e}(?!\\d)`, 'i');
-      const xe = new RegExp(`\\b0?${s}x0?${e}(?!\\d)`, 'i');
-      return se.test(n) || xe.test(n);
-    }
-    : null;
-  const anyEpRe = /\b(?:S\d{1,2}\s*[._-]?\s*E\d{1,3}|\d{1,2}x\d{1,3})\b/i;
-  const filtered = episodeKey
-    ? list.filter((f) => episodeKey(f.path) || !anyEpRe.test(f.path))
-    : list;
+  const filtered = list.filter((f) => episodeSidecarMatches(f.path, wantedEpisode));
   const D = '(?:^|[.\\s_\\-/\\\\()\\[\\]])';
   const E = '(?:[.\\s_\\-/\\\\()\\[\\]]|$)';
   const langOf = (name) => {
@@ -546,8 +598,18 @@ async function resolveRealDebrid(provider, { infoHash, magnet, name = '', wanted
         signal,
       });
       if (r.status >= 200 && r.status < 300 && r.json && r.json.status === 'downloaded' && Array.isArray(r.json.links) && r.json.links.length) {
-        const selectedFiles = (Array.isArray(r.json.files) ? r.json.files : []).filter((f) => Number(f.selected) === 1);
-        const picked = pickDebridFile(selectedFiles.length ? selectedFiles : (r.json.files || []), wantedEpisode, { audiobook, wantedFileName, wantedFileIdx, wantedTitle, wantedYear });
+        const allFiles = (Array.isArray(r.json.files) ? r.json.files : []).map((f, idx) => ({ ...f, _torrentIdx: idx }));
+        const selectedFiles = allFiles.filter((f) => Number(f.selected) === 1);
+        const selectedIdSet = new Set(selectedFiles.map((f) => String(f.id)));
+        // Run file picking against ALL torrent files when a partial cloud subset was selected
+        // previously (NEW-4K), so a 1-file cloud subset of a trilogy pack never bypasses the
+        // multi-movie guard and returns Movie 2 for Movie 1.
+        const pickedAll = pickDebridFile(allFiles, wantedEpisode, {
+          audiobook, wantedFileName,
+          wantedFileIdx,
+          wantedTitle, wantedYear,
+        });
+        const picked = pickedAll && (!selectedFiles.length || selectedIdSet.has(String(pickedAll.id))) ? pickedAll : null;
         if (picked) {
           const linkIdx = selectedFiles.length === r.json.links.length
             ? selectedFiles.findIndex((f) => String(f.id) === String(picked.id))
@@ -732,14 +794,47 @@ async function testTorBox(provider, { httpFn = httpJson, signal = null } = {}) {
     provider: 'torbox',
     username: String(u.email || u.customer || 'TorBox'),
     plan: planNames[u.plan] || `Plan ${u.plan ?? ''}`.trim(),
-    premium: Number(u.plan) > 0 || !!u.is_subscribed,
+    premium: Number(u.plan) > 0 || isStrictTrue(u.is_subscribed),
   };
+}
+
+// Strict classifier for a single TorBox checkcached object entry (7th Audit #11).
+// Returns 'hit', 'miss', or 'malformed' so `cached: null`, `cached: "unknown"`, `cached: 0`,
+// and `size: null` can never produce false cache hits or negative-cache a malformed batch.
+function classifyTorBoxCacheEntry(v, expectedHash, { inArray = false } = {}) {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).length === 0) return 'malformed';
+  if (Object.hasOwn(v, 'error') && v.error) return 'malformed';
+  if (Object.hasOwn(v, 'cached') && v.cached !== undefined) {
+    if (v.cached === true) return 'hit';
+    if (v.cached === false) return 'miss';
+    return 'malformed';
+  }
+  if (Object.hasOwn(v, 'size') && v.size !== undefined) {
+    if (typeof v.size !== 'number' || !Number.isFinite(v.size) || v.size < 0) return 'malformed';
+  }
+  if (Object.hasOwn(v, 'files') && v.files !== undefined && !Array.isArray(v.files)) return 'malformed';
+  let hasMatchingHash = false;
+  if (Object.hasOwn(v, 'hash') && v.hash !== undefined) {
+    const parsedHash = typeof v.hash === 'string' ? extractInfoHash(v.hash) : '';
+    if (!parsedHash || (expectedHash && parsedHash !== expectedHash)) return 'malformed';
+    hasMatchingHash = true;
+  }
+  const hasName = typeof v.name === 'string' && v.name.trim().length > 0;
+  const hasSize = typeof v.size === 'number' && Number.isFinite(v.size) && v.size > 0;
+  const hasFiles = Array.isArray(v.files) && v.files.length > 0;
+  if (hasName || hasSize || hasFiles) return 'hit';
+  // In TorBox's array format (`format=list`), only cached entries appear in `data[]` and may carry
+  // `{ hash }` without extra metadata (as long as `size` wasn't explicitly 0 or `files` empty).
+  if (inArray && hasMatchingHash && !Object.hasOwn(v, 'size') && !Object.hasOwn(v, 'files')) return 'hit';
+  // In `format=object` maps (or zero-size/empty-file entries), require positive payload metadata.
+  return 'malformed';
 }
 
 async function checkTorBoxCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1800 } = {}) {
   const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 120);
   const cached = new Set();
-  if (!clean.length) return cached;
+  const checkedHashes = new Set();
+  if (!clean.length) { cached._checkedHashes = checkedHashes; return cached; }
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.torbox).replace(/\/+$/, '');
   const batches = [];
   for (let i = 0; i < clean.length; i += 60) batches.push(clean.slice(i, i + 60));
@@ -750,21 +845,64 @@ async function checkTorBoxCached(provider, hashes, { httpFn = httpJson, signal =
         timeoutMs,
         signal,
       });
-      if (r.status >= 200 && r.status < 300 && r.json && r.json.data) {
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.success === true && r.json.data != null) {
         const data = r.json.data;
+        const batchSet = new Set(batch);
         if (Array.isArray(data)) {
+          let validArray = true;
+          const arrayHits = [];
           for (const item of data) {
-            const h = extractInfoHash(item && (item.hash || item));
-            if (h) cached.add(h);
+            if (typeof item === 'string') {
+              const h = extractInfoHash(item);
+              if (!h || !batchSet.has(h)) { validArray = false; break; }
+              arrayHits.push(h);
+            } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+              const h = extractInfoHash(item.hash);
+              if (!h || !batchSet.has(h)) { validArray = false; break; }
+              const verdict = classifyTorBoxCacheEntry(item, h, { inArray: true });
+              if (verdict === 'malformed') { validArray = false; break; }
+              if (verdict === 'hit') arrayHits.push(h);
+            } else {
+              validArray = false;
+              break;
+            }
+          }
+          if (validArray) {
+            for (const h of batch) checkedHashes.add(h);
+            for (const h of arrayHits) cached.add(h);
           }
         } else if (typeof data === 'object') {
-          for (const [k, v] of Object.entries(data)) {
-            if (v) cached.add(String(k).toLowerCase());
+          const entries = Object.entries(data);
+          // Reject malformed error objects like `{ error: "bad" }` whose keys are not requested infohashes
+          // and malformed values like `"false"`, `null`, `0`, `"unknown"`, `{ size: null }`, or `{}` (6th Audit #18 + 7th Audit #11).
+          const keysValid = entries.every(([k]) => batchSet.has(String(k).toLowerCase()));
+          if (keysValid) {
+            let malformed = false;
+            const objHits = [];
+            for (const [k, v] of entries) {
+              const h = String(k).toLowerCase();
+              if (v === true) {
+                objHits.push(h);
+              } else if (v === false) {
+                // explicit miss
+              } else {
+                const verdict = classifyTorBoxCacheEntry(v, h);
+                if (verdict === 'hit') objHits.push(h);
+                else if (verdict === 'malformed') { malformed = true; break; }
+              }
+            }
+            if (!malformed) {
+              // TorBox `format=object` returns a sparse map of cached hashes; absent hashes in a
+              // valid response are confirmed misses across the batch.
+              for (const h of batch) checkedHashes.add(h);
+              for (const h of objHits) cached.add(h);
+            }
           }
         }
       }
     } catch {}
   }));
+  cached._checkedHashes = checkedHashes;
   return cached;
 }
 
@@ -824,7 +962,7 @@ async function searchTorBox(provider, params = {}, { httpFn = httpJson, signal =
       debridHint: 'torbox',
       infoHash: hash,
       magnetUrl: row.magnet || buildMagnet(hash, title),
-      cached: !!(row.cached || row.owned),
+      cached: isStrictTrue(row.cached) || isStrictTrue(row.owned),
       seeders: Number(row.last_known_seeders || row.seeders || 0) || 0,
     });
   }
@@ -912,11 +1050,11 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
       if (r.status === 401 || r.status === 403 || r.status === 429) {
         throw new Error((r.json && r.json.detail) || `TorBox HTTP ${r.status}`);
       }
-      if (r.status >= 200 && r.status < 300 && r.json && r.json.data) {
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.success !== false && r.json.data != null) {
         const d = Array.isArray(r.json.data) ? r.json.data[0] : r.json.data;
         if (d) {
           item = d;
-          if (d.download_present || d.download_finished || /cached|completed|seeding/i.test(String(d.download_state || ''))) {
+          if (isStrictTrue(d.download_present) || isStrictTrue(d.download_finished) || /cached|completed|seeding/i.test(String(d.download_state || ''))) {
             break;
           }
         }
@@ -924,7 +1062,7 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
       await sleep(250, signal);
     }
 
-    const ready = item && (item.download_present || item.download_finished || /cached|completed|seeding/i.test(String(item.download_state || '')));
+    const ready = item && (isStrictTrue(item.download_present) || isStrictTrue(item.download_finished) || /cached|completed|seeding/i.test(String(item.download_state || '')));
     if (!ready) {
       const e = new Error('uncached on TorBox');
       e.uncached = true;
@@ -1038,7 +1176,7 @@ async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedE
 
   try {
     const deadline = Date.now() + Math.max(1500, waitMs);
-    let ready = !!mEntry.ready;
+    let ready = isStrictTrue(mEntry.ready);
     while (!ready && Date.now() < deadline) {
       const st = await httpFn(`${base}/v4.1/magnet/status?agent=triboon`, {
         method: 'POST',
@@ -1144,21 +1282,32 @@ async function testPremiumize(provider, { httpFn = httpJson, signal = null } = {
 }
 
 async function checkPremiumizeCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1500 } = {}) {
-  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 60);
+  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))];
   const cached = new Set();
-  if (!clean.length) return cached;
+  const checkedHashes = new Set();
+  if (!clean.length) { cached._checkedHashes = checkedHashes; return cached; }
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.premiumize).replace(/\/+$/, '');
-  try {
-    const qs = clean.map((h) => `items[]=${encodeURIComponent(h)}`).join('&');
-    const r = await httpFn(`${base}/cache/check?${qs}`, {
-      headers: { Authorization: `Bearer ${provider.apiKey}` },
-      timeoutMs,
-      signal,
-    });
-    if (r.status >= 200 && r.status < 300 && r.json && Array.isArray(r.json.response)) {
-      r.json.response.forEach((ok, idx) => { if (ok && clean[idx]) cached.add(clean[idx]); });
-    }
-  } catch {}
+  const batches = [];
+  for (let i = 0; i < clean.length; i += 60) batches.push(clean.slice(i, i + 60));
+  await Promise.all(batches.map(async (batch) => {
+    try {
+      const qs = batch.map((h) => `items[]=${encodeURIComponent(h)}`).join('&');
+      const r = await httpFn(`${base}/cache/check?${qs}`, {
+        headers: { Authorization: `Bearer ${provider.apiKey}` },
+        timeoutMs,
+        signal,
+      });
+      if (r.status >= 200 && r.status < 300 && r.json && r.json.status === 'success'
+          && Array.isArray(r.json.response) && r.json.response.length === batch.length) {
+        r.json.response.forEach((ok, idx) => {
+          if (typeof ok !== 'boolean' || !batch[idx]) return;
+          checkedHashes.add(batch[idx]);
+          if (ok === true) cached.add(batch[idx]);
+        });
+      }
+    } catch {}
+  }));
+  cached._checkedHashes = checkedHashes;
   return cached;
 }
 
@@ -1272,7 +1421,7 @@ async function resolveDebridLink(provider, { infoHash, magnet, name = '', wanted
     timeoutMs: 8000,
     signal,
   });
-  if (add.status < 200 || add.status >= 300 || !add.json || add.json.success === false || !add.json.value) {
+  if (add.status < 200 || add.status >= 300 || !add.json || add.json.success === false || String(add.json.success || '').toLowerCase() === 'false' || !add.json.value) {
     throw new Error((add.json && add.json.error) || `Debrid-Link add HTTP ${add.status}`);
   }
   let item = add.json.value;
@@ -1365,21 +1514,32 @@ async function testEasyDebrid(provider, { httpFn = httpJson, signal = null } = {
 }
 
 async function checkEasyDebridCached(provider, hashes, { httpFn = httpJson, signal = null, timeoutMs = 1500 } = {}) {
-  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))].slice(0, 60);
+  const clean = [...new Set((hashes || []).map(extractInfoHash).filter(Boolean))];
   const cached = new Set();
-  if (!clean.length) return cached;
+  const checkedHashes = new Set();
+  if (!clean.length) { cached._checkedHashes = checkedHashes; return cached; }
   const base = (provider.apiBase || DEFAULT_ENDPOINTS.easydebrid).replace(/\/+$/, '');
-  try {
-    const r = await httpFn(`${base}/link/lookup`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${provider.apiKey}` },
-      body: { urls: clean.map((h) => `magnet:?xt=urn:btih:${h}`) },
-      timeoutMs,
-      signal,
-    });
-    const list = r.json && Array.isArray(r.json.cached) ? r.json.cached : [];
-    list.forEach((ok, idx) => { if (ok && clean[idx]) cached.add(clean[idx]); });
-  } catch {}
+  const batches = [];
+  for (let i = 0; i < clean.length; i += 60) batches.push(clean.slice(i, i + 60));
+  await Promise.all(batches.map(async (batch) => {
+    try {
+      const r = await httpFn(`${base}/link/lookup`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${provider.apiKey}` },
+        body: { urls: batch.map((h) => `magnet:?xt=urn:btih:${h}`) },
+        timeoutMs,
+        signal,
+      });
+      if (r.status >= 200 && r.status < 300 && r.json && !r.json.error && Array.isArray(r.json.cached) && r.json.cached.length === batch.length) {
+        r.json.cached.forEach((ok, idx) => {
+          if (typeof ok !== 'boolean' || !batch[idx]) return;
+          checkedHashes.add(batch[idx]);
+          if (ok === true) cached.add(batch[idx]);
+        });
+      }
+    } catch {}
+  }));
+  cached._checkedHashes = checkedHashes;
   return cached;
 }
 
@@ -1458,11 +1618,13 @@ async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
   const now = Date.now();
   const hits = new Set();
   const missing = [];
+  const verifiedChecked = new Set();
   if (!opts.noCache) {
     for (const h of norm) {
       const m = cacheCheckMemo.get(`${provKey}|${h}`);
       const ttl = m && m.cached ? CACHE_CHECK_TTL_MS : CACHE_CHECK_MISS_TTL_MS;
       if (m && now - m.at < ttl) {
+        verifiedChecked.add(h);
         if (m.cached) hits.add(h);
       } else {
         missing.push(h);
@@ -1471,7 +1633,7 @@ async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
   } else {
     missing.push(...norm);
   }
-  if (!missing.length) return hits;
+  if (!missing.length) { hits._checkedHashes = verifiedChecked; return hits; }
   const checkedBatch = missing.slice(0, 120);
   const flightKey = `${provKey}|${checkedBatch.slice().sort().join(',')}`;
   const shareable = !opts.noCache;
@@ -1481,8 +1643,11 @@ async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
     inflight = Promise.resolve().then(() => fetcher(p, checkedBatch, fetchOpts)).then((found) => {
       const doneAt = Date.now();
       const fset = found instanceof Set ? found : new Set();
+      // Only memoize negative misses for hashes whose provider batch genuinely returned 2xx + valid
+      // payload — never poison cacheCheckMemo on transient timeouts / 429 / 5xx!
+      const okChecked = fset._checkedHashes instanceof Set ? fset._checkedHashes : new Set();
       if (shareable) {
-        for (const h of checkedBatch) {
+        for (const h of okChecked) {
           cacheCheckMemo.set(`${provKey}|${h}`, { cached: fset.has(h), at: doneAt });
         }
         while (cacheCheckMemo.size > CACHE_CHECK_MAX_ENTRIES) {
@@ -1491,6 +1656,7 @@ async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
           cacheCheckMemo.delete(oldest);
         }
       }
+      fset._checkedHashes = okChecked;
       return fset;
     }).finally(() => {
       if (cacheCheckInflight.get(flightKey) === inflight) cacheCheckInflight.delete(flightKey);
@@ -1499,6 +1665,10 @@ async function checkProviderCachedMemoized(p, rawHashes, opts = {}) {
   }
   const found = await inflight;
   for (const h of found) hits.add(h);
+  if (found && found._checkedHashes instanceof Set) {
+    for (const h of found._checkedHashes) verifiedChecked.add(h);
+  }
+  hits._checkedHashes = verifiedChecked;
   return hits;
 }
 
@@ -1506,23 +1676,38 @@ async function checkDebridCachedDetailed(providers, hashes, opts = {}) {
   const enabled = normalizeDebridProviders(providers).filter((p) => p.enabled !== false);
   const cached = new Set();
   const byProvider = new Map();
+  const checkedByProvider = new Map();
   const checkedTypes = new Set();
-  if (!enabled.length || !hashes || !hashes.length) return { cached, byProvider, checkedTypes };
+  if (!enabled.length || !hashes || !hashes.length) return { cached, byProvider, checkedByProvider, checkedTypes };
   const tasks = [];
   for (const p of enabled) {
     if (p.type === 'torbox' || p.type === 'premiumize' || p.type === 'easydebrid') {
-      checkedTypes.add(p.type);
       tasks.push(checkProviderCachedMemoized(p, hashes, opts).then((s) => [p.type, s]));
     }
   }
-  if (!tasks.length) return { cached, byProvider, checkedTypes };
+  if (!tasks.length) return { cached, byProvider, checkedByProvider, checkedTypes };
   const results = await Promise.all(tasks);
   for (const [type, set] of results) {
     const prev = byProvider.get(type) || new Set();
     for (const h of set) { prev.add(h); cached.add(h); }
     byProvider.set(type, prev);
+    const checked = set && set._checkedHashes instanceof Set ? set._checkedHashes : new Set();
+    if (!checkedByProvider.has(type)) {
+      checkedByProvider.set(type, new Set(checked));
+    } else {
+      // Multiple accounts of the same provider type: a hash is only confirmed checked for this type
+      // if EVERY enabled account of this type successfully returned a verdict for it.
+      const prevChecked = checkedByProvider.get(type);
+      for (const h of [...prevChecked]) {
+        if (!checked.has(h)) prevChecked.delete(h);
+      }
+    }
   }
-  return { cached, byProvider, checkedTypes };
+  for (const [type, set] of checkedByProvider.entries()) {
+    if (set.size > 0) checkedTypes.add(type);
+    else checkedByProvider.delete(type);
+  }
+  return { cached, byProvider, checkedByProvider, checkedTypes };
 }
 
 async function checkDebridCached(providers, hashes, opts = {}) {
@@ -1797,11 +1982,11 @@ async function listProviderCloudTorrents(prov, { timeoutMs = 1200, signal = null
       });
       const list = (r.json && Array.isArray(r.json.data)) ? r.json.data : [];
       for (const item of list) {
-        if (!item || (item.download_present === false && !item.cached)) continue;
+        if (!item || (!isStrictTrue(item.download_present) && !isStrictTrue(item.cached) && !/cached|completed|seeding/i.test(String(item.download_state || '')))) continue;
         const h = extractInfoHash(item.hash);
         const name = stripSubjectWrapper(String(item.name || '').trim());
         if (!h || !name) continue;
-        const ready = !!(item.download_present || item.download_finished || /cached|completed|seeding/i.test(String(item.download_state || '')));
+        const ready = isStrictTrue(item.download_present) || isStrictTrue(item.download_finished) || /cached|completed|seeding/i.test(String(item.download_state || ''));
         const files = Array.isArray(item.files) && item.files.length ? item.files : null;
         rows.push({ hash: h, name, sizeBytes: Number(item.size) || 0, type, label, cloudId: item.id || null, ready, files });
       }

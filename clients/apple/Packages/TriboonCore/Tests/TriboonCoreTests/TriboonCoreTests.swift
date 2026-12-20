@@ -1,7 +1,129 @@
+import AVFoundation
 import XCTest
 @testable import TriboonCore
 
+private final class CatalogFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        do {
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func param(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            let json: [String: Any]
+            switch url.path {
+            case "/api/audiobook/chapters/episode15":
+                json = ["runtimeMs": 2640000, "chapters": [
+                    ["title": "Opening", "startMs": 0],
+                    ["title": "Break", "startMs": 1050000],
+                    ["title": "Part 2", "startMs": 1324200],
+                    ["title": "Credits", "startMs": 2600000],
+                ]]
+            case "/api/music/token/abc123def45":
+                json = ["streamUrl": "/api/music/stream/abc123def45?t=fresh"]
+            case "/api/tmdb/search/tv":
+                XCTAssertEqual(param("query"), "The Office")
+                json = ["results": [
+                    ["id": 2996, "name": "The Office", "first_air_date": "2001-07-09", "poster_path": "/uk.jpg"],
+                    ["id": 2316, "name": "The Office", "first_air_date": "2005-03-24", "poster_path": "/us.jpg"]
+                ]]
+            case "/api/tmdb/tv/2316/season/8":
+                json = ["season_number": 8, "episodes": [["id": 808, "season_number": 8, "episode_number": 12]]]
+            case "/api/search":
+                for (name, value) in ["q": "The Office", "year": "2005", "mediaType": "tv", "tmdbId": "2316", "season": "8", "ep": "12", "profileId": "tv"] {
+                    XCTAssertEqual(param(name), value, name)
+                }
+                json = ["candidates": [["name": "S08E12", "pickKey": "release-12"]]]
+            case "/api/play", "/api/prepare":
+                var data = request.httpBody ?? Data()
+                if data.isEmpty, let stream = request.httpBodyStream {
+                    stream.open()
+                    defer { stream.close() }
+                    var bytes = [UInt8](repeating: 0, count: 4096)
+                    while true {
+                        let n = stream.read(&bytes, maxLength: bytes.count)
+                        if n <= 0 { break }
+                        data.append(bytes, count: n)
+                    }
+                }
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                XCTAssertEqual(body["q"] as? String, "The Office")
+                XCTAssertEqual(body["profileId"] as? String, "tv")
+                XCTAssertEqual(body["mediaType"] as? String, "tv")
+                for (name, value) in ["year": 2005, "tmdbId": 2316, "season": 8, "ep": 12] {
+                    XCTAssertEqual(body[name] as? Int, value, name)
+                }
+                if url.path == "/api/play" { XCTAssertEqual(body["pickKey"] as? String, "release-12") }
+                json = ["prepared": true, "id": "episode-12"]
+            case "/api/libraries/long/items":
+                XCTAssertEqual(param("showIdx"), "77")
+                let offset = try XCTUnwrap(param("offset").flatMap(Int.init))
+                let limit = try XCTUnwrap(param("limit").flatMap(Int.init))
+                let end = min(301, offset + limit)
+                let rows: [[String: Any]] = (offset..<end).map {
+                    ["idx": 1000 + $0, "title": "Episode", "kind": "episode", "showIdx": 77, "s": 1 + ($0 / 25), "e": 1 + ($0 % 25)]
+                }
+                json = ["offset": offset, "limit": limit, "items": rows, "total": 301, "hasMore": end < 301]
+            default:
+                XCTFail("Unexpected fixture URL \(url.path)")
+                throw URLError(.badURL)
+            }
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: try JSONSerialization.data(withJSONObject: json))
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+}
+
 final class TriboonCoreTests: XCTestCase {
+    func testSearchToSourcesPrepareAndPlayPreservesSeriesIdentity() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CatalogFixture.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let api = TriboonAPIClient(baseOrigin: "https://tv.example.com", profileId: "tv", session: session)
+        let shows = try await api.searchTMDBTV(query: "The Office")
+        XCTAssertEqual(shows.map(\.id), [2996, 2316])
+        let show = try XCTUnwrap(shows.first { $0.year == 2005 })
+        let season = try await api.fetchTMDBSeason(tmdbId: show.id, season: 8)
+        let ep = try XCTUnwrap(season.episodes.first)
+        let sources = try await api.searchSources(title: show.displayTitle, type: "tv", year: show.year, tmdbId: show.id, season: ep.seasonNumber, episode: ep.episodeNumber)
+        let pick = try XCTUnwrap(sources.candidates?.first?.pickKey)
+        let ready = try await api.prepareCatalog(title: show.displayTitle, type: "tv", year: show.year, tmdbId: show.id, season: ep.seasonNumber, episode: ep.episodeNumber, profileId: "tv")
+        XCTAssertEqual(ready.prepared, true)
+        let played = try await api.playCatalog(title: show.displayTitle, type: "tv", year: show.year, tmdbId: show.id, season: ep.seasonNumber, episode: ep.episodeNumber, profileId: "tv", pickKey: pick)
+        XCTAssertEqual(played.id, "episode-12")
+        let local = try await api.fetchShowEpisodes(libId: "long", showIdx: 77)
+        XCTAssertEqual(local.count, 301)
+        XCTAssertEqual(local.last?.idx, 1300)
+        XCTAssertEqual(local.last?.s, 13)
+    }
+
+    func testLateSourcesAndUnreleasedStatusStayWithTheirEpisode() throws {
+        var state = CatalogSources()
+        let early = "tv:2316:s1e1", later = "tv:2316:s8e12"
+        let pending = state.begin(early)
+        let current = state.begin(later)
+        let empty = SourceSearchResponse(candidates: [], unreleased: true, camOnly: nil)
+        state.finish(pending, response: empty)
+        XCTAssertTrue(state.isLoading(later))
+        XCTAssertFalse(state.isComingSoon(later))
+        state.finish(current, response: empty)
+        XCTAssertTrue(state.isComingSoon(later))
+        XCTAssertFalse(state.isComingSoon(early))
+        let retry = state.begin(later)
+        let found = try JSONDecoder().decode(SourceSearchResponse.self, from: Data(#"{"unreleased":true,"candidates":[{"name":"S08E12","pickKey":"pick"}]}"#.utf8))
+        state.finish(retry, response: found)
+        XCTAssertFalse(state.isComingSoon(later))
+        XCTAssertEqual(state.candidates(for: later).first?.pickKey, "pick")
+        XCTAssertTrue(state.candidates(for: early).isEmpty)
+        let failed = state.begin(early)
+        state.finish(failed, response: nil)
+        XCTAssertTrue(state.candidates(for: early).isEmpty)
+    }
+
     func testNormalizeServerDefaultsSchemeAndPort() throws {
         XCTAssertEqual(try TriboonServerURL.normalizeServer("192.168.1.20"), "http://192.168.1.20:7777")
         XCTAssertEqual(try TriboonServerURL.normalizeServer("https://stream.example.com"), "https://stream.example.com")
@@ -195,6 +317,46 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(detail.relatedTitles.map(\.id), [100])
     }
 
+    func testWatchlistFilterUsesFullKeysAndNeverChangesServerOrder() throws {
+        let raw = #"""
+        [
+          {"key":"tmdb:movie:123","addedAt":30,"meta":{"title":"Film"}},
+          {"key":"tmdb:tv:123","addedAt":50,"meta":{"title":"Series"}},
+          {"key":"library:456","meta":{"title":"Series Two","type":"tv","tmdbId":456}}
+        ]
+        """#.data(using: .utf8)!
+        let rows = try JSONDecoder().decode([WatchlistItem].self, from: raw)
+        let original = rows
+        XCTAssertEqual(WatchlistSelection().apply(to: rows).map(\.id), ["tmdb:tv:123", "tmdb:movie:123", "library:456"])
+        XCTAssertEqual(WatchlistSelection(filter: .movies).apply(to: rows).map(\.id), ["tmdb:movie:123"])
+        XCTAssertEqual(WatchlistSelection(filter: .shows, sort: .descending).apply(to: rows).map(\.id),
+                       ["library:456", "tmdb:tv:123"])
+        XCTAssertTrue(WatchlistSelection(filter: .movies).apply(to: [rows[1]]).isEmpty)
+        for type in ["show", "episode"] {
+            let entry = WatchlistItem(key: "library:789", meta: .init(title: "Series", type: type, tmdbId: 789))
+            XCTAssertEqual(WatchlistSelection(filter: .shows).apply(to: [entry]).first?.toTMDBTitle()?.watchKey, "tmdb:tv:789")
+        }
+        XCTAssertEqual(rows, original)
+    }
+
+    func testWatchlistStableDatesAndNaturalTitleOrder() {
+        let rows = [
+            WatchlistItem(key: "a", addedAt: nil, meta: .init(title: "Film 10")),
+            WatchlistItem(key: "b", addedAt: 42, meta: .init(title: "film 2")),
+            WatchlistItem(key: "c", addedAt: 42, meta: .init(title: "Film 2")),
+            WatchlistItem(key: "d", addedAt: 0, meta: .init(title: "Zulu")),
+            WatchlistItem(key: "e", addedAt: 10, meta: .init(title: "Alpha")),
+        ]
+        func ids(_ order: WatchlistSelection.Sort) -> [String] {
+            WatchlistSelection(sort: order).apply(to: rows).map(\.id)
+        }
+        XCTAssertEqual(ids(.newest), ["b", "c", "e", "a", "d"])
+        XCTAssertEqual(ids(.oldest), ["e", "b", "c", "a", "d"])
+        XCTAssertEqual(ids(.ascending), ["e", "b", "c", "a", "d"])
+        XCTAssertEqual(ids(.descending), ["d", "a", "b", "c", "e"])
+        XCTAssertTrue(WatchlistSelection().apply(to: []).isEmpty)
+    }
+
     func testWatchlistAndIPTVGuideDecode() throws {
         let wlRaw = #"""
         [{ "key": "tmdb:movie:550", "addedAt": 1700000000000, "meta": { "title": "Fight Club", "type": "movie", "tmdbId": 550, "year": "1999", "poster": "/fc.jpg" } }]
@@ -265,6 +427,30 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(resolved.first, "lib:l1")
         XCTAssertTrue(resolved.contains("kids"))
         XCTAssertTrue(resolved.contains("lib:l2"))
+    }
+
+    func testAccountRestrictionFiltersAudiobooksWithoutChangingSyncedMenu() throws {
+        let prefs = MenuPrefs(order: ["lib:books", "audiobooks", "music", "home"], hidden: ["calendar"])
+        let original = prefs.resolvedOrder(libraryIds: ["books"])
+        let user = try JSONDecoder().decode(TriboonUser.self, from:
+            Data(#"{"id":"1","name":"Test","audiobooksAllowed":false}"#.utf8))
+        let restricted = prefs.resolvedOrder(libraryIds: ["books"], audiobooksAllowed: user.audiobooksAllowed)
+        XCTAssertEqual(restricted, original.filter { $0 != "audiobooks" })
+        XCTAssertTrue(restricted.contains("home"))
+        XCTAssertEqual(Array(restricted.prefix(2)), ["lib:books", "music"])
+        XCTAssertEqual(prefs.resolvedOrder(libraryIds: ["books"], audiobooksAllowed: true), original)
+        let saved = try JSONDecoder().decode(MenuPrefs.self, from: JSONEncoder().encode(prefs))
+        XCTAssertEqual(saved.order, ["lib:books", "audiobooks", "music", "home"])
+        XCTAssertEqual(saved.hidden, ["calendar"])
+        XCTAssertTrue(saved.known.contains("audiobooks"))
+    }
+
+    func testMissingAudiobookPermissionKeepsLegacyMenusAndExplicitDenialSurvivesDefaultInsertion() throws {
+        let user = try JSONDecoder().decode(TriboonUser.self, from: Data(#"{"id":"2","name":"Legacy"}"#.utf8))
+        let prefs = MenuPrefs(order: ["home", "music"], hidden: ["audiobooks"])
+        XCTAssertTrue(prefs.resolvedOrder(libraryIds: [], audiobooksAllowed: user.audiobooksAllowed).contains("audiobooks"))
+        XCTAssertFalse(prefs.resolvedOrder(libraryIds: [], audiobooksAllowed: false).contains("audiobooks"))
+        XCTAssertEqual(prefs.hidden, ["audiobooks"])
     }
 
     func testValidatedPathSegmentBlocksTraversalAndSpecialChars() throws {
@@ -371,6 +557,129 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(decoded.hiddenGroups, ["Adult", "News"])
     }
 
+    @MainActor
+    func testVideoSurfacesDetachOnStopAndReturnOnLoadWithoutRetainingViews() async throws {
+        let coordinator = TriboonPlaybackCoordinator()
+        let first = AVPlayerLayer()
+        let preview = AVPlayerLayer()
+        coordinator.attachVideoLayer(first)
+        coordinator.attachVideoLayer(preview)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        let request = TriboonPlaybackRequest(title: "Test", candidateURLs: [url])
+        coordinator.load(request)
+        XCTAssertTrue(first.player === coordinator.player)
+        XCTAssertTrue(preview.player === coordinator.player)
+        coordinator.stop(notify: false)
+        XCTAssertNil(first.player)
+        XCTAssertNil(preview.player)
+        coordinator.detachVideoLayer(preview)
+        coordinator.load(request)
+        XCTAssertTrue(first.player === coordinator.player)
+        XCTAssertNil(preview.player)
+        coordinator.stop(notify: false)
+        weak var dropped: AVPlayerLayer?
+        autoreleasepool {
+            let temporary = AVPlayerLayer()
+            coordinator.attachVideoLayer(temporary)
+            dropped = temporary
+        }
+        // Core Animation may keep a new layer alive until its transaction commits.
+        for _ in 0..<40 where dropped != nil { try await Task.sleep(nanoseconds: 25_000_000) }
+        XCTAssertNil(dropped)
+        withExtendedLifetime(coordinator) {}
+    }
+
+    func testGrowingHLSWindowIsNotTitleDuration() throws {
+        for (path, offset) in [("/api/hls/m", 0.0), ("/api/hls/m?start=0", 0), ("/api/hls/m?start=600", 600)] {
+            let url = try XCTUnwrap(URL(string: "https://tv.example.com" + path))
+            for window in [Double.nan, Double.infinity, 0, 100, 180] {
+                let duration = TriboonPlaybackCoordinator.titleDurationSeconds(
+                    url: url, known: 0, itemDur: window, activeStartOffset: offset
+                )
+                XCTAssertEqual(duration, 0, "An in-progress playlist cannot establish a completion percentage")
+                XCTAssertEqual(TriboonPlaybackCoordinator.titleDurationSeconds(
+                    url: url, known: 2400, itemDur: window, activeStartOffset: offset
+                ), 2400, "Use late runtime metadata without adding the resume offset again")
+            }
+            XCTAssertEqual(TriboonPlaybackCoordinator.titleDurationSeconds(
+                url: url, known: 0, itemDur: 100, activeStartOffset: offset, didEnd: true
+            ), offset + 100)
+        }
+        let mp4 = try XCTUnwrap(URL(string: "https://tv.example.com/api/stream/m"))
+        XCTAssertEqual(TriboonPlaybackCoordinator.titleDurationSeconds(
+            url: mp4, known: 0, itemDur: 100, activeStartOffset: 0
+        ), 100)
+    }
+
+    @MainActor
+    func testEndAppliesToCurrentPlaybackOnly() async throws {
+        let player = TriboonPlaybackCoordinator()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        let request = TriboonPlaybackRequest(title: "Test", candidateURLs: [url])
+        player.load(request)
+        let item = try XCTUnwrap(player.player.currentItem)
+        XCTAssertFalse(player.hasReachedEnd)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        XCTAssertTrue(player.hasReachedEnd)
+        player.seek(toTitleSeconds: 0)
+        XCTAssertTrue(player.hasSeeked)
+        XCTAssertFalse(player.hasReachedEnd)
+        player.load(request)
+        XCTAssertFalse(player.hasSeeked)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        XCTAssertFalse(player.hasReachedEnd)
+        player.stop(notify: false)
+    }
+
+    func testCombinedEpisodeUsesOnlyMatchingEmbeddedChapterWithoutResume() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CatalogFixture.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let api = TriboonAPIClient(baseOrigin: "https://tv.example.com", session: session)
+        let response = try JSONDecoder().decode(PlayResponse.self, from:
+            Data(#"{"id":"episode15","episodePart":{"index":2,"of":2}}"#.utf8))
+        let part = try XCTUnwrap(response.episodePart)
+        XCTAssertTrue(part.needsChapter(resumeSeconds: 0, resumeFraction: 0))
+        XCTAssertFalse(part.needsChapter(resumeSeconds: 1, resumeFraction: 0))
+        XCTAssertFalse(part.needsChapter(resumeSeconds: 0, resumeFraction: 0.4))
+        let mountID = try XCTUnwrap(response.id)
+        let chapters = try await api.fetchEmbeddedChapters(mountId: mountID)
+        XCTAssertEqual(part.chapterStart(in: chapters, fileDuration: 2640), 1324.2)
+        XCTAssertEqual(part.chapterStart(in: chapters, fileDuration: nil), 1324.2)
+        XCTAssertNil(part.chapterStart(in: chapters, fileDuration: 1200))
+        XCTAssertNil(EpisodePart(index: 1, of: 2).chapterStart(in: chapters, fileDuration: 2640))
+        XCTAssertNil(EpisodePart(index: 3, of: 2).chapterStart(in: chapters, fileDuration: nil))
+        let empty = AudiobookChaptersResponse(chapters: [], runtimeMs: nil)
+        XCTAssertNil(part.chapterStart(in: empty, fileDuration: 2640))
+        XCTAssertNil(part.chapterStart(in: empty, fileDuration: nil))
+    }
+
+    func testLongMusicQueueCanRenewItsTrackURL() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CatalogFixture.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let api = TriboonAPIClient(baseOrigin: "https://tv.example.com", session: session)
+        let fresh = try await api.resolveMusicStreamURL(trackId: "abc123def45")
+        XCTAssertEqual(fresh.absoluteString, "https://tv.example.com/api/music/stream/abc123def45?t=fresh")
+    }
+
+    func testTrackResponseUsesRelativeIndexesAndShortLanguages() throws {
+        let data = Data(#"""
+        {
+          "available": true,
+          "audio": [{"index":1,"rel":0,"codec":"eac3","lang":"eng"},{"index":2,"rel":1,"lang":"spa"}],
+          "subs": [{"index":3,"rel":0,"codec":"subrip","lang":"eng","text":true},{"rel":1,"lang":"spa"}]
+        }
+        """#.utf8)
+        let tracks = try JSONDecoder().decode(TracksResponse.self, from: data)
+        XCTAssertEqual(tracks.audio?.map(\.index), [0, 1])
+        XCTAssertEqual(tracks.subs?.map(\.index), [0, 1])
+        XCTAssertEqual(tracks.audio?.compactMap(\.language), ["eng", "spa"])
+        XCTAssertEqual(tracks.subs?.compactMap(\.language), ["eng", "spa"])
+    }
+
     func testTier2TracksSubtitlesAudioSwitchAndSafeSubtitleURLs() throws {
         let tracksJSON = #"""
         {
@@ -449,6 +758,93 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(live.channels?.first?.current, true)
     }
 
+    func testPublicAudiobookCheckpointUsesWebKeyAndRoundTripsPartAndTime() throws {
+        let book = AudiobookItem(key: "book:12", title: "A Classic", author: "Author",
+                                 cover: "cover.png", source: "archive")
+        XCTAssertEqual(book.watchKey, "audiobook:pub:archive:book:12")
+        let row = try XCTUnwrap(book.progressRow(track: 2, count: 4, offset: 40.8, duration: 80))
+        let encoded = try JSONEncoder().encode(row)
+        let restored = try JSONDecoder().decode(WatchRow.self, from: encoded)
+        XCTAssertEqual(restored.key, book.watchKey)
+        XCTAssertEqual(restored.position, 628)
+        XCTAssertEqual(restored.duration, 1000)
+        XCTAssertEqual(restored.meta?.abTrack, 2)
+        XCTAssertEqual(restored.meta?.abTracks, 4)
+        XCTAssertEqual(restored.meta?.abOffset, 40)
+        XCTAssertEqual(restored.meta?.author, "Author")
+        XCTAssertEqual(restored.meta?.cover, "cover.png")
+        XCTAssertEqual(restored.audiobookResume(trackCount: 4).track, 2)
+        XCTAssertEqual(restored.audiobookResume(trackCount: 4).offset, 40)
+        XCTAssertFalse(restored.isResumable)
+        XCTAssertEqual(restored.audiobookResume(trackCount: 1).offset, 0)
+        XCTAssertEqual(restored.audiobookResume(trackCount: 5).track, 0)
+    }
+
+    func testAudiobookWebCheckpointsAndSingleFileSeek() throws {
+        let web = Data(#"{"key":"audiobook:pub:librivox:15","position":500,"duration":1000,"meta":{"abTrack":0,"abTracks":1,"abOffset":120}}"#.utf8)
+        let saved = try JSONDecoder().decode(WatchRow.self, from: web)
+        let classic = AudiobookItem(key: "15", title: "Part One", source: "librivox")
+        XCTAssertEqual(saved.key, classic.watchKey)
+        XCTAssertEqual(saved.audiobookResume(trackCount: 1).offset, 120)
+        XCTAssertEqual(classic.progressRow(track: 0, count: 1, offset: 120, duration: 240)?.meta?.abOffset, 120)
+
+        let book = AudiobookItem(asin: "B000012345", title: "Novel")
+        let single = try XCTUnwrap(book.progressRow(track: 0, count: 1, offset: 88, duration: 750))
+        XCTAssertEqual(single.key, "audiobook:B000012345")
+        XCTAssertNil(single.meta?.abTrack)
+        XCTAssertEqual(single.position, 88)
+        XCTAssertEqual(single.duration, 750)
+        XCTAssertEqual(single.audiobookResume(trackCount: 1).offset, 88)
+        XCTAssertEqual(single.audiobookResume(trackCount: 3).offset, 0)
+        let part = try XCTUnwrap(book.progressRow(track: 1, count: 3, offset: 1, duration: 150))
+        XCTAssertEqual(part.audiobookResume(trackCount: 3).offset, 1)
+        XCTAssertEqual(part.audiobookResume(trackCount: 3).track, 1)
+        XCTAssertEqual(book.progressRow(track: 2, count: 3, offset: 150, duration: 150)?.watched, true)
+        XCTAssertNil(book.progressRow(track: 0, count: 3, offset: 0, duration: .nan))
+        XCTAssertNil(book.progressRow(track: 3, count: 3, offset: 10, duration: 200))
+        XCTAssertNil(book.progressRow(track: 0, count: 3, offset: .infinity, duration: 200))
+    }
+
+    func testKnownForNewestFirstAcrossMoviesAndTV() throws {
+        let data = Data(#"""
+        {
+          "id": 1, "name": "Test", "combined_credits": {
+            "cast": [
+              { "id": 1, "media_type": "movie", "poster_path": "/old", "release_date": "1999-01-01", "vote_average": 10 },
+              { "id": 1, "media_type": "tv", "poster_path": "/show", "first_air_date": "2024-02-29", "release_date": "2099-01-01", "vote_average": 4 },
+              { "id": 2, "media_type": "movie", "poster_path": "/tie", "release_date": "2024-02-29", "first_air_date": "2099-01-01", "vote_average": 6 },
+              { "id": 3, "media_type": "movie", "poster_path": "/month", "release_date": "2024-02" },
+              { "id": 4, "media_type": "tv", "poster_path": "/year", "first_air_date": "2024" },
+              { "id": 5, "media_type": "movie", "poster_path": "/invalid", "release_date": "2099-02-29", "vote_average": 9 },
+              { "id": 6, "media_type": "tv", "poster_path": "/undated", "vote_average": 8 },
+              { "id": 7, "media_type": "movie", "poster_path": "/bad", "release_date": "2099-13", "vote_average": 7 },
+              { "id": 8, "media_type": "movie", "release_date": "2099-12-31" }
+            ],
+            "crew": [
+              { "id": 1, "media_type": "movie", "poster_path": "/new", "release_date": "2090-07-14", "vote_average": 1 },
+              { "id": 9, "media_type": "movie", "poster_path": "/crew", "release_date": "2024-10-01" }
+            ]
+          }
+        }
+        """#.utf8)
+        let works = try JSONDecoder().decode(TMDBPersonDetail.self, from: data).filmography
+        XCTAssertEqual(works.map(\.watchKey), [
+            "tmdb:movie:1", "tmdb:movie:9", "tmdb:movie:2", "tmdb:tv:1", "tmdb:movie:3",
+            "tmdb:tv:4", "tmdb:movie:5", "tmdb:tv:6", "tmdb:movie:7"
+        ])
+        XCTAssertEqual(works.first?.posterPath, "/new")
+    }
+
+    func testKnownForCapsAfterRankingAndDeduplication() {
+        let cast = (1...40).map { id in
+            TMDBTitle(id: id, mediaType: "movie", posterPath: "/\(id)", releaseDate: "\(1980 + id)-01-01")
+        }
+        let person = TMDBPersonDetail(id: 1, name: "Test", biography: nil, knownForDepartment: nil,
+                                      birthday: nil, placeOfBirth: nil, profilePath: nil,
+                                      combinedCredits: TMDBPersonCredits(cast: cast, crew: [cast[39]]))
+        XCTAssertEqual(person.filmography.map(\.id), Array((5...40).reversed()))
+    }
+
     func testTier4TrailersPersonTraktMusicAudiobooksTopShelf() async throws {
         // 1) MenuPrefs includes Music & Audiobooks in default order
         XCTAssertTrue(MenuPrefs.defaultOrder.contains("music"))
@@ -470,7 +866,7 @@ final class TriboonCoreTests: XCTestCase {
         let decodedTitle = try JSONDecoder().decode(TMDBTitle.self, from: titleRaw)
         XCTAssertEqual(decodedTitle.bestTrailer?.key, "vKQi3bBA1y8")
 
-        // 3) TMDBPersonDetail deduplicates and sorts filmography by rating
+        // 3) Undated credits retain the rating fallback after deduplication.
         let personRaw = #"""
         {
           "id": 6384,

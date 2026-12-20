@@ -36,10 +36,12 @@ final class TVAudioPlaybackController: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var loadTask: Task<Void, Never>?
-    private var activeAudiobookKey: String?
-    private var activeAudiobookMeta: WatchRowMeta?
+    private var activeAudiobook: AudiobookItem?
+    private var lastSavedSeconds: Double = 0
+    private var releaseAudiobookSession: (() -> Void)?
 
-    var onSaveAudiobookProgress: ((String, Double, Double, WatchRowMeta?) -> Void)?
+    var audiobookProgress: ((String) -> WatchRow?)?
+    var onSaveAudiobookProgress: ((WatchRow) -> Void)?
 
     func dismissError() {
         errorMessage = nil
@@ -70,8 +72,12 @@ final class TVAudioPlaybackController: ObservableObject {
         loadCurrentQueueTrack(api: api, baseOrigin: baseOrigin)
     }
 
-    private func loadCurrentQueueTrack(api: TriboonAPIClient, baseOrigin: String) {
+    private func loadCurrentQueueTrack(api: TriboonAPIClient, baseOrigin: String, refreshToken: Bool = false) {
         guard queueIndex >= 0 && queueIndex < queue.count else { return }
+        clearObservers()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlaying = false
         let track = queue[queueIndex]
         errorMessage = nil
         title = track.title
@@ -84,9 +90,9 @@ final class TVAudioPlaybackController: ObservableObject {
         loadTask?.cancel()
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isLoading = false }
+            defer { if !Task.isCancelled { self.isLoading = false } }
             let resolvedURL: URL? = {
-                if let raw = track.streamUrl,
+                if !refreshToken, let raw = track.streamUrl,
                    let u = TriboonServerURL.sanitizeMediaURL(raw, baseOrigin: baseOrigin, requireSameOrigin: true) {
                     return u
                 }
@@ -104,7 +110,15 @@ final class TVAudioPlaybackController: ObservableObject {
                 self.errorMessage = "Couldn't start playback for \(track.title)."
                 return
             }
-            self.startItem(url: finalURL, startAt: 0, spokenAudio: false) { [weak self] in
+            // A long queue can outlive its six-hour stream URLs. Only retry
+            // preissued links once, never a freshly resolved URL.
+            var refresh: (() -> Void)?
+            if resolvedURL != nil {
+                refresh = { [weak self] in
+                    self?.loadCurrentQueueTrack(api: api, baseOrigin: baseOrigin, refreshToken: true)
+                }
+            }
+            self.startItem(url: finalURL, startAt: 0, spokenAudio: false, retry: refresh) { [weak self] in
                 self?.playNextTrack(api: api, baseOrigin: baseOrigin)
             }
         }
@@ -112,7 +126,6 @@ final class TVAudioPlaybackController: ObservableObject {
 
     func playAudiobook(
         _ book: AudiobookItem,
-        resumeAt: Double = 0,
         api: TriboonAPIClient,
         profileId: String,
         baseOrigin: String,
@@ -124,33 +137,27 @@ final class TVAudioPlaybackController: ObservableObject {
         title = book.title
         subtitle = book.author ?? "Audiobook"
         artworkURL = book.coverURL(baseOrigin: baseOrigin)
-        durationSeconds = Double((book.runtimeMin ?? 0) * 60)
-        currentSeconds = resumeAt
+        let saved = audiobookProgress?(book.watchKey)
+        let resumeAt = saved?.audiobookResume(trackCount: 1).offset ?? 0
+        durationSeconds = Double(book.runtimeMin ?? 0) * 60
+        currentSeconds = 0
         chapters = []
         audiobookTracks = []
         audiobookTrackIndex = 0
-        activeAudiobookKey = book.isPublicDomain
-            ? "audiobook:pub:\(book.source ?? "librivox"):\(book.key ?? book.id)"
-            : "audiobook:\(book.id)"
-        activeAudiobookMeta = WatchRowMeta(
-            title: book.title,
-            episodeTitle: book.author,
-            type: "audiobook",
-            poster: book.cover
-        )
+        activeAudiobook = book
         isLoading = true
 
         loadTask?.cancel()
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isLoading = false }
+            defer { if !Task.isCancelled { self.isLoading = false } }
 
             // 1. Direct public-domain classic (LibriVox / Internet Archive).
             if book.isPublicDomain, let src = book.source, let pubId = book.key, !pubId.isEmpty {
                 let pubTracks = await self.resolvePublicDomainTracks(source: src, id: pubId, api: api, baseOrigin: baseOrigin)
                 guard !Task.isCancelled else { return }
                 if !pubTracks.isEmpty {
-                    self.startAudiobookTracks(pubTracks, startTrack: 0, startAt: 0)
+                    self.startAudiobookTracks(pubTracks, saved: saved)
                     return
                 }
                 self.title = ""
@@ -169,7 +176,7 @@ final class TVAudioPlaybackController: ObservableObject {
             // never /api/hls (which expects a video stream and crashes ffmpeg on audio-only .m4b/.mp3).
             var primaryError: String?
             if allowServerSources {
-                let estDur = Double((book.runtimeMin ?? 0) * 60)
+                let estDur = Double(book.runtimeMin ?? 0) * 60
                 let frac = (estDur > 60 && resumeAt > 5) ? min(0.96, resumeAt / estDur) : 0
                 do {
                     let resp = try await api.playAudiobook(
@@ -178,6 +185,16 @@ final class TVAudioPlaybackController: ObservableObject {
                         profileId: profileId,
                         resumeFrac: frac
                     )
+                    // Preserve the API instance that created the mount, even
+                    // when another profile replaces this player during load.
+                    let sessionID = resp.sessionId
+                    let release = {
+                        if let sessionID, !sessionID.isEmpty {
+                            Task { await api.stopPlaySession(sessionId: sessionID) }
+                        }
+                    }
+                    var handedOff = false
+                    defer { if !handedOff { release() } }
                     guard !Task.isCancelled else { return }
                     let resolved = resp.preferredAudioURLs(baseOrigin: baseOrigin)
                     if !resolved.isEmpty {
@@ -188,7 +205,9 @@ final class TVAudioPlaybackController: ObservableObject {
                         let items = resolved.enumerated().map { idx, entry in
                             AudioTrackItem(index: idx, title: entry.title, url: entry.url)
                         }
-                        self.startAudiobookTracks(items, startTrack: 0, startAt: items.count == 1 ? resumeAt : 0)
+                        self.releaseAudiobookSession = release
+                        handedOff = true
+                        self.startAudiobookTracks(items, saved: saved)
                         return
                     }
                     primaryError = "No playable audio stream was returned for \(book.title)."
@@ -206,7 +225,7 @@ final class TVAudioPlaybackController: ObservableObject {
                 let chaps = await chapTask
                 guard !Task.isCancelled else { return }
                 self.chapters = chaps
-                self.startAudiobookTracks(pubTracks, startTrack: 0, startAt: 0)
+                self.startAudiobookTracks(pubTracks, saved: saved)
                 return
             }
 
@@ -227,11 +246,15 @@ final class TVAudioPlaybackController: ObservableObject {
         baseOrigin: String
     ) async -> [AudioTrackItem] {
         guard let rawTracks = try? await api.fetchPubAudioTracks(source: source, id: id) else { return [] }
-        return rawTracks.enumerated().compactMap { idx, track in
+        let playable = rawTracks.compactMap { track -> (String, URL)? in
             guard let url = TriboonServerURL.sanitizeMediaURL(track.url, baseOrigin: baseOrigin, requireSameOrigin: false) else {
                 return nil
             }
             let label = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (label, url)
+        }
+        return playable.enumerated().map { idx, entry in
+            let (label, url) = entry
             return AudioTrackItem(index: idx, title: label.isEmpty ? "Part \(idx + 1)" : label, url: url)
         }
     }
@@ -264,10 +287,10 @@ final class TVAudioPlaybackController: ObservableObject {
         return tracks.isEmpty ? nil : tracks
     }
 
-    private func startAudiobookTracks(_ tracks: [AudioTrackItem], startTrack: Int, startAt: Double) {
+    private func startAudiobookTracks(_ tracks: [AudioTrackItem], saved: WatchRow?) {
         audiobookTracks = tracks
-        let clampedIdx = max(0, min(tracks.count - 1, startTrack))
-        loadAudiobookTrack(index: clampedIdx, startAt: startAt)
+        let resume = saved?.audiobookResume(trackCount: tracks.count)
+        loadAudiobookTrack(index: resume?.track ?? 0, startAt: resume?.offset ?? 0)
     }
 
     func playAudiobookTrack(at index: Int) {
@@ -294,6 +317,8 @@ final class TVAudioPlaybackController: ObservableObject {
         guard index >= 0 && index < audiobookTracks.count else { return }
         audiobookTrackIndex = index
         currentSeconds = startAt
+        lastSavedSeconds = startAt
+        if audiobookTracks.count > 1 { durationSeconds = 0 }
         let track = audiobookTracks[index]
         startItem(url: track.url, startAt: startAt, spokenAudio: true) { [weak self] in
             guard let self else { return }
@@ -343,6 +368,10 @@ final class TVAudioPlaybackController: ObservableObject {
         player.pause()
         player.currentItem?.asset.cancelLoading()
         player.replaceCurrentItem(with: nil)
+        releaseAudiobookSession?()
+        releaseAudiobookSession = nil
+        queue = []
+        queueIndex = 0
         isPlaying = false
         isLoading = false
         title = ""
@@ -353,13 +382,16 @@ final class TVAudioPlaybackController: ObservableObject {
         chapters = []
         audiobookTracks = []
         audiobookTrackIndex = 0
-        activeAudiobookKey = nil
-        activeAudiobookMeta = nil
+        activeAudiobook = nil
     }
 
     private func saveProgressIfAudiobook() {
-        guard isAudiobook, let key = activeAudiobookKey, currentSeconds >= 5 else { return }
-        onSaveAudiobookProgress?(key, currentSeconds, durationSeconds, activeAudiobookMeta)
+        guard isAudiobook, let book = activeAudiobook,
+              let item = player.currentItem, item.status == .readyToPlay,
+              let row = book.progressRow(track: audiobookTrackIndex, count: audiobookTracks.count,
+                                         offset: currentSeconds, duration: item.duration.seconds) else { return }
+        lastSavedSeconds = currentSeconds
+        onSaveAudiobookProgress?(row)
     }
 
     private func activateAudioSession(spokenAudio: Bool) {
@@ -372,7 +404,8 @@ final class TVAudioPlaybackController: ObservableObject {
         }
     }
 
-    private func startItem(url: URL, startAt: Double, spokenAudio: Bool, onEnd: (() -> Void)?) {
+    private func startItem(url: URL, startAt: Double, spokenAudio: Bool,
+                           retry: (() -> Void)? = nil, onEnd: (() -> Void)?) {
         clearObservers()
         activateAudioSession(spokenAudio: spokenAudio)
         let item = AVPlayerItem(url: url)
@@ -380,14 +413,18 @@ final class TVAudioPlaybackController: ObservableObject {
             guard observed.status == .failed else { return }
             let reason = observed.error?.localizedDescription ?? "Audio format couldn't be played."
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.player.currentItem === observed else { return }
+                if let retry {
+                    retry()
+                    return
+                }
                 self.isPlaying = false
                 self.isLoading = false
                 self.errorMessage = "Playback failed: \(reason)"
             }
         }
         player.replaceCurrentItem(with: item)
-        if startAt > 1 {
+        if startAt > 0 {
             player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
         }
         timeObserver = player.addPeriodicTimeObserver(
@@ -395,12 +432,15 @@ final class TVAudioPlaybackController: ObservableObject {
             queue: .main
         ) { [weak self] time in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.player.currentItem === item else { return }
                 let s = time.seconds
                 if s.isFinite && s >= 0 { self.currentSeconds = s }
                 let d = self.player.currentItem?.duration.seconds ?? 0
                 if d.isFinite && d > 1 { self.durationSeconds = d }
                 self.isPlaying = self.player.timeControlStatus == .playing
+                if self.isAudiobook, self.isPlaying, abs(self.currentSeconds - self.lastSavedSeconds) >= 20 {
+                    self.saveProgressIfAudiobook()
+                }
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -409,7 +449,7 @@ final class TVAudioPlaybackController: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.player.currentItem === item else { return }
                 self.isPlaying = false
                 if let onEnd {
                     onEnd()
@@ -438,6 +478,7 @@ final class TVAudioPlaybackController: ObservableObject {
 
     deinit {
         loadTask?.cancel()
+        releaseAudiobookSession?()
         statusObserver?.invalidate()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -889,10 +930,8 @@ struct TVAudiobooksTab: View {
                                 Button {
                                     if let api = appState.api, let origin = appState.serverOrigin {
                                         appState.stopPlayback(saveProgress: true)
-                                        let savedPos = appState.watchRow(forKey: "audiobook:\(book.id)")?.position ?? 0
                                         audio.playAudiobook(
                                             book,
-                                            resumeAt: savedPos,
                                             api: api,
                                             profileId: appState.activeProfileId,
                                             baseOrigin: origin,

@@ -251,12 +251,20 @@ public final class TriboonAPIClient: Sendable {
         return res.prefs
     }
 
-    public func saveProfilePrefs(profileId: String, prefs: [String: String]) async throws {
-        let body: [String: Any] = [
+    @discardableResult
+    public func saveProfilePrefs(
+        profileId: String,
+        prefs: [String: String],
+        writerId: String? = nil,
+        seq: Int? = nil
+    ) async throws -> ProfilePrefsSaveResponse {
+        var body: [String: Any] = [
             "profile": profileId,
             "prefs": prefs,
         ]
-        let _: EmptyResponse = try await request("POST", "/api/me/prefs", body: body)
+        if let writerId, !writerId.isEmpty { body["writerId"] = writerId }
+        if let seq, seq > 0 { body["seq"] = seq }
+        return try await request("POST", "/api/me/prefs", body: body)
     }
 
     // MARK: - Admin Users & Invites (Profile-scoped via _pf)
@@ -304,10 +312,15 @@ public final class TriboonAPIClient: Sendable {
         try await request("POST", "/api/quickconnect", body: ["deviceName": deviceName], authenticated: false)
     }
 
-    public func pollQuickConnect(code: String) async throws -> QuickConnectPollResponse {
+    public func pollQuickConnect(code: String, secret: String? = nil) async throws -> QuickConnectPollResponse {
         let clean = code.filter(\.isNumber)
         guard !clean.isEmpty, clean.count <= 12 else { throw TriboonAPIError.invalidURL }
-        return try await request("GET", "/api/quickconnect/\(clean)", authenticated: false)
+        var path = "/api/quickconnect/\(clean)"
+        if let secret, !secret.isEmpty,
+           let encoded = secret.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path += "?secret=\(encoded)"
+        }
+        return try await request("GET", path, authenticated: false)
     }
 
     public func fetchMe() async throws -> TriboonUser {
@@ -496,6 +509,8 @@ public final class TriboonAPIClient: Sendable {
         let unwatch: Bool?
         let playedSeconds: Double?
         let meta: WatchRowMeta?
+        let writerId: String?
+        let seq: Int?
     }
 
     public func saveWatch(
@@ -506,7 +521,9 @@ public final class TriboonAPIClient: Sendable {
         watched: Bool = false,
         unwatch: Bool? = nil,
         playedSeconds: Double? = nil,
-        meta: WatchRowMeta? = nil
+        meta: WatchRowMeta? = nil,
+        writerId: String? = nil,
+        seq: Int? = nil
     ) async throws {
         let body = SaveWatchBody(
             key: key,
@@ -516,7 +533,9 @@ public final class TriboonAPIClient: Sendable {
             watched: watched,
             unwatch: unwatch,
             playedSeconds: playedSeconds.flatMap { $0 > 0 ? $0 : nil },
-            meta: meta
+            meta: meta,
+            writerId: writerId,
+            seq: seq
         )
         let _: EmptyResponse = try await requestEncodable("POST", "/api/watch", body: body)
     }
@@ -525,15 +544,25 @@ public final class TriboonAPIClient: Sendable {
         let profile: String
         let watched: Bool
         let items: [WatchBulkItem]
+        let writerId: String?
+        let seq: Int?
     }
 
     public func saveWatchBulk(
         profileId: String = "default",
         watched: Bool,
-        items: [WatchBulkItem]
+        items: [WatchBulkItem],
+        writerId: String? = nil,
+        seq: Int? = nil
     ) async throws {
         guard !items.isEmpty else { return }
-        let body = WatchBulkBody(profile: profileId, watched: watched, items: Array(items.prefix(1000)))
+        let body = WatchBulkBody(
+            profile: profileId,
+            watched: watched,
+            items: Array(items.prefix(1000)),
+            writerId: writerId,
+            seq: seq
+        )
         let _: EmptyResponse = try await requestEncodable("POST", "/api/watch/bulk", body: body)
     }
 
@@ -569,6 +598,25 @@ public final class TriboonAPIClient: Sendable {
         }
         let path = pathWithQuery("/api/libraries/\(safeLib)/items", items: items)
         return try await request("GET", path)
+    }
+
+    /// A full season list may span multiple library pages. Profiles can filter out
+    /// entire pages, so advance by the server's page width, not visible row count.
+    public func fetchShowEpisodes(libId: String, showIdx: Int) async throws -> [LocalItem] {
+        var episodes: [LocalItem] = []
+        var offset = 0
+        let width = 300
+        repeat {
+            try Task.checkCancellation()
+            let page = try await fetchLibraryItems(libId: libId, offset: offset, limit: width, showIdx: showIdx)
+            guard (page.offset ?? 0) == offset else { break }
+            episodes.append(contentsOf: page.items)
+            let stride = page.limit ?? width
+            guard stride > 0, stride <= width else { break }
+            offset += stride
+            guard page.hasMore ?? (offset < (page.total ?? 0)) else { break }
+        } while true
+        return episodes
     }
 
     // MARK: - Playback & Live TV
@@ -770,6 +818,11 @@ public final class TriboonAPIClient: Sendable {
     public func fetchTracks(mountId: String) async throws -> TracksResponse {
         let safeId = try validatedSegment(mountId)
         return try await request("GET", "/api/tracks/\(safeId)", timeout: 25)
+    }
+
+    public func fetchEmbeddedChapters(mountId: String) async throws -> AudiobookChaptersResponse {
+        let safeId = try validatedSegment(mountId)
+        return try await request("GET", "/api/audiobook/chapters/\(safeId)", timeout: 15)
     }
 
     public func fetchOnlineSubtitleVariants(

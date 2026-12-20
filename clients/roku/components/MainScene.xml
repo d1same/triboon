@@ -681,6 +681,25 @@
                      drawFocusFeedback="false"
                      rowFocusAnimationStyle="floatingFocus"
                      vertFocusAnimationStyle="fixedFocus" />
+            <!-- Cast filmography. Keep the current season and cast selection underneath. -->
+            <Group id="personView" visible="false" focusable="true">
+                <Rectangle width="1920" height="1080" color="0x0B0812FF" />
+                <Poster id="personPhoto" translation="[136, 50]" width="120" height="180"
+                        loadWidth="180" loadHeight="270" loadDisplayMode="scaleToZoom"
+                        failedBitmapUri="pkg:/images/ui/triboon-mark.png" />
+                <Label id="personName" translation="[292, 54]" width="1450" color="0xF3EFF7FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="46" />
+                </Label>
+                <Label text="Known For" translation="[292, 127]" width="900" color="0xFFA243FF">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="29" />
+                </Label>
+                <Label id="personStatus" translation="[292, 179]" width="1450" color="0xC5C6D3FF" ellipsizeOnBoundary="true">
+                    <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                </Label>
+                <MarkupGrid id="personGrid" translation="[122, 256]" itemComponentName="PosterItem"
+                            numColumns="7" numRows="2" itemSize="[242, 378]" itemSpacing="[0, 8]"
+                            drawFocusFeedback="false" vertFocusAnimationStyle="fixedFocus" />
+            </Group>
         </Group>
 
         <!-- =============================================================== -->
@@ -862,6 +881,7 @@
         <Timer id="qcPollTimer" repeat="true" duration="2.5" />
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
         <Timer id="hudTickTimer" repeat="true" duration="1.0" />
+        <Timer id="bufWatchdogTimer" repeat="false" duration="20.0" />
         <Timer id="heroBackdropTimer" repeat="false" duration="0.14" />
         <Timer id="searchDebounceTimer" repeat="false" duration="0.32" />
         <ChannelStore id="channelStore" />

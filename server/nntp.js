@@ -399,15 +399,31 @@ class NntpConnection {
         w.bodyLen = 0;
         // The status line's own CRLF opens the body, so an empty body (".\r\n") and a body whose
         // first line is dot-stuffed are found by the same "\r\n.\r\n" search as every other end.
-        w.tail = Buffer.from('\r\n', 'latin1');
+        // Reusable 4-byte tail + 8-byte probe buffers avoid allocating Buffer.concat on every TCP chunk.
+        w.tailBuf = Buffer.from('\r\n\0\0', 'latin1');
+        w.tailLen = 2;
+        w.probeBuf = Buffer.allocUnsafe(8);
         if (!data.length) return;
       }
       const end = this._findBodyEnd(w, data);
       if (!end) {
         w.chunks.push(data);
         w.bodyLen += data.length;
-        const t = w.tail.length + data.length > 4 ? Buffer.concat([w.tail, data.subarray(Math.max(0, data.length - 4))]) : Buffer.concat([w.tail, data]);
-        w.tail = t.subarray(Math.max(0, t.length - 4));
+        if (data.length >= 4) {
+          data.copy(w.tailBuf, 0, data.length - 4, data.length);
+          w.tailLen = 4;
+        } else if (data.length > 0) {
+          const total = w.tailLen + data.length;
+          if (total <= 4) {
+            data.copy(w.tailBuf, w.tailLen, 0, data.length);
+            w.tailLen = total;
+          } else {
+            const drop = total - 4;
+            w.tailBuf.copy(w.tailBuf, 0, drop, w.tailLen);
+            data.copy(w.tailBuf, w.tailLen - drop, 0, data.length);
+            w.tailLen = 4;
+          }
+        }
         if (w.bodyLen > MAX_NNTP_BODY_BYTES) { this._fail(new Error('NNTP body too large')); return; }
         return;
       }
@@ -421,18 +437,20 @@ class NntpConnection {
     }
   }
 
-  // Where does this body end, given the bytes seen so far (w.bodyLen + the 4-byte w.tail) and the
+  // Where does this body end, given the bytes seen so far (w.bodyLen + the 4-byte w.tailBuf) and the
   // new piece? Coordinates are "bytes after the status line". bodyLen keeps the last line's CRLF,
   // exactly like the legacy slice (term + 2). consumed = how much of `data` belongs to this reply.
   _findBodyEnd(w, data) {
     const MARK = '\r\n.\r\n';
-    const tail = w.tail;
+    const tLen = w.tailLen;
     const virtualStart = 2; // the status-line CRLF that opens the stream
     const streamLenBefore = virtualStart + w.bodyLen; // stream length before `data`
-    const probe = Buffer.concat([tail, data.subarray(0, Math.min(4, data.length))]);
-    const p = probe.indexOf(MARK);
-    if (p !== -1 && p < tail.length) {
-      const termStart = streamLenBefore - tail.length + p;
+    const headLen = Math.min(4, data.length);
+    w.tailBuf.copy(w.probeBuf, 0, 0, tLen);
+    if (headLen > 0) data.copy(w.probeBuf, tLen, 0, headLen);
+    const p = w.probeBuf.subarray(0, tLen + headLen).indexOf(MARK);
+    if (p !== -1 && p < tLen) {
+      const termStart = streamLenBefore - tLen + p;
       return { bodyLen: Math.max(0, termStart), consumed: termStart + 5 - streamLenBefore };
     }
     const i = data.indexOf(MARK);
@@ -700,6 +718,8 @@ class ProviderPool {
     this.authLostAt = [];  // recent 480-on-a-FRESH-login timestamps (account-level fault signal)
     this.statDesyncRun = 0;     // STAT replies out of step in a row on this account
     this.statPausedUntil = 0;   // STAT on this account answers "inconclusive" without a login until then
+    this.ewmaMs = 0;            // rolling article BODY latency (ms) for cap-shrink and slow-line migration
+    this._lastMigrateAt = 0;
   }
 
   // A provider that answers EVERY STAT with a 2xx other than 223 (RFC 3977 forbids it) cost two
@@ -1059,6 +1079,27 @@ class ProviderPool {
     return idle - this.queue.length;
   }
 
+  // Viewer-aware immediate room under active viewer shares: counts ONLY idle lines that this
+  // specific `(viewer, priority)` task is actually permitted to run on (so another viewer's idle
+  // held lines on a fast provider do not lure read-ahead into a blocked queue; 9th Audit #9).
+  immediateRoomFor(viewer, priority = 'playback', snap = null) {
+    if (!viewer || !this.household || !this.household.viewerSharesActive()) return this.immediateRoom();
+    const s = snap || this.household._snapshotViewerState();
+    const probe = { viewer: String(viewer), priority };
+    let usableIdle = 0;
+    for (const c of this.conns) {
+      if (!c.alive || this.busy.has(c)) continue;
+      if (this.household.viewerTaskMayUse(this, c, probe, s)) usableIdle++;
+    }
+    const wantRank = this._priorityRank(priority);
+    let competing = 0;
+    for (const t of this.queue) {
+      if (signalAborted(t.signal)) continue;
+      if (t.viewer === probe.viewer || this._priorityRank(t.priority) <= wantRank) competing++;
+    }
+    return usableIdle - competing;
+  }
+
   // What is waiting here and how many lines sit idle. "Picture" = startup/seek/playback work the
   // player is blocked on; everything else (read-ahead, health, background) can wait.
   _queueDetail(now = Date.now()) {
@@ -1298,7 +1339,9 @@ class ProviderPool {
         // that spare, the article would wait forever — do the work instead.
         if (idleFree <= reserve && idleFree < alive) break;
       }
-      const task = sharesOn ? this._shiftTaskFor(c) : this._shiftTask();
+      const task = sharesOn
+        ? ((this.household && typeof this.household.stealAgedOwnerTask === 'function' && this.household.stealAgedOwnerTask(this, c)) || this._shiftTaskFor(c))
+        : this._shiftTask();
       if (!task) continue;
       if (typeof task.cleanupAbort === 'function') task.cleanupAbort();
       this._launch(c, task);
@@ -1320,13 +1363,14 @@ class ProviderPool {
     // the lanes exist to prevent.
     const depth = this._pipelineDepth();
     if (depth > 1 && !this._hasAboveLowQueued()) {
+      const pipeSnap = this.household && this.household.viewerSharesActive() ? this.household._snapshotViewerState() : null;
       for (const c of this.conns) {
         if (!this.queue.length) break;
         if (!c.alive || c.hold) continue;
         const st = this.inflight.get(c);
         if (!st || !st.lowOnly) continue;
         while (st.n < depth && this.queue.length) {
-          const task = this._shiftLowTask(c);
+          const task = this._shiftLowTask(c, pipeSnap);
           if (!task) break;
           if (typeof task.cleanupAbort === 'function') task.cleanupAbort();
           this._launch(c, task);
@@ -1370,12 +1414,13 @@ class ProviderPool {
   // Highest-priority queued task this socket is allowed to run. A watcher's
   // reserved line skips everyone else's work instead of making them wait.
   _shiftTaskFor(conn) {
+    const snap = this.household && this.household.viewerSharesActive() ? this.household._snapshotViewerState() : null;
     let best = -1;
     let rank = Infinity;
     for (let i = 0; i < this.queue.length; i++) {
       const t = this.queue[i];
       if (signalAborted(t.signal)) continue;
-      if (this.household && !this.household.viewerTaskMayUse(this, conn, t)) continue;
+      if (this.household && !this.household.viewerTaskMayUse(this, conn, t, snap)) continue;
       const r = this._priorityRank(t.priority);
       if (r < rank) { best = i; rank = r; }
     }
@@ -1440,14 +1485,20 @@ class ProviderPool {
       })
       .finally(() => {
         const cur = this.inflight.get(c);
-        if (cur && --cur.n <= 0) { this.inflight.delete(c); this.busy.delete(c); }
+        if (cur && --cur.n <= 0) {
+          this.inflight.delete(c);
+          this.busy.delete(c);
+          if (this.household && typeof this.household._maybeMigrateSlowIdle === 'function') {
+            try { this.household._maybeMigrateSlowIdle(this, c); } catch {}
+          }
+        }
         this._pump();
       });
   }
 
   // Lowest-rank low-lane task (readAhead/background) for the pipelining pass. Aborted entries are
   // left in place for _shiftTask's normal cleanup path.
-  _shiftLowTask(conn) {
+  _shiftLowTask(conn, snap = null) {
     const lowRank = this._priorityRank('readAhead');
     let best = -1, rank = Infinity;
     for (let i = 0; i < this.queue.length; i++) {
@@ -1456,7 +1507,7 @@ class ProviderPool {
       const r = this._priorityRank(t.priority);
       if (r >= lowRank && r < rank) {
         if (conn && this.household && this.household.viewerSharesActive()
-            && !this.household.viewerTaskMayUse(this, conn, t)) continue;
+            && !this.household.viewerTaskMayUse(this, conn, t, snap, { pipelining: true })) continue;
         best = i;
         rank = r;
       }
@@ -1529,7 +1580,10 @@ class ProviderPool {
   }
   body(msgId, priority = 'playback', opts = {}) {
     return this.run(async (c) => {
+      const t0 = Date.now();
       const buf = await c.body(msgId, opts);
+      const dt = Math.max(1, Date.now() - t0);
+      this.ewmaMs = this.ewmaMs > 0 ? (this.ewmaMs * 0.8 + dt * 0.2) : dt;
       if (this.meter) this.meter.note(buf && buf.length, this.busy.size);
       // Judge the bytes HERE, on the account that fetched them. A copy fetched by an idle line of
       // another account (a steal) that fails the check must go back to its owner and be tried there,
@@ -1704,6 +1758,61 @@ class NntpPool {
     }
   }
 
+  // Prevent cross-provider head-of-line starvation for a viewer: if `conn.owner` has an older
+  // stealable task waiting >=400ms on another provider (e.g. a slower provider that shrank),
+  // steal that earlier piece BEFORE fetching newer read-ahead for the same viewer on `thief` (9th Audit #9).
+  stealAgedOwnerTask(thief, conn, minWaitMs = 400) {
+    if (!stealingEnabled() || this.providers.length < 2 || !conn || !conn.owner) return null;
+    if (thief.isBackup() || thief.authBroken() || thief.refusingNewLogins() || thief.down()) return null;
+    const owner = conn.owner;
+    const now = Date.now();
+    // Never preempt local high-priority picture/startup/seek work queued on `thief` for this owner.
+    const playbackRank = thief._priorityRank('playback');
+    for (const lt of thief.queue) {
+      if (!signalAborted(lt.signal) && lt.viewer === owner && thief._priorityRank(lt.priority) <= playbackRank) return null;
+    }
+    const snap = this.viewerSharesActive() ? this._snapshotViewerState() : null;
+    let best = null, bestQ = null, bestIdx = -1, bestRank = Infinity, bestAt = Infinity;
+    for (const q of this.providers) {
+      if (q === thief || !q.queue.length) continue;
+      for (let i = 0; i < q.queue.length; i++) {
+        const t = q.queue[i];
+        if (!t || t.viewer !== owner || !t.stealable || t.stolen || t.noSteal || signalAborted(t.signal)) continue;
+        const at = t.at || now;
+        if (now - at < minWaitMs) continue;
+        if (t.msgId && this.missCache.has(thief, t.msgId)) continue;
+        if (snap && !this.viewerTaskMayUse(thief, conn, t, snap)) continue;
+        const r = q._priorityRank(t.priority);
+        if (r < bestRank || (r === bestRank && at < bestAt)) { best = t; bestQ = q; bestIdx = i; bestRank = r; bestAt = at; }
+      }
+    }
+    if (!best) return null;
+    bestQ.queue.splice(bestIdx, 1);
+    if (typeof best.cleanupAbort === 'function') best.cleanupAbort();
+    best.stolen = true;
+    const origin = bestQ;
+    const finalReject = best.reject;
+    best.reject = (e) => {
+      if (!best.noSteal && !isAbortError(e) && !origin.closed && !signalAborted(best.signal)) {
+        best.noSteal = true;
+        best.reject = finalReject;
+        best.retried = false;
+        best.stayOnLive = false;
+        best.cleanupAbort = addAbortListener(best.signal, () => {
+          const i = origin.queue.indexOf(best);
+          if (i !== -1) {
+            origin.queue.splice(i, 1);
+            best.cleanupAbort();
+            finalReject(abortError());
+          }
+        });
+        origin.queue.push(best);
+        try { origin._pump(); } catch {}
+      } else finalReject(signalAborted(best.signal) ? abortError() : e);
+    };
+    return best;
+  }
+
   // Take one waiting article from another account's queue for `conn` (idle, on `thief`). Picture
   // work first, then read-ahead; oldest first. Each task is stolen at most once. If the thief
   // account errors on it, the task goes back to its own account and tries there for real, so a
@@ -1716,6 +1825,7 @@ class NntpPool {
     const lowRank = thief._priorityRank('readAhead');
     const pictureRank = thief._priorityRank('playback');
     let best = null, bestQ = null, bestIdx = -1, bestRank = Infinity, bestAt = Infinity;
+    const snap = this.viewerSharesActive() ? this._snapshotViewerState() : null;
     for (const q of this.providers) {
       if (q === thief || !q.queue.length) continue;
       for (let i = 0; i < q.queue.length; i++) {
@@ -1725,7 +1835,7 @@ class NntpPool {
         if (r > lowRank) continue;
         if (r > pictureRank && !lowAllowed) continue; // keep the thief's playback reserve free
         if (t.msgId && this.missCache.has(thief, t.msgId)) continue; // known 430 here: do not pay it again
-        if (this.viewerSharesActive() && !this.viewerTaskMayUse(thief, conn, t)) continue;
+        if (snap && !this.viewerTaskMayUse(thief, conn, t, snap)) continue;
         const at = t.at || 0;
         if (r < bestRank || (r === bestRank && at < bestAt)) { best = t; bestQ = q; bestIdx = i; bestRank = r; bestAt = at; }
       }
@@ -1875,19 +1985,65 @@ class NntpPool {
     return false;
   }
 
+  // Single O(C+Q) pre-pass snapshot so _shiftTaskFor / stealFor evaluate every queued task in O(1)
+  // instead of rescanning all providers/connections per (conn, task) pair at high concurrency.
+  _snapshotViewerState() {
+    const waiting = new Set();
+    const ownedCount = new Map();
+    const heldCount = new Map();
+    const idleHeldCount = new Map();
+    const lowBusyCount = new Map();
+    const idleByProvider = new Map();
+    const playbackRank = this.providers[0] ? this.providers[0]._priorityRank('playback') : 1;
+    for (const p of this.providers) {
+      const pIdle = new Map();
+      idleByProvider.set(p, pIdle);
+      for (const c of p.conns || []) {
+        if (!c || !c.alive || !c.owner) continue;
+        const id = c.owner;
+        ownedCount.set(id, (ownedCount.get(id) || 0) + 1);
+        const isBusy = p.busy.has(c);
+        if (c.hold) {
+          heldCount.set(id, (heldCount.get(id) || 0) + 1);
+          if (!isBusy) idleHeldCount.set(id, (idleHeldCount.get(id) || 0) + 1);
+        } else if (isBusy) {
+          lowBusyCount.set(id, (lowBusyCount.get(id) || 0) + 1);
+        }
+        if (!isBusy) pIdle.set(id, (pIdle.get(id) || 0) + 1);
+      }
+      for (const t of p.queue || []) {
+        if (!t || !t.viewer || signalAborted(t.signal)) continue;
+        if (p._priorityRank(t.priority) <= playbackRank) waiting.add(t.viewer);
+      }
+    }
+    const deficitById = new Map();
+    let totalDeficit = 0;
+    for (const [id, lines] of this._viewerShares) {
+      const reserve = this._reserveFor(lines);
+      const held = heldCount.get(id) || 0;
+      if (held < reserve) {
+        const d = reserve - held;
+        deficitById.set(id, d);
+        totalDeficit += d;
+      }
+    }
+    return { waiting, ownedCount, heldCount, idleHeldCount, lowBusyCount, idleByProvider, deficitById, totalDeficit };
+  }
+
   // True when this socket may run this article. A held line belongs to one
   // watcher. Read-ahead, even their own, uses only the auto-expand lines.
-  viewerTaskMayUse(provider, conn, task) {
+  viewerTaskMayUse(provider, conn, task, snap = null, opts = null) {
     if (!this.viewerSharesActive()) return true;
     const me = task && task.viewer ? String(task.viewer) : '';
     const playback = provider._priorityRank(task && task.priority) <= provider._priorityRank('playback');
+    const ownerWaiting = (id) => (snap ? snap.waiting.has(id) : this._ownerWaiting(id));
     if (!me || !this._viewerShares.has(me)) {
       // Health checks and a RAR volume's own picture may use a show's idle
       // reserved line. They wait if that show's piece is already in line.
       // Read-ahead stays off those 4 lines.
       const pictureOrHealth = playback || provider._priorityRank(task.priority) <= provider._priorityRank('health');
       if (!pictureOrHealth) return !conn.owner && !conn.hold;
-      if (conn.owner && this._ownerWaiting(conn.owner)) return false;
+      if (conn.owner && ownerWaiting(conn.owner)) return false;
       return true;
     }
     if (conn.owner && conn.owner !== me) {
@@ -1897,35 +2053,41 @@ class NntpPool {
       // A free line of my own only helps if it is on this account: queues are per provider,
       // so an idle Eweka line cannot fetch the piece waiting here on Easynews.
       if (!playback) return false;
-      if (this._ownerWaiting(conn.owner)) return false;
-      if (this._idleOwned(me, provider) > 0) return false;
+      if (ownerWaiting(conn.owner)) return false;
+      const idleMine = snap ? ((snap.idleByProvider.get(provider) && snap.idleByProvider.get(provider).get(me)) || 0) : this._idleOwned(me, provider);
+      if (idleMine > 0) return false;
       return true;
     }
     const lines = this._viewerShares.get(me) || 0;
     const reserve = this._reserveFor(lines);
-    const owned = this._ownedBy(me);
+    const ownedLen = snap ? (snap.ownedCount.get(me) || 0) : this._ownedBy(me).length;
+    const held = snap ? (snap.heldCount.get(me) || 0) : this._ownedBy(me).filter(({ c }) => c.hold).length;
+    const deficitExcept = () => (snap ? (snap.totalDeficit - (snap.deficitById.get(me) || 0)) : this._reserveDeficitExcept(me));
     if (playback) {
       if (conn.owner === me) return true;
-      if (owned.length >= lines) return false;
-      const held = owned.filter(({ c }) => c.hold).length;
+      if (ownedLen >= lines) return false;
       if (held < reserve) return true;
-      return this._reserveDeficitExcept(me) === 0;
+      return deficitExcept() === 0;
     }
     if (conn.hold) {
       // A share of exactly 4 has no expand lines, so read-ahead never ran and a fresh start
       // fetched one piece at a time (Unraid Lanterns, 8s at 0:48 with 16 lines idle). Own
       // reserved lines may read ahead while 2 stay free and no picture piece of mine waits.
-      if (conn.owner !== me || this._ownerWaiting(me)) return false;
-      const idleHeld = owned.filter(({ p, c }) => c.hold && !p.busy.has(c)).length;
+      if (conn.owner !== me || ownerWaiting(me)) return false;
+      const idleHeld = snap ? (snap.idleHeldCount.get(me) || 0) : this._ownedBy(me).filter(({ p, c }) => c.hold && !p.busy.has(c)).length;
       return idleHeld > READ_AHEAD_PICTURE_SPARE;
     }
-    const lowBusy = owned.filter(({ p, c }) => p.busy.has(c) && !c.hold).length;
+    // When pipelining onto an already-busy expand socket owned by `me`, we do NOT consume any new
+    // connection — allow stacking so NNTP pipelining (depth=2..4) works under active shares (NEW-4C).
+    if (opts && opts.pipelining && conn.owner === me && !conn.hold && provider.busy.has(conn)) {
+      return !ownerWaiting(me);
+    }
+    const lowBusy = snap ? (snap.lowBusyCount.get(me) || 0) : this._ownedBy(me).filter(({ p, c }) => p.busy.has(c) && !c.hold).length;
     if (lowBusy >= Math.max(0, lines - reserve)) return false;
     if (conn.owner === me) return true;
-    const held = owned.filter(({ c }) => c.hold).length;
     if (held < reserve) return false;
-    if (owned.length >= lines) return false;
-    return this._reserveDeficitExcept(me) === 0;
+    if (ownedLen >= lines) return false;
+    return deficitExcept() === 0;
   }
 
   // While a movie or show is playing, this is how many usenet lines the whole
@@ -1938,11 +2100,48 @@ class NntpPool {
       p.playbackOpenCap = () => self._playbackOpenCap;
       p.householdOpen = () => self.providers.reduce((sum, x) => sum + x.conns.length + (x.connecting || 0), 0);
     }
-    // Drop idle logins that are already over the new share. Waiting for the
-    // next article is how a previous play left 40 sockets up.
-    for (const p of this.providers) {
+    // Drop idle logins that are already over the new share — slowest providers FIRST so a
+    // house-cap contraction (e.g. startup 63 -> steady 54) retains fast providers instead of
+    // culling whichever fast provider finished its article first (9th Audit #9).
+    const shrinkOrder = [...this.providers].sort((a, b) => (b.ewmaMs || 0) - (a.ewmaMs || 0));
+    for (const p of shrinkOrder) {
       try { p._pump(); } catch {}
     }
+  }
+
+  // Under a full household cap, gently retire 1 non-held idle socket on a significantly slower
+  // provider (>1.35x fastest primary latency) when a faster primary has plan headroom and waiting
+  // work, so the house cap converges onto faster providers without exceeding openCap or CONNECT_BURST.
+  _maybeMigrateSlowIdle(slowPool, conn) {
+    if (!this._playbackOpenCap || this.providers.length < 2) return false;
+    if (!slowPool || !conn || !conn.alive || conn.hold || slowPool.busy.has(conn)) return false;
+    if (!(slowPool.ewmaMs > 0)) return false;
+    const now = Date.now();
+    if (now - (slowPool._lastMigrateAt || 0) < 150) return false;
+    let fastest = null;
+    for (const p of this.providers) {
+      if (p === slowPool || p.closed || p.isBackup()) continue;
+      if (p.down() || p.authBroken() || p.refusingNewLogins()) continue;
+      if (p.capHitAt && now - p.capHitAt < CAP_HIT_COOLDOWN_MS) continue;
+      if (!(p.ewmaMs > 0) || p.conns.length + p.connecting >= p.size || p.connecting >= CONNECT_BURST) continue;
+      if (p.queue.length <= 0) continue;
+      if (!fastest || p.ewmaMs < fastest.ewmaMs) fastest = p;
+    }
+    if (!fastest || slowPool.ewmaMs <= fastest.ewmaMs * 1.35) return false;
+    // Before retiring a slow socket, let faster peers with idle lines steal any waiting work
+    // queued on this slow provider so no viewer's earlier readAhead gets stranded behind a 1-line pool.
+    if (slowPool.queue.length > 0) {
+      try { this.nudgeIdle(slowPool); } catch {}
+      if (slowPool.queue.length > 0 && slowPool.conns.length <= 2) return false;
+    }
+    const idx = slowPool.conns.indexOf(conn);
+    if (idx === -1) return false;
+    slowPool._lastMigrateAt = now;
+    slowPool.conns.splice(idx, 1);
+    conn.alive = false;
+    try { conn.close(); } catch {}
+    try { fastest._pump(); } catch {}
+    return true;
   }
 
   // COMBINED multi-provider mode: each article goes to the healthiest provider with room.
@@ -1951,7 +2150,7 @@ class NntpPool {
   // prefers the larger unused plan so we do not fill the 50-cap account first. A circuit-
   // broken provider sinks to the back but is still tried last (a wrong breaker cannot lose
   // an article). If the winner does not have the article, body() fails over as before.
-  _ordered(needSlots = 0) {
+  _ordered(needSlots = 0, opts = null) {
     if (this.providers.length === 1) return this.providers;
     const need = Math.max(0, Number(needSlots) || 0);
     // An account that rejects logins (480 on fresh sockets) is skipped outright while any other
@@ -1989,7 +2188,27 @@ class NntpPool {
     // A line that is open and idle runs the piece NOW; an account's plan size says nothing about
     // how many of its lines are actually open. Under the household cap the biggest plan kept
     // attracting work (27 waiting on 9 open lines) while smaller accounts held 20+ idle ones.
-    const readyNow = (p) => (typeof p.immediateRoom === 'function' ? p.immediateRoom() : 0);
+    const viewerId = opts && opts.viewer ? String(opts.viewer) : '';
+    const reqPriority = (opts && opts.priority) || 'playback';
+    const viewerSnap = (viewerId && this.viewerSharesActive()) ? this._snapshotViewerState() : null;
+    const readyNow = (p) => (viewerSnap && typeof p.immediateRoomFor === 'function'
+      ? p.immediateRoomFor(viewerId, reqPriority, viewerSnap)
+      : (typeof p.immediateRoom === 'function' ? p.immediateRoom() : 0));
+    const capActive = !!(viewerSnap && this._playbackOpenCap > 0);
+    let minEwma = Infinity;
+    if (capActive) {
+      for (const p of list) if (p.ewmaMs > 0 && p.ewmaMs < minEwma) minEwma = p.ewmaMs;
+    }
+    const effectiveScore = (p) => {
+      if (!capActive) return providerPickScore(p, need);
+      const base = providerPickScore(p, need);
+      if (!Number.isFinite(base)) return base;
+      const roomNew = typeof p._roomForNewLine === 'function' ? Math.max(0, p._roomForNewLine()) : 0;
+      const effCap = Math.max(1, p.conns.length + (p.connecting || 0) + roomNew);
+      const used = ((p.busy && p.busy.size) || 0) + (Number(p.connecting) || 0) + ((p.queue && p.queue.length) || 0);
+      const latFactor = (Number.isFinite(minEwma) && minEwma > 0 && p.ewmaMs > 0) ? (p.ewmaMs / minEwma) : 1;
+      return (used / effCap) * latFactor;
+    };
     const sorted = [...list].sort((a, b) => {
       const da = dark(a) || noRoom(a);
       const db = dark(b) || noRoom(b);
@@ -2010,8 +2229,8 @@ class NntpPool {
       const bFit = need <= 0 || hb >= need;
       if (aFit !== bFit) return aFit ? -1 : 1;
       if (!aFit && !bFit) return hb - ha;
-      const sa = providerPickScore(a, need);
-      const sb = providerPickScore(b, need);
+      const sa = effectiveScore(a);
+      const sb = effectiveScore(b);
       if (sa !== sb) return sa - sb;
       return hb - ha;
     });
@@ -2173,7 +2392,7 @@ class NntpPool {
   }
 
   async body(msgId, priority = 'playback', opts = {}) {
-    const ordered = this._ordered(opts.needSlots);
+    const ordered = this._ordered(opts.needSlots, { viewer: opts.viewer, priority });
     if (!ordered.length) throw this.providers.length ? this._nobodyCanAnswer() : new Error('no usenet providers configured');
     // Plain sequential failover for single-provider setups and non-critical work (no speculative
     // double-fetch): a 430/connection error advances immediately to the next provider.
@@ -2221,11 +2440,13 @@ class NntpPool {
   // with every line busy). The read fails this once and the retry asks again on a fresh line.
   _finalBodyError(lastErr, failures, definitive, corruptProviders = 0, corruptErr = null, corrupt = 0, knownMisses = 0, asked = null) {
     const e = (corruptProviders >= 2 && corruptErr) ? corruptErr : (lastErr || new Error('no usenet provider could serve the article'));
+    if (!lastErr && !corruptErr && failures === 0 && knownMisses > 0) e.code = '430';
     // What each account said (or that it was never asked), for the dead-piece log line.
     if (asked) e.asked = this.providers.slice(0, 8).map((p) => `${providerLabel(p)} ${asked.get(p) || 'not asked'}`);
     const loneCorrupt = corrupt > 0 && corrupt === failures && corruptProviders < 2 && knownMisses === 0
       && new Set(this.providers.map(providerHostKey)).size > 1;
-    if (failures > 0 && definitive === failures && !loneCorrupt) e.everyProviderDefinitive = true;
+    const allAccounted = (failures + knownMisses) >= this.providers.length;
+    if ((failures > 0 || knownMisses > 0) && allAccounted && definitive === failures && !loneCorrupt) e.everyProviderDefinitive = true;
     if (corruptProviders >= 2) {
       e.everyProviderDefinitive = true;
       e.corruptProviders = corruptProviders;

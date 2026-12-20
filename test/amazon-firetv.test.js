@@ -39,7 +39,7 @@ test('Amazon Fire TV build: amazonRelease strips self-update, Google Cast/GMS, a
   assert.ok(!fs.existsSync(path.join(root, 'android/app/src/main/java/app/triboon/tv/CastOptionsProvider.java')));
 });
 
-test('Amazon Fire TV shell: MainActivity and web UI exclude GMS Cast, hide Audiobooks on Amazon, and route updates through Amazon Appstore', () => {
+test('Amazon Fire TV shell: exclude GMS Cast, gate Audiobooks by capability, and route updates through Amazon Appstore', () => {
   const java = read('android/app/src/main/java/app/triboon/tv/MainActivity.java');
   assert.doesNotMatch(java, /com\.google\.android\.gms|androidx\.mediarouter|androidx\.appcompat/);
   assert.match(java, /BuildConfig\.AMAZON_DISTRIBUTION \? "amazon" :/);
@@ -55,8 +55,57 @@ test('Amazon Fire TV shell: MainActivity and web UI exclude GMS Cast, hide Audio
   assert.match(html, /function isAmazonStoreAndroidShell\(\)/);
   assert.match(html, /ver\.distribution === 'amazon'/);
   assert.match(html, /Triboon updates automatically through the Amazon Appstore\./);
-  assert.match(html, /nav === 'audiobooks'[\s\S]{0,120}!isAmazonStoreAndroidShell\(\)/);
-  assert.match(html, /v === 'audiobooks' && \(isAmazonStoreAndroidShell\(\)/);
+  assert.match(java, /public String appVersion\(\)[\s\S]{0,450}\\"audiobookPlayback\\":true/);
+  assert.match(html, /nav === 'audiobooks'\) btn\.style\.display = \(!hideByPref && audiobooksAvailable\(\)\)/);
+  assert.match(html, /function renderMenuMgr\([\s\S]{0,540}if \(nav === 'audiobooks' && !audiobooksAvailable\(\)\) return;/);
+  assert.match(html, /v === 'audiobooks' && !audiobooksAvailable\(\)\) return switchView\('home'\)/);
+});
+
+test('Audiobooks remain hidden on legacy Fire TV clients and for disabled accounts on every platform', () => {
+  const vm = require('node:vm');
+  const html = read('web/index.html');
+  const source = html.slice(html.indexOf('function isAmazonStoreAndroidShell()'), html.indexOf('function isWebOSTVShell()'));
+  const available = (version, allowed) => {
+    const TriboonTV = version && { appVersion: () => JSON.stringify(version) };
+    return vm.runInNewContext(source + '\naudiobooksAvailable()', {
+      window: { TriboonTV }, TriboonTV, isAndroidAppShell: () => !!version, S: { user: { audiobooksAllowed: allowed } },
+    });
+  };
+  for (const cap of [undefined, false, 'true', 1]) {
+    assert.equal(available({ distribution: 'amazon', audiobookPlayback: cap }, true), false);
+  }
+  for (const client of [null, { distribution: 'direct' }, { distribution: 'play' },
+    { distribution: 'amazon', audiobookPlayback: true }]) {
+    assert.equal(available(client, true), true);
+    assert.equal(available(client, undefined), true);
+    assert.equal(available(client, false), false);
+  }
+});
+
+test('Remote menu moves skip unavailable sections without removing their saved positions or visibility', () => {
+  const vm = require('node:vm');
+  const html = read('web/index.html');
+  const start = html.indexOf('function renderMenuMgr(');
+  const source = html.slice(start, html.indexOf('\n}', start) + 2);
+  const rows = [];
+  const saved = [];
+  const order = ['home', 'kids', 'audiobooks', 'movies'];
+  const mgr = { appendChild: el => rows.push(el) };
+  const context = {
+    S: {}, $: () => mgr, currentMenuMgrFocus: () => null,
+    menuPrefs: () => ({ hidden: ['audiobooks'] }), menuRailOrder: () => order.slice(),
+    kidsUiAvailable: () => false, audiobooksAvailable: () => false, menuLabelFor: k => k,
+    document: { createElement: () => ({ dataset: {}, addEventListener(k, f) { this.click = f; } }) },
+    menuButtonAction: () => 'down', esc: x => x, saveMenuPrefs: value => saved.push(value),
+    applyMenuPrefs() {}, syncKidsMenuButtons() {}, restoreMenuMgrFocus() {},
+  };
+  vm.runInNewContext(source + '\nrenderMenuMgr()', context);
+  assert.deepEqual(rows.map(r => r.dataset.menuKey), ['home', 'movies']);
+  rows[1].click({});
+  assert.equal(saved.length, 0);
+  rows[0].click({});
+  assert.deepEqual(saved[0].order, ['movies', 'kids', 'audiobooks', 'home']);
+  assert.deepEqual(saved[0].hidden, ['audiobooks']);
 });
 
 test('Amazon Appstore listing assets and CI workflow match Fire TV requirements', () => {
@@ -92,4 +141,121 @@ test('Amazon Appstore API uploader: builds LWA token params, parses args, and ha
   assert.strictEqual(uploader.isEditableStatus('SUBMITTED'), false);
   assert.strictEqual(uploader.isInReviewError(409, 'An active upcoming version is already in review'), true);
   assert.strictEqual(uploader.isInReviewError(500, 'Internal error'), false);
+});
+
+test('Amazon Appstore API uploader (F20): preserves manual DRAFT edits, fails closed on 503/missing status/listing errors', async () => {
+  const os = require('node:os');
+  const uploader = require('../android/amazon-store/upload-amazon.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-amzn-'));
+  const fakeApk = path.join(tmpDir, 'triboon-amazon-v3.7.22.apk');
+  fs.writeFileSync(fakeApk, 'fake-apk-bytes');
+  const origFetch = global.fetch;
+  const origCid = process.env.AMAZON_CLIENT_ID;
+  const origSec = process.env.AMAZON_CLIENT_SECRET;
+  process.env.AMAZON_CLIENT_ID = 'amzn-cid';
+  process.env.AMAZON_CLIENT_SECRET = 'amzn-sec';
+
+  const makeRes = (status, json, etag = 'etag-1') => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (k) => (String(k).toLowerCase() === 'etag' ? etag : null) },
+    text: async () => (json == null ? '' : JSON.stringify(json)),
+  });
+
+  try {
+    // 1) Pre-existing manual DRAFT must be skipped without replacing APK or committing
+    const calls1 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls1.push({ method, url: String(url) });
+      if (String(url).includes('/auth/o2/token')) return makeRes(200, { access_token: 'lwa-tok' });
+      if (String(url).endsWith('/edits') && method === 'GET') return makeRes(200, { id: 'edit-manual', status: 'DRAFT' });
+      throw new Error(`Unexpected Amazon call on existing DRAFT: ${method} ${url}`);
+    };
+    const r1 = await uploader.runUpload({ appId: 'app-1', apk: fakeApk, commit: true, releaseNotes: 'notes' });
+    assert.strictEqual(r1.skipped, true);
+    assert.strictEqual(r1.reason, 'existing_draft');
+    assert.strictEqual(calls1.some((c) => c.url.includes('/commit') || c.url.includes('/replace')), false);
+
+    // 2) GET /edits HTTP 503 must fail closed (never POST a new edit)
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      if (String(url).includes('/auth/o2/token')) return makeRes(200, { access_token: 'lwa-tok' });
+      if (String(url).endsWith('/edits') && method === 'GET') return makeRes(503, { message: 'Temporary failure' });
+      throw new Error(`Unexpected Amazon call after 503: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.runUpload({ appId: 'app-1', apk: fakeApk, commit: true }),
+      /503/
+    );
+
+    // 3) PUT /listings/en-US failure must abort BEFORE /commit AND clean up the self-created edit (NEW-P1-11)
+    const calls3 = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls3.push({ method, url: String(url) });
+      if (String(url).includes('/auth/o2/token')) return makeRes(200, { access_token: 'lwa-tok' });
+      if (String(url).endsWith('/edits') && method === 'GET') return makeRes(404, { message: 'Not Found' });
+      if (String(url).endsWith('/edits') && method === 'POST') return makeRes(200, { id: 'edit-new', status: 'IN_PROGRESS' });
+      if (String(url).endsWith('/edits/edit-new/apks') && method === 'GET') return makeRes(200, []);
+      if (String(url).endsWith('/apks/upload') && method === 'POST') return makeRes(200, { id: 'apk-1' });
+      if (String(url).endsWith('/listings/en-US') && method === 'GET') return makeRes(200, { title: 'Triboon' });
+      if (String(url).endsWith('/listings/en-US') && method === 'PUT') return makeRes(500, { message: 'Listing failed' });
+      if (String(url).endsWith('/edits/edit-new') && method === 'GET') return makeRes(200, { id: 'edit-new' }, 'etag-del');
+      if (String(url).endsWith('/edits/edit-new') && method === 'DELETE') return makeRes(200, {});
+      throw new Error(`Should not continue after listing PUT failure: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.runUpload({ appId: 'app-1', apk: fakeApk, commit: true, releaseNotes: 'v3.7.22' }),
+      /500/
+    );
+    assert.strictEqual(calls3.some((c) => c.url.includes('/commit')), false, 'must NOT commit after listing PUT failure');
+    assert.strictEqual(
+      calls3.some((c) => c.method === 'DELETE' && c.url.endsWith('/edits/edit-new')),
+      true,
+      'must delete the self-created incomplete edit on mid-upload failure'
+    );
+
+    // 3b) Missing status on existing edit must fail closed without touching it
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      if (String(url).includes('/auth/o2/token')) return makeRes(200, { access_token: 'lwa-tok' });
+      if (String(url).endsWith('/edits') && method === 'GET') return makeRes(200, { id: 'edit-nostatus' });
+      throw new Error(`Unexpected call on missing status: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.runUpload({ appId: 'app-1', apk: fakeApk, commit: true }),
+      /missing status/i
+    );
+
+    // 3c) Failing GET on existing APK detail when reusing a draft must abort without DELETEing the pre-existing draft
+    const calls3c = [];
+    global.fetch = async (url, opts = {}) => {
+      const method = opts.method || 'GET';
+      calls3c.push({ method, url: String(url) });
+      if (String(url).includes('/auth/o2/token')) return makeRes(200, { access_token: 'lwa-tok' });
+      if (String(url).endsWith('/edits') && method === 'GET') return makeRes(200, { id: 'edit-manual', status: 'DRAFT' });
+      if (String(url).endsWith('/edits/edit-manual/apks') && method === 'GET') return makeRes(200, [{ id: 'apk-old' }]);
+      if (String(url).endsWith('/edits/edit-manual/apks/apk-old') && method === 'GET') return makeRes(500, { message: 'Boom' });
+      throw new Error(`Unexpected call after oldDetail 500: ${method} ${url}`);
+    };
+    await assert.rejects(
+      () => uploader.runUpload({ appId: 'app-1', apk: fakeApk, commit: true, reuseDraft: true }),
+      /Failed to inspect existing Amazon APK/
+    );
+    assert.strictEqual(calls3c.some((c) => c.method === 'DELETE'), false, 'must NEVER delete a pre-existing manual draft on error');
+
+    // 4) amazon.yml separates publish_to_amazon (default false) from build_signed, exposes reuse_draft, and fails closed on missing secrets
+    const wf = read('.github/workflows/amazon.yml');
+    assert.match(wf, /publish_to_amazon:[\s\S]{0,160}default:\s*false/);
+    assert.match(wf, /reuse_draft:/);
+    assert.match(wf, /--reuse-draft/);
+    assert.match(wf, /inputs\.build_signed\s*&&\s*inputs\.publish_to_amazon/);
+    assert.match(wf, /d1same\/triboon.*refs\/tags\/v\*/);
+  } finally {
+    global.fetch = origFetch;
+    if (origCid === undefined) delete process.env.AMAZON_CLIENT_ID; else process.env.AMAZON_CLIENT_ID = origCid;
+    if (origSec === undefined) delete process.env.AMAZON_CLIENT_SECRET; else process.env.AMAZON_CLIENT_SECRET = origSec;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
