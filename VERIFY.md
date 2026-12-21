@@ -170,6 +170,17 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-21, release 3.8.5 (Android and Apple build 522)
+- Windows `npm.cmd run verify:full` exited 0 on the 609 matching inputs before adding this entry. **1,880/1,880 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM checks, the debug build, native Android TV stress and the isolated VOD, CC, overlapping playback and IPTV checks passed.
+- On the versioned build, repeated 144 remote movements across six Chromium layouts and 36 Android TV emulator movements with three- and four-row viewports. No missing posters or focus errors in the sample. Chromium also showed captions on and off, played after pause and seek, opened About and switched live channels.
+- Tests used synthetic catalogs and local media. No physical TV, native Windows GPU/HDR, real-provider or long-duration leak checks in this repeat.
+
+2026-12-21, full-screen TV catalog scrolling on `codex/tv-grid-scroll`
+- Reproduced an incomplete 4K row (2 of 9 posters) and a blank area when a 308 px scroll was treated as zero 309 px rows. The regression checks cover viewport filling, a mounted target at the window edge, fractional alignment and a page arriving after a clamped scroll.
+- Windows `npm.cmd run verify:full` exited 0. All 609 tested files matched before this evidence and the architecture note. **1,880/1,880 Node tests passed, 0 failed, 0 skipped**. Android lint, unit tests, debug build, 20 retunes, two PiP loops, ten seeks and the VOD, CC, IPTV and overlapping playback fixture checks passed.
+- Private Android TV emulator, 54 D-pad movements with three cover sizes plus 36 with viewport overrides showing three and four complete rows. Headless Chromium with a TV user agent passed 144 repeated movements across six layouts with 300 ms page delays. Checked the last item in a 227-title catalog, resizing and returning up through both Movies and TV Shows.
+- On a 10,000-item Chromium grid, four visible rows of ten held at 60 mounted cards during 720 downward moves. None of 240 sampled detached cards remained after forced garbage collection. These checks used synthetic catalogs. No physical Fire TV or Shield run, extended leak test or publication in this pass.
+
 2026-12-21, Apple TV follow-up to 3.8.4 build 521
 - The tagged Apple workflow twice timed out type-checking TVHomeView on the tvOS simulator. Split the tab switch, navigation shell and modifier chains into separate opaque views. That exposed a private synthesized initializer. The private Watchlist and catalog view types now give their preference fields the same access as the other constructor inputs. All 21 Apple contract tests passed with a new check for both declarations. The Apple workflow checks the actual Swift build separately. Keep the original 3.8.4 tag intact.
 - Repeated Windows npm.cmd run verify:full on the 609 matching inputs before this entry. Passed **1,877/1,877 Node tests, 0 failed, 0 skipped**, focused playback tests, Android lint and JVM tests, debug build and emulator stress. The full verification run passed again after correcting the initializers (1,877/1,877). All three emulator stress runs passed with no warnings or failures. The test data and physical-device limitations in the entry below also apply here.

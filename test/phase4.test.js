@@ -15190,7 +15190,7 @@ function browseRemoteFixture(tv = true, android = true) {
     document: { body: { classList: { contains: name => name === 'tv' && tv } } },
     leaveRail() {}, shouldVirtualizeGrid: () => !ctx.document.body.classList.contains('mobileShell'),
     gridLogicalCount: () => items.length, gridElForIndex: i => cards[i], gridEls: () => cards,
-    renderVirtualGridWindow() {}, tmdbAdult: () => false,
+    renderVirtualGridWindow(i, opts) { S.renderedWindow = [i, opts.topRow]; S.gridTopRow = opts.topRow; }, tmdbAdult: () => false,
     runBrowse() { S.pageRequests = (S.pageRequests || 0) + 1; },
     requestBrowseGridPage() { S.pageRequests = (S.pageRequests || 0) + 1; },
     focusScrollBehavior: () => 'auto', applyFocus: (el, scroll = true) => { S.highlight = Number(el.dataset.grid); S.scrollIntoView = scroll; },
@@ -15431,6 +15431,106 @@ test('TV browse re-aligns the same grid selection after a display change without
   ctx.refreshVirtualGridGeometry();
   assert.equal(root.scrollTop, 0);
   assert.equal(S.zone, 'filter');
+});
+
+test('Full-screen TV catalog fills the measured viewport before scrolling and bounds extra pages', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const root = {};
+  const flags = new Set(['tv', 'tvBrowseGrid']);
+  const S = { view: 'movies', zone: 'grid', gridItems: Array(20), browsePage: 1, gridTopRow: 0,
+    gridVirt: { root, cols: 9, visibleRows: 3 } };
+  let requested = 0;
+  const ctx = { S, $: () => root, document: { body: { classList: { contains: k => flags.has(k) } } },
+    runBrowse(reset) { assert.equal(reset, false); requested++; } };
+  const slice = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a)));
+  require('node:vm').runInNewContext([
+    slice('function maybeFillBrowseWindow()', "$('genreSel').addEventListener"),
+    slice('function browseGridCanPage()', '// Infinite scroll: append'),
+  ].join('\n'), ctx);
+  function check(expected, reason) {
+    requested = 0;
+    ctx.maybeFillBrowseWindow();
+    assert.equal(requested, expected, reason);
+  }
+  check(1, '20 titles do not cover three nine-column rows');
+  S.gridItems = Array(45);
+  check(0, 'the screen and two adjacent rows already have metadata');
+  S.view = 'tv';
+  S.gridVirt.visibleRows = 4;
+  check(1, 'a fourth visible row changes the target without a column change');
+  S.gridItems = Array(54);
+  check(0, 'four rows are filled');
+  S.gridTopRow = 1;
+  check(1, 'start fetching before holding Down reaches the end of the page');
+  S.browseLoading = true;
+  check(0, 'no duplicate request');
+  S.browseLoading = false;
+  S.browsePageCooldown = Date.now() + 60000;
+  check(0, 'respect network failure cooldown');
+  S.browsePageCooldown = 0;
+  S.browseDone = true;
+  check(0, 'a real final partial row never starts another request');
+  S.browseDone = false;
+  S.view = 'watchlist';
+  check(0, 'never pull catalog pages into Watchlist');
+  S.view = 'movies';
+  S.gridTopRow = 0;
+  S.gridItems = [];
+  S.gridVirt = null;
+  check(1, 'a fully filtered first page is not a dead end');
+  S.browsePage = 8;
+  check(0, 'stop automatic empty-page walks');
+  flags.delete('tvBrowseGrid');
+  S.browsePage = 1;
+  check(0, 'one-row TV mode does not prefill');
+});
+
+test('TV grid holds its logical row across rounded scroll events and delayed page appends', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const root = { scrollTop: 308, scrollHeight: 3000, clientHeight: 722 };
+  const S = { view: 'movies', zone: 'grid', gridRoot: root, gridItems: Array(40), gridIdx: 16, gridTopRow: 1,
+    _gridAlignedRoot: root, _gridAlignedTop: 308, gridVirt: { root, pitch: 309, firstRow: 0, lastRow: 4, visibleRows: 2 } };
+  const windows = [];
+  let tick;
+  const ctx = { S, $: () => root, document: { body: { classList: { contains: k => k === 'tvBrowseGrid' } } },
+    shouldVirtualizeGrid: () => true, requestAnimationFrame(fn) { tick = fn; return 1; },
+    activeGridIdx: () => S.gridIdx, renderVirtualGridWindow(i, opts) { windows.push([i, opts.topRow]); },
+    restoreVirtualGridFocus() {}, adaptRowWindows() {} };
+  const slice = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a)));
+  require('node:vm').runInNewContext([
+    slice('function scheduleVirtualGridFromScroll(', 'function restoreVirtualGridFocus('),
+    slice('function appendGrid(items)', 'const LOCAL_GRID_BATCH'),
+  ].join('\n'), ctx);
+  ctx.scheduleVirtualGridFromScroll(root); tick();
+  assert.deepEqual(windows, [], '308 pixels must not undo a 309-pixel virtual row');
+  ctx.appendGrid(Array(20));
+  assert.deepEqual(windows.pop(), [16, 1]);
+  root.scrollTop = 250;
+  root.scrollHeight = root.clientHeight + 250;
+  ctx.scheduleVirtualGridFromScroll(root); tick();
+  assert.deepEqual(windows, [], 'preserve a Down press clamped at the old page boundary');
+  root.scrollHeight = 4000;
+  ctx.appendGrid(Array(20));
+  assert.equal(root.scrollTop, 308);
+  S.pointer = true;
+  root.scrollTop = 0;
+  ctx.scheduleVirtualGridFromScroll(root); tick();
+  assert.deepEqual(windows.pop(), [16, 0], 'real pointer scrolling remains independent');
+});
+
+test('Full-screen TV remote refreshes the adjacent poster row even when its target was already mounted', () => {
+  const fixture = browseRemoteFixture();
+  const { S, document, root, cards } = fixture;
+  document.body.classList.contains = name => name === 'tv' || name === 'tvBrowseGrid';
+  S.pointer = false;
+  S.gridTopRow = 0;
+  S.gridVirt = { root, cols: 4, pitch: 300, firstRow: 0, lastRow: 3, visibleRows: 2, totalRows: 4 };
+  S.view = 'watchlist';
+  assert.ok(cards[9]);
+  fixture.focusGrid(9);
+  assert.deepEqual(S.renderedWindow, [9, 1]);
+  assert.equal(S.highlight, 9);
+  assert.equal(root.scrollTop, 300);
 });
 
 test('TV browse full-screen grid scrolls only when the focused row crosses the viewport edge', () => {

@@ -8965,7 +8965,8 @@ function applyCoverSize() {
   if (changed && grid) { grid._cachedPadTop = undefined; void grid.offsetWidth; } // flush --poster only when it actually changed
   const firstRun = !S._coverSizedOnce;
   S._coverSizedOnce = true;
-  if (changed || firstRun) {
+  // Height-only changes can expose another row without changing poster width.
+  if (changed || firstRun || document.body.classList.contains('tvBrowseGrid')) {
     adaptRowWindows();
     refreshVirtualGridGeometry();
     scheduleVirtualGridGeometryRefresh();
@@ -29999,6 +30000,7 @@ function restoreBrowseCache(view) {
       if (S.view === view && S.zone !== 'rail' && !$('grid').querySelector('.focus')) focusGrid(0);
     });
   }
+  if (document.body.classList.contains('tvBrowseGrid')) maybeFillBrowseWindow();
   return true;
 }
 function restoreDiscoverCache() {
@@ -30154,13 +30156,26 @@ async function runBrowse(reset, requestId) {
     }
   }
 }
-// One TMDB page (~20 items) is < 2 rows on a wide/high-res window (e.g. 2K/4K, 12-19 columns), and the
-// grid only pages-in on SCROLL — so a short grid never scrolls and gets stranded low with a dark band
-// above it. Keep pulling pages until the grid actually overflows its row window (i.e. fills the screen),
-// bounded by browseDone + a page cap. No layout/virtualization change; TV's 1-row window fills on page 1
-// so this no-ops there.
+// Catalog pages are shorter than some full-screen TVs. Fetch enough metadata
+// for the viewport plus two rows, or four while paging with the remote.
+// Artwork stays limited to the virtual window and its adjacent rows.
 function maybeFillBrowseWindow() {
-  // TV is excluded: its 1-row window already overflows on page 1.
+  if (document.body.classList.contains('tvBrowseGrid')) {
+    if (!['movies', 'tv'].includes(S.view) || !browseGridCanPage()) return;
+    const v = S.gridVirt;
+    const count = (S.gridItems || []).length;
+    const top = S.gridTopRow || 0;
+    if (!S.browsePage || (!top && S.browsePage >= 8)) return;
+    // A whole page can be filtered out. In that case there is no grid yet.
+    if (count) {
+      if (!v || v.root !== $('grid')) return;
+      const ahead = top && S.zone === 'grid' && !S.pointer ? 4 : 2;
+      if (count >= (top + v.visibleRows + ahead) * v.cols) return;
+    }
+    requestBrowseGridPage();
+    return;
+  }
+  // The TV Rows layout still displays just one row under the backdrop.
   if (document.body.classList.contains('tv')) return;
   if (S.browsePageCooldown && Date.now() < S.browsePageCooldown) return;
   const view = S.view;
@@ -30492,6 +30507,11 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   setSpacerHeight(root.querySelector('.gridSpacerBottom'), spacerPx(Math.max(0, totalRows - lastRow), pitch));
   S.gridVirt = { root, cols, pitch, visibleRows, totalRows, firstRow, lastRow };
   S.gridTopRow = topRow;
+  // The first estimate uses fallback caption metrics. If another row fits,
+  // extend the mounted window now, even before the first remote key.
+  if (fullGrid && lastRow < Math.min(totalRows, topRow + visibleRows + overscan)) {
+    return renderVirtualGridWindow(focusIdx, { topRow, fromScroll: opts.fromScroll });
+  }
   return true;
 }
 function scheduleVirtualGridFromScroll(root = S.gridRoot || $('grid')) {
@@ -30500,6 +30520,13 @@ function scheduleVirtualGridFromScroll(root = S.gridRoot || $('grid')) {
     S._gridScrollRaf = null;
     const v = S.gridVirt;
     if (!v || v.root !== root) return;
+    // D-pad alignment already updated the window. The browser rounds pixels
+    // separately from offsetTop, so floor(308 / 309) can undo a whole row.
+    if (document.body.classList.contains('tvBrowseGrid') && !S.pointer && S.zone === 'grid'
+        && S._gridAlignedRoot === root) {
+      const aligned = Math.min(S._gridAlignedTop, Math.max(0, root.scrollHeight - root.clientHeight));
+      if (Math.abs(root.scrollTop - aligned) <= 1) return;
+    }
     const topRow = Math.max(0, Math.floor((root.scrollTop || 0) / Math.max(1, v.pitch || 1)));
     if (topRow < v.firstRow + 1 || topRow + v.visibleRows > v.lastRow - 1) {
       const idx = activeGridIdx();
@@ -30586,8 +30613,15 @@ function appendGrid(items) {
   S.gridItems = S.gridItems.concat(items || []);
   if (shouldVirtualizeGrid(root)) {
     const pitch = (S.gridVirt && S.gridVirt.pitch) || estimatedVirtualGridPitch();
-    const topRow = root.scrollTop > 0 ? Math.floor((root.scrollTop || 0) / Math.max(1, pitch)) : (S.gridTopRow || 0);
-    renderVirtualGridWindow(S.gridIdx || 0, { topRow, fromScroll: root.scrollTop > 0 });
+    const remoteGrid = document.body.classList.contains('tvBrowseGrid') && !S.pointer && S.zone === 'grid';
+    const fromScroll = !remoteGrid && root.scrollTop > 0;
+    const topRow = fromScroll ? Math.floor(root.scrollTop / Math.max(1, pitch)) : (S.gridTopRow || 0);
+    renderVirtualGridWindow(S.gridIdx || 0, { topRow, fromScroll });
+    // At the end of a page the browser may have clamped the last Down
+    // movement. Finish it once the next page provides the missing height.
+    if (remoteGrid && S._gridAlignedRoot === root && S._gridAlignedTop > root.scrollTop + 1) {
+      root.scrollTop = S._gridAlignedTop;
+    }
     adaptRowWindows();
     restoreVirtualGridFocus(); // 3.5.1 D-pad check: the re-render dropped the focus ring when the next page arrived
     return;
@@ -44589,7 +44623,11 @@ function focusGrid(i) {
     if (row < topRow) topRow = row;
     else if (row > topRow + visibleRows - 1) topRow = Math.max(0, row - visibleRows + 1);
     const mounted = gridElForIndex(S.gridIdx);
-    const needsWindow = !mounted || !S.gridVirt || row < S.gridVirt.firstRow || row >= S.gridVirt.lastRow;
+    // A mounted target can be the last preloaded row. Shift the window
+    // before scrolling so the newly exposed row never shows an empty spacer.
+    const remoteGrid = document.body.classList.contains('tvBrowseGrid') && !S.pointer;
+    const shiftWindow = remoteGrid && sameVirt && v.totalRows > 0 && topRow !== S.gridTopRow;
+    const needsWindow = shiftWindow || !mounted || !S.gridVirt || row < S.gridVirt.firstRow || row >= S.gridVirt.lastRow;
     if (needsWindow) renderVirtualGridWindow(S.gridIdx, { topRow });
     else S.gridTopRow = topRow;
     const el = gridElForIndex(S.gridIdx) || gridEls().find((x) => x.classList.contains('pcard') || x.classList.contains('card')) || gridEls()[0];
@@ -44632,7 +44670,9 @@ function focusGrid(i) {
     // "near the end", fetch page 2, remount the virtual window, and leave TV
     // Shows with posters but no .focus (OK did nothing).
     if (waitingForRow) requestBrowseGridPage();
-    else if (S.gridIdx >= Math.max(cols, count - cols * 2)) {
+    else if (remoteGrid && v.totalRows > 0 && ['movies', 'tv'].includes(S.view)) {
+      if (needsWindow || S.gridIdx >= count - cols * 2) maybeFillBrowseWindow();
+    } else if (S.gridIdx >= Math.max(cols, count - cols * 2)) {
       if (['movies', 'tv'].includes(S.view)) runBrowse(false);
       else if (S.view === 'kids') runKidsBrowse(false);
       else if (S.view === 'library' && !(S.currentLib && S.currentLib.path)) runLibrary(false);
