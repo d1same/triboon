@@ -22,6 +22,9 @@ struct TVBrowseSettings: View {
                 .foregroundStyle(TVTheme.text)
             layoutChoice("Watchlist", selection: browse.$watchlist)
             layoutChoice("Movies & TV Shows", selection: browse.$catalog)
+            Text("Includes local libraries")
+                .font(.system(size: 16))
+                .foregroundStyle(TVTheme.muted)
             HStack {
                 Text("Show backdrop")
                 Spacer()
@@ -59,7 +62,7 @@ struct TVBrowseSettings: View {
 
 /// tvOS often presents a 1920-point canvas even on a 4K output. Keep titles legible
 /// by increasing poster density only slightly on sharper displays.
-private struct TVBrowseGrid {
+struct TVBrowseGrid {
     static let gap: CGFloat = 22
     static let inset: CGFloat = 14 // Leave room for the focused poster's outline.
     let columns: [GridItem]
@@ -197,7 +200,7 @@ struct TVBrowsePosters<Entry: Identifiable>: View {
     }
 }
 
-private struct TVBrowseArtwork: View {
+struct TVBrowseArtwork: View {
     let url: URL
     @State private var settledURL: URL?
 

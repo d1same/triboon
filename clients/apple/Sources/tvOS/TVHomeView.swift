@@ -1601,6 +1601,8 @@ private struct TVCatalogGridTab: View {
 private struct TVSingleLibraryTab: View {
     @ObservedObject var appState: TVAppState
     let library: LocalLibrary
+    var browse = TVBrowsePreferences()
+    @Environment(\.displayScale) private var displayScale
     @State private var items: [LocalItem] = []
     @State private var totalCount: Int?
     @State private var filterText = ""
@@ -1679,40 +1681,7 @@ private struct TVSingleLibraryTab: View {
                 moreButton
                 Spacer()
             } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVGrid(
-                        columns: [GridItem(.adaptive(minimum: appState.posterWidth, maximum: appState.posterWidth + 14), spacing: 22)],
-                        spacing: 24
-                    ) {
-                        ForEach(Array(shownItems.enumerated()), id: \.element.id) { index, item in
-                            NavigationLink {
-                                TVDetailView(appState: appState, localLibId: library.id, localItem: item)
-                            } label: {
-                                TVPosterCard(
-                                    title: item.title,
-                                    subtitle: item.year.map(String.init),
-                                    imageURL: localArtURL(item),
-                                    progress: nil,
-                                    posterWidth: appState.posterWidth,
-                                    quietCaption: true,
-                                    onFocus: { lastFocusedItemId = item.id }
-                                )
-                            }
-                            .buttonStyle(TVQuietCardButtonStyle())
-                            .prefersDefaultFocus(lastFocusedItemId == item.id, in: libFocusScope)
-                            .onAppear {
-                                if shownItems.count > 8 && index >= shownItems.count - 8 {
-                                    loadMoreItems()
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 12)
-                    .padding(.bottom, 30)
-
-                    moreButton
-                }
-                .focusScope(libFocusScope)
+                libraryPosters(shownItems)
             }
         }
         .padding(.top, 42)
@@ -1745,6 +1714,79 @@ private struct TVSingleLibraryTab: View {
             loadMoreTask?.cancel()
             loadMoreTask = nil
             isLoadingMore = false
+        }
+    }
+
+    private func libraryPosters(_ entries: [LocalItem]) -> some View {
+        let current = lastFocusedItemId.flatMap { id in entries.first { $0.id == id } } ?? entries.first
+        return Group {
+            if browse.catalog == .grid {
+                GeometryReader { viewport in
+                    let grid = TVBrowseGrid(viewport: viewport.size.width, preferredWidth: appState.posterWidth, scale: displayScale)
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVGrid(columns: grid.columns, spacing: 28) {
+                            libraryCards(entries, grid: grid)
+                        }
+                        .padding(.horizontal, TVBrowseGrid.inset)
+                        .padding(.vertical, 16)
+                        moreButton
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let current {
+                        Text(current.title).font(.system(size: 46, weight: .bold)).lineLimit(1)
+                        if let overview = current.overview, !overview.isEmpty {
+                            Text(overview).font(.system(size: 21)).lineLimit(3)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 22) {
+                            libraryCards(entries)
+                            moreButton
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 16)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .foregroundStyle(TVTheme.text)
+        .background {
+            if browse.showBackdrop, let current {
+                if let path = current.backdrop, path.hasPrefix("/"), let url = URL(string: "https://image.tmdb.org/t/p/w780\(path)") {
+                    TVBrowseArtwork(url: url)
+                } else if let url = localArtURL(current) {
+                    TVBrowseArtwork(url: url)
+                }
+            }
+        }
+        .focusScope(libFocusScope)
+        .focusSection()
+    }
+
+    private func libraryCards(_ entries: [LocalItem], grid: TVBrowseGrid? = nil) -> some View {
+        let nearEnd = Set(entries.suffix(grid?.columns.count ?? 8).map(\.id))
+        return ForEach(entries) { item in
+            NavigationLink {
+                TVDetailView(appState: appState, localLibId: library.id, localItem: item)
+            } label: {
+                TVPosterCard(
+                    title: item.title, subtitle: item.year.map(String.init),
+                    imageURL: localArtURL(item), progress: nil,
+                    posterWidth: grid?.posterWidth ?? appState.posterWidth,
+                    gridPixelSize: grid?.maxPixelSize,
+                    quietCaption: true, onFocus: { lastFocusedItemId = item.id }
+                )
+            }
+            .buttonStyle(TVQuietCardButtonStyle())
+            .prefersDefaultFocus(lastFocusedItemId == item.id, in: libFocusScope)
+            .onAppear {
+                if entries.count > 8 && nearEnd.contains(item.id) { loadMoreItems() }
+            }
         }
     }
 

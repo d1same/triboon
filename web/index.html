@@ -2353,6 +2353,8 @@ body.tv.tvBrowseGrid #browse.rowsWin .browseHead{flex:none;justify-content:flex-
 body.tv.tvBrowseGrid #browse.rowsWin #browseTitle{position:static;display:block;clip:auto;width:auto;height:auto;
   align-self:center;min-width:0;margin:0 auto 0 4px;font:700 24px/1.2 "Sora";text-overflow:ellipsis}
 body.tv.tvBrowseGrid #browse.rowsWin .filterBar{position:static}
+body.tv.tvBrowseGrid.libGrid #browse.rowsWin .filterBar{flex-wrap:wrap;max-width:100%}
+body.tv.tvBrowseGrid.libGrid #browse.rowsWin #browseTitle{max-width:100%}
 body.tv.tvBrowseGrid #browse.rowsWin #grid{flex:1 1 auto;min-height:0;max-height:none;margin-top:0;overflow-y:auto;
   grid-template-columns:repeat(var(--tvGridCols,6),minmax(0,1fr));
   row-gap:18px;padding-bottom:6px;scrollbar-width:none;overflow-anchor:none}
@@ -2368,6 +2370,7 @@ body:not(.tv) #prefTvBrowse{display:none!important}
   flex-wrap:wrap;padding:12px 0;font:600 var(--ctSetCopy,15px) "Sora";color:var(--text)}
 #prefTvBrowse .tvBrowseChoice{border-bottom:1px solid rgba(255,255,255,.08)}
 #prefTvBrowse .sizePick{flex-wrap:wrap}
+#tvCatalogLabel small{display:block;color:var(--muted);font-size:.84em;font-weight:400;margin-top:3px}
 #prefTvBrowse button.focus,#prefTvBrowse button:focus-visible{outline:2px solid var(--amber)!important;outline-offset:2px}
 #prefTvBackdrop{width:100%;background:none;border:0;border-radius:8px}
 #prefTvBackdrop span{display:block;width:46px;height:26px;border-radius:20px;background:rgba(255,255,255,.22);padding:4px}
@@ -6798,7 +6801,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     <div class="panel" id="prefTvBrowse">
       <h2>Browse on this TV</h2>
       <div class="tvBrowseChoice">
-        <span id="tvCatalogLabel">Movies &amp; TV Shows</span>
+        <span id="tvCatalogLabel">Movies &amp; TV Shows <small>including local libraries</small></span>
         <div class="sizePick" data-section="catalog" role="group" aria-labelledby="tvCatalogLabel">
           <button type="button" data-layout="rows">Rows</button>
           <button type="button" data-layout="grid">Full-screen grid</button>
@@ -8602,7 +8605,7 @@ function syncLowMemTvClass() {
 }
 syncLowMemTvClass();
 function setBackdrop(url) {
-  if (document.body.classList.contains('tvBrowsePlain') && ['movies', 'tv', 'watchlist'].includes(S.view)) return;
+  if (document.body.classList.contains('tvBrowsePlain') && ['movies', 'tv', 'watchlist', 'library'].includes(S.view)) return;
   let safe = safeArtUrl(url);
   if (!safe) return;
   if (safe.includes('image.tmdb.org/t/p/')) {
@@ -30161,11 +30164,13 @@ async function runBrowse(reset, requestId) {
 // Artwork stays limited to the virtual window and its adjacent rows.
 function maybeFillBrowseWindow() {
   if (document.body.classList.contains('tvBrowseGrid')) {
-    if (!['movies', 'tv'].includes(S.view) || !browseGridCanPage()) return;
+    const local = S.view === 'library' && S.currentLib?.path && S.localPageState
+      && S.localPageState.lib.id === S.currentLib.id && S.localPageState.showIdx === undefined;
+    if ((!local && !['movies', 'tv'].includes(S.view)) || !browseGridCanPage()) return;
     const v = S.gridVirt;
     const count = (S.gridItems || []).length;
     const top = S.gridTopRow || 0;
-    if (!S.browsePage || (!top && S.browsePage >= 8)) return;
+    if (local ? !count : (!S.browsePage || (!top && S.browsePage >= 8))) return;
     // A whole page can be filtered out. In that case there is no grid yet.
     if (count) {
       if (!v || v.root !== $('grid')) return;
@@ -30637,6 +30642,17 @@ function appendGrid(items) {
 
 const LOCAL_GRID_BATCH = 15;
 function localLibraryBatchSize() {
+  // Match the full-screen catalog's window even on a tall TV. Keep the
+  // compact request for the single row and don't prefetch the whole library.
+  if (document.body.classList.contains('tvBrowseGrid')) {
+    const grid = $('grid');
+    const cols = Math.max(1, measureBrowseGridCols(grid));
+    const style = getComputedStyle(grid);
+    const width = parseFloat(style.gridTemplateColumns);
+    const pitch = width > 0 ? width * 1.5 + 52 + (parseFloat(style.rowGap) || 18) : estimatedVirtualGridPitch();
+    const rows = virtualGridVisibleRows(grid, S.gridVirt?.pitch || pitch);
+    return cols * Math.min(rows + 2, Math.max(1, Math.floor(120 / cols)));
+  }
   // TV keeps the small first page — one Plex row already overflows. Desktop asks for
   // an exact multiple of the laid-out columns so every local library page lands on full rows.
   if (document.body.classList.contains('tv')) return LOCAL_GRID_BATCH;
@@ -31899,6 +31915,9 @@ async function runLocalLibraryPaged(lib, showIdx, opts = {}) {
     S.localPageOffset = r.nextOffset;
     S.localPageTotal = r.total || S.localPageOffset;
     S.localPageHasMore = !!r.hasMore;
+    // Measure the rows with the admin actions in place. Long folder names
+    // can move the filters to another line on a compact TV.
+    if (isAdmin && document.body.classList.contains('tvBrowseGrid')) appendLocalAdminBar();
     S._keepLocalGridPaging = true;
     try {
       renderGrid(items);
@@ -37956,7 +37975,8 @@ function tvBrowseOptions() {
 }
 function applyTvBrowseView(view) {
   const classes = document.body.classList;
-  const target = classes.contains('tv') && (view === 'movies' || view === 'tv' || view === 'watchlist');
+  const target = classes.contains('tv') && (view === 'movies' || view === 'tv' || view === 'watchlist'
+    || (view === 'library' && !!S.currentLib?.path));
   const prefs = target && tvBrowseOptions();
   const fullGrid = target && prefs[view === 'watchlist' ? 'watchlist' : 'catalog'] === 'grid';
   const plain = target && !prefs.backdrop;
@@ -44675,7 +44695,7 @@ function focusGrid(i) {
     // "near the end", fetch page 2, remount the virtual window, and leave TV
     // Shows with posters but no .focus (OK did nothing).
     if (waitingForRow) requestBrowseGridPage();
-    else if (remoteGrid && v.totalRows > 0 && ['movies', 'tv'].includes(S.view)) {
+    else if (remoteGrid && v.totalRows > 0 && ['movies', 'tv', 'library'].includes(S.view)) {
       if (needsWindow || S.gridIdx >= count - cols * 2) maybeFillBrowseWindow();
     } else if (S.gridIdx >= Math.max(cols, count - cols * 2)) {
       if (['movies', 'tv'].includes(S.view)) runBrowse(false);

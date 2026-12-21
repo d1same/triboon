@@ -170,6 +170,12 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-21, release 3.8.7 (Android and Apple build 524)
+- Windows `npm.cmd run verify:full` exited 0. All 610 inputs matched the checkout before documentation edits. **1,883/1,883 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM tests, debug build, VOD, CC, IPTV and concurrent playback checks passed. Android TV emulator stress passed with 20 retunes, two PiP loops, ten seeks and no warnings or failures.
+- Reproduced ignored Right on an unfinalized local MKV with a zero duration and no seek index. Tested a disposable copy with Android TV Media3 and direct-capable audio flags. Build 524 showed 1:09:33 from the last validated cluster. Right advanced 171 → 201 seconds, Down → Up → Left returned to 174, then Right advanced to 204. Closed at 206 and saw 213 after reopening and playing for seven seconds. An indexed 180-second control stayed direct and advanced 5 → 38 seconds. Headless Windows Edge rendered 1080p after five seeks including 52:20 → 2:42 on the original episode copy.
+- Checked 144 D-pad moves across six simulated browser layouts, Rows, backdrop off and Back → Up to filters. Repeated 72 moves on Android TV with read-only metadata samples of 230 local movies and 230 TV entries, covering one to four complete rows. The tvOS simulator build, BrightScript compile and 74 Apple/Roku contract tests passed.
+- Used an isolated server, local files and simulated providers. Physical TVs, live provider performance, Windows GPU decoding and native store installation were not tested in this run.
+
 2026-12-21, release 3.8.6 (Android and Apple build 523)
 - Reproduced the first-row highlight on Down at 1280 × 720 with Large covers. A new test covers one through four complete rows with part of another visible. The original measured-offset clipping check remains intact.
 - Windows `npm.cmd run verify:full` exited 0 on the 609 matching inputs before this entry. **1,881/1,881 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with 20 retunes, two PiP loops, ten seeks and no warnings or failures. Exited native playback with Back on build 523, then verified the first Down and 36 moves in Movies and TV Shows.

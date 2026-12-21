@@ -727,9 +727,9 @@ existing behavior.
 
 ### Browsing on TV
 
-Movies and TV Shows share a layout choice. Watchlist remembers its own.
-Each TV stores Rows or Full-screen grid locally. Show backdrop controls
-artwork for those three sections and leaves Home and details alone.
+Movies, TV Shows and scanned local libraries share one layout choice.
+Watchlist remembers its own. Each TV stores Rows or Full-screen grid locally.
+Show backdrop applies to all four sections and leaves Home and details alone.
 Changing a layout preserves the existing sort, filters and playback paths.
 
 - Android TV, Fire TV, webOS and Tizen use Settings → Display. Movies and TV
@@ -750,6 +750,9 @@ Changing a layout preserves the existing sort, filters and playback paths.
   more rows on entry, increasing to four extra rows during remote scrolling.
   The artwork buffer stays at one row on each side. Keep the logical top row
   during D-pad paging because rounded scroll pixels can select the prior row.
+  Scanned folders request whole rows for the viewport and two extra rows,
+  capped at 120 items per request. Measure the grid with the library actions
+  visible and keep episode lists out of the folder prefetch path.
 - Roku uses Account → Display options. Both choices start in grid mode with
   artwork on. The reported UI resolution selects a 9 × 3 Full HD grid or
   6 × 2 HD grid. Rows shows seven posters with the focused title's details.

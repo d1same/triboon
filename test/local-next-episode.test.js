@@ -25,6 +25,42 @@ function nextInShowFolder(episodes, curS, curE) {
   return sorted[idx + 1];
 }
 
+test('unfinalized local MKV uses server seeking only for the requesting ExoPlayer viewer', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-unfinalized-'));
+  const file = path.join(root, 'Recorder (2025).mkv');
+  const bytes = Buffer.from('1a45dfa38018538067ff1549a96687448984000000001654ae6b80' +
+    '1f43b67585e78300ea601f43b67585e78300ee48', 'hex');
+  fs.writeFileSync(file, bytes);
+  const { port, shutdown } = await bootServer();
+  try {
+    const admin = await setupAdmin(port);
+    const lib = await httpJson(port, 'POST', '/api/libraries', {
+      name: 'Recorder', kind: 'movie', path: root, tmdbMatch: 'local',
+    }, admin);
+    await runScan(port, lib.json.id, admin);
+    const list = await httpJson(port, 'GET', `/api/libraries/${lib.json.id}/items`, null, admin);
+    const item = list.json.items[0];
+    const play = async source => {
+      const res = await httpJson(port, 'POST', item.playUrl, {
+        caps: { source, native: true, mkv: true, ac3: true, eac3: true },
+      }, admin);
+      assert.equal(res.status, 200);
+      return res.json;
+    };
+    const android = await play('exo-mediacodec+audio-output');
+    assert.equal(android.playback.method, android.remuxUrl ? 'remux' : 'direct');
+    const tracks = await httpJson(port, 'GET', android.tracksUrl, null, admin);
+    assert.equal(tracks.json.duration, 61);
+    const desktop = await play('libmpv');
+    assert.equal(desktop.id, android.id);
+    assert.equal(desktop.playback.method, 'direct');
+    assert.deepEqual(fs.readFileSync(file), bytes);
+  } finally {
+    await shutdown();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('local TV library: next episode is the following file in the same show folder', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'triboon-local-next-'));
   const sdir = path.join(root, 'IR Show (2025)');

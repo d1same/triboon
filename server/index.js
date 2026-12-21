@@ -41,6 +41,7 @@ const { AudibleProxy } = require('./audible');
 const pubaudio = require('./pubaudio');
 const { Trakt } = require('./trakt');
 const { MkvSubtitleTap } = require('./mkvsubs');
+const { missingLocalTiming } = require('./local-mkv');
 const { normalizeDebridProviders, testDebridProvider, clearDebridCloudCache, SUPPORTED_DEBRID_TYPES, debridLabel } = require('./debrid');
 const {
   BUILTIN_TORRENT_SOURCES,
@@ -13669,7 +13670,14 @@ Object.assign(H, {
       file: r.vf.name,
       text: `play local${localClient ? ` [${localClient}]` : ''} file=${r.vf.name}`,
     });
-    send(ctx.res, 200, mountPayload(r.vf, ctx.user.id, { local: true, sessionId: localSid }));
+    const payload = mountPayload(r.vf, ctx.user.id, { local: true, sessionId: localSid });
+    // Media3 needs a seek map. A duration estimate alone cannot make the
+    // extractor seek. Use the existing server-seek path for this viewer only.
+    if (payload.playback.method === 'direct' && payload.remuxUrl
+        && /^exo-mediacodec\b/.test(r.vf._caps.source || '') && await missingLocalTiming(r.vf)) {
+      payload.playback = { method: 'remux' };
+    }
+    send(ctx.res, 200, payload);
   },
 
   // Generated video thumbnail (one frame, scaled to 480w) for library items without art.
@@ -17113,6 +17121,10 @@ Object.assign(H, {
       if (vf._tracks || detectFfprobe()) tracks = await probeMountTracks(vf, ctx.user.id);
     } catch (e) { tracks = { available: false, audio: [], subs: [], duration: null, error: e.message }; }
     if (!local && tracks?.releaseSubs) return send(ctx.res, 200, tracks);
+    if (local && !(tracks?.duration > 0)) {
+      const timing = await missingLocalTiming(vf);
+      if (timing?.duration) tracks = { ...(tracks || { available: false, audio: [], subs: [] }), duration: timing.duration };
+    }
     if (listing) await listing;
     // A cached media probe can precede the first subtitle listing.
     const releaseSubs = local && !builtInSubtitlesEnabledNow() ? [] : publicReleaseSubs(vf);

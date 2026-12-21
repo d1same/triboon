@@ -15312,6 +15312,15 @@ test('TV browse layouts share the catalog choice, keep Watchlist independent and
   assert.equal(apply('watchlist'), false);
   assert.equal(cancelled, 3);
   assert.ok(flags.has('tvBrowsePlain'));
+  ctx.S.currentLib = { id: 'folder', path: 'local' };
+  assert.equal(apply('library'), true, 'local collections follow Movies even when Watchlist uses Rows');
+  assert.ok(flags.has('tvBrowsePlain'));
+  click(choices[0]);
+  assert.equal(apply('library'), false, 'switching Movies to Rows also switches the folder');
+  click(choices[1]);
+  ctx.S.currentLib = { id: 'smart' };
+  assert.equal(apply('library'), false, 'smart views stay independent');
+  assert.ok(!flags.has('tvBrowsePlain'));
   assert.equal(apply('home'), false);
   assert.ok(!flags.has('tvBrowsePlain'));
   flags.delete('tv');
@@ -15475,6 +15484,19 @@ test('Full-screen TV catalog fills the measured viewport before scrolling and bo
   S.browseDone = false;
   S.view = 'watchlist';
   check(0, 'never pull catalog pages into Watchlist');
+  S.view = 'library';
+  S.currentLib = { id: 'folder', path: 'local' };
+  S.localPageState = { lib: S.currentLib };
+  S.localPageHasMore = true;
+  S.browsePage = 0;
+  ctx.loadMoreLocalLibraryPage = focus => { assert.equal(focus, false); requested++; };
+  check(1, 'a local page has its own cursor even before Movies is opened');
+  S.localPageLoading = true;
+  check(0, 'only one local page at a time');
+  S.localPageLoading = false;
+  S.localPageState.showIdx = 0;
+  check(0, 'never append posters to the episode list');
+  S.browsePage = 1;
   S.view = 'movies';
   S.gridTopRow = 0;
   S.gridItems = [];
@@ -15547,6 +15569,37 @@ test('TV browse full-screen grid scrolls only when the focused row crosses the v
     assert.equal(root.scrollTop, offset, 'focus at ' + index);
     assert.equal(S.highlight, index);
     assert.equal(S.backdrop, 'Cover ' + index);
+  }
+});
+
+test('Local MKV timing accepts adjacent timestamped clusters and ignores damaged or unrelated bytes', async () => {
+  const { tailDuration, missingLocalTiming } = require('../server/local-mkv');
+  const cluster = time => {
+    const data = Buffer.from('1f43b67585e783000000', 'hex');
+    data.writeUIntBE(time, 7, 3);
+    return data;
+  };
+  const tail = Buffer.concat([cluster(4172700), cluster(4173000)]);
+  assert.equal(tailDuration(tail, 1000000), 4173);
+  assert.equal(tailDuration(tail, 500000), 2086.5);
+  assert.equal(tailDuration(tail.subarray(0, -1), 1000000), null);
+  assert.equal(tailDuration(Buffer.concat([cluster(3000), cluster(2000)]), 1000000), null);
+  assert.equal(tailDuration(Buffer.concat([cluster(2000), Buffer.from([0]), cluster(3000)]), 1000000), null);
+  assert.equal(tailDuration(Buffer.from('1f43b675ff1f43b67584e7ff', 'hex'), 1000000), null);
+  assert.equal(missingLocalTiming({ name: 'remote.mkv' }), null);
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'triboon-timing-'));
+  const file = path.join(dir, 'episode.mkv');
+  const header = Buffer.from('1a45dfa38018538067ff1549a96687448984000000001654ae6b80', 'hex');
+  try {
+    fs.writeFileSync(file, Buffer.concat([header, tail]));
+    const vf = { name: 'episode.mkv', _local: { file } };
+    assert.deepEqual(await missingLocalTiming(vf), { duration: 4173 });
+    header.writeFloatBE(4173000, 18);
+    fs.writeFileSync(file, Buffer.concat([header, tail]));
+    assert.equal(await missingLocalTiming({ name: vf.name, _local: { file } }), null);
+    assert.deepEqual(await missingLocalTiming(vf), { duration: 4173 }, 'reuse only within the original mount');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

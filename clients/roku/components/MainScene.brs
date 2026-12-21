@@ -1099,7 +1099,7 @@ sub renderDisplayOptions(idx as Integer)
     end for
     m.menuEditorList.content = root
     m.menuEditorList.jumpToItem = idx
-    m.menuEditorStatus.text = "OK to change     •     Back to finish     •     Saved on this Roku"
+    m.menuEditorStatus.text = "Movies & TV Shows includes local libraries     •     OK to change     •     Back to finish"
 end sub
 
 sub toggleDisplayOption(idx as Integer)
@@ -2194,6 +2194,7 @@ end function
 ' all use the same flat index. Change geometry only while the tab is empty.
 sub applyBrowseDisplay(tabKey as String)
     catalog = (tabKey = "movies" or tabKey = "tv")
+    if Left(tabKey, 4) = "lib:" then catalog = isLocalLibraryMeta(getLibraryMetaByTab(tabKey))
     custom = (tabKey = "watchlist" or catalog)
     m.rowsMode = (tabKey = "watchlist" and m.watchlistRowsMode) or (catalog and m.catalogRowsMode)
     compact = custom and not m.rowsMode

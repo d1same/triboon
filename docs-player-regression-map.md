@@ -230,6 +230,15 @@ can still skip ahead. Cancel must prevent the automatic change.
 These clauses are part of the named contract rows above and must travel with
 them when the table is reorganized:
 
+- **P3 — Seeking in local MKVs without duration.** When the header lacks
+  duration and remux is available, route Android Media3 direct-play requests
+  through server seeking. Leave indexed files with normal timing on their
+  original path. If the probe has no duration, use a conservative estimate
+  only from consecutive cluster timestamps. Bound reads to a 64 KiB header
+  and 1 MiB tail, cache the result on the mount and stop waiting after 350 ms.
+  A truncated or sparse tail may yield no estimate. Deep seeks can take longer
+  on an unindexed network file. Never rewrite the source. Cover with
+  `test/local-next-episode.test.js` and the native seek and resume smoke.
 - **P5 — Preserve the latest watch action.** The main player and Multiview
   reuse the original writer, sequence, account, profile and played-time delta
   after a failed final save. A late response must not restore a removed title,

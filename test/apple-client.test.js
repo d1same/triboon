@@ -354,6 +354,10 @@ test('tvOS keeps Watchlist and Movies & TV Shows layouts local to the TV with op
   assert.match(watchlist, /TVBrowsePosters\(.+items: items, layout: browse\.watchlist,/);
   assert.match(watchlist, /rows = await verify\(candidates\)[\s\S]*items = selection\.apply\(to: rows\)/);
   assert.match(catalog, /TVBrowsePosters\(.+items: deduped, layout: browse\.catalog,[\s\S]*loadNextPage: loadNextPage/);
+  const library = home.slice(home.indexOf('private struct TVSingleLibraryTab:'), home.indexOf('private struct TVLiveTab:'));
+  assert.match(library, /if browse\.catalog == \.grid[\s\S]*TVBrowseGrid\([\s\S]*LazyVGrid[\s\S]*LazyHStack/);
+  assert.match(library, /browse\.showBackdrop[\s\S]*TVBrowseArtwork/);
+  assert.match(library, /TVDetailView\(appState: appState, localLibId: library\.id, localItem: item\)/);
   assert.match(browse, /if layout == \.grid[\s\S]*LazyVGrid[\s\S]*preview\(current\)[\s\S]*LazyHStack/);
   assert.match(browse, /if showBackdrop, let url = current\?\.backdropURL[\s\S]*TVBrowseArtwork\(url: url\)/);
   assert.match(browse, /\.task\(id: url\)[\s\S]*!Task\.isCancelled[\s\S]*settledURL = url/);

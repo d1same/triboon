@@ -106,6 +106,7 @@ test('Roku full-screen grid and one-row layout fit the filters, poster labels an
   const grid = read('clients/roku/components/MainScene.xml').match(/<MarkupGrid id="browseGrid"[^>]+>/)[0];
   const layout = scene.split('sub applyBrowseDisplay(')[1].split('end sub')[0];
   assert.match(layout, /catalog = \(tabKey = "movies" or tabKey = "tv"\)/);
+  assert.match(layout, /if Left\(tabKey, 4\) = "lib:" then catalog = isLocalLibraryMeta\(getLibraryMetaByTab\(tabKey\)\)/);
   assert.match(layout, /custom = \(tabKey = "watchlist" or catalog\)/);
   assert.match(layout, /m\.rowsMode = \(tabKey = "watchlist" and m\.watchlistRowsMode\) or \(catalog and m\.catalogRowsMode\)/);
   assert.doesNotMatch(layout, /jumpToItem|\.content =|setFocus/);
