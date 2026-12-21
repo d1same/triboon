@@ -1304,7 +1304,7 @@ private struct TVWatchlistTab: View {
     @State private var allowed: [WatchlistItem] = []
     @State private var items: [WatchlistItem] = []
 
-    private var browse = TVBrowsePreferences()
+    var browse = TVBrowsePreferences()
 
     private func segments<Option: Hashable & RawRepresentable>(_ options: [Option], value: Binding<Option>) -> some View where Option.RawValue == String {
         HStack(spacing: 4) {
@@ -1440,7 +1440,7 @@ private struct TVCatalogGridTab: View {
     @State private var isLoading = false
     @State private var hasMore = true
     @State private var loadTask: Task<Void, Never>?
-    private var browse = TVBrowsePreferences()
+    var browse = TVBrowsePreferences()
 
     private var genres: [(id: Int, name: String)] {
         if mediaType == "tv" {

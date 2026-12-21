@@ -341,6 +341,11 @@ test('tvOS keeps Watchlist and Movies & TV Shows layouts local to the TV with op
   const browse = read('clients/apple/Sources/tvOS/TVBrowsePosters.swift');
   const watchlist = home.slice(home.indexOf('private struct TVWatchlistTab:'), home.indexOf('private struct TVCatalogGridTab:'));
   const catalog = home.slice(home.indexOf('private struct TVCatalogGridTab:'), home.indexOf('private struct TVSingleLibraryTab:'));
+  // Private stored preferences make the synthesized memberwise initializer private,
+  // so the parent view cannot construct the Watchlist or catalog tab.
+  for (const tab of [watchlist, catalog]) {
+    assert.match(tab, /^    var browse = TVBrowsePreferences\(\)/m);
+  }
   assert.match(home, /private var displayPane[\s\S]*TVBrowseSettings\(\)/);
   assert.match(browse, /@AppStorage\("triboon\.tv\.watchlistLayout"\) var watchlist: TVBrowseLayout = \.grid/);
   assert.match(browse, /@AppStorage\("triboon\.tv\.catalogLayout"\) var catalog: TVBrowseLayout = \.grid/);

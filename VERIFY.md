@@ -171,8 +171,8 @@ retrying any submission and only publish with the owner's authorization.
 ### Latest Evidence
 
 2026-12-21, Apple TV follow-up to 3.8.4 build 521
-- The tagged Apple workflow twice timed out type-checking TVHomeView on the tvOS simulator. Split the tab switch, navigation shell and modifier chains into separate opaque views. The Apple workflow checks the actual Swift build separately. Keep the original 3.8.4 tag intact.
-- Repeated Windows npm.cmd run verify:full on the 609 matching inputs before this entry. Passed **1,877/1,877 Node tests, 0 failed, 0 skipped**, focused playback tests, Android lint and JVM tests, debug build and emulator stress. Both stress runs passed with no warnings or failures. The test data and physical-device limitations in the entry below also apply here.
+- The tagged Apple workflow twice timed out type-checking TVHomeView on the tvOS simulator. Split the tab switch, navigation shell and modifier chains into separate opaque views. That exposed a private synthesized initializer. The private Watchlist and catalog view types now give their preference fields the same access as the other constructor inputs. All 21 Apple contract tests passed with a new check for both declarations. The Apple workflow checks the actual Swift build separately. Keep the original 3.8.4 tag intact.
+- Repeated Windows npm.cmd run verify:full on the 609 matching inputs before this entry. Passed **1,877/1,877 Node tests, 0 failed, 0 skipped**, focused playback tests, Android lint and JVM tests, debug build and emulator stress. The full verification run passed again after correcting the initializers (1,877/1,877). All three emulator stress runs passed with no warnings or failures. The test data and physical-device limitations in the entry below also apply here.
 - GitHub release assets and checksums, APK identity and signer, and TV package versions verified. Play accepted Alpha, internal and production for build 521 before the follow-up. No separate TV track was listed. Microsoft and Amazon accepted submissions for review. Roku, Samsung and LG workflows build packages only.
 
 2026-12-21, 3.8.4 release candidate (Android and Apple build 521)
