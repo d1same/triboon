@@ -131,67 +131,73 @@ struct TVHomeView: View {
         appState.visibleMenuKeys.compactMap { TVNavTab.fromMenuKey($0) }
     }
 
-    var body: some View {
+    // Keep the tab switch and modifier chains separate so Swift can type-check
+    // the shell without expanding every navigation stack in the same expression.
+    private var activeTabContent: some View {
+        Group {
+            switch selectedTab {
+            case .search:
+                NavigationStack { TVSearchTab(appState: appState) }
+            case .home:
+                NavigationStack { TVHomeShelfTab(appState: appState, focusScope: shellFocusScope) }
+            case .watchlist:
+                NavigationStack { TVWatchlistTab(appState: appState, selection: $watchlistSelection) }
+            case .discover:
+                NavigationStack {
+                    TVDiscoverTab(appState: appState)
+                        .id("\(appState.activeProfileId)|\(appState.catalogLanguage.code)")
+                }
+            case .calendar:
+                NavigationStack { TVCalendarTab(appState: appState) }
+            case .movies:
+                NavigationStack {
+                    TVCatalogGridTab(
+                        appState: appState,
+                        title: "Movies",
+                        mediaType: "movie",
+                        initialItems: appState.trendingMovies + appState.popularMovies
+                    )
+                }
+            case .shows:
+                NavigationStack {
+                    TVCatalogGridTab(
+                        appState: appState,
+                        title: "Shows",
+                        mediaType: "tv",
+                        initialItems: appState.trendingShows + appState.popularShows
+                    )
+                }
+            case .kids:
+                NavigationStack { TVKidsTab(appState: appState) }
+            case .live:
+                NavigationStack { TVLiveTab(appState: appState) }
+            case .music:
+                NavigationStack { TVMusicTab(appState: appState) }
+            case .audiobooks:
+                NavigationStack { TVAudiobooksTab(appState: appState) }
+            case .library(let libId):
+                if let lib = appState.libraries.first(where: { $0.id == libId }) {
+                    NavigationStack { TVSingleLibraryTab(appState: appState, library: lib) }
+                } else {
+                    NavigationStack { TVHomeShelfTab(appState: appState, focusScope: shellFocusScope) }
+                }
+            case .settings:
+                NavigationStack { TVSettingsTab(appState: appState) }
+            }
+        }
+    }
+
+    private var navigationShell: some View {
         HStack(spacing: 0) {
             leftRail
                 .focusScope(railFocusScope)
                 .focusSection()
 
-            Group {
-                switch selectedTab {
-                case .search:
-                    NavigationStack { TVSearchTab(appState: appState) }
-                case .home:
-                    NavigationStack { TVHomeShelfTab(appState: appState, focusScope: shellFocusScope) }
-                case .watchlist:
-                    NavigationStack { TVWatchlistTab(appState: appState, selection: $watchlistSelection) }
-                case .discover:
-                    NavigationStack {
-                        TVDiscoverTab(appState: appState)
-                            .id("\(appState.activeProfileId)|\(appState.catalogLanguage.code)")
-                    }
-                case .calendar:
-                    NavigationStack { TVCalendarTab(appState: appState) }
-                case .movies:
-                    NavigationStack {
-                        TVCatalogGridTab(
-                            appState: appState,
-                            title: "Movies",
-                            mediaType: "movie",
-                            initialItems: appState.trendingMovies + appState.popularMovies
-                        )
-                    }
-                case .shows:
-                    NavigationStack {
-                        TVCatalogGridTab(
-                            appState: appState,
-                            title: "Shows",
-                            mediaType: "tv",
-                            initialItems: appState.trendingShows + appState.popularShows
-                        )
-                    }
-                case .kids:
-                    NavigationStack { TVKidsTab(appState: appState) }
-                case .live:
-                    NavigationStack { TVLiveTab(appState: appState) }
-                case .music:
-                    NavigationStack { TVMusicTab(appState: appState) }
-                case .audiobooks:
-                    NavigationStack { TVAudiobooksTab(appState: appState) }
-                case .library(let libId):
-                    if let lib = appState.libraries.first(where: { $0.id == libId }) {
-                        NavigationStack { TVSingleLibraryTab(appState: appState, library: lib) }
-                    } else {
-                        NavigationStack { TVHomeShelfTab(appState: appState, focusScope: shellFocusScope) }
-                    }
-                case .settings:
-                    NavigationStack { TVSettingsTab(appState: appState) }
-                }
-            }
-            .id(selectedTab)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .focusSection()
-            .prefersDefaultFocus(true, in: shellFocusScope)
+            activeTabContent
+                .id(selectedTab)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusSection()
+                .prefersDefaultFocus(true, in: shellFocusScope)
         }
         .ignoresSafeArea(edges: .horizontal)
         .background(TVTheme.ink.ignoresSafeArea())
@@ -209,69 +215,77 @@ struct TVHomeView: View {
                 .padding(.top, 22)
                 .padding(.trailing, 42)
         }
-        .onAppear {
-            resetScreensaverTimer()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                resetFocus(in: shellFocusScope)
-            }
-        }
-        .onDisappear {
-            idleTimerTask?.cancel()
-            idleTimerTask = nil
-        }
-        .onChange(of: selectedTab) { _, _ in resetScreensaverTimer() }
-        .onChange(of: appState.activeProfileId) { _, _ in watchlistSelection = WatchlistSelection() }
-        .onChange(of: railExpanded) { wasExpanded, isExpanded in
-            resetScreensaverTimer()
-            if !wasExpanded && isExpanded {
-                // Focus just entered the left rail from a scrolled content page —
-                // land directly on the active tab instead of whichever icon matches the scroll Y offset.
-                profileRailFocused = false
-                focusedRailItem = selectedTab
-            }
-        }
-        .onChange(of: focusedRailItem) { _, _ in resetScreensaverTimer() }
-        .onChange(of: appState.screensaverMinutes) { _, _ in resetScreensaverTimer() }
-        .onChange(of: appState.activePlayback != nil) { _, playing in
-            if playing {
-                idleTimerTask?.cancel()
-                showScreensaver = false
-            } else {
+    }
+
+    private var interactiveShell: some View {
+        navigationShell
+            .onAppear {
                 resetScreensaverTimer()
-            }
-        }
-        .fullScreenCover(item: $appState.deepLinkTitle) { linked in
-            NavigationStack {
-                TVDetailView(appState: appState, item: linked)
-            }
-        }
-        .overlay {
-            if showScreensaver {
-                TVScreensaverOverlay(
-                    items: appState.trendingMovies + appState.trendingShows,
-                    onWake: { resetScreensaverTimer() }
-                )
-                .ignoresSafeArea()
-                .transition(.opacity)
-            }
-        }
-        .onChange(of: appState.trendingMovies.isEmpty) { wasEmpty, isEmpty in
-            if wasEmpty && !isEmpty && selectedTab == .home {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     resetFocus(in: shellFocusScope)
                 }
             }
-        }
-        .onChange(of: appState.iptvHasAnyChannels) { _, hasAny in
-            if !hasAny && appState.iptvChannels.isEmpty && selectedTab == .live {
-                selectedTab = .home
+            .onDisappear {
+                idleTimerTask?.cancel()
+                idleTimerTask = nil
             }
-        }
-        .onChange(of: appState.libraries.map(\.id)) { _, ids in
-            if case .library(let id) = selectedTab, !ids.contains(id) {
-                selectedTab = .home
+            .onChange(of: selectedTab) { _, _ in resetScreensaverTimer() }
+            .onChange(of: appState.activeProfileId) { _, _ in watchlistSelection = WatchlistSelection() }
+            .onChange(of: railExpanded) { wasExpanded, isExpanded in
+                resetScreensaverTimer()
+                if !wasExpanded && isExpanded {
+                    // Focus just entered the left rail from a scrolled content page —
+                    // land directly on the active tab instead of whichever icon matches the scroll Y offset.
+                    profileRailFocused = false
+                    focusedRailItem = selectedTab
+                }
             }
-        }
+            .onChange(of: focusedRailItem) { _, _ in resetScreensaverTimer() }
+            .onChange(of: appState.screensaverMinutes) { _, _ in resetScreensaverTimer() }
+            .onChange(of: appState.activePlayback != nil) { _, playing in
+                if playing {
+                    idleTimerTask?.cancel()
+                    showScreensaver = false
+                } else {
+                    resetScreensaverTimer()
+                }
+            }
+    }
+
+    var body: some View {
+        interactiveShell
+            .fullScreenCover(item: $appState.deepLinkTitle) { linked in
+                NavigationStack {
+                    TVDetailView(appState: appState, item: linked)
+                }
+            }
+            .overlay {
+                if showScreensaver {
+                    TVScreensaverOverlay(
+                        items: appState.trendingMovies + appState.trendingShows,
+                        onWake: { resetScreensaverTimer() }
+                    )
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                }
+            }
+            .onChange(of: appState.trendingMovies.isEmpty) { wasEmpty, isEmpty in
+                if wasEmpty && !isEmpty && selectedTab == .home {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        resetFocus(in: shellFocusScope)
+                    }
+                }
+            }
+            .onChange(of: appState.iptvHasAnyChannels) { _, hasAny in
+                if !hasAny && appState.iptvChannels.isEmpty && selectedTab == .live {
+                    selectedTab = .home
+                }
+            }
+            .onChange(of: appState.libraries.map(\.id)) { _, ids in
+                if case .library(let id) = selectedTab, !ids.contains(id) {
+                    selectedTab = .home
+                }
+            }
     }
 
     private var leftRail: some View {

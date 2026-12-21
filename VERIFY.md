@@ -170,6 +170,11 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-21, Apple TV follow-up to 3.8.4 build 521
+- The tagged Apple workflow twice timed out type-checking TVHomeView on the tvOS simulator. Split the tab switch, navigation shell and modifier chains into separate opaque views. The Apple workflow checks the actual Swift build separately. Keep the original 3.8.4 tag intact.
+- Repeated Windows npm.cmd run verify:full on the 609 matching inputs before this entry. Passed **1,877/1,877 Node tests, 0 failed, 0 skipped**, focused playback tests, Android lint and JVM tests, debug build and emulator stress. Both stress runs passed with no warnings or failures. The test data and physical-device limitations in the entry below also apply here.
+- GitHub release assets and checksums, APK identity and signer, and TV package versions verified. Play accepted Alpha, internal and production for build 521 before the follow-up. No separate TV track was listed. Microsoft and Amazon accepted submissions for review. Roku, Samsung and LG workflows build packages only.
+
 2026-12-21, 3.8.4 release candidate (Android and Apple build 521)
 - Windows `npm.cmd run verify:full` exited 0. All 609 inputs matched the working tree after the run, before adding this evidence and the README summary. `npm.cmd test` passed **1,877/1,877, 0 failed, 0 skipped**. P9 96/96, P14 258/258, P11 84/84, local next episode 1/1, episode order 24/24 and audit invariants 81/81 passed. A second run across ten client, release, web and server test files passed 611/611. Android lint, JVM 83/83, debug APK build and BrighterScript validation passed. The pinned Windows libmpv mirror responded. The upstream fallback returned HTTP 404.
 - Isolated fixtures passed movie and episode play, seek, resume, online caption lookup, IPTV retune and simultaneous playback. The caption preflight needed catalog IDs. Omitting both IDs produced HTTP 502 on the online route. The Android TV emulator passed 20 retunes, two PiP cycles, ten seeks, About, source quality and caption checks without stress warnings or failures.
