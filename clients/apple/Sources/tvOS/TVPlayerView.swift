@@ -159,6 +159,18 @@ struct TVPlayerView: View {
         self.request = request
     }
 
+    // Match the seek bar's two rounded labels while the preview is visible.
+    // The post-playback fallback has its own countdown. A growing HLS edge
+    // is never a substitute for the full title duration.
+    private var displayedUpNextCountdown: Int? {
+        guard let countdown = appState.upNextCountdown else { return nil }
+        if playback.hasReachedEnd { return countdown }
+        let remaining = playback.totalDurationSeconds.rounded() - playback.currentSeconds.rounded()
+        guard playback.totalDurationSeconds > 90, remaining.isFinite,
+              remaining >= 0, remaining <= 25 else { return nil }
+        return max(1, Int(remaining))
+    }
+
     private var showLoader: Bool {
         !playback.hasStartedRendering || playback.isBuffering
     }
@@ -312,7 +324,7 @@ struct TVPlayerView: View {
             }
 
             // Floating Skip Intro / Skip Recap / Skip Credits button + circular X dismiss button
-            if !request.isLive, !showLoader, !anySheetOpen, let seg = appState.activeSkipSegment, appState.upNextCountdown == nil {
+            if !request.isLive, !showLoader, !anySheetOpen, let seg = appState.activeSkipSegment, displayedUpNextCountdown == nil {
                 VStack {
                     Spacer()
                     HStack(spacing: 12) {
@@ -356,14 +368,14 @@ struct TVPlayerView: View {
 
             // Floating Up Next countdown card near end of TV episode
             if !request.isLive, !showLoader, !anySheetOpen,
-               let countdown = appState.upNextCountdown,
+               let countdown = displayedUpNextCountdown,
                let nextEp = appState.activePlaybackContext?.nextEpisode,
                let seasonNum = appState.activePlaybackContext?.season {
                 VStack {
                     Spacer()
                     HStack {
                         Spacer()
-                        tvUpNextCard(season: seasonNum, episode: nextEp, countdown: countdown)
+                        tvUpNextCard(season: nextEp.seasonNumber ?? seasonNum, episode: nextEp, countdown: countdown)
                             .padding(.trailing, 56)
                             .padding(.bottom, showOSD ? 230 : 60)
                     }
@@ -373,6 +385,11 @@ struct TVPlayerView: View {
         .animation(.easeOut(duration: 0.24), value: showLoader)
         .animation(.easeOut(duration: 0.2), value: showOSD)
         .onAppear {
+            revealOSD(focus: .playPause)
+        }
+        .onChange(of: request.id) { _, _ in
+            guard !request.isLive else { return }
+            showEpisodesSheet = false
             revealOSD(focus: .playPause)
         }
         .onDisappear {
@@ -390,6 +407,9 @@ struct TVPlayerView: View {
             if playing {
                 scheduleAutoHide()
             } else {
+                if !playback.isBuffering && appState.activePlayback?.id == request.id {
+                    appState.checkpointPlayback()
+                }
                 hideTask?.cancel()
                 revealOSD(focus: .playPause)
             }
@@ -417,11 +437,12 @@ struct TVPlayerView: View {
             } else if showVersionsSheet {
                 showVersionsSheet = false
                 scheduleAutoHide()
-            } else if appState.upNextCountdown != nil {
+            } else if displayedUpNextCountdown != nil {
                 appState.dismissUpNext()
             } else if appState.activeSkipSegment != nil {
                 appState.dismissActiveSkipSegment()
             } else if showOSD && !showLoader {
+                appState.checkpointPlayback()
                 hideOSD()
             } else {
                 appState.stopPlayback()
@@ -1216,13 +1237,12 @@ struct TVPlayerView: View {
                         Button {
                             showEpisodesSheet = false
                             if !isCur {
-                                Task { await appState.playEpisodeFromPlayer(ep) }
+                                Task { await appState.playEpisodeFromPlayer(ep, requestID: request.id) }
                             }
                         } label: {
                             HStack(spacing: 16) {
                                 Text("E\(ep.episodeNumber)")
                                     .font(.system(size: 20, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(isCur ? TVTheme.focusDark : TVTheme.amber)
                                     .frame(width: 56, alignment: .leading)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(ep.displayName)

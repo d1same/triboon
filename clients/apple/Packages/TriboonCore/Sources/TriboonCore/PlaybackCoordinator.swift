@@ -69,6 +69,34 @@ public struct MediaTrackOption: Identifiable, Hashable, Sendable {
     }
 }
 
+// /api/filesub exposes only the Matroska cues scanned so far. Use the
+// title clock, including HLS offsets, and never poll a paused title.
+struct FileSubtitleWindow {
+    private let url: URL
+    private var previous: Double?
+
+    init?(_ url: URL) {
+        guard url.path.contains("/api/filesub/") else { return nil }
+        self.url = url
+    }
+
+    mutating func request(at seconds: Double, loadedThrough: Double = 0, seeking: Bool = false) -> URL? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        if let previous {
+            if abs(seconds - previous) < 1 { return nil }
+            if !seeking && seconds >= previous {
+                guard seconds - previous >= 6, loadedThrough < seconds + 15 else { return nil }
+            }
+        }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        var items = (parts.queryItems ?? []).filter { $0.name != "at" }
+        items.append(URLQueryItem(name: "at", value: String(seconds.rounded())))
+        parts.queryItems = items
+        previous = seconds
+        return parts.url
+    }
+}
+
 private struct SidecarSubtitleCue: Sendable {
     let start: Double
     let end: Double
@@ -122,6 +150,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     private var subtitleMaxCueDuration: Double = 30
     private var subtitleShiftSeconds: Double = 0
     private var subtitleTask: Task<Void, Never>?
+    private var fileSubtitleWindow: FileSubtitleWindow?
     private var watchdogTask: Task<Void, Never>?
     private var durationOverride: Double = 0
     private var lastProgressEmit = Date.distantPast
@@ -272,6 +301,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         let dur = currentDurationSeconds()
         let token = currentRequest?.playbackToken ?? 0
         let hadRequest = currentRequest != nil
+        fileSubtitleWindow = nil
         subtitleTask?.cancel()
         subtitleTask = nil
         hlsPreflightTask?.cancel()
@@ -407,6 +437,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
     }
 
     public func clearSidecarSubtitles() {
+        fileSubtitleWindow = nil
         subtitleTask?.cancel()
         subtitleTask = nil
         subtitleCues = []
@@ -455,6 +486,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
         }
         let dur = currentDurationSeconds()
         let clamped = dur > 1 ? min(max(0, seconds), dur) : max(0, seconds)
+        refreshFileSubtitles(at: clamped, seeking: true)
         let local = clamped - activeStartOffset
 
         // If seeking inside currently seekable media (all of MP4 or already-emitted HLS event window)
@@ -906,6 +938,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 let playingNow = self.player.timeControlStatus == .playing
                 self.setIfChanged(\.isPlaying, playingNow)
                 if playingNow {
+                    self.refreshFileSubtitles(at: nowSec)
                     self.setIfChanged(\.isBuffering, false)
                     self.setIfChanged(\.hasStartedRendering, true)
                 }
@@ -937,6 +970,26 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
             setIfChanged(\.activeSubtitleText, nil)
         }
         let cleanURL = Self.stripShiftQueryParam(from: url).url
+        fileSubtitleWindow = FileSubtitleWindow(cleanURL)
+        let firstURL = fileSubtitleWindow?.request(at: currentSeconds) ?? cleanURL
+        fetchSubtitleCues(from: firstURL, timeout: timeout, onMetadata: onMetadata)
+    }
+
+    private func refreshFileSubtitles(at seconds: Double, seeking: Bool = false) {
+        guard fileSubtitleWindow != nil, !hasReachedEnd,
+              let url = fileSubtitleWindow?.request(
+                  at: seconds, loadedThrough: subtitleCues.last?.end ?? 0, seeking: seeking
+              ) else { return }
+        // Keep the previous cues visible until the replacement is ready.
+        subtitleTask?.cancel()
+        fetchSubtitleCues(from: url, timeout: 6, onMetadata: nil)
+    }
+
+    private func fetchSubtitleCues(
+        from cleanURL: URL,
+        timeout: TimeInterval,
+        onMetadata: (@MainActor (String?, Double?) -> Void)?
+    ) {
         subtitleTask = Task.detached(priority: .utility) { [weak self] in
             do {
                 var req = URLRequest(url: cleanURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
@@ -956,6 +1009,7 @@ public final class TriboonPlaybackCoordinator: ObservableObject {
                 let maxDur = max(30, parsed.reduce(0.0) { max($0, max(0, $1.end - $1.start)) })
                 await MainActor.run { [weak self] in
                     guard let self, !Task.isCancelled else { return }
+                    if self.fileSubtitleWindow != nil && parsed.isEmpty { return }
                     self.subtitleCues = parsed
                     self.subtitleMaxCueDuration = maxDur
                     self.setIfChanged(\.hasLoadedSidecarSubtitles, !parsed.isEmpty)

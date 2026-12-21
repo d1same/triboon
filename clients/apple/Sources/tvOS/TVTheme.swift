@@ -406,6 +406,32 @@ struct TVQuietSegmentButtonStyle: ButtonStyle {
     }
 }
 
+/// A LazyVGrid may prepare extra cells. Defer their requests until the poster
+/// itself intersects the viewport, then drop the image view and cancel its task
+/// as soon as it scrolls away. Revisits still use the shared bounded cache.
+private struct TVGridPosterImage: View {
+    let url: URL
+    let maxPixelSize: CGFloat
+    @State private var visible = false
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                if visible {
+                    TVCachedAsyncImage(url: url, maxPixelSize: maxPixelSize) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.clear
+                    }
+                }
+            }
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                return viewport.intersects(CGRect(origin: .zero, size: proxy.size))
+            } action: { visible = $0 }
+    }
+}
+
 /// Quiet Graphite 2:3 poster card matching `screenshots/home.webp`:
 /// - crisp `8pt` corners, top-left `★ X.X` rating pill
 /// - crisp `3pt` white `#EDEFF3` focus ring (no parallax jump)
@@ -416,6 +442,7 @@ struct TVPosterCard: View {
     let imageURL: URL?
     let progress: Double?
     var posterWidth: CGFloat = 240
+    var gridPixelSize: CGFloat? = nil
     var rating: Double? = nil
     var quietCaption: Bool = true
     var onFocus: (() -> Void)? = nil
@@ -433,10 +460,16 @@ struct TVPosterCard: View {
                     .frame(width: posterWidth, height: posterHeight)
 
                 if let imageURL {
-                    TVCachedAsyncImage(url: imageURL, maxPixelSize: posterHeight * 1.5) { img in
-                        img.resizable().scaledToFill()
-                    } placeholder: {
-                        Color.clear
+                    Group {
+                        if let gridPixelSize {
+                            TVGridPosterImage(url: imageURL, maxPixelSize: gridPixelSize)
+                        } else {
+                            TVCachedAsyncImage(url: imageURL, maxPixelSize: posterHeight * 1.5) { img in
+                                img.resizable().scaledToFill()
+                            } placeholder: {
+                                Color.clear
+                            }
+                        }
                     }
                     .frame(width: posterWidth, height: posterHeight)
                     .clipped()

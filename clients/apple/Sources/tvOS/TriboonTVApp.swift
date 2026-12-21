@@ -1,9 +1,21 @@
 import SwiftUI
 import TriboonCore
 
+private struct TVPlaybackSurface: View {
+    @ObservedObject var appState: TVAppState
+
+    var body: some View {
+        if let request = appState.activePlayback {
+            TVPlayerView(appState: appState, request: request)
+                .ignoresSafeArea()
+        }
+    }
+}
+
 @main
 struct TriboonTVApp: App {
     @StateObject private var appState = TVAppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         URLCache.shared = URLCache(
@@ -42,15 +54,18 @@ struct TriboonTVApp: App {
             .onOpenURL { url in
                 appState.handleDeepLink(url)
             }
+            .onChange(of: scenePhase) { oldPhase, newPhase in
+                if oldPhase == .active && newPhase != .active {
+                    appState.checkpointPlayback()
+                }
+            }
             .fullScreenCover(isPresented: $appState.isPlayerFullScreen, onDismiss: {
-                if !appState.isLivePiP {
+                // A previous cover can finish dismissing during the next episode's load.
+                if !appState.isLivePiP && !appState.isPlayerFullScreen && appState.activePlayback != nil {
                     appState.stopPlayback()
                 }
             }) {
-                if let request = appState.activePlayback {
-                    TVPlayerView(appState: appState, request: request)
-                        .ignoresSafeArea()
-                }
+                TVPlaybackSurface(appState: appState)
             }
             .overlay(alignment: .bottomTrailing) {
                 if appState.isLivePiP, let request = appState.activePlayback {

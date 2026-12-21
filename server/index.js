@@ -8,7 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { NntpPool, NntpConnection, providersReadyToDial, linesSummary } = require('./nntp');
-const { mountNzb } = require('./archive');
+const { mountNzb, releaseSubLanguage } = require('./archive');
 const { configureSegmentDisk, getSegmentDisk } = require('./segment-cache');
 const { safeMediaType } = require('./media-type');
 const { configureNzbStore } = require('./nzb-store');
@@ -7460,6 +7460,81 @@ function subtitleReleaseName(vf) {
   if (rel && file && looksSeasonPack(rel) && hasEp(file)) return file;
   return rel || file;
 }
+// Local files use the same release subtitle contract as archives. Discovery
+// runs only for a track listing, never while mounting or streaming the video.
+const LOCAL_SUB_MAX_BYTES = 5 * 1024 * 1024;
+function localReleaseSubId(name, stat) {
+  return 'l' + idHash([name, stat.dev, stat.ino, stat.size, stat.mtimeMs].join('|'));
+}
+async function listLocalReleaseSubs(file) {
+  const dir = path.dirname(file);
+  const stem = path.parse(file).name.toLowerCase();
+  if (!stem) return [];
+  const rows = [];
+  const entries = await fs.promises.opendir(dir);
+  for await (const entry of entries) {
+    if (!entry.isFile() || /[\\/:]/.test(entry.name)) continue;
+    const { name, ext } = path.parse(entry.name);
+    if (!SUB_FILE.has(ext.toLowerCase())) continue;
+    const lower = name.toLowerCase();
+    if (lower !== stem && !lower.startsWith(stem + '.')) continue;
+    // A shared prefix is insufficient, especially in a season folder.
+    const suffix = lower.slice(stem.length + 1);
+    const tags = suffix ? suffix.split('.') : [];
+    const languages = tags.filter(t => !['forced', 'sdh', 'cc', 'default'].includes(t));
+    if (languages.length > 1) continue;
+    const tag = languages[0] || '';
+    if (tag && !/^[a-z]{2,3}(?:-[a-z]{2})?$/.test(tag) &&
+        (!/^[a-z]+$/.test(tag) || !releaseSubLanguage(tag))) continue;
+    const stat = await fs.promises.lstat(path.join(dir, entry.name)).catch(() => null);
+    if (!stat?.isFile() || !stat.size || stat.size > LOCAL_SUB_MAX_BYTES) continue;
+    rows.push({
+      id: localReleaseSubId(entry.name, stat), name: entry.name, ext: ext.slice(1).toLowerCase(),
+      lang: releaseSubLanguage(tag) || tag.split('-')[0], forced: tags.includes('forced'),
+      sdh: tags.includes('sdh') || tags.includes('cc'), size: stat.size,
+    });
+    if (rows.length >= 12) break;
+  }
+  return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function readLocalReleaseSub(id) {
+  const sub = this.releaseSubs.find(row => row.id === id);
+  let handle;
+  try {
+    const file = path.join(path.dirname(this._local.file), sub.name);
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    handle = await fs.promises.open(file, flags);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > LOCAL_SUB_MAX_BYTES || localReleaseSubId(sub.name, stat) !== id) {
+      throw new Error('subtitle changed');
+    }
+    const chunks = [];
+    for await (const chunk of handle.createReadStream({ end: stat.size - 1, autoClose: false })) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  } catch {
+    throw new Error('local subtitle unavailable');
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+  }
+}
+
+async function refreshLocalReleaseSubs(vf) {
+  if (!builtInSubtitlesEnabledNow() || Date.now() < vf._localSubsUntil) return;
+  if (!vf._localSubsJob) {
+    vf._localSubsJob = listLocalReleaseSubs(vf._local.file).then(rows => {
+      vf.releaseSubs = rows;
+      vf.readReleaseSub = readLocalReleaseSub;
+      vf._localSubsUntil = Date.now() + 30000;
+      for (const id of vf._releaseSubCache?.keys() || []) {
+        if (!rows.some(row => row.id === id)) vf._releaseSubCache.delete(id);
+      }
+    }).finally(() => { vf._localSubsJob = null; });
+  }
+  // A slow network share must not hold up audio selection or duration.
+  await waitForSubtitleStartup(vf._localSubsJob, 500).catch(() => {});
+}
+
 function publicReleaseSubs(vf) {
   return (vf && Array.isArray(vf.releaseSubs) ? vf.releaseSubs : []).map((s) => ({
     id: s.id,
@@ -17031,13 +17106,17 @@ Object.assign(H, {
     if (!mountAccessOk(ctx, vf)) return send(ctx.res, 404, { error: 'mount not found' });
     if (!vf.streamable) return send(ctx.res, 409, { error: 'mount is not streamable', tags: vf.tags });
     vf._touched = Date.now();
-    const releaseSubs = publicReleaseSubs(vf);
-    if (!detectFfprobe()) return send(ctx.res, 200, { available: false, audio: [], subs: [], releaseSubs, duration: null });
+    const local = vf.container === 'local' && vf._local?.file;
+    const listing = local ? refreshLocalReleaseSubs(vf) : null;
+    let tracks;
     try {
-      send(ctx.res, 200, await probeMountTracks(vf, ctx.user.id));
-      // The TV player is Wyzie-only for subtitles. Embedded subtitle extraction can require
-      // scanning the whole media stream, so probing tracks must not quietly kick that off.
-    } catch (e) { send(ctx.res, 200, { available: false, audio: [], subs: [], releaseSubs, duration: null, error: e.message }); }
+      if (vf._tracks || detectFfprobe()) tracks = await probeMountTracks(vf, ctx.user.id);
+    } catch (e) { tracks = { available: false, audio: [], subs: [], duration: null, error: e.message }; }
+    if (!local && tracks?.releaseSubs) return send(ctx.res, 200, tracks);
+    if (listing) await listing;
+    // A cached media probe can precede the first subtitle listing.
+    const releaseSubs = local && !builtInSubtitlesEnabledNow() ? [] : publicReleaseSubs(vf);
+    send(ctx.res, 200, { ...(tracks || { available: false, audio: [], subs: [], duration: null }), releaseSubs });
   },
 
   // Multi-file audiobook: stream one audio TRACK (by index) of a mount as a Range-able response. All
@@ -17123,6 +17202,7 @@ Object.assign(H, {
     if (!vf) return send(ctx.res, 404, { error: 'mount not found' });
     if (!mountAccessOk(ctx, vf)) return send(ctx.res, 404, { error: 'mount not found' });
     if (!vf.streamable) return send(ctx.res, 409, { error: 'mount is not streamable' });
+    if (vf.container === 'local' && !builtInSubtitlesEnabledNow()) return send(ctx.res, 404, { error: 'release subtitle not found' });
     if (typeof vf.readReleaseSub !== 'function') return send(ctx.res, 404, { error: 'release subtitle not found' });
     vf._touched = Date.now();
     const id = String(ctx.m[2] || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 32);

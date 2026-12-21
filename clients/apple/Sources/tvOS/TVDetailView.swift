@@ -559,7 +559,13 @@ struct TVDetailView: View {
 
     private func startEpisodePlay(_ ep: TMDBEpisode, resumeAt: Double, startFraction: Double = 0) {
         if let loc = localSource, let localEp = localEpisodeItem(season: selectedSeason, episodeNumber: ep.episodeNumber) {
-            Task { await appState.playLocalItem(libId: loc.libId, item: localEp, resumeAt: resumeAt, startFraction: startFraction) }
+            let episodes = localEpisodesBySeason.values.flatMap { $0 }
+            Task {
+                await appState.playLocalItem(
+                    libId: loc.libId, item: localEp, resumeAt: resumeAt, startFraction: startFraction,
+                    episodes: episodes
+                )
+            }
             return
         }
         let season = selectedSeason

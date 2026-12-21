@@ -60,6 +60,13 @@ sub init()
     m.homeLibsMeta = []
     m.librariesMeta = []
     m.menuPrefs = invalid
+    m.catalogLanguage = "all"
+    ' These choices belong to the TV, independent of the profile's shared menu.
+    m.watchlistRowsMode = (TriboonRegRead("watchlistLayout") = "rows")
+    m.catalogRowsMode = (TriboonRegRead("catalogLayout") = "rows")
+    m.showBrowseBackdrop = (TriboonRegRead("browseBackdrop") <> "off")
+    m.rowsMode = false
+    m.browsePageSize = 21
     m.menuEditorOpen = false
     m.menuEditorReturnTo = "account"
     m.menuEditorEntries = []
@@ -188,6 +195,7 @@ sub bindNodes()
     m.backdropFadeAnim = m.top.findNode("backdropFadeAnim")
     m.browseSectionLabel = m.top.findNode("browseSectionLabel")
     m.browseHeroTitle = m.top.findNode("browseHeroTitle")
+    m.heroBadges = m.top.findNode("heroBadges")
     m.heroBadgeGroups = [m.top.findNode("heroBadge0"), m.top.findNode("heroBadge1"), m.top.findNode("heroBadge2")]
     m.heroBadgeLabels = [m.top.findNode("heroBadgeLbl0"), m.top.findNode("heroBadgeLbl1"), m.top.findNode("heroBadgeLbl2")]
     m.browseHeroOverview = m.top.findNode("browseHeroOverview")
@@ -355,6 +363,10 @@ sub bindNodes()
     m.searchDebounceTimer = m.top.findNode("searchDebounceTimer")
     m.channelStore = m.top.findNode("channelStore")
     m.menuEditorOverlay = m.top.findNode("menuEditorOverlay")
+    m.menuEditorTitle = m.top.findNode("menuEditorTitle")
+    m.menuEditorHint = m.top.findNode("menuEditorHint")
+    m.defaultEditorTitle = m.menuEditorTitle.text
+    m.defaultEditorHint = m.menuEditorHint.text
     m.menuEditorList = m.top.findNode("menuEditorList")
     m.menuEditorStatus = m.top.findNode("menuEditorStatus")
     m.rfiEmail = ""
@@ -763,6 +775,10 @@ end sub
 
 sub fetchProfilePrefs()
     loadMenuPrefsFromRegistry()
+    m.catalogSaveTag = "save_catalog_language_" + m.profileId
+    if m.currentUser <> invalid and m.currentUser.id <> invalid then m.catalogSaveTag = m.catalogSaveTag + "_" + m.currentUser.id.ToStr()
+    m.catalogLanguageEdited = m.pendingTasks.DoesExist(m.catalogSaveTag)
+    m.catalogLanguage = cachedCatalogLanguage()
     rebuildSidebarWithLibraries(m.librariesMeta)
     apiRequest("profile_prefs", "GET", "/api/me/prefs?profile=" + m.profileId.EncodeUriComponent(), invalid, true, 12)
 end sub
@@ -771,13 +787,15 @@ sub handleProfilePrefs(res as Object)
     if not res.ok or res.data = invalid or type(res.data) <> "roAssociativeArray" then return
     prefsObj = res.data.prefs
     if prefsObj = invalid or type(prefsObj) <> "roAssociativeArray" then return
+    ' A selection on this Roku takes precedence over a delayed initial GET.
+    if not m.catalogLanguageEdited then applyCatalogLanguage(prefsObj.catalogLanguage, false)
     if prefsObj.menu <> invalid and prefsObj.menu.ToStr() <> ""
         parsed = ParseJson(prefsObj.menu.ToStr())
         if parsed <> invalid and type(parsed) = "roAssociativeArray"
             m.menuPrefs = normalizeMenuPrefsObject(parsed)
             TriboonRegWrite("menu_prefs_" + m.profileId, FormatJson(m.menuPrefs))
             rebuildSidebarWithLibraries(m.librariesMeta)
-            if m.menuEditorOpen then renderMenuEditorList(-1)
+            if m.menuEditorOpen and (m.menuEditorReturnTo = "sidebar" or m.menuEditorReturnTo = "account") then renderMenuEditorList(-1)
         end if
     end if
     if prefsObj.liveRecent <> invalid and prefsObj.liveRecent.ToStr() <> ""
@@ -800,6 +818,104 @@ sub handleProfilePrefs(res as Object)
                 m.lastLiveChannel = invalid
             end if
         end if
+    end if
+end sub
+
+function normalizeCatalogLanguage(raw as Dynamic) as String
+    if type(raw) <> "roString" and type(raw) <> "String" then return "all"
+    code = LCase(raw.Trim())
+    if not CreateObject("roRegex", "^[a-z]{2}$", "").IsMatch(code) then return "all"
+    return code
+end function
+
+' Keep just the last profile's selection for fast startup. Profiles on
+' different servers or under different accounts can share the same ID.
+function cachedCatalogLanguage() as String
+    if m.currentUser = invalid or m.currentUser.id = invalid then return "all"
+    raw = TriboonRegRead("catalogLanguage")
+    if raw = "" then return "all"
+    rec = ParseJson(raw)
+    if type(rec) <> "roAssociativeArray" then return "all"
+    if rec.server <> m.serverUrl or rec.user <> m.currentUser.id or rec.profile <> m.profileId then return "all"
+    return normalizeCatalogLanguage(rec.code)
+end function
+
+function catalogLanguageOptions() as Object
+    return [
+        ["all", "All languages"], ["ar", "Arabic"], ["bn", "Bengali"], ["zh", "Chinese"],
+        ["da", "Danish"], ["nl", "Dutch"], ["en", "English"], ["fi", "Finnish"],
+        ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"],
+        ["hi", "Hindi"], ["id", "Indonesian"], ["it", "Italian"], ["ja", "Japanese"],
+        ["ko", "Korean"], ["ml", "Malayalam"], ["mr", "Marathi"], ["no", "Norwegian"],
+        ["fa", "Persian"], ["pl", "Polish"], ["pt", "Portuguese"], ["pa", "Punjabi"],
+        ["ro", "Romanian"], ["ru", "Russian"], ["es", "Spanish"], ["sv", "Swedish"],
+        ["ta", "Tamil"], ["te", "Telugu"], ["th", "Thai"], ["tr", "Turkish"],
+        ["uk", "Ukrainian"], ["ur", "Urdu"], ["vi", "Vietnamese"]
+    ]
+end function
+
+function catalogLanguageLabel() as String
+    for each opt in catalogLanguageOptions()
+        if opt[0] = m.catalogLanguage then return opt[1]
+    end for
+    return UCase(m.catalogLanguage)
+end function
+
+' The editor's scrolling LabelList fits the full set of languages on HD screens.
+sub renderCatalogLanguageList(focusIndex as Integer)
+    m.menuEditorEntries = catalogLanguageOptions()
+    root = CreateObject("roSGNode", "ContentNode")
+    selected = 0
+    for i = 0 to m.menuEditorEntries.Count() - 1
+        opt = m.menuEditorEntries[i]
+        nd = root.createChild("ContentNode")
+        ' Leave room for the rounded ends of the list's focus bitmap.
+        nd.title = "        " + opt[1]
+        if opt[0] = m.catalogLanguage
+            selected = i
+            nd.title = nd.title + "  (selected)"
+        end if
+    end for
+    if focusIndex < 0 or focusIndex >= m.menuEditorEntries.Count() then focusIndex = selected
+    m.menuEditorList.content = root
+    m.menuEditorList.jumpToItem = focusIndex
+    m.menuEditorStatus.text = "Current choice   •   " + catalogLanguageLabel() + "          OK to select     •     * to reset     •     Back to cancel"
+end sub
+
+sub chooseCatalogLanguage(code as String)
+    markListSelectionGuard()
+    if m.activeTab = "account" then applyCatalogLanguage(code, true)
+    closeMenuEditor()
+end sub
+
+sub applyCatalogLanguage(raw as Dynamic, fromPicker as Boolean)
+    code = normalizeCatalogLanguage(raw)
+    ' Selecting the current value explicitly also permits retrying a failed sync.
+    if code = m.catalogLanguage and not fromPicker then return
+    m.catalogLanguage = code
+    if m.activeTab = "home" or m.activeTab = "discover" then updateNavBarVisuals(m.navBar <> invalid and m.navBar.isInFocusChain())
+    if m.currentUser <> invalid and m.currentUser.id <> invalid
+        TriboonRegWrite("catalogLanguage", FormatJson({ server: m.serverUrl, user: m.currentUser.id, profile: m.profileId, code: code }))
+    end if
+    if fromPicker
+        m.catalogLanguageEdited = true
+        apiRequest(m.catalogSaveTag, "POST", "/api/me/prefs", { profile: m.profileId, prefs: { catalogLanguage: code }, writerId: m.prefWriterId + "_catalog", seq: nextPrefWriteSeq() }, true, 12)
+    end if
+    if m.activeTab = "account"
+        renderAccountTab()
+        if not fromPicker and m.menuEditorOpen and m.menuEditorReturnTo = "catalog_language" then renderCatalogLanguageList(m.menuEditorList.itemFocused)
+    else if m.activeTab = "home"
+        ' Trending, now playing and on-air rows are re-filtered from their raw pages.
+        m.homeRowsCache.Delete("home_movies")
+        m.homeRowsCache.Delete("home_tv")
+        loadHomePopular()
+        rebuildHomeRows()
+    else if m.activeTab = "discover"
+        ' The prior sparse-feed fallback may still be in flight under other task tags.
+        m.discoverTabSeq = m.discoverTabSeq + 1
+        m.discoverTabCache = {}
+        loadDiscoverTab()
+        rebuildDiscoverRows()
     end if
 end sub
 
@@ -963,14 +1079,71 @@ sub resetMenuPrefsToDefault()
     saveMenuPrefs()
 end sub
 
+function displayLayoutLabel(rowsMode as Boolean) as String
+    if rowsMode then return "Rows"
+    return "Full-screen grid"
+end function
+
+sub renderDisplayOptions(idx as Integer)
+    backdrop = "Off"
+    if m.showBrowseBackdrop then backdrop = "On"
+    m.menuEditorEntries = [
+        { key: "watchlistLayout", label: "Watchlist", value: displayLayoutLabel(m.watchlistRowsMode) },
+        { key: "catalogLayout", label: "Movies & TV Shows", value: displayLayoutLabel(m.catalogRowsMode) },
+        { key: "browseBackdrop", label: "Show backdrop", value: backdrop }
+    ]
+    root = CreateObject("roSGNode", "ContentNode")
+    for each choice in m.menuEditorEntries
+        nd = root.createChild("ContentNode")
+        nd.title = "        " + choice.label + "    •    " + choice.value
+    end for
+    m.menuEditorList.content = root
+    m.menuEditorList.jumpToItem = idx
+    m.menuEditorStatus.text = "OK to change     •     Back to finish     •     Saved on this Roku"
+end sub
+
+sub toggleDisplayOption(idx as Integer)
+    choice = m.menuEditorEntries[idx]
+    if choice.key = "browseBackdrop"
+        m.showBrowseBackdrop = not m.showBrowseBackdrop
+        value = "off"
+        if m.showBrowseBackdrop then value = "on"
+    else
+        if choice.key = "watchlistLayout"
+            m.watchlistRowsMode = not m.watchlistRowsMode
+            rowsMode = m.watchlistRowsMode
+        else
+            m.catalogRowsMode = not m.catalogRowsMode
+            rowsMode = m.catalogRowsMode
+        end if
+        value = "grid"
+        if rowsMode then value = "rows"
+    end if
+    TriboonRegWrite(choice.key, value)
+    renderDisplayOptions(idx)
+end sub
+
 sub openMenuEditor(returnTo as String)
     if m.menuEditorOverlay = invalid or m.menuEditorList = invalid then return
     m.menuEditorReturnTo = returnTo
     m.menuEditorOpen = true
     m.menuEditorOverlay.visible = true
-    renderMenuEditorList(0)
-    if m.menuEditorStatus <> invalid
-        m.menuEditorStatus.text = "Changes save and sync across your Triboon devices."
+    if returnTo = "display"
+        m.menuEditorTitle.text = "Display options"
+        m.menuEditorHint.text = "Choose how Watchlist, Movies and TV Shows look on this Roku."
+        m.menuEditorList.focusBitmapUri = "pkg:/images/ui/hud-btn-focus.png"
+        renderDisplayOptions(0)
+    else if returnTo = "catalog_language"
+        m.menuEditorTitle.text = "Original language"
+        m.menuEditorHint.text = "Filter Home and Discover recommendations. Audio and subtitles stay the same."
+        m.menuEditorList.focusBitmapUri = "pkg:/images/ui/hud-btn-focus.png"
+        renderCatalogLanguageList(-1)
+    else
+        m.menuEditorTitle.text = m.defaultEditorTitle
+        m.menuEditorHint.text = m.defaultEditorHint
+        m.menuEditorList.focusBitmapUri = "pkg:/images/ui/pill-wide-focus.png"
+        renderMenuEditorList(0)
+        if m.menuEditorStatus <> invalid then m.menuEditorStatus.text = "Changes save and sync across your Triboon devices."
     end if
     m.menuEditorList.setFocus(true)
 end sub
@@ -1026,6 +1199,14 @@ sub onMenuEditorItemSelected()
     idx = m.menuEditorList.itemSelected
     if idx < 0 or idx >= m.menuEditorEntries.Count() then return
     e = m.menuEditorEntries[idx]
+    if m.menuEditorReturnTo = "display"
+        toggleDisplayOption(idx)
+        return
+    end if
+    if m.menuEditorReturnTo = "catalog_language"
+        chooseCatalogLanguage(e[0])
+        return
+    end if
     if e.key = "home"
         if m.menuEditorStatus <> invalid then m.menuEditorStatus.text = "Home stays visible (you can still reorder it with LEFT / RIGHT)."
         return
@@ -1121,7 +1302,11 @@ sub updateNavBarVisuals(barHasFocus as Boolean)
         if m.tabKeys[i] = m.activeTab then activeIdx = i
     end for
     if m.browseSectionLabel <> invalid and activeIdx < m.tabTitles.Count()
-        m.browseSectionLabel.text = m.tabTitles[activeIdx]
+        sectionTitle = m.tabTitles[activeIdx]
+        if m.catalogLanguage <> "all" and (m.activeTab = "home" or m.activeTab = "discover")
+            sectionTitle = sectionTitle + "  •  " + UCase(catalogLanguageLabel())
+        end if
+        m.browseSectionLabel.text = sectionTitle
     end if
     if m.sidebarBgCollapsed <> invalid then m.sidebarBgCollapsed.visible = not barHasFocus
     if m.sidebarBgExpanded <> invalid then m.sidebarBgExpanded.visible = barHasFocus
@@ -1425,6 +1610,7 @@ sub showView(name as String)
             m.browseRows.visible = not useGrid
             if m.browseGrid <> invalid then m.browseGrid.visible = useGrid
             focusActiveBrowseContent()
+            if useGrid then syncBrowseHeroToFocused()
         end if
     else if name = "detail"
         m.detailBtnIdx = 0
@@ -1498,6 +1684,7 @@ end sub
 
 sub clearUserSessionCaches()
     cancelTabTasks()
+    m.catalogSaveTag = ""
     resetWatchlistFilters()
     m.watchlistRows = invalid
     m.watchlistView = []
@@ -1554,7 +1741,7 @@ sub onApiResponse(event as Object)
     if srcNode <> invalid then srcNode.unobserveField("response")
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
-    profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav"
+    profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag
     if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
@@ -1566,6 +1753,8 @@ sub onApiResponse(event as Object)
         end if
     end if
 
+    ' A delayed save from a previous profile or an earlier choice cannot update this screen.
+    if Instr(1, tag, "save_catalog_language_") = 1 and tag <> m.catalogSaveTag then return
     if res.status = 401 and tag <> "login" and tag <> "login_2fa" and tag <> "qc_poll"
         m.authToken = ""
         m.profileProof = ""
@@ -1593,6 +1782,8 @@ sub onApiResponse(event as Object)
         handleProfilePinVerify(res)
     else if tag = "profile_prefs"
         handleProfilePrefs(res)
+    else if tag = m.catalogSaveTag
+        if not res.ok and m.activeTab = "account" then m.browseStatus.text = "Original language saved on this Roku. Profile sync failed."
     else if tag = "save_profile_prefs" or tag = "save_profile_prefs_live_recent"
         ' Persisted remotely to /api/me/prefs; local registry already updated.
     else if tag = "home_watch_local_art"
@@ -1965,9 +2156,97 @@ sub focusActiveBrowseContent()
             updateBrowseFilterBarVisuals(true)
             return
         end if
+        if emptyMovieOrShowCatalog()
+            m.browseFilterBar.setFocus(true)
+            updateBrowseFilterBarVisuals(true)
+            return
+        end if
         m.browseGrid.setFocus(true)
     else if m.browseRows <> invalid
         m.browseRows.setFocus(true)
+    end if
+end sub
+
+sub clearBrowseHero(title as String)
+    m.browseHeroTitle.text = title
+    setBadges(m.heroBadgeGroups, m.heroBadgeLabels, [])
+    m.browseHeroOverview.text = ""
+    m.pendingBackdropUrl = ""
+    if m.heroBackdropTimer <> invalid then m.heroBackdropTimer.control = "stop"
+    if m.backdropFadeAnim <> invalid then m.backdropFadeAnim.control = "stop"
+    if m.browseBackdrop <> invalid
+        m.lastBackdropUrl = ""
+        m.browseBackdrop.uri = ""
+    end if
+end sub
+
+' The scene uses an FHD design canvas. Roku can render it on a smaller UI
+' layer even when the video decoder and the connected display support 4K.
+function fullHdBrowseGrid() as Boolean
+    di = CreateObject("roDeviceInfo")
+    if di = invalid then return false
+    ui = di.GetUIResolution()
+    if ui = invalid or ui.width = invalid or ui.height = invalid then return false
+    return ui.width >= 1920 and ui.height >= 1080
+end function
+
+' Keep both layouts on one MarkupGrid so paging, selection and detail return
+' all use the same flat index. Change geometry only while the tab is empty.
+sub applyBrowseDisplay(tabKey as String)
+    catalog = (tabKey = "movies" or tabKey = "tv")
+    custom = (tabKey = "watchlist" or catalog)
+    m.rowsMode = (tabKey = "watchlist" and m.watchlistRowsMode) or (catalog and m.catalogRowsMode)
+    compact = custom and not m.rowsMode
+    m.browseBackdrop.visible = not custom or m.showBrowseBackdrop
+    m.heroBadges.visible = not compact
+    m.browseHeroOverview.visible = not compact
+    if compact
+        ' Keep roughly the same rendered poster and label size on both UI layers.
+        if fullHdBrowseGrid()
+            m.browseGrid.numColumns = 9
+            m.browseGrid.numRows = 3
+            m.browseGrid.scale = [0.78, 0.78]
+        else
+            m.browseGrid.numColumns = 6
+            m.browseGrid.numRows = 2
+            m.browseGrid.scale = [1.16, 1.16]
+        end if
+        m.browseGrid.translation = [128, 138]
+        m.browseFilterBar.translation = [1176, 52]
+        m.browseStatus.translation = [144, 104]
+        m.browseStatus.width = 1650
+    else
+        m.browseGrid.numColumns = 7
+        m.browseGrid.scale = [1.0, 1.0]
+        m.browseStatus.width = 920
+        if m.rowsMode
+            m.browseGrid.numRows = 1
+            m.browseGrid.translation = [128, 642]
+            m.browseFilterBar.translation = [1176, 556]
+            m.browseStatus.translation = [144, 568]
+        else
+            m.browseGrid.numRows = 2
+            m.browseGrid.translation = [128, 292]
+            m.browseFilterBar.translation = [1176, 230]
+            m.browseStatus.translation = [144, 224]
+        end if
+    end if
+    ' Only the customizable tabs use viewport-based paging. Kids and
+    ' libraries retain the existing three-row preload window.
+    m.browsePageSize = m.browseGrid.numColumns * 3
+    if custom then m.browsePageSize = m.browseGrid.numColumns * m.browseGrid.numRows
+    if m.rowsMode
+        m.browseHeroTitle.translation = [144, 174]
+        m.heroBadges.translation = [144, 244]
+        m.browseHeroOverview.translation = [144, 306]
+        m.browseHeroOverview.height = 160
+        m.browseHeroOverview.maxLines = 5
+    else
+        m.browseHeroTitle.translation = [144, 48]
+        m.heroBadges.translation = [144, 114]
+        m.browseHeroOverview.translation = [144, 162]
+        m.browseHeroOverview.height = 64
+        m.browseHeroOverview.maxLines = 2
     end if
 end sub
 
@@ -2000,6 +2279,8 @@ sub loadTab(tabKey as String)
     m.discoverBaseQuery = ""
     m.discoverDone = true
     m.discoverInflight = 0
+    m.discoverCache = {}
+    m.discoverRenderedPages = {}
     m.discoverSeenIds = {}
     resetLibraryPages()
     m.browseRows.content = CreateObject("roSGNode", "ContentNode")
@@ -2007,17 +2288,9 @@ sub loadTab(tabKey as String)
 
     ' Clear stale hero artwork and metadata from the previous tab immediately
     if activeIdx < m.tabTitles.Count()
-        m.browseHeroTitle.text = m.tabTitles[activeIdx]
+        clearBrowseHero(m.tabTitles[activeIdx])
     else
-        m.browseHeroTitle.text = "Triboon"
-    end if
-    setBadges(m.heroBadgeGroups, m.heroBadgeLabels, [])
-    m.browseHeroOverview.text = ""
-    m.pendingBackdropUrl = ""
-    if m.heroBackdropTimer <> invalid then m.heroBackdropTimer.control = "stop"
-    if m.browseBackdrop <> invalid
-        m.lastBackdropUrl = ""
-        m.browseBackdrop.uri = ""
+        clearBrowseHero("Triboon")
     end if
     isLiveTab = (tabKey = "livetv")
     if isLiveTab then clearLiveGuide()
@@ -2038,11 +2311,7 @@ sub loadTab(tabKey as String)
     m.browseRows.visible = (not isLiveTab and not isSearchTab and not isGridTab)
     if m.browseGrid <> invalid
         m.browseGrid.visible = (not isLiveTab and not isSearchTab and isGridTab)
-        if isGridTab
-            m.browseGrid.translation = [128, 292]
-        else
-            m.browseGrid.translation = [128, 258]
-        end if
+        applyBrowseDisplay(tabKey)
     end if
     if isGridTab then updateBrowseFilterBarVisuals(false)
     if tabKey <> "search" and m.activeView = "browse"
@@ -2058,8 +2327,7 @@ sub loadTab(tabKey as String)
         apiRequest("home_trending", "GET", "/api/tmdb/trending/all/day", invalid, true, 12)
         apiRequest("home_now_playing", "GET", "/api/tmdb/movie/now_playing", invalid, true, 12)
         apiRequest("home_on_air", "GET", "/api/tmdb/tv/on_the_air", invalid, true, 12)
-        apiRequest("home_movies", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
-        apiRequest("home_tv", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
+        loadHomePopular()
     else if tabKey = "watchlist"
         m.browseStatus.text = "Loading Watchlist..."
         apiRequest("tab_watchlist", "GET", "/api/watchlist", invalid, true, 12)
@@ -2172,6 +2440,8 @@ sub renderAccountTab()
         { title: "Switch Profile", action: "switch_profile", desc: "Switch to another profile on this Triboon account." },
         { title: skipLbl, action: "toggle_skip_picker", desc: "Skip the profile picker when opening Triboon on this Roku." },
         { title: "Customize Left Menu", action: "customize_menu", desc: "Reorder or hide items in the left sidebar (syncs across devices)." },
+        { title: "Display options", action: "display", desc: "Choose rows or a full-screen grid and show or hide backdrop art on this Roku." },
+        { title: "Original Language", action: "catalog_language", desc: catalogLanguageLabel() + " • Filter movie and TV recommendations on Home and Discover for this profile." },
         { title: "Change Server", action: "change_server", desc: "Connect this Roku to a different Triboon server address." },
         { title: "Sign Out", action: "sign_out", desc: "Sign out of this account on this Roku device." }
     ]
@@ -2540,11 +2810,13 @@ function watchlistProjection(rows as Object, showType as String, order as String
     return view
 end function
 
-' A Watchlist can hold 5,000 titles. Build at most eight rows of poster nodes per batch.
+' Keep the full Watchlist for sorting but build only one screen and a spare
+' row of content nodes per batch. MarkupGrid creates visible posters on demand.
 sub appendWatchlistBatch(gridRoot as Object)
     count = m.watchlistView.Count()
+    target = m.browsePageSize + m.browseGrid.numColumns
     added = 0
-    while m.watchlistCursor < count and added < 56
+    while m.watchlistCursor < count and added < 56 and added < target
         idx = m.watchlistCursor
         m.watchlistCursor = m.watchlistCursor + 1
         if appendWatchlistItemToParent(gridRoot, m.watchlistView[idx].row) then added = added + 1
@@ -2600,6 +2872,27 @@ sub addWatchlistRow(root as Object, rowTitle as String, rows as Dynamic)
     if added > 0 then root.appendChild(row)
 end sub
 
+function catalogLanguageQuery() as String
+    if m.catalogLanguage = "all" then return ""
+    return "&with_original_language=" + m.catalogLanguage
+end function
+
+sub loadHomePopular()
+    ' The unfiltered popular endpoints return only the first worldwide page.
+    if m.catalogLanguage = "all"
+        apiRequest("home_movies", "GET", "/api/tmdb/movie/popular", invalid, true, 12)
+        apiRequest("home_tv", "GET", "/api/tmdb/tv/popular", invalid, true, 12)
+    else
+        requestPopularByLanguage("home_movies", "home_tv")
+    end if
+end sub
+
+sub requestPopularByLanguage(movieTag as String, tvTag as String)
+    query = "?sort_by=popularity.desc&include_adult=false" + catalogLanguageQuery()
+    apiRequest(movieTag, "GET", "/api/tmdb/discover/movie" + query, invalid, true, 12)
+    apiRequest(tvTag, "GET", "/api/tmdb/discover/tv" + query, invalid, true, 12)
+end sub
+
 sub rebuildHomeRows()
     root = CreateObject("roSGNode", "ContentNode")
     if m.homeRowsCache.DoesExist("home_watch")
@@ -2626,22 +2919,21 @@ sub rebuildHomeRows()
         end for
     end if
     if m.homeRowsCache.DoesExist("home_trending")
-        addTmdbRow(root, "Trending Today", m.homeRowsCache["home_trending"], "")
+        addRecommendationRow(root, "Trending Today", m.homeRowsCache["home_trending"], "")
     end if
     if m.homeRowsCache.DoesExist("home_now_playing")
-        addTmdbRow(root, "New Movies", m.homeRowsCache["home_now_playing"], "movie")
+        addRecommendationRow(root, "New Movies", m.homeRowsCache["home_now_playing"], "movie")
     end if
     if m.homeRowsCache.DoesExist("home_on_air")
-        addTmdbRow(root, "Airing This Week", m.homeRowsCache["home_on_air"], "tv")
+        addRecommendationRow(root, "Airing This Week", m.homeRowsCache["home_on_air"], "tv")
     end if
     if m.homeRowsCache.DoesExist("home_movies")
-        addTmdbRow(root, "Popular Movies", m.homeRowsCache["home_movies"], "movie")
+        addRecommendationRow(root, "Popular Movies", m.homeRowsCache["home_movies"], "movie")
     end if
     if m.homeRowsCache.DoesExist("home_tv")
-        addTmdbRow(root, "Popular TV Shows", m.homeRowsCache["home_tv"], "tv")
+        addRecommendationRow(root, "Popular TV Shows", m.homeRowsCache["home_tv"], "tv")
     end if
-    m.browseStatus.text = ""
-    setBrowseContent(root)
+    setRecommendationContent(root, "home_")
 end sub
 
 function localPosterFor(it as Object) as String
@@ -2804,12 +3096,13 @@ sub loadDiscoverTab()
     newFrom = isoDateWithDayOffset(-150)
     soonFrom = isoDateWithDayOffset(1)
     soonTo = isoDateWithDayOffset(365)
-    apiRequest("disc_tab_" + seqStr + "_newm", "GET", "/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=" + newFrom + "&primary_release_date.lte=" + today, invalid, true, 12)
-    apiRequest("disc_tab_" + seqStr + "_newt", "GET", "/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=" + newFrom + "&first_air_date.lte=" + today, invalid, true, 12)
+    langQ = catalogLanguageQuery()
+    apiRequest("disc_tab_" + seqStr + "_newm", "GET", "/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=" + newFrom + "&primary_release_date.lte=" + today + langQ, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_newt", "GET", "/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=" + newFrom + "&first_air_date.lte=" + today + langQ, invalid, true, 12)
     apiRequest("disc_tab_" + seqStr + "_trend", "GET", "/api/tmdb/trending/all/week", invalid, true, 12)
-    apiRequest("disc_tab_" + seqStr + "_topm", "GET", "/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600", invalid, true, 12)
-    apiRequest("disc_tab_" + seqStr + "_topt", "GET", "/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250", invalid, true, 12)
-    apiRequest("disc_tab_" + seqStr + "_soonm", "GET", "/api/tmdb/discover/movie?sort_by=popularity.desc&primary_release_date.gte=" + soonFrom + "&primary_release_date.lte=" + soonTo, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_topm", "GET", "/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600" + langQ, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_topt", "GET", "/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250" + langQ, invalid, true, 12)
+    apiRequest("disc_tab_" + seqStr + "_soonm", "GET", "/api/tmdb/discover/movie?sort_by=popularity.desc&primary_release_date.gte=" + soonFrom + "&primary_release_date.lte=" + soonTo + langQ, invalid, true, 12)
 end sub
 
 sub handleDiscoverTabResponse(tag as String, res as Object)
@@ -2827,25 +3120,35 @@ sub rebuildDiscoverRows()
     root = CreateObject("roSGNode", "ContentNode")
     seen = {}
     if m.discoverTabCache.DoesExist("newm")
-        addTmdbRow(root, "New Movies", m.discoverTabCache["newm"], "movie", "all", seen)
+        addRecommendationRow(root, "New Movies", m.discoverTabCache["newm"], "movie", seen)
     end if
     if m.discoverTabCache.DoesExist("newt")
-        addTmdbRow(root, "New TV Shows", m.discoverTabCache["newt"], "tv", "all", seen)
+        addRecommendationRow(root, "New TV Shows", m.discoverTabCache["newt"], "tv", seen)
     end if
     if m.discoverTabCache.DoesExist("trend")
-        addTmdbRow(root, "Trending This Week", m.discoverTabCache["trend"], "", "all", seen)
+        addRecommendationRow(root, "Trending This Week", m.discoverTabCache["trend"], "", seen)
     end if
     if m.discoverTabCache.DoesExist("topm")
-        addTmdbRow(root, "Top Rated Movies", m.discoverTabCache["topm"], "movie", "all", seen)
+        addRecommendationRow(root, "Top Rated Movies", m.discoverTabCache["topm"], "movie", seen)
     end if
     if m.discoverTabCache.DoesExist("topt")
-        addTmdbRow(root, "Top Rated Series", m.discoverTabCache["topt"], "tv", "all", seen)
+        addRecommendationRow(root, "Top Rated Series", m.discoverTabCache["topt"], "tv", seen)
     end if
     if m.discoverTabCache.DoesExist("soonm")
-        addTmdbRow(root, "Coming Soon", m.discoverTabCache["soonm"], "movie", "all", seen)
+        addRecommendationRow(root, "Coming Soon", m.discoverTabCache["soonm"], "movie", seen)
     end if
-    if root.getChildCount() > 0 then m.browseStatus.text = ""
-    setBrowseContent(root)
+    if m.discoverTabCache.DoesExist("popularm")
+        addRecommendationRow(root, "Popular Movies", m.discoverTabCache["popularm"], "movie", seen)
+    end if
+    if m.discoverTabCache.DoesExist("populart")
+        addRecommendationRow(root, "Popular TV Shows", m.discoverTabCache["populart"], "tv", seen)
+    end if
+    prefix = "disc_tab_" + m.discoverTabSeq.ToStr() + "_"
+    if m.catalogLanguage <> "all" and root.getChildCount() = 0 and not m.discoverTabCache.DoesExist("triedPopular") and not pendingRecommendations(prefix)
+        m.discoverTabCache.triedPopular = true
+        requestPopularByLanguage(prefix + "popularm", prefix + "populart")
+    end if
+    setRecommendationContent(root, prefix)
 end sub
 
 sub loadCalendarTab()
@@ -3330,6 +3633,8 @@ end sub
 
 sub fetchMoreDiscoverPages(count = 2 as Integer)
     if m.discoverBaseQuery = "" or m.discoverDone or m.discoverInflight > 0 then return
+    ' A single TMDB page covers a 720p grid or the one-strip layout.
+    if m.browsePageSize <= 20 then count = 1
     if m.discoverNextPage > m.discoverMaxPages
         m.discoverDone = true
         return
@@ -3355,11 +3660,9 @@ sub appendReadyDiscoverGridItems(gridRoot as Object, tabKey as String)
     p = m.discoverStartPage
     while p < m.discoverNextPage
         ps = p.ToStr()
-        if not m.discoverCache.DoesExist(ps)
-            ' Preserve strict TMDB page ordering when pages arrive slightly out of order
-            exit while
-        end if
         if not m.discoverRenderedPages.DoesExist(ps)
+            ' Keep out-of-order replies only until the preceding page arrives.
+            if not m.discoverCache.DoesExist(ps) then exit while
             pageObj = m.discoverCache[ps]
             if pageObj <> invalid and pageObj.results <> invalid and type(pageObj.results) = "roArray"
                 for each it in pageObj.results
@@ -3367,10 +3670,16 @@ sub appendReadyDiscoverGridItems(gridRoot as Object, tabKey as String)
                 end for
             end if
             m.discoverRenderedPages[ps] = true
+            m.discoverCache.Delete(ps)
         end if
         p = p + 1
     end while
 end sub
+
+function emptyMovieOrShowCatalog() as Boolean
+    if m.activeTab <> "movies" and m.activeTab <> "tv" then return false
+    return not m.browseHasRows and m.discoverBaseQuery <> "" and m.discoverDone and m.discoverInflight = 0
+end function
 
 sub loadCatalogTabRows(tabKey as String)
     ensureTabFilter(tabKey)
@@ -3384,6 +3693,9 @@ sub loadCatalogTabRows(tabKey as String)
     m.discoverDone = false
     m.browseHasRows = false
     if m.browseGrid <> invalid then m.browseGrid.content = CreateObject("roSGNode", "ContentNode")
+    ' In-place filter changes bypass loadTab. Discard the previous selection
+    ' and its queued backdrop before waiting for the new query.
+    if tabKey = "movies" or tabKey = "tv" then clearBrowseHero(m.browseSectionLabel.text)
     updateBrowseFilterBarVisuals(false)
 
     m.discoverReqSeq = m.discoverReqSeq + 1
@@ -3428,7 +3740,7 @@ sub loadCatalogTabRows(tabKey as String)
     else
         m.browseStatus.text = "Loading Movies..."
     end if
-    ' Pre-fetch 2 pages (~36-40 posters = 5+ grid rows) right away, then auto-load up to page 25 on scroll
+    ' Request at most two pages up front, then load more as focus approaches the end.
     fetchMoreDiscoverPages(2)
 end sub
 
@@ -3463,6 +3775,10 @@ sub handleDiscoverCatalogRow(tag as String, res as Object)
         if res.data.results = invalid or res.data.results.Count() = 0
             m.discoverDone = true
         end if
+    else if m.activeTab = "movies" or m.activeTab = "tv"
+        ' Later pages cannot be appended past a missing page. Avoid fetching
+        ' the rest of the catalog just because the first request failed.
+        m.discoverDone = true
     end if
 
     ensureTabFilter(m.activeTab)
@@ -3490,13 +3806,19 @@ sub handleDiscoverCatalogRow(tag as String, res as Object)
                 focusActiveBrowseContent()
             end if
         end if
-    else if m.discoverCache.DoesExist("1") and m.discoverInflight = 0 and m.discoverDone
+    else if m.discoverRenderedPages.DoesExist("1") and m.discoverInflight = 0 and m.discoverDone and not emptyMovieOrShowCatalog()
         m.browseStatus.text = "No matching titles for this filter. Press UP to change Genre, Sort, or Status."
     end if
 
-    ' Auto-fill at least 3 rows (21 posters) when a status filter (e.g. Unwatched) thins out early pages
-    if totalCount < 21 and not m.discoverDone and m.discoverInflight = 0
+    ' Fill the viewport when a watch-status filter thins out early pages.
+    if totalCount < m.browsePageSize and not m.discoverDone and m.discoverInflight = 0
         fetchMoreDiscoverPages(2)
+    end if
+    ' The page limit can also finish a query without another callback.
+    if emptyMovieOrShowCatalog()
+        m.browseStatus.text = "No matches. Change Genre, Sort or Status."
+        if not m.discoverRenderedPages.DoesExist("1") then m.browseStatus.text = "Could not load titles. Change a filter to retry."
+        if canFocusBrowseAfterLoad() then focusActiveBrowseContent()
     end if
 end sub
 
@@ -3831,6 +4153,52 @@ function appendTmdbItemToParent(parent as Object, it as Object, defaultType as S
     })
     return true
 end function
+
+function pendingRecommendations(prefix as String) as Boolean
+    ' Library metadata and artwork tasks do not necessarily trigger a shelf repaint.
+    if prefix = "home_"
+        for each key in ["home_trending", "home_now_playing", "home_on_air", "home_movies", "home_tv"]
+            if m.pendingTasks.DoesExist(key) then return true
+        end for
+        return false
+    end if
+    for each tag in m.pendingTasks.Keys()
+        if Left(tag, Len(prefix)) = prefix then return true
+    end for
+    return false
+end function
+
+sub setRecommendationContent(root as Object, prefix as String)
+    if root.getChildCount() = 0 and m.browseHasRows
+        m.browseHasRows = false
+        if prefix = "home_" then clearBrowseHero("Home") else clearBrowseHero("Discover")
+    end if
+    if root.getChildCount() > 0 or prefix = "home_" then m.browseStatus.text = ""
+    if root.getChildCount() = 0 and m.catalogLanguage <> "all"
+        if pendingRecommendations(prefix)
+            m.browseStatus.text = "Loading recommendations..."
+        else
+            m.browseStatus.text = "No matches for " + catalogLanguageLabel() + ". Change Original Language in Account."
+        end if
+    end if
+    setBrowseContent(root)
+end sub
+
+' Keep the raw pages for profile refreshes. Only recommendations are filtered,
+' before deduplication and independently of the selected audio or subtitles.
+sub addRecommendationRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String, seenIds = invalid as Dynamic)
+    if m.catalogLanguage <> "all"
+        if pageObj = invalid or type(pageObj.results) <> "roArray" then return
+        matches = []
+        for each it in pageObj.results
+            if type(it) = "roAssociativeArray" and it.original_language <> invalid and LCase(it.original_language.ToStr().Trim()) = m.catalogLanguage
+                matches.Push(it)
+            end if
+        end for
+        pageObj = { results: matches }
+    end if
+    addTmdbRow(root, rowTitle, pageObj, defaultType, "all", seenIds)
+end sub
 
 sub addTmdbRow(root as Object, rowTitle as String, pageObj as Dynamic, defaultType as String, watchFilter = "all" as String, seenIds = invalid as Dynamic)
     if pageObj = invalid or pageObj.results = invalid or type(pageObj.results) <> "roArray" then return
@@ -4912,25 +5280,26 @@ sub onBrowseGridItemFocused()
     if idx < 0 or idx >= totalItems then return
     item = m.browseGrid.content.getChild(idx)
     if item <> invalid then applyBrowseHeroItem(item)
-    ' Trigger next pages smoothly when within 3 rows (21 posters) of the bottom of the grid
+    ' Prefetch within one screen of the end on the customizable tabs.
+    nearEnd = (idx >= totalItems - m.browsePageSize)
     if m.activeTab = "watchlist"
-        if idx >= totalItems - 21 and m.watchlistCursor < m.watchlistView.Count()
+        if nearEnd and m.watchlistCursor < m.watchlistView.Count()
             appendWatchlistBatch(m.browseGrid.content)
         end if
     else if Left(m.activeTab, 4) = "lib:" and m.libViewHasMore and not m.libViewLoading
-        if idx >= totalItems - 21
+        if nearEnd
             m.libViewEmptyPages = 0
             loadLibraryTabRows(m.activeTab, m.libViewNextOffset)
         end if
     else if isCatalogTabKey(m.activeTab) and m.discoverBaseQuery <> "" and not m.discoverDone and m.discoverInflight = 0
-        if idx >= totalItems - 21
+        if nearEnd
             fetchMoreDiscoverPages(2)
         end if
     end if
 end sub
 
 sub onHeroBackdropTick()
-    if m.browseBackdrop = invalid then return
+    if m.browseBackdrop = invalid or not m.browseBackdrop.visible then return
     bgUrl = m.pendingBackdropUrl
     if bgUrl <> m.lastBackdropUrl
         m.lastBackdropUrl = bgUrl
@@ -4942,7 +5311,7 @@ sub onHeroBackdropTick()
 end sub
 
 sub onBrowseBackdropLoadStatus()
-    if m.browseBackdrop = invalid or m.backdropFadeAnim = invalid then return
+    if m.browseBackdrop = invalid or not m.browseBackdrop.visible or m.backdropFadeAnim = invalid then return
     if m.browseBackdrop.loadStatus = "ready" and m.browseBackdrop.uri <> ""
         m.backdropFadeAnim.control = "start"
     end if
@@ -4950,6 +5319,12 @@ end sub
 
 sub applyBrowseHeroItem(item as Object)
     m.browseHeroTitle.text = item.title
+    if m.browseHeroOverview.visible then updateBrowseHeroDetails(item)
+    if m.browseBackdrop = invalid or not m.browseBackdrop.visible then return
+    queueBrowseBackdrop(item)
+end sub
+
+sub updateBrowseHeroDetails(item as Object)
     kind = ""
     if item.HasField("itemKind") and item.itemKind <> invalid then kind = item.itemKind.ToStr()
     badgeParts = []
@@ -5015,8 +5390,10 @@ sub applyBrowseHeroItem(item as Object)
     else
         m.epgReqKey = ""
     end if
-    setFormattedDescription(m.browseHeroOverview, ov, 58, 2)
+    setFormattedDescription(m.browseHeroOverview, ov, 58, m.browseHeroOverview.maxLines)
+end sub
 
+sub queueBrowseBackdrop(item as Object)
     ' Debounce full-bleed backdrop image fetches by 140ms so rapid D-pad scrolling stays butter-smooth at 60fps
     bgUrl = ""
     if item.HasField("backdropUrl") and item.backdropUrl <> invalid and item.backdropUrl.ToStr() <> ""
@@ -5078,6 +5455,10 @@ sub openBrowseItem(item as Object)
     if kind = "account_action"
         if item.actionId = "customize_menu"
             openMenuEditor("account")
+        else if item.actionId = "display"
+            openMenuEditor("display")
+        else if item.actionId = "catalog_language"
+            openMenuEditor("catalog_language")
         else if item.actionId = "switch_profile"
             if m.currentUser <> invalid and m.currentUser.profiles <> invalid
                 m.profileProof = ""
@@ -9480,6 +9861,15 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
     end if
 
     if m.menuEditorOpen
+        if m.menuEditorReturnTo = "display"
+            if key = "back" then closeMenuEditor()
+            return key <> "up" and key <> "down" and key <> "OK"
+        end if
+        if m.menuEditorReturnTo = "catalog_language"
+            if key = "back" then closeMenuEditor()
+            if key = "options" then chooseCatalogLanguage("all")
+            return key <> "up" and key <> "down" and key <> "OK"
+        end if
         if key = "left"
             moveMenuEditorItem(-1)
             return true
@@ -9674,7 +10064,7 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
                     updateBrowseFilterBarVisuals(true)
                     return true
                 end if
-                if key = "back" and m.activeTab = "watchlist" and not m.browseHasRows
+                if key = "back" and ((m.activeTab = "watchlist" and not m.browseHasRows) or emptyMovieOrShowCatalog())
                     m.navBar.setFocus(true)
                     updateNavBarVisuals(true)
                     return true

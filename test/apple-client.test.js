@@ -55,6 +55,113 @@ function loadAppleBridge({ origin = 'https://triboon.example', bootstrap = {} } 
   return { bridge: windowObj.TriboonTV, windowObj, posted, callbacks };
 }
 
+test('iOS Next keeps the player presented while replacing the request and retiring old controls', () => {
+  const shell = read('clients/apple/Sources/iOS/TriboonIOSApp.swift');
+  const player = read('clients/apple/Sources/iOS/ApplePlayerView.swift');
+  const { windowObj, callbacks, posted } = loadAppleBridge();
+  windowObj.__triboonApplePlayerEvent({ type: 'next_episode', position: 46, duration: 2016, playbackToken: 8 });
+  assert.deepEqual(callbacks, [['next_episode', 46, 2016, 8]]);
+  assert.equal(posted.length, 0, 'Next must not also issue a close control');
+
+  // An item-bound cover writes nil through the binding when the old episode disappears.
+  assert.doesNotMatch(shell, /fullScreenCover\(item:\s*\$session\.activePlayback/);
+  assert.match(shell, /fullScreenCover\(isPresented: playerPresented, onDismiss:[\s\S]*?session\.hasUnclosedPlayback[\s\S]*?session\.closeActivePlayback\(ended: false, notifyWeb: true\)/);
+  assert.match(shell, /get: \{ session\.activePlayback != nil \}/);
+  assert.match(shell, /!session\.isPiPActive,\s*session\.activePlayback\?\.id == presentedID/);
+  assert.match(shell, /struct IOSPlaybackSurface: View[\s\S]*?@ObservedObject var session:[\s\S]*?if let request = session\.activePlayback[\s\S]*?ApplePlayerView\(session: session, request: request\)/);
+  assert.match(player, /onChange\(of: request\.id\)[\s\S]*?activeSheet = nil[\s\S]*?embeddedAudioTracks = \[\][\s\S]*?embeddedSubTracks = \[\]/);
+  assert.match(player, /await \(aud, sub\)\s+guard session\.activePlayback\?\.id == request\.id else \{ return \}/);
+});
+
+test('iOS Next uses the actual successor, even across seasons and beyond the menu limit', () => {
+  const { bridge, posted } = loadAppleBridge();
+  const row = (tag, index, current = false) => ({ tag, index, current });
+  const choices = (episodes) => {
+    bridge.updateEpisodeChoices(JSON.stringify({ episodes }));
+    return posted.at(-1).payload;
+  };
+  const last = row('S01E02', 1, true);
+  const finale = [row('S01E01', 0), last];
+  assert.equal(choices(finale).hasNext, false);
+  assert.equal(choices([...finale, row('S01E02', 2)]).hasNext, false, 'another encode is not a successor');
+  assert.equal(choices([...finale, row('S02E01', 2)]).hasNext, true);
+  assert.equal(choices([...finale, { ...row('S02E01', 2), upcoming: true }]).hasNext, false);
+  assert.equal(choices([]).hasNext, undefined, 'a pending episode lookup is not proof of a finale');
+  const large = choices(Array.from({ length: 81 }, (_, i) => row('S01E' + (i + 1), i, i === 79)));
+  assert.equal(large.episodes.length, 80);
+  assert.equal(large.hasNext, true);
+  bridge.playVideo({ url: '/api/stream/2', hasNext: true, episodeChoices: finale, playbackToken: 9 });
+  assert.equal(posted.at(-1).payload.hasNext, false);
+  bridge.nativeNextRefused('No next episode', '9');
+  assert.equal(posted.at(-1).command, 'player_toast', 'a late refusal must keep the current video open');
+  assert.equal(posted.at(-1).payload.playbackToken, 9);
+  assert.ok(!posted.some(m => m.command === 'control' && m.payload.action === 'close'));
+});
+
+test('tvOS checkpoints only the rendered request and refreshes the final position after Stop', () => {
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const player = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const app = read('clients/apple/Sources/tvOS/TriboonTVApp.swift');
+  const save = state.slice(state.indexOf('private func canSavePosition'), state.indexOf('func stopPlayback('));
+  assert.match(save, /!request\.isLive, pos\.isFinite, pos >= 5/);
+  assert.match(save, /playback\.currentRequest\?\.id == request\.id,\s*playback\.hasStartedRendering/);
+  assert.match(save, /playback\.hasSeeked \|\| pos > max\(request\.startSeconds, request\.startOffset\)/);
+  assert.match(save, /!playback\.hasReachedEnd[\s\S]*abs\(pos - lastCheckpointPosition\) >= 0\.5[\s\S]*refresh: false/);
+  const stop = state.slice(state.indexOf('func stopPlayback('), state.indexOf('private func drainPlayedSeconds'));
+  assert.match(stop, /let shouldSave = saveProgress && !alreadyFinished[\s\S]*?canSavePosition[\s\S]*?playback\.stop\(notify: false\)[\s\S]*?if shouldSave[\s\S]*?refresh: true/);
+  assert.match(state, /watchRevision == watchReadRevision[\s\S]*?applyWatchRows\(rows\)/);
+  assert.match(state, /revision == watchReadRevision, !Task\.isCancelled[\s\S]*?applyWatchRows\(rows\)/);
+  assert.match(state, /await saveTask\.value[\s\S]*?self\.profileEpoch == epoch[\s\S]*?await self\.refreshWatchRows\(\)/);
+  assert.match(player, /!playback\.isBuffering && appState\.activePlayback\?\.id == request\.id\s*\{\s*appState\.checkpointPlayback\(\)/);
+  assert.match(player, /showOSD && !showLoader \{\s*appState\.checkpointPlayback\(\)\s*hideOSD\(\)/);
+  assert.match(app, /oldPhase == \.active && newPhase != \.active \{\s*appState\.checkpointPlayback\(\)/);
+  assert.match(app, /!appState\.isLivePiP && !appState\.isPlayerFullScreen && appState\.activePlayback != nil/);
+});
+
+test('tvOS Up Next follows the media clock and waits for AVPlayer to finish', () => {
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const preview = state.slice(state.indexOf('private func updateSkipAndUpNext('), state.indexOf('// MARK: - Presence & Activity Heartbeats'));
+  assert.match(preview, /let remaining = dur - pos[\s\S]*?remaining <= 25[\s\S]*?Int\(remaining\.rounded\(\.up\)\)[\s\S]*?: nil/);
+  assert.match(preview, /upNextCountdown = preview/);
+  assert.doesNotMatch(preview, /playNextEpisodeNow|start\w*Countdown\(|Task\.sleep/);
+  const callbacks = state.slice(state.indexOf('playback.onEnded = {'), state.indexOf('playback.onError = {'));
+  assert.match(callbacks, /watched: true[\s\S]*?!self\.upNextDismissed[\s\S]*?self\.upNextCountdown != nil[\s\S]*?self\.playNextEpisodeNow\(\)[\s\S]*?self\.startPostPlaybackCountdown\(seconds: 8\)/);
+  const fallback = state.slice(state.indexOf('private func startPostPlaybackCountdown('), state.indexOf('private func skipSegmentKey('));
+  assert.match(fallback, /guard playback\.hasReachedEnd[\s\S]*?self\.activePlayback\?\.id == requestID[\s\S]*?guard self\.playback\.hasReachedEnd else[\s\S]*?return[\s\S]*?self\.playNextEpisodeNow\(\)/);
+});
+
+test('tvOS Up Next displays the seek bar clock without waiting for a progress report', () => {
+  const view = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const clock = view.slice(view.indexOf('private var displayedUpNextCountdown:'), view.indexOf('private var showLoader:'));
+  assert.match(clock, /guard let countdown = appState\.upNextCountdown else \{ return nil \}/);
+  assert.match(clock, /if playback\.hasReachedEnd \{ return countdown \}/);
+  assert.match(clock, /playback\.totalDurationSeconds\.rounded\(\) - playback\.currentSeconds\.rounded\(\)/);
+  assert.match(clock, /remaining\.isFinite[\s\S]*?remaining <= 25 else \{ return nil \}/);
+  assert.doesNotMatch(clock, /seekBarDurationSeconds|Task\.sleep|Timer|saveWatchProgress/);
+  assert.match(view, /let countdown = displayedUpNextCountdown,[\s\S]*?tvUpNextCard\(/);
+  assert.match(view, /else if displayedUpNextCountdown != nil \{\s*appState\.dismissUpNext\(\)/);
+});
+
+test('tvOS local Next uses the selected library file and retains the player across replacements', () => {
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const client = read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/TriboonAPIClient.swift');
+  const detail = read('clients/apple/Sources/tvOS/TVDetailView.swift');
+  const view = read('clients/apple/Sources/tvOS/TVPlayerView.swift');
+  const local = state.slice(state.indexOf('func playLocalItem('), state.indexOf('private func beginActiveVODPlayback('));
+  assert.match(detail, /localEpisodesBySeason\.values\.flatMap[\s\S]*?playLocalItem\([\s\S]*?episodes: episodes/);
+  assert.match(local, /api\.playLocal[\s\S]*?self\.activePlayback\?\.id == replacing[\s\S]*?stopPlayback\(keepingPlayerOpen: true\)/);
+  assert.match(local, /beginActiveVODPlayback\([\s\S]*?api\.localEpisodeForPlayback[\s\S]*?api\.fetchShowEpisodes[\s\S]*?self\.activePlayback\?\.id == req\.id[\s\S]*?setLocalQueue/);
+  assert.match(client, /func localEpisodeForPlayback[\s\S]*?URLQueryItem\(name: "_pf"[\s\S]*?row\.resumeKey\(libId: libId\) == item\.resumeKey\(libId: libId\)/);
+  assert.match(state, /if let queue = ctx\.localQueue[\s\S]*?request\.watchMeta\?\.libId[\s\S]*?await playLocalItem\([\s\S]*?episodes: queue\.items, replacing: requestID\s*\)\s*return/);
+  assert.match(state, /func episodeResumeRow[\s\S]*?watchRow\(forKey: key\), row\.isResumable else \{ return nil \}/);
+  const change = state.slice(state.indexOf('func playEpisodeFromPlayer('), state.indexOf('func playNextEpisodeNow('));
+  assert.match(change, /episodeResumeRow\(forKey: item\.resumeKey\(libId: libId\)\)[\s\S]*?await playLocalItem/);
+  assert.match(change, /episodeResumeRow\(forKey: "tmdb:tv:[\s\S]*?await playCatalogEpisode/);
+  assert.strictEqual((change.match(/resumeAt: resume\?\.position \?\? 0,\s*startFraction: resume\?\.resumeFraction \?\? 0/g) || []).length, 2);
+  assert.match(view, /playEpisodeFromPlayer\(ep, requestID: request\.id\)/);
+  assert.match(view, /tvUpNextCard\(season: nextEp\.seasonNumber \?\? seasonNum/);
+});
+
 test('Apple client: project.yml versions and Info.plist preservation stay aligned with package.json', () => {
   const pkg = JSON.parse(read('package.json'));
   const yml = read('clients/apple/project.yml');
@@ -227,6 +334,48 @@ test('Apple client: web/index.html wires AVPlayer HLS handoff, hides APK/EXE dow
   assert.match(tvHome, /appState\.setTextSize\(code\)/);
   assert.match(tvTheme, /var posterWidth: CGFloat = 240/);
   assert.match(tvApp, /\.dynamicTypeSize\(appState\.dynamicTypeSize\)/);
+});
+
+test('tvOS keeps Watchlist and Movies & TV Shows layouts local to the TV with optional focused artwork', () => {
+  const home = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const browse = read('clients/apple/Sources/tvOS/TVBrowsePosters.swift');
+  const watchlist = home.slice(home.indexOf('private struct TVWatchlistTab:'), home.indexOf('private struct TVCatalogGridTab:'));
+  const catalog = home.slice(home.indexOf('private struct TVCatalogGridTab:'), home.indexOf('private struct TVSingleLibraryTab:'));
+  assert.match(home, /private var displayPane[\s\S]*TVBrowseSettings\(\)/);
+  assert.match(browse, /@AppStorage\("triboon\.tv\.watchlistLayout"\) var watchlist: TVBrowseLayout = \.grid/);
+  assert.match(browse, /@AppStorage\("triboon\.tv\.catalogLayout"\) var catalog: TVBrowseLayout = \.grid/);
+  assert.match(browse, /@AppStorage\("triboon\.tv\.browseBackdrop"\) var showBackdrop = false/);
+  assert.match(browse, /layoutChoice\("Movies & TV Shows", selection: browse\.\$catalog\)/);
+  assert.match(watchlist, /TVBrowsePosters\(.+items: items, layout: browse\.watchlist,/);
+  assert.match(watchlist, /rows = await verify\(candidates\)[\s\S]*items = selection\.apply\(to: rows\)/);
+  assert.match(catalog, /TVBrowsePosters\(.+items: deduped, layout: browse\.catalog,[\s\S]*loadNextPage: loadNextPage/);
+  assert.match(browse, /if layout == \.grid[\s\S]*LazyVGrid[\s\S]*preview\(current\)[\s\S]*LazyHStack/);
+  assert.match(browse, /if showBackdrop, let url = current\?\.backdropURL[\s\S]*TVBrowseArtwork\(url: url\)/);
+  assert.match(browse, /\.task\(id: url\)[\s\S]*!Task\.isCancelled[\s\S]*settledURL = url/);
+  assert.match(browse, /onFocus: \{ lastFocusedItemId = entry\.id \}/);
+  assert.match(browse, /\.prefersDefaultFocus\(lastFocusedItemId == entry\.id/);
+  assert.match(browse, /nearEnd\.contains\(entry\.id\) \{ loadNextPage\?\(\)/);
+});
+
+test('tvOS sizes poster columns to the content viewport and fetches grid images only in view', () => {
+  const browse = read('clients/apple/Sources/tvOS/TVBrowsePosters.swift');
+  const theme = read('clients/apple/Sources/tvOS/TVTheme.swift');
+  const image = theme.slice(theme.indexOf('private struct TVGridPosterImage:'), theme.indexOf('struct TVPosterCard:'));
+  assert.match(browse, /TVBrowseGrid\(viewport: viewport\.size\.width, preferredWidth: appState\.posterWidth, scale: displayScale\)/);
+  assert.match(browse, /GridItem\(\.fixed\(width\), spacing: Self\.gap\), count: count/);
+  assert.match(browse, /LazyVGrid\(columns: grid\.columns[\s\S]*posters\(grid: grid\)/);
+  assert.match(browse, /LazyHStack\(spacing: 22\) \{\s*posters\(\)/);
+  assert.match(browse, /grid\?\.columns\.count \?\? 6/);
+  assert.match(browse, /gridPixelSize: grid\?\.maxPixelSize/);
+  assert.match(browse, /posterWidth: grid\?\.posterWidth \?\? appState\.posterWidth/);
+  // Rail expansion changes the fitted cell width, but must retain the same URL and decode cache key.
+  assert.match(browse, /let target = preferredWidth \* [^\n]*density/);
+  assert.match(browse, /let pixels = ceil\(target \* density \* 1\.035\)/);
+  assert.match(browse, /maxPixelSize = min\(750, ceil\(pixels \* 1\.5\)\)/);
+  assert.match(browse, /sourceSize = pixels <= 342 \? "w342" : "w500"/);
+  assert.match(theme, /if let gridPixelSize \{\s*TVGridPosterImage\(/);
+  assert.match(image, /if visible \{\s*TVCachedAsyncImage\(/);
+  assert.match(image, /onGeometryChange\(for: Bool\.self\)[\s\S]*bounds\(of: \.scrollView\)[\s\S]*viewport\.intersects/);
 });
 
 test('Apple client audit regressions: API payload parity, AVPlayer fail-to-end, WebView dismantle, debounce, and task cancellation', () => {
@@ -554,7 +703,7 @@ test('Apple audit Round 3: parental PIN fail-closed, per-profile admin/_pf matur
   assert.match(tvHome, /Text\("Audiobooks"\)/);
   assert.match(tvHome, /Text\("Music"\)/);
   assert.match(tvHome, /railFocusScope/);
-  assert.match(tvHome, /lastFocusedItemId/);
+  assert.match(read('clients/apple/Sources/tvOS/TVBrowsePosters.swift'), /lastFocusedItemId/);
   assert.match(tvHome, /loadMoreItems\(\)/);
   assert.match(tvDetail, /struct TVLocalDetailSource/);
   assert.match(tvDetail, /init\(appState: TVAppState, localLibId: String, localItem: LocalItem\)/);

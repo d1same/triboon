@@ -102,6 +102,44 @@ private final class CatalogFixture: URLProtocol {
 }
 
 final class TriboonCoreTests: XCTestCase {
+    func testOriginalLanguageFiltersTMDBMoviesAndShowsIndependentlyOfDubs() throws {
+        let json = """
+        [
+          {"id":1,"title":"A","original_language":"fa","spoken_languages":[{"iso_639_1":"en"}]},
+          {"id":2,"name":"B","original_language":"el"},
+          {"id":3,"title":"C","original_language":"en"},
+          {"id":4,"name":"D"},
+          {"id":5,"title":"E","original_language":null}
+        ]
+        """
+        let titles = try JSONDecoder().decode([TMDBTitle].self, from: Data(json.utf8))
+            .map { $0.withMediaType($0.isTV ? "tv" : "movie") }
+        XCTAssertEqual(CatalogLanguage(" FA ").matching(titles).map(\.id), [1])
+        XCTAssertEqual(CatalogLanguage("el").matching(titles).map(\.id), [2])
+        XCTAssertEqual(CatalogLanguage("en").matching(titles).map(\.id), [3])
+        XCTAssertEqual(CatalogLanguage("all").matching(titles), titles)
+        XCTAssertEqual(CatalogLanguage(nil).matching(titles), titles)
+        XCTAssertEqual(CatalogLanguage("fa").label, "Persian")
+        XCTAssertEqual(CatalogLanguage("el").label, "Greek")
+    }
+
+    func testCatalogLanguageDoesNotAlterDefaultRequestsOrAllowQueryInjection() {
+        let initial = CatalogLanguage(nil)
+        XCTAssertEqual(initial.label, "All languages")
+        XCTAssertEqual(initial.discoverSuffix(), "")
+        XCTAssertEqual(initial.discoverSuffix(topRated: true), "&with_original_language=en")
+        let greek = CatalogLanguage("el")
+        XCTAssertEqual(greek.discoverSuffix(), "&with_original_language=el")
+        XCTAssertEqual(greek.discoverSuffix(topRated: true), "&with_original_language=el")
+        let other = CatalogLanguage("sw")
+        XCTAssertEqual(other.code, "sw")
+        XCTAssertTrue(other.choices.contains(other))
+        XCTAssertEqual(Set(greek.choices).count, greek.choices.count)
+        for invalid in ["", "all", "eng", "12", "en&include_adult=true", "fa-IR", "éé", "a?"] {
+            XCTAssertTrue(CatalogLanguage(invalid).isAll)
+        }
+    }
+
     func testSearchToSourcesPrepareAndPlayPreservesSeriesIdentity() async throws {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [CatalogFixture.self]
@@ -635,6 +673,71 @@ final class TriboonCoreTests: XCTestCase {
         for _ in 0..<40 where dropped != nil { try await Task.sleep(nanoseconds: 25_000_000) }
         XCTAssertNil(dropped)
         withExtendedLifetime(coordinator) {}
+    }
+
+    func testFileSubtitleRequestsFollowTheTitleClockOnlyForGrowingTracks() throws {
+        let address = try XCTUnwrap(URL(string: "https://tv.example.com/api/filesub/abc/0?t=example&at=1"))
+        var window = try XCTUnwrap(FileSubtitleWindow(address))
+        func positions(_ url: URL?) -> [Double] {
+            guard let url else { return [] }
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first(where: { $0.name == "t" })?.value, "example")
+            return items.filter { $0.name == "at" }.compactMap { Double($0.value ?? "") }
+        }
+        XCTAssertNil(window.request(at: .nan))
+        XCTAssertEqual(positions(window.request(at: 23.6)), [24])
+        XCTAssertNil(window.request(at: 23.6), "paused")
+        XCTAssertNil(window.request(at: 26), "do not request on every tick")
+        XCTAssertNil(window.request(at: 37, loadedThrough: 94))
+        XCTAssertEqual(positions(window.request(at: 81, loadedThrough: 94)), [81])
+        XCTAssertEqual(positions(window.request(at: 430, seeking: true)), [430])
+        XCTAssertEqual(positions(window.request(at: 12, loadedThrough: 500, seeking: true)), [12])
+        for path in ["releasesub/abc/l0", "subtitle/abc/1", "ossubs/abc"] {
+            XCTAssertNil(FileSubtitleWindow(try XCTUnwrap(URL(string: "https://tv.example.com/api/\(path)"))))
+        }
+    }
+
+    func testLocalEpisodeQueueStaysInShowAndSkipsAlternateFiles() throws {
+        func ep(_ idx: Int, _ s: Int, _ e: Int, show: Int = 0, lib: String = "a") -> LocalItem {
+            LocalItem(idx: idx, showIdx: show, kind: "episode", title: "Series", s: s, e: e, libraryId: lib)
+        }
+        let selected = ep(4, 1, 1)
+        let second = ep(5, 1, 2)
+        let last = ep(6, 2, 1)
+        let rows = [last, ep(8, 1, 2), ep(9, 0, 1), ep(2, 1, 1), second, selected,
+                    selected, ep(10, 1, 3, show: 7), ep(11, 1, 4, lib: "b")]
+        let queue = try XCTUnwrap(LocalEpisodeQueue(current: selected, episodes: rows))
+        XCTAssertEqual(queue.items.map(\.idx), [9, 4, 5, 6])
+        XCTAssertEqual(queue.next, second)
+        XCTAssertEqual(LocalEpisodeQueue(current: second, episodes: rows)?.next, last)
+        XCTAssertNil(try XCTUnwrap(LocalEpisodeQueue(current: last, episodes: rows)).next)
+        XCTAssertNil(LocalEpisodeQueue(current: ep(55, 1, 1), episodes: rows))
+        XCTAssertNil(LocalEpisodeQueue(current: selected, episodes: []))
+    }
+
+    @MainActor
+    func testEpisodeReplacementKeepsTheSurfaceAndIgnoresTheOldEndEvent() async throws {
+        let coordinator = TriboonPlaybackCoordinator()
+        let layer = AVPlayerLayer()
+        coordinator.attachVideoLayer(layer)
+        defer { coordinator.stop(notify: false) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let first = TriboonPlaybackRequest(title: "E1", candidateURLs: [folder.appendingPathComponent("e1.mp4")], playbackToken: 8)
+        let second = TriboonPlaybackRequest(title: "E2", candidateURLs: [folder.appendingPathComponent("e2.mp4")], playbackToken: 9)
+        var ended: [Int] = []
+        coordinator.onEnded = { _, _, token in ended.append(token) }
+        coordinator.load(first)
+        let oldItem = try XCTUnwrap(coordinator.player.currentItem)
+        coordinator.load(second)
+        let newItem = try XCTUnwrap(coordinator.player.currentItem)
+        XCTAssertFalse(oldItem === newItem)
+        XCTAssertTrue(layer.player === coordinator.player)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: oldItem)
+        XCTAssertTrue(ended.isEmpty)
+        XCTAssertEqual(coordinator.currentRequest?.id, second.id)
+        XCTAssertFalse(coordinator.hasReachedEnd)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: newItem)
+        XCTAssertEqual(ended, [9])
     }
 
     func testGrowingHLSWindowIsNotTitleDuration() throws {

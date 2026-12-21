@@ -31,7 +31,15 @@ sub onItemContentChanged()
         m.boundItem = invalid
     end if
     item = m.top.itemContent
-    if item = invalid then return
+    if item = invalid
+        ' A recycled tile should not keep the old title or its artwork alive.
+        m.poster.uri = ""
+        m.titleLabel.text = ""
+        m.watchedBadge.visible = false
+        m.progressTrack.visible = false
+        m.progressFill.visible = false
+        return
+    end if
     m.boundItem = item
     if item.HasField("isWatched")
         item.observeField("isWatched", "onWatchedChanged")

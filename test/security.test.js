@@ -1468,6 +1468,70 @@ test('libraries v2: kinds, edit, folder scan, and Range-served local playback', 
   assert.strictEqual(mounted.body.toString(), 'VIDEO');
 });
 
+test('local subtitles: match only this video, preserve cached probes and read text on selection', async (t) => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'triboon-local-captions-'));
+  const saved = srv.settings.get();
+  let libId;
+  t.after(async () => {
+    try {
+      if (libId) await httpJson(srv.port, 'DELETE', '/api/libraries/' + libId, null, admin);
+    } finally {
+      srv.settings.set(saved);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // Other tests use the same admin and may have explicitly turned built-ins off.
+  srv.settings.set({ ...saved, builtInSubtitlesEnabled: true });
+  const stem = 'Series.S01E01';
+  const write = (name, body) => fs.writeFileSync(path.join(dir, name), body);
+  const cue = (text) => '1\n00:00:02,000 --> 00:00:05,000\n' + text + '\n';
+  write(stem + '.mkv', 'local video');
+  write(stem + '.en.srt', cue('First episode'));
+  write(stem + '.fa.forced.SRT', cue('سلام'));
+  write(stem + '.el.sdh.vtt', 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nΓεια\n');
+  write('Series.S01E02.en.srt', cue('Other episode'));
+  write('Series.S01E010.en.srt', cue('Prefix collision'));
+  write(stem + '.S01E02.en.srt', cue('Another cut'));
+  write(stem + '.es.srt', '');
+  fs.mkdirSync(path.join(dir, stem + '.it.srt'));
+  const large = path.join(dir, stem + '.fr.srt');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 9 * 1024 * 1024);
+  try { fs.symlinkSync(path.join(dir, 'Series.S01E02.en.srt'), path.join(dir, stem + '.de.srt')); }
+  catch (err) { if (err.code !== 'EPERM') throw err; }
+  const made = await httpJson(srv.port, 'POST', '/api/libraries', { name: 'Caption check', kind: 'sports', path: dir }, admin);
+  assert.strictEqual(made.status, 200);
+  libId = made.json.id;
+  assert.strictEqual((await runScan(made.json.id)).status, 200);
+  const play = (await httpJson(srv.port, 'POST', '/api/local/' + made.json.id + '/0/play', { caps: {} }, admin)).json;
+  const file = srv.mounts.get(play.id);
+  assert.ok(file && !file._releaseSubCache && !file.releaseSubs?.length, 'playback starts without scanning captions');
+  file._tracks = { available: true, audio: [{ lang: 'eng' }], subs: [], releaseSubs: [] };
+  const list = async () => (await httpJson(srv.port, 'GET', play.tracksUrl, null, admin)).json;
+  const [a, b] = await Promise.all([list(), list()]);
+  assert.deepStrictEqual(a.releaseSubs.map(s => s.lang).sort(), ['ell', 'eng', 'fas']);
+  assert.deepStrictEqual(b.releaseSubs, a.releaseSubs);
+  assert.strictEqual(a.audio.length, 1);
+  assert.ok(a.releaseSubs.some(s => s.lang === 'fas' && s.forced));
+  assert.ok(a.releaseSubs.some(s => s.lang === 'ell' && s.sdh));
+  assert.ok(!JSON.stringify(a).includes(path.basename(dir)), 'only basenames reach the player');
+  assert.ok(!file._releaseSubCache, 'listing captions does not extract them');
+  const track = (lang) => '/api/releasesub/' + play.id + '/' + a.releaseSubs.find(s => s.lang === lang).id;
+  const get = (lang) => httpRaw(srv.port, track(lang) + '?t=' + play.streamToken);
+  assert.strictEqual((await httpRaw(srv.port, track('eng'))).status, 401);
+  const first = await get('eng');
+  assert.strictEqual(first.status, 200);
+  assert.match(first.body.toString(), /WEBVTT[\s\S]*00:00:02\.000[\s\S]*First episode/);
+  assert.match((await get('fas')).body.toString(), /سلام/);
+  fs.unlinkSync(path.join(dir, stem + '.el.sdh.vtt'));
+  const missing = await get('ell');
+  assert.notStrictEqual(missing.status, 200);
+  assert.ok(!missing.body.toString().includes(path.basename(dir)));
+  srv.settings.set({ ...srv.settings.get(), builtInSubtitlesEnabled: false });
+  assert.deepStrictEqual((await list()).releaseSubs, []);
+  assert.strictEqual((await get('eng')).status, 404);
+});
+
 test('library scan v2: Jellyfin layout — shows/episodes, NFO info, local poster art', async () => {
   const os2 = require('os');
   const root = fs.mkdtempSync(path.join(os2.tmpdir(), 'triboon-jelly-'));

@@ -2345,6 +2345,36 @@ body.isScrolling :is(.pcard,.card,.epCard):not(.focus):hover :is(.cardMenuBtn,.c
    a taller window showed the next posters after Down. No extra bottom margin:
    that 6px strip sat under a clipped year and looked like a dead gap. */
 body.tv #browse.rowsWin #grid{max-height:calc(var(--rowH) - 2px);padding-top:10px;padding-bottom:0;box-sizing:border-box;overflow-x:hidden;overflow-y:hidden;margin-bottom:0}
+/* Full-screen TV browse still uses the bounded virtual poster window. */
+/* Keep filter height in the layout so large text and overscan cannot cover row one. */
+body.tv.tvBrowseGrid #browse.rowsWin{padding-top:calc(18px + var(--safeT) + var(--overscan))!important}
+body.tv.tvBrowseGrid #browse.rowsWin .browseHead{flex:none;justify-content:flex-end;margin-left:0;
+  padding-right:calc(var(--appClockReserve) - var(--gut) + var(--safeR))}
+body.tv.tvBrowseGrid #browse.rowsWin #browseTitle{position:static;display:block;clip:auto;width:auto;height:auto;
+  align-self:center;min-width:0;margin:0 auto 0 4px;font:700 24px/1.2 "Sora";text-overflow:ellipsis}
+body.tv.tvBrowseGrid #browse.rowsWin .filterBar{position:static}
+body.tv.tvBrowseGrid #browse.rowsWin #grid{flex:1 1 auto;min-height:0;max-height:none;margin-top:0;overflow-y:auto;
+  grid-template-columns:repeat(var(--tvGridCols,6),minmax(0,1fr));
+  row-gap:18px;padding-bottom:6px;scrollbar-width:none;overflow-anchor:none}
+body.tv.tvBrowseGrid #browse.rowsWin #grid .pcard{width:100%;max-width:100%}
+body.tv.tvBrowseGrid #grid .pcard .art>img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+body.tv.tvBrowseGrid #bdInfo{display:none}
+body.tv.tvBrowseGrid:not(.detailOpen):not(.personOpen) #browse.open{background:linear-gradient(180deg,rgba(8,8,16,.62),rgba(8,8,16,.38) 30%,rgba(8,8,16,.76))}
+body.tv.tvBrowsePlain:not(.detailOpen):not(.personOpen) #backdrop,
+body.tv.tvBrowsePlain:not(.detailOpen):not(.personOpen) #colorBase,
+body.tv.tvBrowsePlain:not(.detailOpen):not(.personOpen) #colorGlow{display:none}
+body:not(.tv) #prefTvBrowse{display:none!important}
+#prefTvBrowse .tvBrowseChoice,#prefTvBackdrop{display:flex;gap:10px 20px;align-items:center;justify-content:space-between;
+  flex-wrap:wrap;padding:12px 0;font:600 var(--ctSetCopy,15px) "Sora";color:var(--text)}
+#prefTvBrowse .tvBrowseChoice{border-bottom:1px solid rgba(255,255,255,.08)}
+#prefTvBrowse .sizePick{flex-wrap:wrap}
+#prefTvBrowse button.focus,#prefTvBrowse button:focus-visible{outline:2px solid var(--amber)!important;outline-offset:2px}
+#prefTvBackdrop{width:100%;background:none;border:0;border-radius:8px}
+#prefTvBackdrop span{display:block;width:46px;height:26px;border-radius:20px;background:rgba(255,255,255,.22);padding:4px}
+#prefTvBackdrop span::after{content:"";display:block;width:18px;height:18px;background:white;border-radius:50%}
+#prefTvBackdrop[aria-checked="true"] span{background:linear-gradient(110deg,#ef167b,#ff775c)}
+#prefTvBackdrop[aria-checked="true"] span::after{margin-left:auto}
+#prefTvBrowse #tvBackdropHint{margin:0}
 /* TV Cast: same bottom-anchored one-row window as Movies. The page used to be a
    normal scroller, so Known For sat mid-screen with a dead ink band under it. */
 body.tv #person.open{display:flex;flex-direction:column;overflow:hidden}
@@ -3219,11 +3249,14 @@ body.mobileShell:not(.tv){--phoneCols:3}
 @media (max-width:600px){body:not(.tv){--phoneCols:3}}
 @media (max-width:600px){
   body:not(.tv) .cards{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:8px;padding:4px 0 8px;margin:0}
+  body:not(.tv) :is(#rows,#discoverRows) .cards{padding-inline:4px;margin-inline:-4px}
   body:not(.tv) .cards .pcard{flex:0 0 var(--poster);width:var(--poster);min-width:var(--poster)}
   body:not(.tv) .cards .card,body:not(.tv) .cards .trailerCard,body:not(.tv) .cards .chCard{flex:0 0 var(--thumb);width:var(--thumb);min-width:var(--thumb)}
   body:not(.tv) #browseTitle{position:static;width:auto;height:auto;clip:auto;overflow:visible;white-space:normal;font:800 clamp(19px,calc(var(--ctBrowseTitle) * 0.72),30px) "Sora";letter-spacing:-.02em;margin:0 0 10px}
 }
 body.mobileShell:not(.tv) .cards{display:flex;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:8px;padding:4px 0 8px;margin:0}
+/* Allow room for the 3px focus ring at both scroll limits without shifting the art. */
+body.mobileShell:not(.tv) :is(#rows,#discoverRows) .cards{padding-inline:4px;margin-inline:-4px}
 body.mobileShell:not(.tv) .cards .pcard{flex:0 0 var(--poster);width:var(--poster);min-width:var(--poster)}
 body.mobileShell:not(.tv) .cards .card,
 body.mobileShell:not(.tv) .cards .trailerCard,
@@ -3808,6 +3841,12 @@ body.tv:not(.abMiniOpen) #audiobooks{padding-bottom:var(--tvCoverBot)!important}
 #settings .field select,#prefs .field select,#settings select,#prefs select{
   background-color:var(--field);border:1px solid var(--line);border-radius:12px;
   padding:10px 36px 10px 13px;color:var(--text);font:700 13px "Albert Sans";outline:none}
+#prefs .catalogLanguageField{position:relative;width:min(100%,360px)}
+#prefs .catalogLanguageField svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);
+  color:var(--text);opacity:.8;pointer-events:none}
+#prefs #prefCatalogLanguage{width:100%;min-height:46px;padding-left:44px;font-size:var(--ctSetCopy)}
+#prefs #catalogLanguageHint{margin:0;font-size:var(--ctSetMeta);color:rgba(var(--fg),.72)}
+@media(max-width:600px){#prefs .catalogLanguageField{width:100%}}
 #settings .setGrid :is(.btn,.ghostMini,.profileAction,.profileAddBtn,.testBtn,.rm,.menuRow button):focus,
 #prefs .setGrid :is(.btn,.ghostMini,.profileAction,.profileAddBtn,.testBtn,.rm,.menuRow button):focus,
 #settings .setGrid :is(a,input,textarea,select):focus,#prefs .setGrid :is(a,input,textarea,select):focus,
@@ -6756,6 +6795,27 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
   </div>
 
   <div class="setGrid" data-ptab="display" hidden>
+    <div class="panel" id="prefTvBrowse">
+      <h2>Browse on this TV</h2>
+      <div class="tvBrowseChoice">
+        <span id="tvCatalogLabel">Movies &amp; TV Shows</span>
+        <div class="sizePick" data-section="catalog" role="group" aria-labelledby="tvCatalogLabel">
+          <button type="button" data-layout="rows">Rows</button>
+          <button type="button" data-layout="grid">Full-screen grid</button>
+        </div>
+      </div>
+      <div class="tvBrowseChoice">
+        <span id="tvListLabel">Watchlist</span>
+        <div class="sizePick" data-section="watchlist" role="group" aria-labelledby="tvListLabel">
+          <button type="button" data-layout="rows">Rows</button>
+          <button type="button" data-layout="grid">Full-screen grid</button>
+        </div>
+      </div>
+      <button type="button" id="prefTvBackdrop" role="switch" aria-checked="true" aria-describedby="tvBackdropHint">
+        Show backdrop<span aria-hidden="true"></span>
+      </button>
+      <p id="tvBackdropHint">Show artwork for the highlighted title behind both layouts.</p>
+    </div>
     <div class="panel">
       <h2>Size on this device</h2>
       <p>Choose poster size for Home, Movies, Shows, and Libraries.</p>
@@ -6766,6 +6826,17 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       <div class="sizePick" id="prefContentTextSize">
         <button data-ts="S">Compact</button><button data-ts="M">Standard</button><button data-ts="L">Larger</button>
       </div>
+    </div>
+    <div class="panel">
+      <h2><label for="prefCatalogLanguage">Original language</label></h2>
+      <p id="catalogLanguageScope">Filter movie and TV recommendations on Home and Discover for this profile.</p>
+      <div class="field catalogLanguageField">
+        <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
+          <circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5"/><path d="M2.5 12h19"/>
+        </svg>
+        <select id="prefCatalogLanguage" aria-describedby="catalogLanguageScope catalogLanguageHint"></select>
+      </div>
+      <p id="catalogLanguageHint">Continue Watching, your library, audio and subtitles stay the same.</p>
     </div>
     <div class="panel" style="display:none"><h2>Theme on this device</h2>
       <p>Accent colors for buttons, focus rings and badges.</p>
@@ -8531,6 +8602,7 @@ function syncLowMemTvClass() {
 }
 syncLowMemTvClass();
 function setBackdrop(url) {
+  if (document.body.classList.contains('tvBrowsePlain') && ['movies', 'tv', 'watchlist'].includes(S.view)) return;
   let safe = safeArtUrl(url);
   if (!safe) return;
   if (safe.includes('image.tmdb.org/t/p/')) {
@@ -8730,6 +8802,20 @@ function tvCssPx(value, fallback) {
   if (s.endsWith('vw')) return n / 100 * innerWidth;
   return n;
 }
+// Full-screen grids can use more of a high-resolution TV surface. The app's
+// 1440 CSS px canvas can represent several different output resolutions.
+// Use the drawable viewport, never a panel's advertised video modes.
+function tvGridColumns(size, available, gap) {
+  const viewport = window.visualViewport;
+  const scale = (Number(window.devicePixelRatio) || 1) * (Number(viewport && viewport.scale) || 1);
+  const width = (Number(viewport && viewport.width) || window.innerWidth) * scale;
+  const height = (Number(viewport && viewport.height) || window.innerHeight) * scale;
+  const surface = Math.min(width, height * 16 / 9);
+  const extra = surface >= 3200 ? 3 : surface >= 2304 ? 2 : surface >= 1600 ? 1 : 0;
+  const minimum = size === 'L' ? 132 : size === 'S' ? 104 : 116;
+  const capacity = Math.max(1, Math.floor((available + gap) / (minimum + gap)));
+  return Math.min(capacity, (TV_COVER_COLS[size] || TV_COVER_COLS.M) + extra);
+}
 function tvCoverGap() {
   return tvCssPx(getComputedStyle(document.body).getPropertyValue('--coverGap'), 22);
 }
@@ -8848,6 +8934,8 @@ function applyCoverSize() {
     const target = parseFloat(px) || 170;
     const gap = tvCoverGap();
     posterPx = fitTvCoverPx(avail, target, gap, s) + 'px';
+    // Avoid dropping a whole column when overscan or TV scaling rounds a track up.
+    changed = setRootVarIfChanged('--tvGridCols', String(tvGridColumns(s, avail, gap))) || changed;
     const nextThumb = fitTvThumbPx(avail, gap, s) + 'px';
     if (typeof document.documentElement.style.getPropertyValue !== 'function' || document.documentElement.style.getPropertyValue('--thumb') !== nextThumb) {
       document.documentElement.style.setProperty('--thumb', fitTvThumbPx(avail, gap, s) + 'px');
@@ -8945,7 +9033,10 @@ function adaptRowWindows() {
   // and the focused-title text block (#bdInfo: top clamp(76,15vh,190) + ~170px of text).
   const grid = $('grid'), browse = $('browse');
   if (!grid || !browse) return;
-  if (!browse.classList.contains('rowsWin')) { grid.style.maxHeight = ''; return; }
+  if (!browse.classList.contains('rowsWin') || document.body.classList.contains('tvBrowseGrid')) {
+    grid.style.maxHeight = '';
+    return;
+  }
   // Phone/tablet Movies/TV are a full-page cover grid. Only Android TV keeps
   // the one-row window under the backdrop.
   if (!tvLayout) {
@@ -11698,6 +11789,91 @@ async function enrichHome() {
   // it up — loadRows is called on every home entry and the caches are warm by then).
   refreshHomeWhenSettled(favChanged ? { catalogOnly: true } : {});
 }
+// Original language is TMDB metadata, independent of the player's three-letter track codes.
+const CATALOG_LANGUAGES = {
+  all: 'All languages', ar: 'Arabic', bn: 'Bengali', zh: 'Chinese', da: 'Danish', nl: 'Dutch',
+  en: 'English', fi: 'Finnish', fr: 'French', de: 'German', el: 'Greek', he: 'Hebrew', hi: 'Hindi',
+  id: 'Indonesian', it: 'Italian', ja: 'Japanese', ko: 'Korean', ml: 'Malayalam', mr: 'Marathi',
+  no: 'Norwegian', fa: 'Persian', pl: 'Polish', pt: 'Portuguese', pa: 'Punjabi', ro: 'Romanian',
+  ru: 'Russian', es: 'Spanish', sv: 'Swedish', ta: 'Tamil', te: 'Telugu', th: 'Thai', tr: 'Turkish',
+  uk: 'Ukrainian', ur: 'Urdu', vi: 'Vietnamese',
+};
+function catalogLanguageName(code) {
+  return CATALOG_LANGUAGES[code] || code.toUpperCase();
+}
+function renderCatalogLanguagePicker() {
+  const picker = $('prefCatalogLanguage');
+  const current = catalogLanguage();
+  const codes = Object.keys(CATALOG_LANGUAGES);
+  if (!codes.includes(current)) codes.push(current);
+  picker.innerHTML = codes.map((c) => `<option value="${c}">${catalogLanguageName(c)}</option>`).join('');
+  picker.value = current;
+}
+function matchesCatalogLanguage(item, language) {
+  return language === 'all' || String(item && item.original_language || '').toLowerCase() === language;
+}
+// Only recommendation feeds opt in. Search, library, Watchlist, calendars and playback
+// lookups must keep their complete result sets. Never modify shared cached TMDB objects.
+async function catalogFeed(path, language = catalogLanguage()) {
+  if (language === 'all') return api(path);
+  if (path.startsWith('/api/tmdb/discover/')) {
+    path = /[?&]with_original_language=/.test(path)
+      ? path.replace(/([?&]with_original_language=)[^&]*/, '$1' + language)
+      : path + (path.includes('?') ? '&' : '?') + 'with_original_language=' + language;
+  }
+  const data = await api(path);
+  if (!data || !Array.isArray(data.results)) return data;
+  return { ...data, results: data.results.filter((item) => matchesCatalogLanguage(item, language)) };
+}
+function emptyCatalogRow(language) {
+  return { name: 'No recommendations in ' + catalogLanguageName(language), items: [],
+    emptyLabel: 'Show all languages', resetCatalogLanguage: true };
+}
+function paintEmptyCatalogHero() {
+  S.focusedItem = null;
+  clearBackdrop();
+  applyAmbient(null);
+  if (S.view !== 'home') return;
+  // Clear pending logo and credit lookups along with the previous movie's text.
+  setTitleText($('heroTitle'), catalogLanguageName(catalogLanguage()));
+  applyTitleLogo($('heroTitle'), null);
+  loadCreditsInto($('heroCredits'), null);
+  $('heroEyebrow').textContent = 'Original language';
+  $('heroMeta').textContent = '';
+  $('heroOverview').textContent = 'Search and your library still include titles in every language.';
+  $('heroBtns').style.display = 'none';
+}
+function saveCatalogLanguage(value) {
+  if (!S.profile || !S.profile.id || !Object.prototype.hasOwnProperty.call(CATALOG_LANGUAGES, value) || value === catalogLanguage()) return;
+  // Save an explicit reset, so another device can distinguish it from a missing preference.
+  try { localStorage.setItem(profilePrefKey('catalogLanguage'), value); }
+  catch { toast('Could not save the language on this device'); renderCatalogLanguagePicker(); return; }
+  syncProfilePrefsUp();
+  refreshCatalogLanguage();
+  toast(value === 'all' ? 'Showing all languages' : 'Original language · ' + catalogLanguageName(value));
+}
+function refreshCatalogLanguage() {
+  // Invalidate just the affected shelves. A late preference sync can arrive after first paint.
+  S._homeCatalogGen = (S._homeCatalogGen || 0) + 1;
+  S._homePersonalGen = (S._homePersonalGen || 0) + 1;
+  S._homeCatalogJob = S._homePersonalJob = null;
+  S._homeCatalogKey = S._homePersonalKey = '';
+  S._homeCatalogRows = S._homePersonalRows = S._homeCatalogGood = null;
+  S._homeCatalogAt = S._homePersonalAt = S._homeCatalogRetryMs = 0;
+  S._homePersonalScheduled = false;
+  clearTimeout(S._homeCatalogRetryT);
+  S._homeCatalogRetryT = null;
+  S.discoverReq = (S.discoverReq || 0) + 1;
+  S.discoverData = null;
+  S._homeRowsSig = '';
+  if (S.view === 'home') {
+    paintHomeWatchNow();
+    scheduleHomeCatalogRefresh();
+    scheduleHomePersonalRefresh(cachedWatchRowsForHome());
+  } else S.rows = [];
+  if (S.view === 'discover') loadDiscover();
+  if (S.view === 'prefs') renderCatalogLanguagePicker();
+}
 const HOME_CATALOG_INITIAL = 16;
 const HOME_CATALOG_PAGE_LIMIT = 10;
 function homeCatalogPathWithPage(path, page) {
@@ -11851,14 +12027,15 @@ const HOME_KIDS_TV_PATH = '/api/tmdb/discover/tv?sort_by=popularity.desc&vote_co
 // the parallel fetch. Rows that end up empty after de-dupe are dropped.
 async function buildHomeRows(defs) {
   const seen = new Set();
+  const language = catalogLanguage();
   const results = await Promise.all(defs.map((d) => {
     if (d.mix) {
       return Promise.all(d.mix.map((m, idx) => {
-        const pg = (d.kidsFresh && idx < 2) ? kidsDailyPopularPage(1) : 1;
-        return api(homeCatalogPathWithPage(m.path, pg)).catch(() => null);
+        const pg = (language === 'all' && d.kidsFresh && idx < 2) ? kidsDailyPopularPage(1) : 1;
+        return catalogFeed(homeCatalogPathWithPage(m.path, pg), language).catch(() => null);
       }));
     }
-    return api(homeCatalogPathWithPage(d.path, 1)).catch(() => null);
+    return catalogFeed(homeCatalogPathWithPage(d.path, 1), language).catch(() => null);
   }));
   const rows = [];
   defs.forEach((d, i) => {
@@ -11874,6 +12051,9 @@ async function buildHomeRows(defs) {
     const row = homeCatalogRow(d.name, d.path, results[i], d.kind || 'catalog', seen);
     if (row.items.length) rows.push(row);
   });
+  if (!rows.length && language !== 'all' && results.flat().some((r) => r && Array.isArray(r.results))) {
+    rows.push(emptyCatalogRow(language));
+  }
   return rows;
 }
 async function loadHomeCatalogRows() {
@@ -11910,8 +12090,17 @@ async function loadHomeCatalogRows() {
   }
   // Personal rows (Continue Watching / Because you watched / Live TV) sit above this.
   // Catalog stays short so Home feels fresh: trending, then one mixed Kids shelf.
+  const language = catalogLanguage();
+  // A global trending page often has no matches. Query both media types in the
+  // requested language instead of scanning more global pages on a TV.
+  const firstRow = language === 'all'
+    ? { name: 'Trending today', path: '/api/tmdb/trending/all/day' }
+    : { name: 'Popular in ' + catalogLanguageName(language), mix: [
+        { path: '/api/tmdb/discover/movie?sort_by=popularity.desc' + CATALOG_Q },
+        { path: '/api/tmdb/discover/tv?sort_by=popularity.desc' + CATALOG_Q },
+      ] };
   return buildHomeRows([
-    { name: 'Trending today', path: '/api/tmdb/trending/all/day' },
+    firstRow,
     {
       name: 'Kids',
       kidsFresh: true,
@@ -11925,6 +12114,13 @@ async function loadHomeCatalogRows() {
   ]);
 }
 const HOME_CATALOG_TTL = 30 * 60 * 1000;
+function catalogLanguage() {
+  if (!S.profile || !S.profile.id) return 'all';
+  try {
+    const code = (localStorage.getItem(profilePrefKey('catalogLanguage')) || '').trim().toLowerCase();
+    return /^[a-z]{2}$/.test(code) ? code : 'all';
+  } catch { return 'all'; }
+}
 function homeLocalFallbackLibs() {
   return (S.libraries || []).filter((l) => l && l.path).slice(0, 4);
 }
@@ -11942,8 +12138,9 @@ async function loadLocalHomeFallbackRows() {
   return results.filter(Boolean);
 }
 function homeCatalogKey() {
+  const language = catalogLanguage();
   const src = S.serverInfo && S.serverInfo.tmdb
-    ? 'tmdb'
+    ? (language === 'all' ? 'tmdb' : 'tmdb-' + language)
     : ('local:' + homeLocalFallbackLibs().map((l) => l.id).join(','));
   return [src, S.maxLevel ?? 4, S.profile ? S.profile.id : 'default', todayStr()].join(':');
 }
@@ -12044,9 +12241,10 @@ function cachedHomePersonalRows() {
 }
 function homePersonalItemsFromTmdb(seed, recs) {
   const seen = new Set([`${seed.type}:${seed.tmdbId}`]);
+  const language = catalogLanguage();
   const items = [];
   for (const x of recs) {
-    if (!x || !x.poster_path || x.id === seed.tmdbId || !passesMaturity(x)) continue;
+    if (!x || !x.poster_path || x.id === seed.tmdbId || !passesMaturity(x) || !matchesCatalogLanguage(x, language)) continue;
     const m = mapTmdb(x);
     const k = `${m.type || ''}:${m.tmdbId}`;
     if (!m.tmdbId || seen.has(k)) continue;
@@ -12072,8 +12270,9 @@ async function loadHomePersonalRows(seed) {
   const col = d.belongs_to_collection;
   if (seed.type === 'movie' && col && col.id) {
     const c = await api('/api/tmdb/collection/' + col.id).catch(() => null);
+    const language = catalogLanguage();
     const parts = ((c && c.parts) || [])
-      .filter((x) => x && x.poster_path && x.id !== seed.tmdbId && passesMaturity(x))
+      .filter((x) => x && x.poster_path && x.id !== seed.tmdbId && passesMaturity(x) && matchesCatalogLanguage(x, language))
       .map(mapTmdb);
     if (parts.length >= 2) {
       rows.push({ name: col.name || 'Collection', poster: true, items: parts.slice(0, HOME_CATALOG_INITIAL) });
@@ -12144,12 +12343,13 @@ function homeRowsFromWatch(cw, loading = false) {
     })) });
   }
   const catalog = cachedHomeCatalogRows();
-  rows.push(...catalog.filter((r) => r.name === 'Trending today'));
+  const lead = (r) => r.name === 'Trending today' || r.name.startsWith('Popular in ');
+  rows.push(...catalog.filter(lead));
   rows.push(...cachedHomePersonalRows());
   rows.push(...catalog.filter((r) => homeKidsRowName(r.name)));
   // Recently added — from cached library items only (enrichHome warms the cache off-path).
   const ra = buildRecentlyAddedRow(); if (ra) rows.push(ra);
-  rows.push(...catalog.filter((r) => r.name !== 'Trending today' && !homeKidsRowName(r.name)));
+  rows.push(...catalog.filter((r) => !lead(r) && !homeKidsRowName(r.name)));
   if (!rows.length && !S.serverInfo.tmdb) {
     rows.push({
       name: S.user && S.user.role === 'admin' ? 'Connect TMDB in Settings to browse the catalog' : 'Ask your admin to connect TMDB',
@@ -13189,7 +13389,7 @@ async function toggleWatchlist(it) {
   }
   const owner = captureOwner();
   S.watchlistMap = S.watchlistMap || {};
-  const hadPrev = Object.hasOwn(S.watchlistMap, it.key);
+  const hadPrev = Object.prototype.hasOwnProperty.call(S.watchlistMap, it.key);
   const prevEntry = hadPrev ? S.watchlistMap[it.key] : null;
   const on = !hadPrev;
   if (on) S.watchlistMap[it.key] = { meta: wlMeta(it) }; else delete S.watchlistMap[it.key];
@@ -13251,7 +13451,30 @@ function tagSameTitleYear(items) {
 }
 // One card for a catalog item — POSTER cover art (.pcard) or 16:9 backdrop (.card, e.g.
 // Continue Watching / trailers). onFocus wires it to whichever spatial-nav zone owns it.
-function makeCard(it, poster, onFocus) {
+// Full-screen TV grids mount only the visible rows and one row either side.
+// A CSS background stack requests every layer, including the much larger
+// backdrop. Use a single poster and request the alternate only if it fails.
+function tvGridPoster(art, it, fallback) {
+  const poster = safeArtUrl(it.poster);
+  const backdrop = safeArtUrl(it.backdrop);
+  const primary = poster && !SAFE_ART_GRADIENT.test(poster) ? poster : backdrop;
+  if (!primary || SAFE_ART_GRADIENT.test(primary) || /\/api\/local\//.test(primary)) {
+    bgLazy(art, it.poster, it.backdrop, fallback);
+    return;
+  }
+  const image = document.createElement('img');
+  image.alt = '';
+  image.decoding = 'async';
+  image.onerror = () => {
+    image.onerror = null;
+    if (!art.isConnected) return;
+    image.remove();
+    bgLazy(art, backdrop !== primary ? backdrop : '', fallback);
+  };
+  art.prepend(image);
+  image.src = primary;
+}
+function makeCard(it, poster, onFocus, gridPoster = false) {
   const c = document.createElement('button');
   c.dataset.itemKey = homeItemKey(it);
   if (poster) {
@@ -13260,7 +13483,8 @@ function makeCard(it, poster, onFocus) {
       `${!tmdbAdult(it) && it.rating && it.rating !== '—' ? `<span class="badge">★ ${esc(it.rating)}</span>` : ''}` +
       `${!tmdbAdult(it) && isWatched(it) ? '<span class="wbadge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6 9 17l-5-5"/></svg></span>' : ''}</div>` +
       `<div class="cap" dir="auto">${esc(it.title)}</div><div class="sub">${esc(cardSubText(it))}</div>`;
-    bgLazy(c.querySelector('.art'), it.poster, it.backdrop, artFallback(it.key || it.title, 11));
+    if (gridPoster) tvGridPoster(c.querySelector('.art'), it, artFallback(it.key || it.title, 11));
+    else bgLazy(c.querySelector('.art'), it.poster, it.backdrop, artFallback(it.key || it.title, 11));
   } else if (it.trailer) {
     c.className = 'card trailerCard focusable';
     c.innerHTML = `<div class="play"><div><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></div></div><div class="label">${esc(it.title)}</div>`;
@@ -13431,6 +13655,7 @@ function renderRowsInto(root, rowsData, opts = {}) {
       empty.dataset.row = ri; empty.dataset.col = 0;
       empty.textContent = row.emptyLabel || (S.user && S.user.role === 'admin' ? 'Open Settings' : 'Nothing here yet');
       empty.addEventListener('click', () => {
+        if (row.resetCatalogLanguage) return saveCatalogLanguage('all');
         if (S.user && S.user.role === 'admin') openServerSettings();
       });
       cards.appendChild(empty);
@@ -13600,7 +13825,11 @@ async function loadMoreHomeRow(root, ri) {
       take(buffered);
     } else if ((lazy.page || 1) < Math.min(lazy.totalPages || 1, HOME_CATALOG_PAGE_LIMIT)) {
       const page = (lazy.page || 1) + 1;
-      const result = await api(homeCatalogPathWithPage(lazy.path, page));
+      const language = catalogLanguage();
+      const result = language === 'all'
+        ? await api(homeCatalogPathWithPage(lazy.path, page))
+        : await catalogFeed(homeCatalogPathWithPage(lazy.path, page), language);
+      if (rowDataFor(root, ri) !== row) return false;
       lazy.page = page;
       lazy.totalPages = Math.min(HOME_CATALOG_PAGE_LIMIT, Math.max(page, parseInt(result && result.total_pages, 10) || page));
       take(homeCatalogItems(result, lazy.kind || 'catalog'));
@@ -17141,7 +17370,7 @@ $('dWatchlist').addEventListener('click', async () => {
   const it = S.detailItem; if (!it) return;
   const owner = captureOwner();
   S.watchlistMap = S.watchlistMap || {};
-  const hadPrev = Object.hasOwn(S.watchlistMap, it.key);
+  const hadPrev = Object.prototype.hasOwnProperty.call(S.watchlistMap, it.key);
   const prevEntry = hadPrev ? S.watchlistMap[it.key] : null;
   const on = !hadPrev;
   paintDetailWatchlist(on);
@@ -19414,6 +19643,7 @@ function handleMultiViewKey(k, e) {
 }
 function clearPlaybackTimers() {
   clearTimeout(S._waitT); clearTimeout(_nudgeT); _nudgeSum = 0; _nudgeBase = null;
+  hideSeekThumb();
   if (S.playing) {
     clearTimeout(S.playing._remuxPlayT);
     clearTimeout(S.playing._remuxSeekT);
@@ -25431,24 +25661,34 @@ function nudgeSeek(delta) {
 // Trickplay: show a server-rendered still above the seek bar for the previewed landing point.
 // Debounced past the nudge cadence so a rapid burst fetches one frame, not one per press; the
 // image URL carries the stream token (the thumb route is stream-scoped like subtitles).
-let _thumbT = null;
+let _thumbT = null, _thumbGeneration = 0;
 function previewSeekThumb(target) {
   const p = S.playing;
   if (!p || !p.thumbBase || !p.streamToken || $('player').classList.contains('live')) return;
-  clearTimeout(_thumbT);
+  hideSeekThumb();
+  const generation = _thumbGeneration;
   _thumbT = setTimeout(() => {
+    if (generation !== _thumbGeneration || S.playing !== p) return;
     const el = $('seekThumb'); if (!el) return;
     const img = el.querySelector('img');
-    img.onload = () => el.classList.add('on');
+    // The still can finish decoding after the seek or even after the title changes.
+    img.onload = () => {
+      if (generation === _thumbGeneration && S.playing === p) el.classList.add('on');
+    };
     img.src = `${p.thumbBase}?t=${encodeURIComponent(p.streamToken)}&at=${Math.max(0, Math.floor(target))}`;
     const d = totalDuration();
     if (d) el.style.left = Math.min(94, Math.max(6, (target / d) * 100)) + '%';
   }, 300);
 }
 function hideSeekThumb() {
+  _thumbGeneration++;
   clearTimeout(_thumbT);
+  _thumbT = null;
   const el = $('seekThumb');
-  if (el) el.classList.remove('on');
+  if (!el) return;
+  el.classList.remove('on');
+  const img = el.querySelector('img');
+  if (img) { img.onload = null; img.removeAttribute('src'); }
 }
 function seekTo(seconds) {
   cancelPauseWarmAhead();
@@ -25706,7 +25946,7 @@ function reconcilePrefDeletions(pid, prefs) {
     // verifiable removal is the full reset supported by the old client.
     const legacyReset = stamps === 1 && !Object.keys(prefs).length;
     for (const k of Object.keys(legacyReset ? profilePrefSnapshotFor(pid) || {} : stamps)) {
-      if (Object.hasOwn(prefs, k)) continue;
+      if (Object.prototype.hasOwnProperty.call(prefs, k)) continue;
       const lk = k === '__qualityDefault' ? `triboon.quality.${pid}.__default` : `triboon.profile.${pid}.${k}`;
       const value = localStorage.getItem(lk);
       if (value == null) continue;
@@ -25798,10 +26038,10 @@ function flushProfilePrefsUp({ keepalive = false, profileId = null, _bypassQueue
       : !(snapKeys.length === 0 && Object.keys(base).length > 0);
     if (allowInferDelete) {
       for (const k of candidateDel) {
-        if (Object.hasOwn(snap, k)) continue;
+        if (Object.prototype.hasOwnProperty.call(snap, k)) continue;
         if (unmirrored && unmirrored.has(k)) continue;
         if (activeMirrored && !activeMirrored.has(k)) continue;
-        if (Object.hasOwn(base, k) || (dispatched && Object.hasOwn(dispatched, k) && dispatched[k] !== null)) {
+        if (Object.prototype.hasOwnProperty.call(base, k) || (dispatched && Object.prototype.hasOwnProperty.call(dispatched, k) && dispatched[k] !== null)) {
           delta[k] = null;
         }
       }
@@ -25821,7 +26061,7 @@ function flushProfilePrefsUp({ keepalive = false, profileId = null, _bypassQueue
         if (rejInfo && rejInfo.val === v) continue;
         rejectedMap.delete(k);
       }
-      if (base[k] !== v || (dispatched && Object.hasOwn(dispatched, k) && dispatched[k] !== v)) {
+      if (base[k] !== v || (dispatched && Object.prototype.hasOwnProperty.call(dispatched, k) && dispatched[k] !== v)) {
         delta[k] = v;
       }
     }
@@ -25838,7 +26078,7 @@ function flushProfilePrefsUp({ keepalive = false, profileId = null, _bypassQueue
         if (rejInfo && rejInfo.val === v) continue;
         rejectedMap.delete(k);
       }
-      if (preBase[k] !== v || (dispatched && Object.hasOwn(dispatched, k) && dispatched[k] !== v)) {
+      if (preBase[k] !== v || (dispatched && Object.prototype.hasOwnProperty.call(dispatched, k) && dispatched[k] !== v)) {
         delta[k] = v;
       }
     }
@@ -26104,14 +26344,14 @@ async function loadProfilePrefs() {
       const unmirroredSnap = S._unmirroredLocalSnap.get(startProfileId) || new Map();
       for (const k of Object.keys(r.prefs)) {
         const expectedVal = String(r.prefs[k]);
-        if (localAfter && Object.hasOwn(localAfter, k) && localAfter[k] === expectedVal) {
+        if (localAfter && Object.prototype.hasOwnProperty.call(localAfter, k) && localAfter[k] === expectedVal) {
           mirrored.add(k);
           unmirrored.delete(k);
           unmirroredSnap.delete(k);
         } else {
           mirrored.delete(k);
           unmirrored.add(k);
-          unmirroredSnap.set(k, (localAfter && Object.hasOwn(localAfter, k)) ? localAfter[k] : undefined);
+          unmirroredSnap.set(k, (localAfter && Object.prototype.hasOwnProperty.call(localAfter, k)) ? localAfter[k] : undefined);
         }
       }
       S._mirroredPrefKeys.set(startProfileId, mirrored);
@@ -29361,7 +29601,7 @@ async function discoverHasTrailer(type, id, title) {
 }
 async function tmdbDiscoverPages(path, pages = 2) {
   const qs = path.includes('?') ? '&' : '?';
-  const rs = await Promise.all(Array.from({ length: pages }, (_, i) => api(`${path}${qs}page=${i + 1}`)));
+  const rs = await Promise.all(Array.from({ length: pages }, (_, i) => catalogFeed(`${path}${qs}page=${i + 1}`)));
   const seen = new Set();
   const results = [];
   for (const r of rs) {
@@ -29417,7 +29657,15 @@ async function loadDiscover() {
   S.colIdx[0] = 0;
   if (restoreDiscoverCache()) return;
   const reqId = (S.discoverReq = (S.discoverReq || 0) + 1);
+  const language = catalogLanguage();
   const current = () => reqId === S.discoverReq && S.view === 'discover';
+  // Discover has no persistent page title. Keep the filter visible on the first
+  // shelf, including when trailers take its place or cached rows are restored.
+  const labelFirstShelf = (rows) => {
+    if (language === 'all' || !rows.length || rows[0].resetCatalogLanguage) return;
+    const label = catalogLanguageName(language);
+    if (!rows[0].name.endsWith(' ' + label)) rows[0].name += ' · ' + label;
+  };
   if (!current()) return;
   setRowsView($('discoverRows'), [], false);
   $('calList').style.display = 'none'; $('discoverRows').style.display = '';
@@ -29433,13 +29681,14 @@ async function loadDiscover() {
       const tvG = kid ? '&with_genres=' + encodeURIComponent('10762|16') : '';
       const today = todayStr();
       const recentFrom = isoDateOffset(-365);
-      const popPage = kidsDailyPopularPage(1);
+      const popPage = language === 'all' ? kidsDailyPopularPage(1) : 1;
+      const topPage = language === 'all' ? 1 + (discoverDaySeed() % 2) : 1;
       const [newM, popM, topM, newT, popT] = await Promise.all([
-        api(`/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=15&primary_release_date.gte=${recentFrom}&primary_release_date.lte=${today}${g}` + CATALOG_Q + certParams()),
-        api(`/api/tmdb/discover/movie?sort_by=popularity.desc&vote_count.gte=100${g}&page=${popPage}` + CATALOG_Q + certParams()),
-        api(`/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=400${g}&page=${1 + (discoverDaySeed() % 2)}` + CATALOG_Q + certParams()),
-        api(`/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&first_air_date.gte=${recentFrom}&first_air_date.lte=${today}${tvG}` + CATALOG_Q),
-        api(`/api/tmdb/discover/tv?sort_by=popularity.desc&vote_count.gte=60${tvG}&page=${popPage}` + CATALOG_Q),
+        catalogFeed(`/api/tmdb/discover/movie?sort_by=primary_release_date.desc&vote_count.gte=15&primary_release_date.gte=${recentFrom}&primary_release_date.lte=${today}${g}` + CATALOG_Q + certParams()),
+        catalogFeed(`/api/tmdb/discover/movie?sort_by=popularity.desc&vote_count.gte=100${g}&page=${popPage}` + CATALOG_Q + certParams()),
+        catalogFeed(`/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=400${g}&page=${topPage}` + CATALOG_Q + certParams()),
+        catalogFeed(`/api/tmdb/discover/tv?sort_by=first_air_date.desc&vote_count.gte=10&first_air_date.gte=${recentFrom}&first_air_date.lte=${today}${tvG}` + CATALOG_Q),
+        catalogFeed(`/api/tmdb/discover/tv?sort_by=popularity.desc&vote_count.gte=60${tvG}&page=${popPage}` + CATALOG_Q),
       ]);
       if (!current()) return;
       const map20r = (r, salt) => {
@@ -29452,6 +29701,8 @@ async function loadDiscover() {
         { name: 'Top rated movies', poster: true, items: map20r(topM, 'disc-r-topm') },
         { name: 'New & popular series', poster: true, items: interleaveDiscoverItems(map20r(newT, 'disc-r-newt'), map20r(popT, 'disc-r-popt')) },
       ].filter((r) => r.items.length));
+      if (!rows.length && language !== 'all') rows.push(emptyCatalogRow(language));
+      labelFirstShelf(rows);
       S.discoverData = rows;
       S.discoverAt = Date.now();
       S.discoverDay = today;
@@ -29483,7 +29734,7 @@ async function loadDiscover() {
       const seenId = new Set();
       const merged = [];
       for (const x of [...((a && a.results) || []), ...((b && b.results) || [])]) {
-        if (!x || !x.id || seenId.has(x.id)) continue;
+        if (!x || !x.id || seenId.has(x.id) || !matchesCatalogLanguage(x, language)) continue;
         seenId.add(x.id);
         merged.push(x);
       }
@@ -29498,11 +29749,15 @@ async function loadDiscover() {
         api('/api/tmdb/tv/on_the_air').catch(() => ({ results: [] })),
         tmdbDiscoverPages(newTvPath, 2),
       ]).then(([oa, dt]) => mergeFreshTmdb(oa, dt)),
-      api(`/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600&primary_release_date.gte=${gems.from}&primary_release_date.lte=${gems.to}&with_original_language=en&page=${gems.page}${CATALOG_Q}`),
-      api(`/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250&first_air_date.gte=${gems.from}&first_air_date.lte=${gems.to}&with_original_language=en&page=${gems.page}${CATALOG_Q}`),
+      language === 'all'
+        ? api(`/api/tmdb/discover/movie?sort_by=vote_average.desc&vote_count.gte=600&primary_release_date.gte=${gems.from}&primary_release_date.lte=${gems.to}&with_original_language=en&page=${gems.page}${CATALOG_Q}`)
+        : catalogFeed('/api/tmdb/discover/movie?sort_by=popularity.desc' + CATALOG_Q),
+      language === 'all'
+        ? api(`/api/tmdb/discover/tv?sort_by=vote_average.desc&vote_count.gte=250&first_air_date.gte=${gems.from}&first_air_date.lte=${gems.to}&with_original_language=en&page=${gems.page}${CATALOG_Q}`)
+        : catalogFeed('/api/tmdb/discover/tv?sort_by=popularity.desc' + CATALOG_Q),
       tmdbDiscoverPages(soonMoviePath, 3),
       tmdbDiscoverPages(soonTvPath, 3),
-      api('/api/tmdb/trending/all/week'),
+      catalogFeed('/api/tmdb/trending/all/week'),
     ]);
     if (!current()) return;
     const rotDiscover = (raw, salt, maxShift) => rotateKidsItems(tmdbPosterResults(raw), salt, maxShift);
@@ -29520,11 +29775,13 @@ async function loadDiscover() {
     const baseRows = dedupeRows([
       { name: 'New movies', poster: true, items: newMovies },
       { name: 'New series', poster: true, items: newSeries },
-      { name: `Gems from ${gems.label}`, poster: true, items: interleaveDiscoverItems(gemMovies, gemSeries) },
+      { name: language === 'all' ? `Gems from ${gems.label}` : 'Popular in ' + catalogLanguageName(language), poster: true, items: interleaveDiscoverItems(gemMovies, gemSeries) },
       { name: 'Upcoming movies', poster: true, items: soonMovies },
       { name: 'Upcoming series', poster: true, items: soonSeries },
     ].filter((r) => r.items.length));
     const rows = baseRows.map((r) => ({ ...r, items: r.items.slice(0, 16) }));
+    if (!rows.length && language !== 'all') rows.push(emptyCatalogRow(language));
+    labelFirstShelf(rows);
     S.discoverData = rows;
     S.discoverAt = Date.now();
     S.discoverDay = today;
@@ -29556,6 +29813,7 @@ async function loadDiscover() {
       rows.unshift(row);
       const deduped = dedupeRows(rows).map((r, idx) => (idx === 0 ? r : { ...r, items: r.items.slice(0, 16) }));
       rows.splice(0, rows.length, ...deduped);
+      labelFirstShelf(rows);
       renderRowsInto(root, rows, { resetScroll: false });
       setRowsView(root, rows, false);
       S.discoverData = rows;
@@ -30084,6 +30342,13 @@ function measureVirtualGridPitch(root, fallback) {
   return tops.length > 1 ? Math.max(50, tops[1] - tops[0]) : fallback;
 }
 function virtualGridVisibleRows(root, pitch) {
+  if (document.body.classList.contains('tvBrowseGrid') && root && root.clientHeight) {
+    // Count complete rows only. The last visible card does not need a trailing gap.
+    const style = getComputedStyle(root);
+    const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const available = root.clientHeight - padding + (parseFloat(style.rowGap) || 0);
+    return Math.max(1, Math.floor(available / Math.max(1, pitch)));
+  }
   if (document.body.classList.contains('tv') && $('browse') && $('browse').classList.contains('rowsWin')) return 1;
   const h = root && root.clientHeight ? root.clientHeight : window.innerHeight;
   return Math.max(1, Math.ceil(h / Math.max(1, pitch)));
@@ -30110,13 +30375,15 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
     ? Math.floor(rawCount / cols) * cols
     : rawCount;
   const prev = S.gridVirt || {};
-  let pitch = prev.pitch || estimatedVirtualGridPitch();
-  const rowGap = parseFloat(getComputedStyle(root).rowGap) || 26;
+  const gridStyle = getComputedStyle(root);
+  const rowGap = parseFloat(gridStyle.rowGap) || 26;
+  const track = document.body.classList.contains('tvBrowseGrid') && parseFloat(gridStyle.gridTemplateColumns);
+  let pitch = prev.pitch || (track > 0 ? track * 1.5 + 52 + rowGap : estimatedVirtualGridPitch());
   // pitch already includes one row-gap; subtract one row-gap when a non-empty spacer is visible
   // so CSS Grid's own gap between the spacer and the first card row never adds a 26px jump.
   const spacerPx = (rows, p) => (rows > 0 ? Math.max(0, rows * p - rowGap) : 0);
   const totalRows = Math.max(1, Math.ceil(count / cols));
-  const visibleRows = virtualGridVisibleRows(root, pitch);
+  let visibleRows = virtualGridVisibleRows(root, pitch);
   const focusIdx = Math.max(0, Math.min(count - 1, Number.isFinite(targetIdx) ? targetIdx : 0));
   const focusRow = Math.floor(focusIdx / cols);
   let topRow = Number.isFinite(opts.topRow) ? opts.topRow
@@ -30127,15 +30394,19 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
     if (focusRow < topRow) topRow = focusRow;
     else if (focusRow >= topRow + visibleRows) topRow = Math.max(0, focusRow - visibleRows + 1);
   }
-  const firstRow = Math.max(0, topRow - VIRTUAL_GRID_OVERSCAN_ROWS);
-  const lastRow = Math.min(totalRows, topRow + visibleRows + VIRTUAL_GRID_OVERSCAN_ROWS);
+  const fullGrid = document.body.classList.contains('tvBrowseGrid');
+  const overscan = fullGrid ? 1 : VIRTUAL_GRID_OVERSCAN_ROWS;
+  const firstRow = Math.max(0, topRow - overscan);
+  const lastRow = Math.min(totalRows, topRow + visibleRows + overscan);
   const start = firstRow * cols;
   const end = Math.min(count, lastRow * cols);
   const visStart = Math.max(0, (topRow - 1) * cols);
   const visEnd = Math.min(count, (topRow + visibleRows + 2) * cols);
   const gridMap = new Map();
   const makeGridCard = (i) => {
-    const c = makeCard(items[i], true, () => focusGrid(i));
+    // A closure here retains this render's gridMap. Reused cards can then
+    // keep every earlier window reachable. Bind only the numeric index.
+    const c = makeCard(items[i], true, focusGrid.bind(null, i), fullGrid);
     c.dataset.grid = i;
     gridMap.set(i, c);
     if (i >= visStart && i < visEnd && bgLazy.loadNow) bgLazy.loadNow(c.querySelector('.art'));
@@ -30184,9 +30455,17 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
       }
     }
     root._gridElMap = gridMap;
+    // Removing the leading cards briefly shortens the grid. Reserve their space
+    // before offsetTop forces layout, or Chromium clamps scrollTop near the end.
+    const reserveRows = p => {
+      setSpacerHeight(topEl, spacerPx(firstRow, p));
+      setSpacerHeight(botEl, spacerPx(Math.max(0, totalRows - lastRow), p));
+    };
+    const estimatedPitch = pitch;
+    if (fullGrid) reserveRows(estimatedPitch);
     pitch = measureVirtualGridPitch(root, pitch);
-    setSpacerHeight(topEl, spacerPx(firstRow, pitch));
-    setSpacerHeight(botEl, spacerPx(Math.max(0, totalRows - lastRow), pitch));
+    if (fullGrid) visibleRows = virtualGridVisibleRows(root, pitch);
+    if (!fullGrid || pitch !== estimatedPitch) reserveRows(pitch);
     S.gridVirt = { root, cols, pitch, visibleRows, totalRows, firstRow, lastRow };
     S.gridTopRow = topRow;
     return true;
@@ -30208,6 +30487,7 @@ function renderVirtualGridWindow(targetIdx = S.gridIdx || 0, opts = {}) {
   root.appendChild(frag);
   root._gridElMap = gridMap;
   pitch = measureVirtualGridPitch(root, pitch);
+  if (document.body.classList.contains('tvBrowseGrid')) visibleRows = virtualGridVisibleRows(root, pitch);
   setSpacerHeight(root.querySelector('.gridSpacerTop'), spacerPx(firstRow, pitch));
   setSpacerHeight(root.querySelector('.gridSpacerBottom'), spacerPx(Math.max(0, totalRows - lastRow), pitch));
   S.gridVirt = { root, cols, pitch, visibleRows, totalRows, firstRow, lastRow };
@@ -30251,7 +30531,12 @@ function refreshVirtualGridGeometry() {
   const oldRow = Math.floor(idx / Math.max(1, oldCols));
   resetGridVirtual(root);
   renderVirtualGridWindow(idx, { topRow: Math.max(0, oldRow - 1) });
-  restoreVirtualGridFocus(idx);
+  // After the column count changes, the previous pixel offset can be several
+  // pages from the selected title. Re-align the new window without stealing
+  // focus from an open filter, sidebar or pointer.
+  if (document.body.classList.contains('tvBrowseGrid') && S.zone === 'grid' && !S.pointer) {
+    focusGrid(idx);
+  } else restoreVirtualGridFocus(idx);
 }
 function scheduleVirtualGridGeometryRefresh() {
   if (S._gridGeomRaf) cancelAnimationFrame(S._gridGeomRaf);
@@ -37625,6 +37910,39 @@ document.addEventListener('visibilitychange', () => {
   _updatePromptDone = false;
   maybePromptAppUpdate().catch(() => {});
 });
+// A TV keeps its own layout even when the same account is used on a phone.
+// Movies and TV Shows share the catalog choice. The Watchlist is independent.
+function tvBrowseOptions() {
+  const read = (key) => { try { return localStorage.getItem('triboon.tvBrowse.' + key); } catch { return null; } };
+  return {
+    catalog: read('catalog') === 'grid' ? 'grid' : 'rows',
+    watchlist: read('watchlist') === 'rows' ? 'rows' : 'grid',
+    backdrop: read('backdrop') !== '0',
+  };
+}
+function applyTvBrowseView(view) {
+  const classes = document.body.classList;
+  const target = classes.contains('tv') && (view === 'movies' || view === 'tv' || view === 'watchlist');
+  const prefs = target && tvBrowseOptions();
+  const fullGrid = target && prefs[view === 'watchlist' ? 'watchlist' : 'catalog'] === 'grid';
+  const plain = target && !prefs.backdrop;
+  const grid = $('grid');
+  if (classes.contains('tvBrowseGrid') !== fullGrid) {
+    grid.style.maxHeight = '';
+    grid._cachedPadTop = undefined;
+    S._gridAlignedRoot = null;
+  }
+  classes.toggle('tvBrowseGrid', fullGrid);
+  classes.toggle('tvBrowsePlain', plain);
+  if (plain) clearBackdrop(); // cancel delayed and in-flight artwork, including cached page returns
+  if (fullGrid) $('bdInfo').classList.remove('show');
+}
+function syncTvBrowseOptions() {
+  if (!document.body.classList.contains('tv')) return;
+  const prefs = tvBrowseOptions();
+  syncChoiceButtons('#prefTvBrowse button[data-layout]', b => prefs[b.parentElement.dataset.section] === b.dataset.layout);
+  $('prefTvBackdrop').setAttribute('aria-checked', String(prefs.backdrop));
+}
 function syncChoiceButtons(selector, isSelected) {
   document.querySelectorAll(selector).forEach((b) => {
     const selected = !!isSelected(b);
@@ -37633,6 +37951,7 @@ function syncChoiceButtons(selector, isSelected) {
   });
 }
 function openPrefs() { // populates the Preferences PAGE (it's a view now, not a popup)
+  syncTvBrowseOptions();
   const cz = applyCoverSize();
   syncChoiceButtons('#prefCoverSize button', (b) => b.dataset.sz === cz);
   const ts = applyContentTextSize();
@@ -37649,6 +37968,7 @@ function openPrefs() { // populates the Preferences PAGE (it's a view now, not a
   };
   $('prefALang').innerHTML = langOpts('alang');
   $('prefSLang').innerHTML = langOpts('slang');
+  renderCatalogLanguagePicker();
   // Playback: auto-play + caption size pickers reflect the saved choice
   syncChoiceButtons('#prefAutoplay button', (b) => b.dataset.ap === (prefAutoplay() ? '1' : '0'));
   syncChoiceButtons('#prefSubtitleMode button', (b) => b.dataset.submode === prefSubtitleMode());
@@ -38802,6 +39122,16 @@ function renderMenuMgr(restore = null) {
   });
   restoreMenuMgrFocus(mgr, restore);
 }
+$('prefTvBrowse').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || !document.body.classList.contains('tv')) return;
+  const toggle = b === $('prefTvBackdrop');
+  const section = toggle ? 'backdrop' : b.parentElement.dataset.section;
+  const value = toggle ? (tvBrowseOptions().backdrop ? '0' : '1') : b.dataset.layout;
+  try { localStorage.setItem('triboon.tvBrowse.' + section, value); }
+  catch { toast('Could not save the display setting on this TV'); }
+  syncTvBrowseOptions();
+});
 document.querySelectorAll('#prefCoverSize button').forEach((b) => b.addEventListener('click', () => {
   try { localStorage.setItem('triboon.cover', b.dataset.sz); } catch {}
   syncChoiceButtons('#prefCoverSize button', (x) => x === b);
@@ -38873,6 +39203,7 @@ document.querySelectorAll('#prefScreensaverDelay button').forEach((b) => b.addEv
   resetScreensaverIdle();
   toast(+b.dataset.ssv ? `Screensaver starts after ${b.textContent}` : 'Screensaver disabled');
 }));
+$('prefCatalogLanguage').addEventListener('change', (event) => saveCatalogLanguage(event.target.value));
 $('prefALang').addEventListener('change', () => { savePrefLang('alang', $('prefALang').value); toast('Audio language saved'); });
 $('prefSLang').addEventListener('change', () => { savePrefLang('slang', $('prefSLang').value); toast('Subtitle language saved'); });
 function personalIptvEditingMode() {
@@ -43129,6 +43460,7 @@ function switchView(v, push = true, opts = {}) {
   $('home').classList.toggle('show', v === 'home');
   $('discover').classList.toggle('open', onDiscover);
   $('browse').classList.toggle('open', isBrowse);
+  applyTvBrowseView(v);
   applyCoverSize();
   $('browse').classList.toggle('searchMode', v === 'search');
   // LOCAL libraries get the genre+sort bar (recently added / A–Z / year / rating, genres
@@ -43877,7 +44209,7 @@ function focusCard(ri, ci, opts = {}) {
     if (tmdbAdult(it)) S.focusedItem = it;
     else if (view.hasHero) setHero(it);
     else { S.focusedItem = it; setBackdrop(it.backdrop || it.poster); setBdInfo(it); }
-  }
+  } else if (view.data[ri] && view.data[ri].resetCatalogLanguage) paintEmptyCatalogHero();
   // A focused Continue Watching / resume card warms immediately so press-play
   // reuses the mount. The server does not log into usenet until Play, and it
   // does not download the movie. Never start that under the splash.
@@ -44274,10 +44606,13 @@ function focusGrid(i) {
       const padTop = document.body.classList.contains('tv')
         ? (root._cachedPadTop !== undefined ? root._cachedPadTop : (root._cachedPadTop = parseFloat(getComputedStyle(root).paddingTop) || 0)) : 8;
       const target = root.scrollTop + (el.getBoundingClientRect().top - root.getBoundingClientRect().top) - padTop;
-      scrollTopTarget = target;
+      // Keep the other visible rows in place until focus moves past them.
+      const windowOffset = document.body.classList.contains('tvBrowseGrid')
+        ? (row - S.gridTopRow) * (S.gridVirt.pitch || pitch) : 0;
+      scrollTopTarget = target - windowOffset;
       S._gridAlignedRoot = root;
       S._gridAlignedRow = row;
-      S._gridAlignedTop = Math.max(0, Math.round(target));
+      S._gridAlignedTop = Math.max(0, Math.round(scrollTopTarget));
     }
     applyFocus(el, false);
     if (S.pointer) {
@@ -44399,7 +44734,11 @@ function paintRailPreviewHero() {
   if (S.zone !== 'rail') return false;
   if (S.view === 'prefs' || S.view === 'settings' || S.view === 'livetv') return false;
   const it = firstRailPreviewItem();
-  if (!it) return false;
+  if (!it) {
+    const rows = S.view === 'home' ? S.rows : S.view === 'discover' ? S.discoverData : null;
+    if (rows && rows.some(row => row.resetCatalogLanguage)) paintEmptyCatalogHero();
+    return false;
+  }
   S.focusedItem = it;
   if (S.view === 'home') { setHero(it); return true; }
   if (!tmdbAdult(it)) setBackdrop(it.backdrop || it.poster);
@@ -44420,6 +44759,7 @@ function alignTvBrowseFirstRow() {
 // Title + rating + overview over the full-bleed backdrop (browse/discover views only).
 function setBdInfo(it) {
   const el = $('bdInfo');
+  if (document.body.classList.contains('tvBrowseGrid')) { el.classList.remove('show'); return; }
   if (!it || !it.title || it._channel !== undefined || it._isHeader) { el.classList.remove('show'); return; }
   // Rolling over a cover shows the title's LOGO ART, exactly like the detail page and the home
   // hero (owner, 2026-08-06: "when you roll over movies it doesn't show the logo like it does in
@@ -46227,11 +46567,15 @@ document.addEventListener('keydown', (e) => {
           if (['movies', 'tv', 'library', 'watchlist'].includes(S.view) && $('genreSel').offsetParent) return focusBrowseFilter(0);
           return enterRail();
         }
+        if (document.body.classList.contains('tvBrowseGrid')) return focusGrid(saveCol(S.gridIdx - cols));
         const col = Math.min(cols - 1, gcm[row - 1] || 0); // restore the row-above's last column
         return focusGrid(saveCol(Math.min(count - 1, (row - 1) * cols + col)));
       }
       if (k === 'ArrowDown') {
         const t = (row + 1) * cols; // DOWN → first poster of the next row (beginning)
+        if (t < count && document.body.classList.contains('tvBrowseGrid')) {
+          return focusGrid(saveCol(Math.min(count - 1, S.gridIdx + cols)));
+        }
         if (t < count) return focusGrid(saveCol(t));
         return focusGrid(S.gridIdx);
       }
@@ -46338,6 +46682,12 @@ document.addEventListener('keydown', (e) => {
     if (k === 'Enter') { const b = heroFocusables()[S.heroIdx]; if (b) b.click(); return; }
   } else {
     const row = rows[S.rowIdx];
+    if (row && row.resetCatalogLanguage) {
+      if (k === 'Enter' && !e.repeat) saveCatalogLanguage('all');
+      else if (k === 'ArrowLeft' || (k === 'ArrowUp' && S.rowIdx === 0)) enterRail();
+      else if (k === 'ArrowUp') focusCard(S.rowIdx - 1, rowCol(S.rowIdx - 1));
+      return;
+    }
     if (!row || !row.items.length) { if (k === 'ArrowLeft') enterRail(); return; }
     const ci = S.colIdx[S.rowIdx] || 0;
     if (k === 'ArrowLeft') return ci === 0 ? enterRail() : focusCard(S.rowIdx, ci - 1);
@@ -46345,7 +46695,7 @@ document.addEventListener('keydown', (e) => {
     if (k === 'ArrowUp') return S.rowIdx === 0 ? (view.hasHero ? focusHero(0) : enterRail())
       : focusCard(S.rowIdx - 1, rowCol(S.rowIdx - 1));
     if (k === 'ArrowDown') {
-      if (S.rowIdx < rows.length - 1 && rows[S.rowIdx + 1].items.length) {
+      if (S.rowIdx < rows.length - 1 && (rows[S.rowIdx + 1].items.length || rows[S.rowIdx + 1].resetCatalogLanguage)) {
         return focusCard(S.rowIdx + 1, 0);
       }
       return focusMusicBar();
@@ -46800,7 +47150,15 @@ async function enterAppShell() {
   S.watchlistMap = S.watchlistMap || {};
   S.libraries = S.libraries || [];
   applyMenuPrefs(); // search-first default order + user's hide/reorder choices
-  loadProfilePrefs(); // pull account-synced prefs (auto-CC, screensaver, languages, …) for this profile
+  // Start browsing from this device's cache. A remote language change may arrive
+  // after Home or Discover has already painted. Don't block first paint on prefs.
+  const initialCatalogLanguage = catalogLanguage();
+  const profileGen = S._profileGen;
+  const prefsLoaded = loadProfilePrefs();
+  prefsLoaded.then(() => {
+    if (profileGen !== S._profileGen || initialCatalogLanguage === catalogLanguage()) return;
+    refreshCatalogLanguage();
+  });
   if (!S._railHoverWired) {
     S._railHoverWired = true;
     // Live TV is LAZY now (owner: don't load everything at startup). The 19k-channel parse is

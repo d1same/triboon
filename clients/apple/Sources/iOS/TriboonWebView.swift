@@ -194,6 +194,8 @@ struct TriboonWebView: UIViewRepresentable {
                     let args = payloadDict["payload"] as? [String: Any] ?? [:]
                     session.handleControl(action: action, payload: args)
                 case "player_toast":
+                    if let token = payloadDict["playbackToken"] as? Int,
+                       token > 0, session.activePlayback?.playbackToken != token { return }
                     let msg = payloadDict["message"] as? String ?? ""
                     session.showPlayerToast(msg)
                 case "live_fav":
@@ -238,6 +240,9 @@ struct TriboonWebView: UIViewRepresentable {
                        let data = try? JSONSerialization.data(withJSONObject: raw),
                        let list = try? Self.decoder.decode([BridgeEpisodeChoice].self, from: data) {
                         session.episodeChoices = list.filter { $0.index >= 0 }
+                        if let hasNext = payloadDict["hasNext"] as? Bool {
+                            session.hasNextEpisode = hasNext
+                        }
                     }
                 case "video_duration":
                     if let dur = payloadDict["duration"] as? Double, dur > 1 {

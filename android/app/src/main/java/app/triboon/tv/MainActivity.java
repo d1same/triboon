@@ -861,7 +861,12 @@ public class MainActivity extends Activity {
         if (web != null && web.getVisibility() == View.VISIBLE) {
             web.setFocusable(true);
             web.setFocusableInTouchMode(true);
-            web.requestFocus();
+            // A settings hash change fires onPageFinished without losing native
+            // focus. Re-requesting it on every retry moves DOM focus back to
+            // Profiles, away from the control the viewer just selected.
+            if (!"page".equals(reason) || !pageTvReady || !isTvDevice() || !web.hasFocus()) {
+                web.requestFocus();
+            }
             if (pageTvReady) flushPendingTvKeys();
         } else {
             root.requestFocus();

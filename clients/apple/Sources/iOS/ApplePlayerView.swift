@@ -65,12 +65,7 @@ struct ApplePlayerView: View {
     }
 
     private var hasNextEpisodeButton: Bool {
-        guard !request.isLive else { return false }
-        if session.hasNextEpisode { return true }
-        if let curIdx = session.episodeChoices.firstIndex(where: { $0.current == true }) {
-            return curIdx + 1 < session.episodeChoices.count
-        }
-        return false
+        !request.isLive && (session.hasNextEpisode || session.upNext != nil)
     }
 
     var body: some View {
@@ -244,6 +239,19 @@ struct ApplePlayerView: View {
         }
         .onAppear {
             TriboonIOSAppDelegate.enterPlayerLandscapeIfPhone()
+            scheduleAutoHide()
+        }
+        .onChange(of: request.id) { _, _ in
+            // The player layer and PiP controller live across episode changes.
+            // Seek gestures, sheets and embedded track IDs belong to one item.
+            activeSheet = nil
+            isScrubbing = false
+            scrubSeconds = 0
+            skipIndicatorTask?.cancel()
+            skipIndicator = nil
+            embeddedAudioTracks = []
+            embeddedSubTracks = []
+            showOSD = true
             scheduleAutoHide()
         }
         .onChange(of: playback.hasStartedRendering) { _, started in
@@ -428,6 +436,14 @@ struct ApplePlayerView: View {
         }
     }
 
+    private struct TransportButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .foregroundStyle(.white)
+                .background(.black.opacity(configuration.isPressed ? 0.78 : 0.58), in: Circle())
+        }
+    }
+
     private var centerTransport: some View {
         HStack(spacing: 36) {
             if !request.isLive {
@@ -437,7 +453,6 @@ struct ApplePlayerView: View {
                 } label: {
                     Image(systemName: "gobackward.10")
                         .font(.system(size: 25, weight: .regular))
-                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                         .frame(width: 48, height: 48)
                 }
                 .accessibilityLabel("Rewind 10 seconds")
@@ -449,7 +464,6 @@ struct ApplePlayerView: View {
             } label: {
                 Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 32, weight: .regular))
-                    .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                     .frame(width: 64, height: 64)
             }
             .accessibilityLabel(playback.isPlaying ? "Pause" : "Play")
@@ -461,7 +475,6 @@ struct ApplePlayerView: View {
                 } label: {
                     Image(systemName: "goforward.10")
                         .font(.system(size: 25, weight: .regular))
-                        .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                         .frame(width: 48, height: 48)
                 }
                 .accessibilityLabel("Forward 10 seconds")
@@ -472,13 +485,13 @@ struct ApplePlayerView: View {
                     } label: {
                         Image(systemName: "forward.end")
                             .font(.system(size: 21, weight: .regular))
-                            .foregroundStyle(Color(red: 237 / 255, green: 239 / 255, blue: 243 / 255))
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Next episode")
                 }
             }
         }
+        .buttonStyle(TransportButtonStyle())
     }
 
     private static let epgTimeFmt: DateFormatter = {
@@ -1101,8 +1114,10 @@ struct ApplePlayerView: View {
     private func refreshEmbeddedTracks() async {
         async let aud = playback.availableAudioTracks()
         async let sub = playback.availableSubtitleTracks()
-        embeddedAudioTracks = await aud
-        embeddedSubTracks = await sub
+        let (audio, subtitles) = await (aud, sub)
+        guard session.activePlayback?.id == request.id else { return }
+        embeddedAudioTracks = audio
+        embeddedSubTracks = subtitles
     }
 }
 

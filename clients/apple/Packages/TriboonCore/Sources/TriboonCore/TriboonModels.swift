@@ -346,9 +346,44 @@ public struct TMDBPage: Codable, Hashable, Sendable {
     }
 }
 
+/// The original language of catalog recommendations, independent of playback tracks.
+public struct CatalogLanguage: Hashable, Sendable {
+    public let code: String
+    public var isAll: Bool { code == "all" }
+
+    public init(_ value: String?) {
+        let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        code = raw.utf8.count == 2 && raw.utf8.allSatisfy { (97...122).contains($0) } ? raw : "all"
+    }
+
+    public var label: String {
+        if isAll { return "All languages" }
+        return Locale(identifier: "en").localizedString(forLanguageCode: code) ?? code.uppercased()
+    }
+
+    public var choices: [CatalogLanguage] {
+        let codes = "all ar bn zh da nl en fi fr de el he hi id it ja ko ml mr no fa pl pt pa ro ru es sv ta te th tr uk ur vi"
+        let known = codes.split(separator: " ").map { CatalogLanguage(String($0)) }
+        return known.contains(self) ? known : known + [self]
+    }
+
+    public func matching(_ items: [TMDBTitle]) -> [TMDBTitle] {
+        guard !isAll else { return items }
+        return items.filter { $0.originalLanguage?.lowercased() == code }
+    }
+
+    // All existing Discover requests already have a query string. Keep the
+    // default top-rated row's English source until a profile chooses a filter.
+    public func discoverSuffix(topRated: Bool = false) -> String {
+        if isAll { return topRated ? "&with_original_language=en" : "" }
+        return "&with_original_language=\(code)"
+    }
+}
+
 public struct TMDBTitle: Codable, Identifiable, Hashable, Sendable {
     public let id: Int
     public let mediaType: String?
+    public let originalLanguage: String?
     public let title: String?
     public let name: String?
     public let overview: String?
@@ -373,6 +408,7 @@ public struct TMDBTitle: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: Int,
         mediaType: String? = nil,
+        originalLanguage: String? = nil,
         title: String? = nil,
         name: String? = nil,
         overview: String? = nil,
@@ -396,6 +432,7 @@ public struct TMDBTitle: Codable, Identifiable, Hashable, Sendable {
     ) {
         self.id = id
         self.mediaType = mediaType
+        self.originalLanguage = originalLanguage
         self.title = title
         self.name = name
         self.overview = overview
@@ -421,6 +458,7 @@ public struct TMDBTitle: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, title, name, overview, runtime, seasons, genres, credits, images, recommendations, similar, videos
         case mediaType = "media_type"
+        case originalLanguage = "original_language"
         case posterPath = "poster_path"
         case backdropPath = "backdrop_path"
         case releaseDate = "release_date"
@@ -568,6 +606,7 @@ public struct TMDBTitle: Codable, Identifiable, Hashable, Sendable {
         return TMDBTitle(
             id: id,
             mediaType: forcedType,
+            originalLanguage: originalLanguage,
             title: title,
             name: name,
             overview: overview,
@@ -825,6 +864,40 @@ public struct LocalLibrary: Codable, Identifiable, Hashable, Sendable {
 
 public struct LocalLibraryListResponse: Codable, Sendable {
     public let libraries: [LocalLibrary]
+}
+
+/// The player can use only the files in this library's selected show. An alternate
+/// encode of the current episode must never become the next episode.
+public struct LocalEpisodeQueue: Equatable, Sendable {
+    public let items: [LocalItem]
+    public let currentIndex: Int
+
+    public init?(current: LocalItem, episodes: [LocalItem]) {
+        guard current.isEpisode, let show = current.showIdx, let season = current.s, let number = current.e else { return nil }
+        let ordered = episodes.filter {
+            $0.isEpisode && $0.showIdx == show && $0.s != nil && $0.e != nil &&
+                (current.libraryId == nil || $0.libraryId == nil || $0.libraryId == current.libraryId)
+        }.sorted {
+            ($0.s ?? 0, $0.e ?? 0, $0.idx) < ($1.s ?? 0, $1.e ?? 0, $1.idx)
+        }
+        var unique: [LocalItem] = []
+        var selected: Int?
+        for episode in ordered {
+            if let last = unique.last, last.s == episode.s, last.e == episode.e { continue }
+            if episode.s == season && episode.e == number {
+                guard episode.idx == current.idx else { continue }
+                selected = unique.count
+            }
+            unique.append(episode)
+        }
+        guard let selected else { return nil }
+        items = unique
+        currentIndex = selected
+    }
+
+    public var next: LocalItem? {
+        currentIndex + 1 < items.count ? items[currentIndex + 1] : nil
+    }
 }
 
 public struct LocalItem: Codable, Identifiable, Hashable, Sendable {

@@ -15207,6 +15207,245 @@ function browseRemoteFixture(tv = true, android = true) {
   return { ...ctx, root, cards };
 }
 
+test('TV browse grid reserves space for filters and fits every chosen poster column inside overscan', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const style = html.slice(html.indexOf('/* Full-screen TV browse'), html.indexOf('/* TV Cast: same bottom-anchored'));
+  assert.match(style, /#browse\.rowsWin \.filterBar\s*\{position:static/, 'keep filters in flow above row one');
+  assert.match(style, /grid-template-columns:repeat\(var\(--tvGridCols,6\),minmax\(0,1fr\)\)/);
+  assert.match(html, /setRootVarIfChanged\('--tvGridCols', String\(tvGridColumns\(s, avail, gap\)\)\)/);
+});
+
+test('TV browse adapts to the actual UI surface and caps density by available width', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('function tvGridColumns(');
+  const end = html.indexOf('function tvCoverGap(', start);
+  assert.ok(start >= 0 && end > start);
+  const win = { innerWidth: 1440, innerHeight: 810, screen: { width: 3840 }, devicePixelRatio: 2 };
+  const ctx = { window: win, TV_COVER_COLS: { S: 7, M: 6, L: 5 } };
+  require('node:vm').runInNewContext(html.slice(start, end), ctx);
+  const counts = () => ['S', 'M', 'L'].map(size => ctx.tvGridColumns(size, 1280, 22));
+  for (const [scale, expected] of [[0.445, [7, 6, 5]], [0.665, [8, 7, 6]], [1.333, [10, 9, 8]]]) {
+    win.visualViewport = { width: 1440, height: 810, scale };
+    assert.deepEqual(counts(), expected);
+  }
+  assert.equal(ctx.tvGridColumns('M', 800, 22), 5);
+  delete win.visualViewport;
+  win.devicePixelRatio = 1;
+  assert.deepEqual(counts(), [7, 6, 5], 'do not use the panel resolution for a lower-resolution WebView');
+});
+
+test('TV browse loads one poster per visible tile and requests the backdrop only on a failed cover', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('function tvGridPoster(');
+  const end = html.indexOf('function makeCard(', start);
+  assert.ok(start >= 0 && end > start);
+  const attempts = [];
+  const ctx = {
+    safeArtUrl: s => s, SAFE_ART_GRADIENT: /^linear-gradient/, bgLazy: (_, url) => attempts.push(url),
+    document: { createElement: () => ({ set src(v) { attempts.push(v); }, remove() {} }) },
+  };
+  require('node:vm').runInNewContext(html.slice(start, end), ctx);
+  const art = { isConnected: true, prepend(img) { this.image = img; } };
+  const title = { poster: '/poster', backdrop: '/large' };
+  ctx.tvGridPoster(art, title, 'placeholder');
+  assert.deepEqual(attempts, ['/poster']);
+  art.image.onerror();
+  assert.deepEqual(attempts, ['/poster', '/large']);
+  ctx.tvGridPoster(art, title, 'placeholder');
+  art.isConnected = false;
+  art.image.onerror();
+  assert.deepEqual(attempts, ['/poster', '/large', '/poster'], 'a recycled card must not start another download');
+});
+
+test('TV browse layouts share the catalog choice, keep Watchlist independent and scope artwork to TV browsing', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const slice = (from, to) => {
+    const start = html.indexOf(from), end = html.indexOf(to, start);
+    assert.ok(start >= 0 && end > start, from);
+    return html.slice(start, end);
+  };
+  const flags = new Set(['tv']);
+  const classList = { contains: key => flags.has(key), toggle: (key, on) => on ? flags.add(key) : flags.delete(key) };
+  const button = (section, layout) => ({
+    parentElement: { dataset: { section } }, dataset: { layout }, classList: { toggle() {} },
+    setAttribute(key, value) { this[key] = value; }, closest() { return this; },
+  });
+  const choices = ['catalog', 'watchlist'].flatMap(key => ['rows', 'grid'].map(layout => button(key, layout)));
+  const nodes = {
+    grid: { style: { maxHeight: '300px' }, clientHeight: 612 }, browse: { classList: { contains: n => n === 'rowsWin' } },
+    prefTvBrowse: { addEventListener(evt, fn) { this[evt] = fn; } }, prefTvBackdrop: button(),
+    bdInfo: { classList: { remove() {} } },
+  };
+  let cancelled = 0;
+  const saved = new Map();
+  const ctx = {
+    document: { body: { classList }, querySelectorAll: () => choices }, $: id => nodes[id], S: {},
+    localStorage: { getItem: key => saved.get(key), setItem: (key, v) => saved.set(key, v) },
+    getComputedStyle: () => ({ paddingTop: '10px', paddingBottom: '10px', rowGap: '8px' }),
+    clearBackdrop() { cancelled++; },
+  };
+  require('node:vm').runInNewContext([
+    slice('function tvBrowseOptions()', 'function openPrefs()'),
+    slice("$('prefTvBrowse').addEventListener", "document.querySelectorAll('#prefCoverSize button').forEach"),
+    slice('function virtualGridVisibleRows(', 'function setSpacerHeight('),
+  ].join('\n'), ctx);
+  const apply = view => { ctx.applyTvBrowseView(view); return flags.has('tvBrowseGrid'); };
+  const click = target => nodes.prefTvBrowse.click({ target });
+  ctx.syncTvBrowseOptions();
+  assert.deepEqual(choices.map(b => b['aria-pressed']), ['true', 'false', 'false', 'true']);
+  assert.equal(apply('movies'), false);
+  assert.equal(ctx.virtualGridVisibleRows(nodes.grid, 300), 1);
+  assert.equal(apply('watchlist'), true);
+  assert.equal(nodes.grid.style.maxHeight, '');
+  assert.equal(ctx.virtualGridVisibleRows(nodes.grid, 300), 2);
+  nodes.grid.clientHeight--;
+  assert.equal(ctx.virtualGridVisibleRows(nodes.grid, 300), 1, 'a clipped row must scroll into view');
+  click(choices[1]);
+  click(choices[2]);
+  click(nodes.prefTvBackdrop);
+  assert.equal(nodes.prefTvBackdrop['aria-checked'], 'false');
+  assert.deepEqual(choices.map(b => b['aria-pressed']), ['false', 'true', 'true', 'false']);
+  assert.equal(apply('tv'), true);
+  assert.equal(apply('movies'), true);
+  assert.equal(apply('watchlist'), false);
+  assert.equal(cancelled, 3);
+  assert.ok(flags.has('tvBrowsePlain'));
+  assert.equal(apply('home'), false);
+  assert.ok(!flags.has('tvBrowsePlain'));
+  flags.delete('tv');
+  click(choices[0]);
+  assert.equal(apply('tv'), false);
+  assert.ok(!flags.has('tvBrowsePlain'));
+  flags.add('tv');
+  assert.equal(apply('tv'), true, 'desktop cannot change the TV layout');
+  ctx.localStorage.getItem = () => { throw Error('storage disabled'); };
+  assert.equal(apply('movies'), false);
+  assert.equal(apply('watchlist'), true);
+  assert.ok(!flags.has('tvBrowsePlain'));
+});
+
+test('TV browse keeps the focused large poster visible when the last virtual window drops its leading rows', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('function setSpacerHeight(');
+  const end = html.indexOf('function scheduleVirtualGridFromScroll(', start);
+  assert.ok(start >= 0 && end > start);
+  const spacer = () => ({ style: { setProperty(name, value) { this[name] = value; } } });
+  const above = spacer(), below = spacer();
+  const card = i => ({ dataset: { grid: String(i) }, remove() {} });
+  const root = {
+    dataset: { virtualized: '1' }, scrollTop: 8 * 378,
+    querySelector: selector => selector.endsWith('Top') ? above : below,
+    querySelectorAll: () => Array.from({ length: 45 }, (_, i) => card(i)),
+    insertBefore() {},
+  };
+  const S = { gridRoot: root, gridIdx: 41, gridItems: Array.from({ length: 48 }, (_, i) => i),
+    gridVirt: { root, cols: 5, pitch: 378, firstRow: 0, lastRow: 9 } };
+  const ctx = {
+    S, VIRTUAL_GRID_OVERSCAN_ROWS: 4, bgLazy: {}, makeCard: card, focusGrid() {},
+    document: { body: { classList: { contains: key => key === 'tv' || key === 'tvBrowseGrid' } },
+      createDocumentFragment: () => ({ appendChild() {} }) },
+    getComputedStyle: () => ({ rowGap: '18px' }), shouldVirtualizeGrid: () => true,
+    virtualGridCols: () => 5, virtualGridVisibleRows: () => 1,
+    measureVirtualGridPitch(grid) {
+      // A synchronous browser layout here clamps scrollTop if the old height has vanished.
+      assert.equal(above.style['--gridSpacerH'], '2628px');
+      assert.equal(below.style.display, 'none');
+      assert.ok(grid._gridElMap.has(41));
+      return 379;
+    },
+  };
+  require('node:vm').runInNewContext(html.slice(start, end), ctx);
+  ctx.renderVirtualGridWindow(41, { fromScroll: true, topRow: 8 });
+  assert.equal(above.style['--gridSpacerH'], '2635px', 'apply any corrected measurement');
+  assert.equal(S.gridVirt.firstRow, 7);
+  assert.equal(S.gridVirt.lastRow, 10);
+});
+
+test('TV browse settings keep DOM focus during Android hash navigation without losing pending remote keys', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const start = source.indexOf('private void recoverTvFocus(String reason)');
+  const end = source.indexOf('\n    }', start);
+  assert.ok(start >= 0 && end > start);
+  const recovery = source.slice(start, end);
+  assert.match(recovery, /if \(!"page"\.equals\(reason\) \|\| !pageTvReady \|\| !isTvDevice\(\) \|\| !web\.hasFocus\(\)\) \{\s*web\.requestFocus\(\);\s*\}\s*if \(pageTvReady\) flushPendingTvKeys\(\);/);
+});
+
+test('TV browse mounts a bounded window even with ten thousand items', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('function setSpacerHeight(');
+  const end = html.indexOf('function scheduleVirtualGridFromScroll(', start);
+  assert.ok(start >= 0 && end > start);
+  const root = { dataset: {}, appendChild() {}, querySelector: () => null };
+  const S = { gridRoot: root, gridIdx: 0, gridItems: Array.from({ length: 10000 }, (_, i) => i) };
+  const requested = [];
+  const ctx = {
+    S, VIRTUAL_GRID_OVERSCAN_ROWS: 4, bgLazy: {}, clearGridDom() {},
+    focusGrid(i) { S.lastFocus = i; },
+    makeCard(i, poster, onFocus, gridPoster) {
+      assert.ok(gridPoster);
+      assert.equal(onFocus.name, 'bound focusGrid', 'a render-local closure retains discarded poster windows');
+      onFocus();
+      assert.equal(S.lastFocus, i);
+      requested.push(i);
+      return { dataset: {} };
+    },
+    document: { body: { classList: { contains: n => n === 'tv' || n === 'tvBrowseGrid' } },
+      createDocumentFragment: () => ({ appendChild() {} }), createElement: () => ({ style: { setProperty() {} } }) },
+    getComputedStyle: () => ({ rowGap: '18px', gridTemplateColumns: '200px 200px' }),
+    shouldVirtualizeGrid: () => true, virtualGridCols: () => 7, virtualGridVisibleRows: () => 2,
+    measureVirtualGridPitch: () => 370,
+  };
+  require('node:vm').runInNewContext(html.slice(start, end), ctx);
+  ctx.renderVirtualGridWindow(0);
+  assert.equal(requested.length, 21, 'two visible rows and the next row');
+  requested.length = 0;
+  ctx.renderVirtualGridWindow(705, { topRow: 100 });
+  assert.equal(requested.length, 28, 'one adjacent row on either side');
+  assert.ok(requested.includes(705));
+  assert.equal(requested[0], 693);
+});
+
+test('TV browse re-aligns the same grid selection after a display change without stealing filter focus', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const start = html.indexOf('function refreshVirtualGridGeometry()');
+  const end = html.indexOf('function scheduleVirtualGridGeometryRefresh()', start);
+  assert.ok(start >= 0 && end > start);
+  const { S, root, document, focusGrid } = browseRemoteFixture();
+  document.body.classList.contains = name => name === 'tv' || name === 'tvBrowseGrid';
+  S.pointer = false;
+  S.zone = 'grid';
+  S.gridIdx = 9;
+  S.gridVirt.cols = 6;
+  const ctx = {
+    S, document, focusGrid, shouldVirtualizeGrid: () => true, gridLogicalCount: () => 14,
+    activeGridIdx: () => 9, resetGridVirtual() { S._gridAlignedRoot = null; },
+    renderVirtualGridWindow() { S.gridVirt.cols = 4; S.gridTopRow = 0; },
+    restoreVirtualGridFocus() {},
+  };
+  require('node:vm').runInNewContext(html.slice(start, end), ctx);
+  ctx.refreshVirtualGridGeometry();
+  assert.equal(S.highlight, 9);
+  assert.equal(root.scrollTop, 600);
+  S.zone = 'filter';
+  root.scrollTop = 0;
+  ctx.refreshVirtualGridGeometry();
+  assert.equal(root.scrollTop, 0);
+  assert.equal(S.zone, 'filter');
+});
+
+test('TV browse full-screen grid scrolls only when the focused row crosses the viewport edge', () => {
+  const { S, root, document, focusGrid } = browseRemoteFixture();
+  document.body.classList.contains = name => name === 'tv' || name === 'tvBrowseGrid';
+  S.pointer = false;
+  S.gridVirt.visibleRows = 2;
+  for (const [index, offset] of [[1, 0], [5, 0], [9, 300], [13, 600], [9, 600], [5, 300], [1, 0]]) {
+    focusGrid(index);
+    assert.equal(root.scrollTop, offset, 'focus at ' + index);
+    assert.equal(S.highlight, index);
+    assert.equal(S.backdrop, 'Cover ' + index);
+  }
+});
+
 test('Movies grid: Android TV bridge keys reclaim scrolling after pointer input and keep the backdrop on the visible row', () => {
   const { S, root, keyDown, focusGrid } = browseRemoteFixture();
   focusGrid(1);
@@ -15529,4 +15768,219 @@ test('local web: season counts and watched status group versions but keep specia
   assert.equal(h.localEpisodeGroupWatched(episodes), true);
   assert.equal(S.watchMap.mp4, undefined, 'completion does not write progress to another version');
   assert.equal(episodes.length, 5);
+});
+
+// Execute the production feed builders with a source that ignores language query
+// parameters. Trending, recommendations, trailers and older proxies can do this.
+test('Late seek thumbnails cannot cover captions or carry over into the next title', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const img = { removeAttribute(name) { delete this[name]; } };
+  const thumb = { classList: new Set(), style: {}, querySelector: () => img };
+  thumb.classList.remove = thumb.classList.delete;
+  const S = { playing: { thumbBase: '/preview', streamToken: 'fixture' } };
+  const timers = new Set();
+  const ctx = require('node:vm').createContext({
+    S, $: id => id === 'seekThumb' ? thumb : { classList: { contains: () => false } },
+    totalDuration: () => 60, setTimeout: fn => { timers.add(fn); return fn; },
+    clearTimeout: fn => timers.delete(fn), _nudgeT: null, _nudgeBase: null, _nudgeSum: 0,
+    clearPauseIdleExit() {}, clearWebRebufferRecovery() {}, stopVodServerWatch() {},
+  });
+  require('node:vm').runInContext(
+    html.slice(html.indexOf('let _thumbT ='), html.indexOf('function seekTo(seconds)')) +
+    html.slice(html.indexOf('function clearPlaybackTimers()'), html.indexOf('const PAUSE_IDLE_EXIT_MS')), ctx);
+  function start(target) {
+    ctx.previewSeekThumb(target);
+    assert.equal(timers.size, 1);
+    const [run] = timers;
+    timers.delete(run);
+    run();
+    return img.onload;
+  }
+  const late = start(15);
+  ctx.hideSeekThumb();
+  late();
+  assert.ok(!thumb.classList.has('on'), 'a delayed frame cannot re-open a committed seek');
+  assert.equal(img.src, undefined, 'the stream-scoped image URL is released');
+  const superseded = start(20);
+  const current = start(30);
+  superseded();
+  assert.ok(!thumb.classList.has('on'));
+  current();
+  assert.ok(thumb.classList.has('on'), 'a current preview still renders');
+  ctx.clearPlaybackTimers();
+  assert.ok(!thumb.classList.has('on'));
+  current();
+  assert.ok(!thumb.classList.has('on'));
+  ctx.previewSeekThumb(45);
+  ctx.clearPlaybackTimers();
+  assert.equal(timers.size, 0, 'closing before debounce cancels the pending still');
+  const otherTitle = start(50);
+  S.playing = {};
+  otherTitle();
+  assert.ok(!thumb.classList.has('on'));
+});
+
+function catalogLanguageHarness() {
+  const vm = require('node:vm');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const section = (start, end) => {
+    const i = html.indexOf(start), j = html.indexOf(end, i);
+    assert.ok(i >= 0 && j > i, start);
+    return html.slice(i, j);
+  };
+  const calls = [], store = new Map(), trailers = [];
+  const S = { view: 'prefs', serverInfo: { tmdb: true }, profile: { id: 'profile1' }, maxLevel: 4 };
+  const records = ['fa', 'el', 'en', 'fr', null].flatMap((lang, i) => ['tv', 'movie'].map((type, j) => ({
+    id: 1 + 2 * i + j, media_type: type, title: 'Mixed', poster_path: '/poster.jpg',
+    original_language: lang, spoken_languages: [{ iso_639_1: 'en' }], genre_ids: [16], vote_count: 120,
+  })));
+  const root = { style: {}, querySelector: () => null };
+  const ctx = vm.createContext({
+    S, calls, store, records, trailers, clearTimeout, encodeURIComponent, esc: String,
+    localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+    syncProfilePrefsUp: () => { S.saves = (S.saves || 0) + 1; },
+    api: async url => { calls.push(url); return { results: records, page: 1, total_pages: 3 }; },
+    img: p => p || '', procBackdrop: () => '', POSTER_W: 300, isWatched: () => false,
+    todayStr: () => '2026-12-20', $: () => root, toast: () => {}, bootReady: () => {},
+    restoreDiscoverCache: () => false, setRowsView: () => {}, renderRowsInto: () => {},
+    focusCard: () => {}, discoverHasTrailer: async () => true,
+    buildTrailerRow: async items => { trailers.push(...items); return []; },
+  });
+  vm.runInContext([
+    section('function profilePrefKey(name)', '// ---- per-profile preference sync'),
+    section('function mapTmdb(x)', 'function tmdbAdult('),
+    section('const KID_GENRES =', 'function isWatched('),
+    section('const CATALOG_LANGUAGES =', 'function homeLocalFallbackLibs('),
+    section('function homeCatalogKey()', 'function retryHomeCatalogSoon('),
+    section('function homePersonalItemsFromTmdb(', 'function scheduleHomePersonalRefresh('),
+    section('function isoDateOffset(days)', 'async function discoverTrailerList('),
+    section('async function tmdbDiscoverPages(', '// Pick the ACTUAL trailer'),
+  ].join('\n'), ctx);
+  return ctx;
+}
+
+test('Original language is profile scoped, defaults to the existing feeds and resets explicitly', async () => {
+  const h = catalogLanguageHarness();
+  // The Android shell supports WebViews predating ES2022 Object.hasOwn.
+  require('node:vm').runInContext('Object.hasOwn = undefined', h);
+  const key = 'triboon.profile.profile1.catalogLanguage';
+  assert.equal(h.catalogLanguage(), 'all');
+  assert.equal(h.homeCatalogKey(), 'tmdb:4:profile1:2026-12-20');
+  const original = await h.loadHomeCatalogRows();
+  assert.equal(original[0].name, 'Trending today');
+  assert.equal(h.calls.length, 5);
+  assert.ok(h.calls.every(url => !url.includes('with_original_language')));
+  assert.equal(original[0].items.length, 10, 'unfiltered includes unknown metadata');
+  h.S._homeCatalogGood = { base: h.homeCatalogBaseKey(), rows: original };
+  h.S.discoverData = original;
+  h.saveCatalogLanguage('fa');
+  assert.equal(h.store.get(key), 'fa');
+  assert.equal(h.cachedHomeCatalogRows().length, 0);
+  assert.equal(h.S.discoverData, null);
+  h.S.profile.id = 'profile2';
+  assert.equal(h.catalogLanguage(), 'all');
+  h.S.profile.id = 'profile1';
+  assert.equal(h.catalogLanguage(), 'fa');
+  h.saveCatalogLanguage('el&include_adult=true');
+  assert.equal(h.catalogLanguage(), 'fa');
+  h.saveCatalogLanguage('all');
+  assert.equal(h.store.get(key), 'all');
+  assert.equal(h.S.saves, 2);
+  assert.deepEqual([...h.store.keys()], [key], 'track language and subtitle settings are untouched');
+  h.store.set(key, 'fa&include_adult=true');
+  assert.equal(h.catalogLanguage(), 'all');
+});
+
+test('Original language applies to both types, related titles and trailers, including restricted Discover', async () => {
+  const h = catalogLanguageHarness();
+  h.saveCatalogLanguage('el');
+  const assertGreek = (rows) => {
+    const items = rows.flatMap(row => row.items);
+    assert.deepEqual(new Set(items.map(i => i.type)), new Set(['movie', 'tv']));
+    assert.ok(items.every(it => it.originalLanguage === 'el'));
+  };
+  assertGreek(await h.loadHomeCatalogRows());
+  assert.ok(h.calls.every(url => url.includes('with_original_language=el')));
+  const seed = { type: 'movie', tmdbId: 100, title: 'Seed' };
+  assertGreek([{ items: h.homePersonalItemsFromTmdb(seed, h.records) }]);
+  h.S.view = 'discover';
+  await h.loadDiscover();
+  assertGreek(h.S.discoverData);
+  assert.match(h.S.discoverData[0].name, /Greek$/);
+  assert.ok(h.trailers.length && h.trailers.every(it => it.original_language === 'el'));
+  assert.equal(h.records.length, 10, 'shared API responses are not mutated');
+  assert.ok(h.calls.filter(url => url.includes('/discover/')).every(url => url.includes('with_original_language=el')));
+  assert.ok(h.calls.filter(url => !url.includes('/discover/')).every(url => !url.includes('with_original_language')));
+  h.S.maxLevel = 0;
+  h.calls.length = 0;
+  h.records.push({ ...h.records[2], id: 50, adult: true }, { ...h.records[3], id: 51, genre_ids: [99] });
+  assertGreek(await h.loadHomeCatalogRows());
+  await h.loadDiscover();
+  assertGreek(h.S.discoverData);
+  assert.match(h.S.discoverData[0].name, /Greek$/);
+  assert.ok(h.S.discoverData.every(row => row.items.every(it => it.tmdbId < 50)));
+  assert.ok(h.calls.filter(url => url.includes('/discover/movie')).every(url =>
+    url.includes('certification.lte=G') && url.includes('with_original_language=el') && url.includes('include_adult=false')));
+});
+
+test('Original language clears the previous Home title on an empty shelf with rail or card focus', () => {
+  const h = catalogLanguageHarness();
+  const vm = require('node:vm');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const root = { querySelector: () => null };
+  const fields = {};
+  const rows = [h.emptyCatalogRow('ar')];
+  h.saveCatalogLanguage('ar');
+  Object.assign(h.S, { view: 'home', rows, colIdx: {}, rowsView: { root, data: rows, hasHero: true } });
+  Object.assign(h, {
+    $: key => fields[key] ||= { style: {} },
+    clearBackdrop: () => { h.S.backdrop = null; }, applyAmbient() {},
+    setTitleText: (el, text) => { el.textContent = text; },
+    applyTitleLogo: (el, it) => { el.logo = it; },
+    loadCreditsInto: (el, it) => { el.credits = it; },
+    leaveRail() {}, cwMenuOwnsFocus: () => false, applyFocus() {}, maybeLoadMoreHomeRow() {},
+  });
+  vm.runInContext(
+    html.slice(html.indexOf('function focusCard(ri, ci,'), html.indexOf('function gridEls()')) +
+    html.slice(html.indexOf('function firstRailPreviewItem()'), html.indexOf('function alignTvBrowseFirstRow()')), h);
+  for (const zone of ['rail', 'rows']) {
+    h.S.zone = zone;
+    h.S.focusedItem = { title: 'Previous title' };
+    h.S.backdrop = 'old.jpg';
+    h.$('heroTitle').textContent = 'Previous title';
+    h.$('heroMeta').textContent = '2001';
+    if (zone === 'rail') h.paintRailPreviewHero();
+    else h.focusCard(0, 0);
+    assert.equal(h.S.focusedItem, null);
+    assert.equal(h.S.backdrop, null);
+    assert.equal(h.S.zone, zone);
+    assert.equal(fields.heroTitle.textContent, 'Arabic');
+    assert.equal(fields.heroTitle.logo, null);
+    assert.equal(fields.heroMeta.textContent, '');
+    assert.equal(fields.heroCredits.credits, null);
+  }
+});
+
+test('Original language ignores superseded Home and Discover requests and provides a reset for no matches', async () => {
+  const h = catalogLanguageHarness();
+  const previous = h.api;
+  let release;
+  const barrier = new Promise(resolve => { release = resolve; });
+  h.api = async url => { await barrier; return previous(url); };
+  const oldHome = h.refreshHomeCatalogRows();
+  h.S.view = 'discover';
+  const oldDiscover = h.loadDiscover();
+  h.S.view = 'prefs';
+  h.saveCatalogLanguage('vi');
+  h.api = previous;
+  const rows = await h.refreshHomeCatalogRows();
+  assert.equal(rows[0].resetCatalogLanguage, true);
+  h.S.view = 'discover';
+  await h.loadDiscover();
+  assert.equal(h.S.discoverData[0].resetCatalogLanguage, true);
+  release();
+  await Promise.all([oldHome, oldDiscover]);
+  assert.equal(h.cachedHomeCatalogRows()[0].name, 'No recommendations in Vietnamese');
+  assert.equal(h.S.discoverData[0].emptyLabel, 'Show all languages');
+  assert.equal(h.trailers.length, 0);
 });

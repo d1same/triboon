@@ -671,6 +671,87 @@ When changing persistence, update:
 
 ## Client Responsibilities
 
+### Local subtitle tracks
+
+The player requests captions through the existing `/api/tracks` and
+`/api/releasesub` routes. With built-in subtitles enabled, a local mount
+looks for text files matching the video's basename, optionally followed by
+dot-separated language and accessibility tags. Discovery runs alongside
+the track probe. The mount keeps up to 12 entries and reads a selected
+file only after checking its identity and 5 MiB limit. Play and range
+requests do not wait on directory scanning.
+
+On Apple devices, `/api/filesub` carries an embedded Matroska track whose
+cues arrive as the file is read. The player supplies its current title time
+on selection and seek and requests more cues near the end of its coverage.
+Normal subtitle files are downloaded once. Pausing stops periodic refreshes.
+
+### Apple playback and saved positions
+
+On iPhone and iPad, `TriboonShellView` presents one player while the session
+has an active request. `IOSPlaybackSurface` observes that request. An episode
+change updates the existing player view and its controls. Only the matching
+request may close the player or publish newly loaded track choices.
+
+On Apple TV, `TVAppState` saves progress periodically, on pause, when Menu
+hides the controls, and when the app leaves the active state. Stop captures
+the title clock before tearing down AVPlayer and refreshes Continue Watching
+after the save. A refresh that started before a newer save cannot overwrite
+that result.
+
+Apple TV uses the selected local show’s library entries for Next and Episodes.
+When Continue Watching has only a file index, the player resolves it within
+the current profile and loads the episode list after playback starts.
+Alternate encodes of an episode count once. A late response cannot replace
+the queue for a different playback request.
+
+### Original language for recommendations
+
+Home and Discover use the existing recommendations by default. The profile's
+`catalogLanguage` preference is either `all` (also the fallback for a missing
+value) or a two-letter TMDB original-language code. Updated clients sync it
+through `/api/me/prefs` and read it when entering a profile. Resetting the
+filter saves `all` explicitly so other devices can pick up the change.
+
+Choose **Original language** in **My settings → Display** on web-based clients,
+**Settings → Display & Playback** on Apple TV, or **Account** on Roku. The
+picker offers 34 languages plus **All languages**. All languages includes
+titles outside that list and titles without language metadata.
+
+For a selected language, use `with_original_language` on TMDB Discover
+requests and check the original language of items from editorial feeds.
+Keep the profile's maturity checks. Discard stale recommendation results
+when the profile or filter changes. Search, Movies, TV Shows, Watchlist,
+Continue Watching, local libraries, playback, audio and captions keep their
+existing behavior.
+
+### Browsing on TV
+
+Movies and TV Shows share a layout choice. Watchlist remembers its own.
+Each TV stores Rows or Full-screen grid locally. Show backdrop controls
+artwork for those three sections and leaves Home and details alone.
+Changing a layout preserves the existing sort, filters and playback paths.
+
+- Android TV, Fire TV, webOS and Tizen use Settings → Display. Movies and TV
+  Shows start in Rows, Watchlist in Full-screen grid and artwork on. The grid
+  uses the rendered viewport and scale. At Medium it targets 6, 7, 8 and 9
+  posters per row on 720p, 1080p, 1440p and 2160p surfaces respectively.
+  Small adds a column and Large removes one, subject to available space.
+  The filter bar stays above the grid. Mount only the visible rows and a
+  buffer row on either side. A remote poster uses its backdrop fallback only
+  if the poster fails or is missing. Up and Down keep the column where
+  possible. Rows retains its previous column on Up.
+- Roku uses Account → Display options. Both choices start in grid mode with
+  artwork on. The reported UI resolution selects a 9 × 3 Full HD grid or
+  6 × 2 HD grid. Rows shows seven posters with the focused title's details.
+  Build Watchlist tiles in batches while retaining metadata for sorting.
+- Apple TV uses Display & Playback. Both start in grid mode with artwork off.
+  The lazy grid uses available width and display scale. With the rail
+  collapsed, Medium targets six columns on 1080p and seven on 4K.
+- A TV capable of playing 4K video may still render its interface in HD.
+- Phone and desktop layouts have no TV controls. The settings stay on the
+  device and do not change profile preferences on another client.
+
 ### Web UI
 
 - Owns navigation, D-pad focus, browser player chrome, Live TV guide UI, Settings,

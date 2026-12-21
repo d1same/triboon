@@ -112,6 +112,21 @@
     }
   }
 
+  // The initial hasNext flag identifies episodes. Once the list arrives,
+  // check the real successor before trimming the menu for the phone.
+  function hasEpisodeAfterCurrent(episodes) {
+    if (!Array.isArray(episodes)) return undefined;
+    const idx = episodes.findIndex(ep => ep && ep.current === true && ep.index >= 0);
+    if (idx < 0) return undefined;
+    const tag = episodes[idx].tag;
+    for (let i = idx + 1; i < episodes.length; i++) {
+      const ep = episodes[i];
+      if (!ep || ep.index < 0 || (tag && ep.tag === tag)) continue;
+      return !ep.upcoming;
+    }
+    return false;
+  }
+
   function sanitizeVodPayload(raw) {
     const payload = parsePayload(raw, 'Video');
     const url = safeHttpUrl(payload.url, true);
@@ -129,6 +144,9 @@
     }
     if (Array.isArray(payload.subtitleChoices)) {
       payload.subtitleChoices = sanitizeSubtitleChoices(payload.subtitleChoices);
+    }
+    if (payload.hasNext !== false) {
+      payload.hasNext = hasEpisodeAfterCurrent(payload.episodeChoices) ?? payload.hasNext;
     }
     return payload;
   }
@@ -259,6 +277,13 @@
     playerToast(message) {
       try { return postNative('player_toast', { message: String(message || '').slice(0, 140) }); } catch { return false; }
     },
+    nativeNextRefused(message, token) {
+      // AVPlayer is still playing. Let the web shell know it need not close it.
+      return postNative('player_toast', {
+        message: String(message || 'No next episode').slice(0, 140),
+        playbackToken: Number(token) || 0,
+      });
+    },
     updateSubtitleChoices(raw) {
       try {
         const p = parsePayload(raw, 'Subtitles');
@@ -306,9 +331,11 @@
     updateEpisodeChoices(raw) {
       try {
         const p = parsePayload(raw, 'Episodes');
+        const hasNext = hasEpisodeAfterCurrent(p.episodes);
         return postNative('episode_choices', {
           episodes: Array.isArray(p.episodes) ? p.episodes.slice(0, 80) : [],
           focusIndex: Number(p.focusIndex) || 0,
+          ...(hasNext === undefined ? {} : { hasNext }),
         });
       } catch { return false; }
     },

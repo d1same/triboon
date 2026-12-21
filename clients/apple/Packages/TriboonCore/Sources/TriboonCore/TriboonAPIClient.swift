@@ -624,6 +624,20 @@ public final class TriboonAPIClient: Sendable {
         throw URLError(.cannotParseResponse)
     }
 
+    /// Resolve the playing episode under this profile before loading its siblings.
+    public func localEpisodeForPlayback(libId: String, item: LocalItem) async throws -> LocalItem? {
+        // Older Continue Watching rows carry a file index but no show index.
+        let key = "local:\(try validatedSegment(libId)):\(item.idx)"
+        var query = [URLQueryItem(name: "key", value: key)]
+        if let profileId, !profileId.isEmpty { query.append(URLQueryItem(name: "_pf", value: profileId)) }
+        let path = pathWithQuery("/api/libraries/local-lookup", items: query)
+        let result: [String: [String: LocalItem]] = try await request("GET", path)
+        guard let row = result["items"]?[key], row.isEpisode, row.idx == item.idx,
+              row.s == item.s, row.e == item.e,
+              row.resumeKey(libId: libId) == item.resumeKey(libId: libId) else { return nil }
+        return row
+    }
+
     /// A full season list may span multiple library pages. Profiles can filter out
     /// entire pages, so advance by the server's page width, not visible row count.
     public func fetchShowEpisodes(libId: String, showIdx: Int) async throws -> [LocalItem] {

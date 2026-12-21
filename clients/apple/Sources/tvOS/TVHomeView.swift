@@ -146,7 +146,10 @@ struct TVHomeView: View {
                 case .watchlist:
                     NavigationStack { TVWatchlistTab(appState: appState, selection: $watchlistSelection) }
                 case .discover:
-                    NavigationStack { TVDiscoverTab(appState: appState) }
+                    NavigationStack {
+                        TVDiscoverTab(appState: appState)
+                            .id("\(appState.activeProfileId)|\(appState.catalogLanguage.code)")
+                    }
                 case .calendar:
                     NavigationStack { TVCalendarTab(appState: appState) }
                 case .movies:
@@ -401,10 +404,6 @@ private struct TVHomeShelfTab: View {
     @State private var ambientTask: Task<Void, Never>?
     @State private var lastFocusedCardKey: String?
 
-    private var hasCatalogRows: Bool {
-        !appState.continueWatching.isEmpty || !appState.trendingMovies.isEmpty || !appState.trendingShows.isEmpty
-    }
-
     private func scheduleAmbientBackdrop(_ url: URL?) {
         guard let url, url != ambientBackdropURL else { return }
         ambientTask?.cancel()
@@ -416,10 +415,22 @@ private struct TVHomeShelfTab: View {
     }
 
     var body: some View {
+        let language = appState.serverTmdbEnabled ? appState.catalogLanguage : CatalogLanguage(nil)
+        let movies = language.matching(appState.trendingMovies)
+        let shows = language.matching(appState.trendingShows)
+        let recommendations = language.matching(appState.becauseYouWatchedItems)
+        let kids = appState.isKidsVisible ? language.matching(appState.kidsHomeItems) : []
+        let newMovies = language.matching(appState.nowPlayingMovies)
+        let airing = language.matching(appState.onTheAirShows)
+        let popularMovies = language.isAll ? appState.popularMovies : appState.languageMovies ?? []
+        let popularShows = language.isAll ? appState.popularShows : appState.languageShows ?? []
+        let hasCatalogRows = !appState.continueWatching.isEmpty || !appState.favoriteIPTVChannels.isEmpty
+            || !appState.recentlyAddedItems.isEmpty
+            || [movies, shows, recommendations, kids, newMovies, airing, popularMovies, popularShows].contains { !$0.isEmpty }
         ZStack(alignment: .topTrailing) {
             TVTheme.ink.ignoresSafeArea()
 
-            if let glowURL = ambientBackdropURL ?? appState.trendingMovies.first?.backdropURL(size: "w780") {
+            if let glowURL = ambientBackdropURL ?? (movies.first ?? popularMovies.first)?.backdropURL(size: "w780") {
                 GeometryReader { geo in
                     TVCachedAsyncImage(url: glowURL, maxPixelSize: 640) { img in
                         img.resizable()
@@ -499,11 +510,11 @@ private struct TVHomeShelfTab: View {
                         }
                     }
 
-                    if !appState.trendingMovies.isEmpty {
-                        catalogRow(title: "Trending today", items: appState.trendingMovies, preferFirstFocus: appState.continueWatching.isEmpty)
+                    if !movies.isEmpty {
+                        catalogRow(title: "Trending today", items: movies, preferFirstFocus: appState.continueWatching.isEmpty)
                     }
-                    if let seedTitle = appState.becauseYouWatchedTitle, !appState.becauseYouWatchedItems.isEmpty {
-                        catalogRow(title: "Because you watched \(seedTitle)", items: appState.becauseYouWatchedItems, preferFirstFocus: false)
+                    if let seedTitle = appState.becauseYouWatchedTitle, !recommendations.isEmpty {
+                        catalogRow(title: "Because you watched \(seedTitle)", items: recommendations)
                     }
                     if !appState.favoriteIPTVChannels.isEmpty {
                         liveFavoritesHomeRow
@@ -513,23 +524,23 @@ private struct TVHomeShelfTab: View {
                        !appState.recentlyAddedItems.isEmpty {
                         localLibraryRow(lib: lib, items: appState.recentlyAddedItems, titleOverride: "Recently Added · \(lib.name)")
                     }
-                    if appState.isKidsVisible && !appState.kidsHomeItems.isEmpty {
-                        catalogRow(title: "Kids", items: appState.kidsHomeItems, preferFirstFocus: false)
+                    if !kids.isEmpty {
+                        catalogRow(title: "Kids", items: kids)
                     }
-                    if !appState.trendingShows.isEmpty {
-                        catalogRow(title: "Trending Shows", items: appState.trendingShows, preferFirstFocus: false)
+                    if !shows.isEmpty {
+                        catalogRow(title: "Trending Shows", items: shows)
                     }
-                    if !appState.nowPlayingMovies.isEmpty {
-                        catalogRow(title: "New Movies", items: appState.nowPlayingMovies, preferFirstFocus: false)
+                    if !newMovies.isEmpty {
+                        catalogRow(title: "New Movies", items: newMovies)
                     }
-                    if !appState.onTheAirShows.isEmpty {
-                        catalogRow(title: "Airing This Week", items: appState.onTheAirShows, preferFirstFocus: false)
+                    if !airing.isEmpty {
+                        catalogRow(title: "Airing This Week", items: airing)
                     }
-                    if !appState.popularMovies.isEmpty {
-                        catalogRow(title: "Popular Movies", items: appState.popularMovies, preferFirstFocus: false)
+                    if !popularMovies.isEmpty {
+                        catalogRow(title: "Popular Movies", items: popularMovies)
                     }
-                    if !appState.popularShows.isEmpty {
-                        catalogRow(title: "Popular Shows", items: appState.popularShows, preferFirstFocus: false)
+                    if !popularShows.isEmpty {
+                        catalogRow(title: "Popular Shows", items: popularShows)
                     }
 
                     if appState.trendingMovies.isEmpty && appState.trendingShows.isEmpty {
@@ -541,7 +552,7 @@ private struct TVHomeShelfTab: View {
                     }
 
                     if !hasCatalogRows && localShelves.allSatisfy({ $0.items.isEmpty }) {
-                        if appState.isLoadingHome || isLoadingLocalShelves {
+                        if appState.isLoadingHome || isLoadingLocalShelves || (!language.isAll && appState.languageMovies == nil) {
                             VStack(spacing: 20) {
                                 ProgressView()
                                 Text("Loading Triboon...")
@@ -555,18 +566,24 @@ private struct TVHomeShelfTab: View {
                                 Image(systemName: "film.stack")
                                     .font(.system(size: 56))
                                     .foregroundStyle(TVTheme.magenta)
-                                Text("Nothing on Home yet")
+                                Text(language.isAll ? "Nothing on Home yet" : "No titles found in \(language.label)")
                                     .font(.title2.bold())
                                     .foregroundStyle(TVTheme.text)
-                                Text("Add a free TMDB key or scan a local media library in Triboon Settings on your server to populate Home.")
+                                Text(language.isAll
+                                     ? "Add a free TMDB key or scan a local media library in Triboon Settings on your server to populate Home."
+                                     : "Choose All languages in Settings → Display to see recommendations in other languages.")
                                     .font(.callout)
                                     .foregroundStyle(TVTheme.muted)
                                     .multilineTextAlignment(.center)
                                     .frame(maxWidth: 760)
-                                Button("Refresh") {
-                                    Task {
-                                        await appState.refreshHome()
-                                        await loadFallbackLocalShelves()
+                                Button(language.isAll ? "Refresh" : "Show all languages") {
+                                    if language.isAll {
+                                        Task {
+                                            await appState.refreshHome()
+                                            await loadFallbackLocalShelves()
+                                        }
+                                    } else {
+                                        appState.setCatalogLanguage(CatalogLanguage(nil))
                                     }
                                 }
                                 .buttonStyle(TVQuietActionButtonStyle(prominent: true))
@@ -585,6 +602,11 @@ private struct TVHomeShelfTab: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: appState.catalogLanguage) { _, _ in
+            ambientTask?.cancel()
+            ambientBackdropURL = nil
+            lastFocusedCardKey = nil
+        }
         .task(id: "\(appState.libraries.map(\.id).joined(separator: ","))|\(appState.trendingMovies.isEmpty)|\(appState.trendingShows.isEmpty)") {
             await loadFallbackLocalShelves()
         }
@@ -913,6 +935,26 @@ private struct TVDiscoverTab: View {
                     if !topMovies.isEmpty { shelf("Top rated movies", items: topMovies) }
                     if !topSeries.isEmpty { shelf("Top rated series", items: topSeries) }
                     if !comingSoon.isEmpty { shelf("Coming soon", items: comingSoon) }
+                    if !appState.catalogLanguage.isAll {
+                        if newMovies.isEmpty, topMovies.isEmpty, let items = appState.languageMovies, !items.isEmpty {
+                            shelf("Popular movies", items: items)
+                        }
+                        if newSeries.isEmpty, topSeries.isEmpty, let items = appState.languageShows, !items.isEmpty {
+                            shelf("Popular series", items: items)
+                        }
+                        if newMovies.isEmpty, newSeries.isEmpty, topMovies.isEmpty, topSeries.isEmpty, comingSoon.isEmpty,
+                           appState.languageMovies?.isEmpty == true, appState.languageShows?.isEmpty == true {
+                            VStack(alignment: .leading, spacing: 22) {
+                                Text("No titles found in \(appState.catalogLanguage.label)")
+                                    .foregroundStyle(TVTheme.muted)
+                                Button("Show all languages") {
+                                    appState.setCatalogLanguage(CatalogLanguage(nil))
+                                }
+                                .buttonStyle(TVQuietActionButtonStyle(prominent: true))
+                            }
+                            .padding(.leading, 44)
+                        }
+                    }
                 }
             }
             .padding(.top, 42)
@@ -966,6 +1008,8 @@ private struct TVDiscoverTab: View {
 
     private func loadDiscover() async {
         guard let api = appState.api else { isLoading = false; return }
+        let language = appState.catalogLanguage
+        let pid = appState.activeProfileId
         isLoading = true
         defer { isLoading = false }
         let df = Self.isoDayFormatter
@@ -975,26 +1019,24 @@ private struct TVDiscoverTab: View {
         let soonFrom = df.string(from: Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now)
         let soonTo = df.string(from: Calendar.current.date(byAdding: .day, value: 365, to: now) ?? now)
 
-        async let nm = try? api.fetchTMDB("discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=\(recentFrom)&primary_release_date.lte=\(today)")
-        async let nt = try? api.fetchTMDB("discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=\(recentFrom)&first_air_date.lte=\(today)")
-        async let tm = try? api.fetchTMDB("discover/movie?sort_by=vote_average.desc&vote_count.gte=600&with_original_language=en")
-        async let tt = try? api.fetchTMDB("discover/tv?sort_by=vote_average.desc&vote_count.gte=250&with_original_language=en")
-        async let sm = try? api.fetchTMDB("discover/movie?sort_by=popularity.desc&primary_release_date.gte=\(soonFrom)&primary_release_date.lte=\(soonTo)")
+        let suffix = language.discoverSuffix()
+        let top = language.discoverSuffix(topRated: true)
+        async let nm = try? api.fetchTMDB("discover/movie?sort_by=primary_release_date.desc&vote_count.gte=8&include_adult=false&primary_release_date.gte=\(recentFrom)&primary_release_date.lte=\(today)\(suffix)")
+        async let nt = try? api.fetchTMDB("discover/tv?sort_by=first_air_date.desc&vote_count.gte=5&include_adult=false&first_air_date.gte=\(recentFrom)&first_air_date.lte=\(today)\(suffix)")
+        async let tm = try? api.fetchTMDB("discover/movie?sort_by=vote_average.desc&vote_count.gte=600\(top)")
+        async let tt = try? api.fetchTMDB("discover/tv?sort_by=vote_average.desc&vote_count.gte=250\(top)")
+        async let sm = try? api.fetchTMDB("discover/movie?sort_by=popularity.desc&primary_release_date.gte=\(soonFrom)&primary_release_date.lte=\(soonTo)\(suffix)")
 
-        if let p = await nm { newMovies = p.results.filter { $0.posterPath != nil } }
-        if let p = await nt { newSeries = p.results.filter { $0.posterPath != nil }.map { markMediaType($0, "tv") } }
-        if let p = await tm { topMovies = p.results.filter { $0.posterPath != nil } }
-        if let p = await tt { topSeries = p.results.filter { $0.posterPath != nil }.map { markMediaType($0, "tv") } }
-        if let p = await sm { comingSoon = p.results.filter { $0.posterPath != nil } }
-    }
-
-    private func markMediaType(_ t: TMDBTitle, _ type: String) -> TMDBTitle {
-        TMDBTitle(
-            id: t.id, mediaType: type, title: t.title, name: t.name, overview: t.overview,
-            posterPath: t.posterPath, backdropPath: t.backdropPath, releaseDate: t.releaseDate,
-            firstAirDate: t.firstAirDate, voteAverage: t.voteAverage, runtime: t.runtime,
-            numberOfSeasons: t.numberOfSeasons, seasons: t.seasons
-        )
+        let (movies, series, ratedMovies, ratedSeries, upcoming) = await (nm, nt, tm, tt, sm)
+        guard !Task.isCancelled, pid == appState.activeProfileId, language == appState.catalogLanguage else { return }
+        func cards(_ page: TMDBPage?, _ type: String) -> [TMDBTitle] {
+            language.matching(page?.results ?? []).filter { $0.posterPath != nil }.map { $0.withMediaType(type) }
+        }
+        newMovies = cards(movies, "movie")
+        newSeries = cards(series, "tv")
+        topMovies = cards(ratedMovies, "movie")
+        topSeries = cards(ratedSeries, "tv")
+        comingSoon = cards(upcoming, "movie")
     }
 }
 
@@ -1248,9 +1290,7 @@ private struct TVWatchlistTab: View {
     @State private var allowed: [WatchlistItem] = []
     @State private var items: [WatchlistItem] = []
 
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: appState.posterWidth, maximum: appState.posterWidth + 14), spacing: 22)]
-    }
+    private var browse = TVBrowsePreferences()
 
     private func segments<Option: Hashable & RawRepresentable>(_ options: [Option], value: Binding<Option>) -> some View where Option.RawValue == String {
         HStack(spacing: 4) {
@@ -1270,7 +1310,7 @@ private struct TVWatchlistTab: View {
         let input = Input(profile: appState.activeProfileId,
                           level: appState.isRestrictedProfile ? (appState.activeProfile?.effectiveLevel ?? -1) : 4,
                           rows: appState.watchlist)
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 18) {
                 Text("Watchlist")
                     .font(.system(size: 36, weight: .bold))
@@ -1286,7 +1326,7 @@ private struct TVWatchlistTab: View {
                 Spacer()
                 segments(WatchlistSelection.Sort.allCases, value: $selection.sort)
             }
-            ScrollView(.vertical, showsIndicators: false) {
+            Group {
                 if loaded != input {
                     HStack(spacing: 16) {
                         ProgressView()
@@ -1314,33 +1354,14 @@ private struct TVWatchlistTab: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 80)
                 } else {
-                    LazyVGrid(columns: columns, spacing: 28) {
-                        ForEach(items) { entry in
-                            if let item = entry.toTMDBTitle() {
-                                NavigationLink {
-                                    TVDetailView(appState: appState, item: item)
-                                } label: {
-                                    TVPosterCard(
-                                        title: item.displayTitle,
-                                        subtitle: item.year.map(String.init),
-                                        imageURL: item.posterURL(),
-                                        progress: nil,
-                                        posterWidth: appState.posterWidth,
-                                        rating: item.voteAverage,
-                                        quietCaption: true
-                                    )
-                                }
-                                .buttonStyle(TVQuietCardButtonStyle())
-                            }
-                        }
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, 70)
+                    TVBrowsePosters(appState: appState, items: items, layout: browse.watchlist,
+                                    showBackdrop: browse.showBackdrop, title: { $0.toTMDBTitle() })
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .id(selection)
         }
-        .padding(.top, 46)
+        .padding(.top, 36)
         .padding(.horizontal, 44)
         .background(TVTheme.ink.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
@@ -1405,8 +1426,7 @@ private struct TVCatalogGridTab: View {
     @State private var isLoading = false
     @State private var hasMore = true
     @State private var loadTask: Task<Void, Never>?
-    @State private var lastFocusedItemId: Int?
-    @Namespace private var gridFocusScope
+    private var browse = TVBrowsePreferences()
 
     private var genres: [(id: Int, name: String)] {
         if mediaType == "tv" {
@@ -1432,8 +1452,9 @@ private struct TVCatalogGridTab: View {
         ]
     }
 
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: appState.posterWidth, maximum: appState.posterWidth + 14), spacing: 22)]
+    private struct CatalogFilter: Hashable {
+        let sort: String
+        let genre: Int
     }
 
     private var displayedItems: [TMDBTitle] {
@@ -1443,97 +1464,70 @@ private struct TVCatalogGridTab: View {
 
     var body: some View {
         let deduped = displayedItems
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .center, spacing: 18) {
-                    Text(title)
-                        .font(.system(size: 36, weight: .bold))
-                        .foregroundStyle(TVTheme.text)
-                    Spacer()
-                    HStack(spacing: 4) {
-                        ForEach(sorts, id: \.key) { sort in
-                            Button(sort.label) {
-                                guard selectedSort != sort.key else { return }
-                                selectedSort = sort.key
-                                reloadDiscover()
-                            }
-                            .buttonStyle(TVQuietSegmentButtonStyle(selected: selectedSort == sort.key))
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 18) {
+                Text(title)
+                    .font(.system(size: 36, weight: .bold))
+                    .foregroundStyle(TVTheme.text)
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(sorts, id: \.key) { sort in
+                        Button(sort.label) {
+                            guard selectedSort != sort.key else { return }
+                            selectedSort = sort.key
+                            reloadDiscover()
                         }
-                    }
-                    .padding(4)
-                    .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
-                    .padding(.trailing, 150) // Clear top-right clock
-                }
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(genres, id: \.id) { g in
-                            Button(g.name) {
-                                guard selectedGenreId != g.id else { return }
-                                selectedGenreId = g.id
-                                reloadDiscover()
-                            }
-                            .buttonStyle(TVQuietActionButtonStyle(prominent: false, active: selectedGenreId == g.id))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                if isLoading && deduped.isEmpty {
-                    HStack(spacing: 14) {
-                        ProgressView()
-                        Text("Loading \(title.lowercased())…").foregroundStyle(TVTheme.muted)
-                    }
-                    .padding(.top, 40)
-                } else {
-                    LazyVGrid(columns: columns, spacing: 28) {
-                        ForEach(Array(deduped.enumerated()), id: \.element.id) { index, item in
-                            NavigationLink {
-                                TVDetailView(appState: appState, item: item)
-                            } label: {
-                                TVPosterCard(
-                                    title: item.displayTitle,
-                                    subtitle: item.year.map(String.init),
-                                    imageURL: item.posterURL(),
-                                    progress: nil,
-                                    posterWidth: appState.posterWidth,
-                                    rating: item.voteAverage,
-                                    quietCaption: true,
-                                    onFocus: { lastFocusedItemId = item.id }
-                                )
-                            }
-                            .buttonStyle(TVQuietCardButtonStyle())
-                            .prefersDefaultFocus(lastFocusedItemId == item.id, in: gridFocusScope)
-                            .onAppear {
-                                // Lightweight automatic infinite scroll: fetch next 20-item page as focus nears the bottom row.
-                                if index >= deduped.count - 6 {
-                                    loadNextPage()
-                                }
-                            }
-                        }
-                    }
-
-                    if isLoading && !deduped.isEmpty {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                            Spacer()
-                        }
-                        .padding(.top, 16)
+                        .buttonStyle(TVQuietSegmentButtonStyle(selected: selectedSort == sort.key))
                     }
                 }
+                .padding(4)
+                .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+                .padding(.trailing, 150) // Clear top-right clock
             }
-            .padding(.top, 40)
-            .padding(.horizontal, 44)
-            .padding(.bottom, 70)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(genres, id: \.id) { g in
+                        Button(g.name) {
+                            guard selectedGenreId != g.id else { return }
+                            selectedGenreId = g.id
+                            reloadDiscover()
+                        }
+                        .buttonStyle(TVQuietActionButtonStyle(prominent: false, active: selectedGenreId == g.id))
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+
+            if isLoading && deduped.isEmpty {
+                HStack(spacing: 14) {
+                    ProgressView()
+                    Text("Loading \(title.lowercased())…").foregroundStyle(TVTheme.muted)
+                }
+                .padding(.top, 40)
+                Spacer()
+            } else if deduped.isEmpty {
+                Text("No titles found").foregroundStyle(TVTheme.muted)
+                    .padding(.top, 40)
+                Spacer()
+            } else {
+                TVBrowsePosters(appState: appState, items: deduped, layout: browse.catalog,
+                                showBackdrop: browse.showBackdrop, title: { $0 }, loadNextPage: loadNextPage)
+                    .id(CatalogFilter(sort: selectedSort, genre: selectedGenreId))
+                    .overlay(alignment: .bottomTrailing) {
+                        if isLoading { ProgressView().padding(16) }
+                    }
+            }
         }
-        .focusScope(gridFocusScope)
+        .padding(.top, 36)
+        .padding(.horizontal, 44)
         .background(TVTheme.ink.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .onDisappear {
             loadTask?.cancel()
             loadTask = nil
+            isLoading = false
         }
     }
 
@@ -1561,7 +1555,8 @@ private struct TVCatalogGridTab: View {
         let sort = selectedSort
         let kind = mediaType
         loadTask = Task { @MainActor in
-            defer { isLoading = false }
+            // An older, cancelled genre request must not release the new page's loading gate.
+            defer { if !Task.isCancelled { isLoading = false } }
             if let res = try? await api.fetchTMDBDiscover(mediaType: kind, genreId: genre, sortBy: sort, page: page),
                !Task.isCancelled {
                 let tagged = res.results.filter { $0.posterPath != nil }.map { $0.withMediaType(kind) }
@@ -2630,6 +2625,47 @@ private struct TVSearchTab: View {
 
 // MARK: - Settings 2-Column Tab (matches screenshots/settings.webp + Profiles & Users)
 
+private struct TVCatalogLanguagePicker: View {
+    @ObservedObject var appState: TVAppState
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusedLanguage: CatalogLanguage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Original language")
+                .font(.title2.bold())
+            Text("Filter movie and TV recommendations on Home and Discover for this profile. Audio and subtitles stay the same.")
+                .font(.callout)
+                .foregroundStyle(TVTheme.muted)
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(appState.catalogLanguage.choices, id: \.self) { language in
+                        let selected = language == appState.catalogLanguage
+                        Button {
+                            appState.setCatalogLanguage(language)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(language.label)
+                                Spacer()
+                                if selected { Image(systemName: "checkmark") }
+                            }
+                            .padding(18)
+                        }
+                        .buttonStyle(TVQuietRowButtonStyle(selected: selected))
+                        .focused($focusedLanguage, equals: language)
+                    }
+                }
+            }
+            .scrollClipDisabled()
+        }
+        .padding(54)
+        .frame(maxWidth: 920, alignment: .leading)
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { focusedLanguage = appState.catalogLanguage }
+    }
+}
+
 private enum TVSettingsSection: String, CaseIterable, Hashable {
     case profile
     case display
@@ -2787,6 +2823,24 @@ private struct TVSettingsTab: View {
                     .font(.system(size: 16, weight: .medium, design: .monospaced))
                     .foregroundStyle(TVTheme.muted)
             }
+
+            if appState.serverTmdbEnabled {
+                NavigationLink {
+                    TVCatalogLanguagePicker(appState: appState)
+                } label: {
+                    HStack {
+                        Text("Original language for Home and Discover")
+                        Spacer()
+                        Text(appState.catalogLanguage.label)
+                        Image(systemName: "chevron.right")
+                    }
+                    .font(.system(size: 20, weight: .medium))
+                    .padding(18)
+                }
+                .buttonStyle(TVQuietRowButtonStyle(selected: false))
+            }
+
+            TVBrowseSettings()
 
             VStack(alignment: .leading, spacing: 14) {
                 Text("Size on this device")

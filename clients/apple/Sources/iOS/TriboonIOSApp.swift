@@ -96,7 +96,7 @@ final class IOSSessionController: ObservableObject {
     private static let savedServerKey = "triboon.savedServerOrigin"
 
     @Published var serverOrigin: String?
-    @Published var activePlayback: TriboonPlaybackRequest?
+    @Published fileprivate(set) var activePlayback: TriboonPlaybackRequest?
     @Published var webLoadError: String?
     @Published var reloadToken = UUID()
     @Published var playerToastText: String?
@@ -656,6 +656,22 @@ struct TriboonShellView: View {
     @ObservedObject var session: IOSSessionController
     let serverOrigin: String
 
+    // Replacing an Identifiable cover dismisses the old episode and can write nil
+    // over its successor. Present once and let the surface observe request changes.
+    private var playerPresented: Binding<Bool> {
+        let presentedID = session.activePlayback?.id
+        return Binding(
+            get: { session.activePlayback != nil },
+            set: { presented in
+                guard !presented, let presentedID, !session.isPiPActive,
+                      session.activePlayback?.id == presentedID else { return }
+                // System dismissal finishes in onDismiss. Keep the last request there
+                // until the final clock has been sent back to the web player.
+                session.activePlayback = nil
+            }
+        )
+    }
+
     var body: some View {
         ZStack {
             Color(red: 11 / 255, green: 8 / 255, blue: 18 / 255)
@@ -697,11 +713,21 @@ struct TriboonShellView: View {
                 .padding(24)
             }
         }
-        .fullScreenCover(item: $session.activePlayback, onDismiss: {
+        .fullScreenCover(isPresented: playerPresented, onDismiss: {
             if !session.isPiPActive && session.activePlayback == nil && session.hasUnclosedPlayback {
                 session.closeActivePlayback(ended: false, notifyWeb: true)
             }
-        }) { request in
+        }) {
+            IOSPlaybackSurface(session: session)
+        }
+    }
+}
+
+private struct IOSPlaybackSurface: View {
+    @ObservedObject var session: IOSSessionController
+
+    var body: some View {
+        if let request = session.activePlayback {
             ApplePlayerView(session: session, request: request)
                 .ignoresSafeArea()
         }

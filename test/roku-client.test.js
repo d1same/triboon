@@ -22,6 +22,189 @@ test('Roku serializes exact API keys for stop, selected source, episode metadata
 });
 
 
+test('Roku original-language picker scrolls through the shared language set, cancels on Back and resets independently of the sidebar', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const xml = read('clients/roku/components/MainScene.xml');
+  const choices = scene.split('function catalogLanguageOptions()')[1].split('end function')[0];
+  const options = Array.from(choices.matchAll(/\["([a-z]+)", "([^"]+)"\]/g), (m) => [m[1], m[2]]);
+  const labels = Object.fromEntries(options);
+  assert.strictEqual(options.length, Object.keys(labels).length);
+  assert.deepStrictEqual(options[0], ['all', 'All languages']);
+  assert.equal(labels.fa, 'Persian');
+  assert.equal(labels.el, 'Greek');
+  const web = read('web/index.html').split('const CATALOG_LANGUAGES = {')[1].split('};')[0];
+  const shared = Object.fromEntries(Array.from(web.matchAll(/\b([a-z]+): '([^']+)'/g), (m) => [m[1], m[2]]));
+  assert.deepStrictEqual(labels, shared, 'same language codes and labels on Roku and web-based clients');
+  assert.match(xml, /<LabelList id="menuEditorList"[^>]*numRows="8"/);
+  assert.match(scene, /item\.actionId = "catalog_language"\s+openMenuEditor\("catalog_language"\)/);
+  const picker = scene.split('sub renderCatalogLanguageList(')[1].split('end sub')[0];
+  assert.match(picker, /catalogLanguageOptions\(\)[\s\S]*?opt\[0\] = m\.catalogLanguage[\s\S]*?selected = i[\s\S]*?jumpToItem = focusIndex/);
+  assert.match(scene, /sub onMenuEditorItemSelected\(\)[\s\S]*?m\.menuEditorReturnTo = "catalog_language"\s+chooseCatalogLanguage\(e\[0\]\)\s+return/);
+  const remote = scene.split('function onKeyEvent(')[1].split('moveMenuEditorItem(-1)')[0];
+  assert.match(remote, /if m\.menuEditorReturnTo = "catalog_language"\s+if key = "back" then closeMenuEditor\(\)\s+if key = "options" then chooseCatalogLanguage\("all"\)\s+return key <> "up" and key <> "down" and key <> "OK"/);
+  assert.match(scene, /sub chooseCatalogLanguage\([\s\S]*?markListSelectionGuard\(\)[\s\S]*?applyCatalogLanguage\(code, true\)\s+closeMenuEditor\(\)/);
+});
+
+test('Roku catalog language sync is scoped, validates codes and rejects late preference and Discover responses', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const utils = read('clients/roku/source/TriboonUtils.brs');
+  const normalize = scene.split('function normalizeCatalogLanguage(')[1].split('end function')[0];
+  const pattern = new RegExp(normalize.match(/CreateObject\("roRegex", "([^"]+)"/)[1]);
+  for (const code of ['en', 'fa', 'el', 'xx']) assert.ok(pattern.test(code));
+  for (const code of ['all', 'eng', '', 'fa&include_adult=true', 'fa/../']) assert.ok(!pattern.test(code));
+  assert.match(scene, /rec\.server <> m\.serverUrl or rec\.user <> m\.currentUser\.id or rec\.profile <> m\.profileId then return "all"/);
+  assert.match(scene, /if not m\.catalogLanguageEdited then applyCatalogLanguage\(prefsObj\.catalogLanguage, false\)/);
+  assert.match(scene, /m\.catalogLanguageEdited = true\s+apiRequest\(m\.catalogSaveTag, "POST", "\/api\/me\/prefs", \{ profile: m\.profileId, prefs: \{ catalogLanguage: code \}, writerId: m\.prefWriterId \+ "_catalog", seq: nextPrefWriteSeq\(\)/);
+  assert.match(utils.split('function TriboonApiJson(')[1].split('end function')[0], /"catalogLanguage"/);
+  const apply = scene.split('sub applyCatalogLanguage(')[1].split('end sub')[0];
+  assert.match(apply, /m\.discoverTabSeq = m\.discoverTabSeq \+ 1\s+m\.discoverTabCache = \{\}\s+loadDiscoverTab\(\)/);
+  assert.match(scene, /sub handleDiscoverTabResponse\([\s\S]*?m\.discoverTabSeq\.ToStr\(\)[\s\S]*?if Left\(tag, Len\(prefix\)\) <> prefix then return/);
+  assert.match(scene, /profileRead = [^\n]+tag = m\.catalogSaveTag[\s\S]*?isSameNode\(srcNode\) then return/);
+});
+
+test('Roku filters original metadata before dedupe only on Home and Discover while keeping the default requests', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const home = scene.split('sub rebuildHomeRows()')[1].split('end sub')[0];
+  const discover = scene.split('sub rebuildDiscoverRows()')[1].split('end sub')[0];
+  const recommend = scene.split('sub addRecommendationRow(')[1].split('end sub')[0];
+  assert.match(recommend, /if m\.catalogLanguage <> "all"[\s\S]+it\.original_language <> invalid and LCase\(it\.original_language\.ToStr\(\)\.Trim\(\)\) = m\.catalogLanguage[\s\S]*matches\.Push\(it\)[\s\S]*pageObj = \{ results: matches \}[\s\S]*addTmdbRow\(root, rowTitle, pageObj, defaultType, "all", seenIds\)/);
+  assert.doesNotMatch(recommend, /audio|dubbed|subtitle/i);
+  assert.match(home, /addWatchRow\(root, "Continue Watching"[\s\S]*addWatchlistRow\(root, "My Watchlist"[\s\S]*addTmdbRow\(root, [^\n]*libData/);
+  for (const row of ['Trending Today', 'New Movies', 'Airing This Week', 'Popular Movies', 'Popular TV Shows']) {
+    assert.ok(home.includes('addRecommendationRow(root, "' + row + '"'));
+  }
+  assert.strictEqual((scene.match(/^\s+addRecommendationRow\(/gm) || []).length,
+    (home.match(/addRecommendationRow\(/g) || []).length + (discover.match(/addRecommendationRow\(/g) || []).length);
+  assert.match(scene, /sub loadHomePopular\(\)[\s\S]*?if m\.catalogLanguage = "all"[\s\S]*?\/api\/tmdb\/movie\/popular[\s\S]*?\/api\/tmdb\/tv\/popular[\s\S]*?else\s+requestPopularByLanguage/);
+  assert.match(scene, /if m\.catalogLanguage = "all" then return ""\s+return "&with_original_language=" \+ m\.catalogLanguage/);
+  assert.match(discover, /root\.getChildCount\(\) = 0 and not m\.discoverTabCache\.DoesExist\("triedPopular"\) and not pendingRecommendations\(prefix\)[\s\S]*requestPopularByLanguage/);
+  assert.match(scene, /sub setRecommendationContent\([\s\S]*?m\.browseHasRows = false[\s\S]*?clearBrowseHero\("Home"\)[\s\S]*?Change Original Language in Account/);
+});
+
+test('Roku Display options isolate Watchlist from Movies & TV Shows and never edit the shared sidebar', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const choices = scene.split('sub renderDisplayOptions(')[1].split('end sub')[0];
+  const change = scene.split('sub toggleDisplayOption(')[1].split('end sub')[0];
+  assert.match(scene, /item\.actionId = "display"\s+openMenuEditor\("display"\)/);
+  assert.deepEqual([...choices.matchAll(/key: "(\w+)", label: "([^"]+)"/g)].map(m => m.slice(1)), [
+    ['watchlistLayout', 'Watchlist'], ['catalogLayout', 'Movies & TV Shows'], ['browseBackdrop', 'Show backdrop'],
+  ]);
+  assert.match(scene, /m\.watchlistRowsMode = \(TriboonRegRead\("watchlistLayout"\) = "rows"\)/);
+  assert.match(scene, /m\.catalogRowsMode = \(TriboonRegRead\("catalogLayout"\) = "rows"\)/);
+  assert.match(scene, /m\.showBrowseBackdrop = \(TriboonRegRead\("browseBackdrop"\) <> "off"\)/);
+  assert.match(change, /m\.watchlistRowsMode = not m\.watchlistRowsMode[\s\S]+else\s+m\.catalogRowsMode = not m\.catalogRowsMode/);
+  assert.match(change, /TriboonRegWrite\(choice\.key, value\)\s+renderDisplayOptions\(idx\)/);
+  assert.doesNotMatch(change, /apiRequest|loadTab|menuPrefs/i);
+  assert.match(choices, /m\.menuEditorList\.jumpToItem = idx/);
+  assert.match(scene, /m\.menuEditorReturnTo = "display"\s+toggleDisplayOption\(idx\)\s+return/);
+  assert.match(scene, /m\.menuEditorReturnTo = "display"\s+if key = "back" then closeMenuEditor\(\)\s+return key <> "up" and key <> "down" and key <> "OK"/);
+  assert.match(scene, /m\.menuEditorOpen and \(m\.menuEditorReturnTo = "sidebar" or m\.menuEditorReturnTo = "account"\) then renderMenuEditorList/);
+});
+
+test('Roku full-screen grid and one-row layout fit the filters, poster labels and focus rings within the HD scene', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const grid = read('clients/roku/components/MainScene.xml').match(/<MarkupGrid id="browseGrid"[^>]+>/)[0];
+  const layout = scene.split('sub applyBrowseDisplay(')[1].split('end sub')[0];
+  assert.match(layout, /catalog = \(tabKey = "movies" or tabKey = "tv"\)/);
+  assert.match(layout, /custom = \(tabKey = "watchlist" or catalog\)/);
+  assert.match(layout, /m\.rowsMode = \(tabKey = "watchlist" and m\.watchlistRowsMode\) or \(catalog and m\.catalogRowsMode\)/);
+  assert.doesNotMatch(layout, /jumpToItem|\.content =|setFocus/);
+  assert.match(scene, /m\.browseGrid\.content = CreateObject\("roSGNode", "ContentNode"\)[\s\S]{0,1250}applyBrowseDisplay\(tabKey\)/);
+  assert.equal(scene.match(/^\s+applyBrowseDisplay\(/gm).length, 1, 'detail return preserves the focused grid');
+  const [, width, height] = grid.match(/itemSize="\[(\d+), (\d+)\]"/).map(Number);
+  const gap = Number(grid.match(/itemSpacing="\[0, (\d+)\]"/)[1]);
+  const [compact, normal] = layout.split('if compact')[1].split(/\n    else\r?\n/);
+  const [fhd, hd] = compact.split('if fullHdBrowseGrid()')[1].split(/\n        else\r?\n/);
+  const [strip, standard] = normal.split('if m.rowsMode')[1].split(/\n        else\r?\n/);
+  const card = read('clients/roku/components/PosterItem.xml');
+  const titleSize = Number(card.match(/id="titleLabel"[\s\S]*?<Font[^>]+size="(\d+)"/)[1]);
+  for (const [body, dims, expected] of [[compact, fhd, [9, 3]], [compact, hd, [6, 2]], [strip, normal, [7, 1]], [standard, normal, [7, 2]]]) {
+    const columns = Number(dims.match(/\.numColumns = (\d+)/)[1]);
+    const rows = Number((body === compact ? dims : body).match(/\.numRows = (\d+)/)[1]);
+    const [, sx, sy] = dims.match(/\.scale = \[([\d.]+), ([\d.]+)\]/).map(Number);
+    const [, x, y] = body.match(/browseGrid\.translation = \[(\d+), (\d+)\]/).map(Number);
+    const filterY = Number(body.match(/browseFilterBar\.translation = \[\d+, (\d+)\]/)[1]);
+    assert.deepEqual([columns, rows], expected);
+    assert.ok(filterY + 48 < y, 'filters cannot cover the first row');
+    assert.ok(x + sx * (columns * width + 6) < 1850, 'rightmost focus glow fits');
+    assert.ok(y + sy * (rows * height + (rows - 1) * gap) < 1060, 'bottom title fits');
+    if (body === compact) {
+      const displayScale = dims === hd ? 720 / 1080 : 1;
+      assert.ok(titleSize * sy * displayScale >= 14, 'poster titles retain readable size after Roku downscaling');
+      assert.ok(210 * sx * displayScale >= 160, 'poster faces remain large enough');
+    }
+  }
+  assert.match(layout, /m\.browsePageSize = m\.browseGrid\.numColumns \* 3\s+if custom then m\.browsePageSize = m\.browseGrid\.numColumns \* m\.browseGrid\.numRows/);
+  assert.match(scene, /nearEnd = \(idx >= totalItems - m\.browsePageSize\)/);
+  assert.match(scene, /if nearEnd and m\.watchlistCursor < m\.watchlistView\.Count\(\)\s+appendWatchlistBatch/);
+  assert.match(scene, /if nearEnd\s+fetchMoreDiscoverPages\(2\)/);
+});
+
+test('Roku uses the graphics layer for grid density, independent of 4K playback capability', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const density = scene.split('function fullHdBrowseGrid()')[1].split('end function')[0];
+  assert.match(read('clients/roku/manifest'), /^ui_resolutions=fhd\s*$/m);
+  assert.match(density, /ui = di\.GetUIResolution\(\)\s+if ui = invalid or ui\.width = invalid or ui\.height = invalid then return false/);
+  assert.doesNotMatch(density, /GetVideoMode|CanDecodeVideo|Supports4k/i);
+  const [, minWidth, minHeight] = density.match(/return ui\.width >= (\d+) and ui\.height >= (\d+)/).map(Number);
+  for (const [width, height, dense] of [[1280, 720, false], [1920, 720, false], [1280, 1080, false], [1920, 1080, true]]) {
+    assert.equal(width >= minWidth && height >= minHeight, dense);
+  }
+  assert.match(scene, /sub applyBrowseHeroItem\(item as Object\)\s+m\.browseHeroTitle\.text = item\.title/);
+});
+
+test('Roku bounds Watchlist nodes and catalog requests to the viewport and releases completed payloads', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const batch = scene.split('sub appendWatchlistBatch(')[1].split('end sub')[0];
+  const fetch = scene.split('sub fetchMoreDiscoverPages(')[1].split('end sub')[0];
+  const append = scene.split('sub appendReadyDiscoverGridItems(')[1].split('end sub')[0];
+  assert.match(batch, /target = m\.browsePageSize \+ m\.browseGrid\.numColumns/);
+  const maxBatch = Number(batch.match(/added < (\d+) and added < target/)[1]);
+  const page = Number(fetch.match(/if m\.browsePageSize <= (\d+) then count = 1/)[1]);
+  assert.match(fetch, /m\.discoverInflight > 0 then return[\s\S]+while sent < count and m\.discoverNextPage <= m\.discoverMaxPages/);
+  for (const [columns, rows, nodes, requests] of [[9, 3, 36, 2], [6, 2, 18, 1], [7, 1, 14, 1]]) {
+    const visible = columns * rows;
+    assert.equal(Math.min(maxBatch, visible + columns), nodes);
+    assert.equal(Math.ceil(visible / page), requests);
+    assert.equal(nodes - visible, columns, 'first focus does not immediately append a second batch');
+  }
+  assert.match(append, /if not m\.discoverRenderedPages\.DoesExist\(ps\)[\s\S]*if not m\.discoverCache\.DoesExist\(ps\) then exit while[\s\S]*appendTmdbItemToParent[\s\S]*m\.discoverRenderedPages\[ps\] = true\s+m\.discoverCache\.Delete\(ps\)/);
+  assert.match(scene, /if totalCount < m\.browsePageSize and not m\.discoverDone and m\.discoverInflight = 0/);
+  assert.match(scene, /else if m\.activeTab = "movies" or m\.activeTab = "tv"[\s\S]{0,240}m\.discoverDone = true/);
+  assert.match(read('clients/roku/components/PosterItem.brs'), /if item = invalid[\s\S]*m\.poster\.uri = ""\s+m\.titleLabel\.text = ""[\s\S]*return\s+end if\s+m\.boundItem = item/);
+});
+
+test('Roku backdrop off blocks artwork, delayed callbacks and fallback poster loads but retains focus text', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  assert.match(scene, /m\.browseBackdrop\.visible = not custom or m\.showBrowseBackdrop/);
+  const clear = scene.split('sub clearBrowseHero(')[1].split('end sub')[0];
+  assert.match(clear, /pendingBackdropUrl = ""[\s\S]*heroBackdropTimer\.control = "stop"[\s\S]*backdropFadeAnim\.control = "stop"[\s\S]*lastBackdropUrl = ""\s+m\.browseBackdrop\.uri = ""/);
+  const hero = scene.split('sub applyBrowseHeroItem(')[1].split('end sub')[0];
+  assert.match(hero, /browseHeroTitle\.text = item\.title[\s\S]*updateBrowseHeroDetails\(item\)[\s\S]*not m\.browseBackdrop\.visible then return\s+queueBrowseBackdrop\(item\)/);
+  for (const handler of ['onHeroBackdropTick', 'onBrowseBackdropLoadStatus']) {
+    assert.match(scene.split('sub ' + handler + '()')[1].split('end sub')[0], /^\s*if .*not m\.browseBackdrop\.visible.*then return/);
+  }
+  assert.equal(scene.match(/^\s+queueBrowseBackdrop\(item\)/gm).length, 1);
+  assert.match(scene, /focusActiveBrowseContent\(\)\s+if useGrid then syncBrowseHeroToFocused\(\)/);
+});
+
+test('Roku Movies and TV filter changes clear stale hero text and art and route exhausted searches back to filters', () => {
+  const scene = read('clients/roku/components/MainScene.brs');
+  const reload = scene.split('sub loadCatalogTabRows(')[1].split('end sub')[0];
+  const clear = scene.split('sub clearBrowseHero(')[1].split('end sub')[0];
+  const empty = scene.split('function emptyMovieOrShowCatalog()')[1].split('end function')[0];
+  const response = scene.split('sub handleDiscoverCatalogRow(')[1].split('end sub')[0];
+  assert.match(reload, /m\.browseGrid\.content = CreateObject[\s\S]*if tabKey = "movies" or tabKey = "tv" then clearBrowseHero\(m\.browseSectionLabel\.text\)[\s\S]*fetchMoreDiscoverPages\(2\)/);
+  assert.match(clear, /browseHeroTitle\.text = title\s+setBadges\([^\n]+, \[\]\)\s+m\.browseHeroOverview\.text = ""\s+m\.pendingBackdropUrl = ""[\s\S]*heroBackdropTimer\.control = "stop"[\s\S]*browseBackdrop\.uri = ""/);
+  assert.match(empty, /if m\.activeTab <> "movies" and m\.activeTab <> "tv" then return false/);
+  assert.match(empty, /not m\.browseHasRows and m\.discoverBaseQuery <> "" and m\.discoverDone and m\.discoverInflight = 0/);
+  assert.match(response, /if Left\(tag, Len\(expectedPrefix\)\) <> expectedPrefix then return[\s\S]*if totalCount > 0[\s\S]*syncBrowseHeroToFocused\(\)/);
+  assert.match(response, /fetchMoreDiscoverPages\(2\)[\s\S]*if emptyMovieOrShowCatalog\(\)[\s\S]*if canFocusBrowseAfterLoad\(\) then focusActiveBrowseContent\(\)/);
+  const focus = scene.split('sub focusActiveBrowseContent()')[1].split('end sub')[0];
+  assert.match(focus, /if emptyMovieOrShowCatalog\(\)[^\n]*\s+m\.browseFilterBar\.setFocus\(true\)\s+updateBrowseFilterBarVisuals\(true\)\s+return/);
+  assert.match(scene, /if key = "back"[^\n]*emptyMovieOrShowCatalog\(\)\)\s+m\.navBar\.setFocus\(true\)/);
+});
+
 test('Roku adds late embedded subtitles to the picker without rewriting active video content', () => {
   const scene = read('clients/roku/components/MainScene.brs');
   const response = scene.split('sub handlePlayTracks(')[1].split('end sub')[0];
@@ -758,8 +941,14 @@ test('Roku 1-command local packager: builds POSIX zip and signs .pkg over HTTP D
   let installedArchiveSeen = false;
   const srv = http.createServer((req, res) => {
     if (!verifyDigest(req)) {
-      res.writeHead(401, { 'WWW-Authenticate': `Digest realm="rokudev", nonce="${nonce}", qop="auth"` });
-      return res.end('Unauthorized');
+      // The client requests Connection: close. Drain even a rejected upload so
+      // Windows does not reset the socket before the client receives the 401.
+      req.once('end', () => {
+        res.writeHead(401, { 'WWW-Authenticate': `Digest realm="rokudev", nonce="${nonce}", qop="auth"` });
+        res.end('Unauthorized');
+      });
+      req.resume();
+      return;
     }
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
