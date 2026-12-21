@@ -170,6 +170,12 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-21, release 3.8.6 (Android and Apple build 523)
+- Reproduced the first-row highlight on Down at 1280 × 720 with Large covers. A new test covers one through four complete rows with part of another visible. The original measured-offset clipping check remains intact.
+- Windows `npm.cmd run verify:full` exited 0 on the 609 matching inputs before this entry. **1,881/1,881 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with 20 retunes, two PiP loops, ten seeks and no warnings or failures. Exited native playback with Back on build 523, then verified the first Down and 36 moves in Movies and TV Shows.
+- On the 3.8.6 server, checked 144 D-pad moves in six Chromium layouts, a 227-item catalog through its last page and the Back → Up → OK filter shortcut. Android TV emulator checks covered one through four rows. Simulated LG and Samsung browsers filtered 205 Watchlist entries to 102 movies and sorted A–Z. Across 720 moves in a synthetic 10,000-title grid, 60 cards stayed mounted and none of 240 sampled detached cards survived forced collection.
+- Used local test media and simulated providers. Physical TVs, native Windows GPU playback, real providers and long-duration leak testing were not run for this grid change.
+
 2026-12-21, release 3.8.5 (Android and Apple build 522)
 - Windows `npm.cmd run verify:full` exited 0 on the 609 matching inputs before adding this entry. **1,880/1,880 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM checks, the debug build, native Android TV stress and the isolated VOD, CC, overlapping playback and IPTV checks passed.
 - On the versioned build, repeated 144 remote movements across six Chromium layouts and 36 Android TV emulator movements with three- and four-row viewports. No missing posters or focus errors in the sample. Chromium also showed captions on and off, played after pause and seek, opened About and switched live channels.

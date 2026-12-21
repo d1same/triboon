@@ -44644,10 +44644,17 @@ function focusGrid(i) {
       const padTop = document.body.classList.contains('tv')
         ? (root._cachedPadTop !== undefined ? root._cachedPadTop : (root._cachedPadTop = parseFloat(getComputedStyle(root).paddingTop) || 0)) : 8;
       const target = root.scrollTop + (el.getBoundingClientRect().top - root.getBoundingClientRect().top) - padTop;
-      // Keep the other visible rows in place until focus moves past them.
-      const windowOffset = document.body.classList.contains('tvBrowseGrid')
-        ? (row - S.gridTopRow) * (S.gridVirt.pitch || pitch) : 0;
-      scrollTopTarget = target - windowOffset;
+      scrollTopTarget = target;
+      if (remoteGrid) {
+        // Keep all complete rows visible. Use the partial row above them on
+        // Down and below them on Up, even if only one full poster fits.
+        const step = S.gridVirt.pitch || pitch;
+        const topAligned = target - (row - S.gridTopRow) * step;
+        const padBottom = parseFloat(getComputedStyle(root).paddingBottom) || 0;
+        const fullHeight = el.offsetHeight + (S.gridVirt.visibleRows - 1) * step;
+        const slack = Math.max(0, root.clientHeight - padTop - padBottom - fullHeight);
+        scrollTopTarget = Math.min(topAligned, Math.max(topAligned - slack, root.scrollTop));
+      }
       S._gridAlignedRoot = root;
       S._gridAlignedRow = row;
       S._gridAlignedTop = Math.max(0, Math.round(scrollTopTarget));
@@ -44656,8 +44663,6 @@ function focusGrid(i) {
     if (S.pointer) {
       S.gridTopRow = Math.max(0, Math.round((root.scrollTop || 0) / Math.max(1, (S.gridVirt && S.gridVirt.pitch) || pitch)));
     } else if (scrollTopTarget !== null && Math.abs(Math.max(0, Math.round(scrollTopTarget)) - root.scrollTop) > 1) {
-      // Align the focused card to the window top (under the padding). The old -8px
-      // pull revealed the next row's artwork once you left the first Movies/TV row.
       const target = scrollTopTarget;
       root.scrollTo({ top: Math.max(0, Math.round(target)), behavior: focusScrollBehavior() });
     }

@@ -740,7 +740,12 @@ Changing a layout preserves the existing sort, filters and playback paths.
   The filter bar stays above the grid. Mount only the visible rows and a
   buffer row on either side. A remote poster uses its backdrop fallback only
   if the poster fails or is missing. Up and Down keep the column where
-  possible. Rows retains its previous column on Up.
+  possible. In the full-screen grid, move through the visible rows before
+  scrolling. Reveal a new row at the bottom on Down and at the top on Up,
+  including when only one full poster and part of another fit. Keep the
+  title and year visible. From deep in the grid, remote Back returns to the
+  first poster. Up then reaches the filter bar and Right reaches sorting.
+  Rows retains its previous column on Up.
   The full-screen catalog fetches metadata for all complete rows and two
   more rows on entry, increasing to four extra rows during remote scrolling.
   The artwork buffer stays at one row on each side. Keep the logical top row

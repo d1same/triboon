@@ -15173,13 +15173,14 @@ function browseRemoteFixture(tv = true, android = true) {
     return html.slice(start, end);
   };
   const root = {
-    scrollTop: 0, _cachedPadTop: 10, writes: 0, reads: 0,
+    scrollTop: 0, clientHeight: 298, _cachedPadTop: 10, writes: 0, reads: 0,
     getBoundingClientRect() { return { top: 30 }; },
     scrollTo({ top }) { this.scrollTop = top; this.writes++; },
   };
   const items = Array.from({ length: 14 }, (_, i) => ({ title: 'Title ' + i, poster: 'Cover ' + i }));
   const cards = items.map((it, i) => ({
     dataset: { grid: String(i) },
+    offsetHeight: 282,
     getBoundingClientRect() { root.reads++; return { top: 40 + Math.floor(i / 4) * 300 - root.scrollTop }; },
     classList: { contains: name => name === 'pcard' },
   }));
@@ -15187,6 +15188,7 @@ function browseRemoteFixture(tv = true, android = true) {
     gridVirt: { root, cols: 4, pitch: 300, firstRow: 0, lastRow: 4, visibleRows: 1 } };
   const ctx = {
     S, $: () => null, appMs: () => 500, performance: { now: () => 500 }, isAndroidAppShell: () => android,
+    getComputedStyle: () => ({ paddingTop: '10px', paddingBottom: '6px' }),
     document: { body: { classList: { contains: name => name === 'tv' && tv } } },
     leaveRail() {}, shouldVirtualizeGrid: () => !ctx.document.body.classList.contains('mobileShell'),
     gridLogicalCount: () => items.length, gridElForIndex: i => cards[i], gridEls: () => cards,
@@ -15525,6 +15527,7 @@ test('Full-screen TV remote refreshes the adjacent poster row even when its targ
   S.pointer = false;
   S.gridTopRow = 0;
   S.gridVirt = { root, cols: 4, pitch: 300, firstRow: 0, lastRow: 3, visibleRows: 2, totalRows: 4 };
+  root.clientHeight = 598;
   S.view = 'watchlist';
   assert.ok(cards[9]);
   fixture.focusGrid(9);
@@ -15538,11 +15541,40 @@ test('TV browse full-screen grid scrolls only when the focused row crosses the v
   document.body.classList.contains = name => name === 'tv' || name === 'tvBrowseGrid';
   S.pointer = false;
   S.gridVirt.visibleRows = 2;
+  root.clientHeight = 598;
   for (const [index, offset] of [[1, 0], [5, 0], [9, 300], [13, 600], [9, 600], [5, 300], [1, 0]]) {
     focusGrid(index);
     assert.equal(root.scrollTop, offset, 'focus at ' + index);
     assert.equal(S.highlight, index);
     assert.equal(S.backdrop, 'Cover ' + index);
+  }
+});
+
+test('TV full-screen grid reveals the bottom on Down and the top on Up with fractional rows', () => {
+  for (const rows of [1, 2, 3, 4]) {
+    const { S, root, document, focusGrid, cards } = browseRemoteFixture();
+    document.body.classList.contains = name => name === 'tv' || name === 'tvBrowseGrid';
+    S.view = 'watchlist';
+    S.pointer = false;
+    // One column gives this fixture 14 rows. Each card is 282px high, with an
+    // 18px gap and 120px of the viewport left after the last complete row.
+    root.clientHeight = 10 + (rows - 1) * 300 + 282 + 6 + 120;
+    S.gridVirt = { root, cols: 1, pitch: 300, firstRow: 0, lastRow: 14, visibleRows: rows, totalRows: 14 };
+    cards.forEach((card, i) => {
+      card.getBoundingClientRect = () => ({ top: 40 + i * 300 - root.scrollTop });
+    });
+    const check = (i, scroll) => {
+      focusGrid(i);
+      assert.equal(S.highlight, i);
+      assert.equal(root.scrollTop, scroll, rows + ' full rows, poster ' + i);
+      assert.equal(S.backdrop, 'Cover ' + i);
+    };
+    for (let i = 0; i < rows; i++) check(i, 0);
+    check(rows, 180);
+    check(rows + 1, 480);
+    for (let i = rows; i >= 2; i--) check(i, 480);
+    check(1, 300);
+    check(0, 0);
   }
 });
 
