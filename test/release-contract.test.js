@@ -435,6 +435,10 @@ test('release contract: Docker downloads are pinned, verified, and carry license
   const dockerfile = read('Dockerfile');
   const dockerignore = read('.dockerignore');
   assert.match(dockerfile, /^FROM node:24-alpine@sha256:[0-9a-f]{64}$/m, 'base image is pinned by digest');
+  assert.match(dockerfile, /^RUN apk upgrade --no-cache/m);
+  assert.ok(dockerfile.includes('rm -rf /usr/local/lib/node_modules/npm'));
+  assert.ok(dockerfile.includes('rm -f /usr/local/bin/npm /usr/local/bin/npx'));
+  assert.ok(dockerfile.includes('CMD ["node", "server/index.js"]'));
   assert.match(dockerfile, /^ARG YTDLP_VERSION=\S+$/m);
   assert.match(dockerfile, /^ARG YTDLP_SHA256=[0-9a-f]{64}$/m);
   assert.match(dockerfile, /^ARG ALASS_VERSION=\S+$/m);

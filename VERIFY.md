@@ -170,6 +170,11 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-22, Docker security refresh for main on the 3.8.7 server
+- The server and web sources are unchanged. The image updates Alpine packages and removes npm and npx. Use the default container command or `node server/index.js` for custom overrides. Release tags and store builds stay unchanged.
+- The tested Dockerfile passed isolated read-only non-root startup, health, music tool and FFmpeg encode/remux checks on amd64 and emulated arm64. Grype 0.124.0 reported 76 → 44 and 77 → 44 distinct IDs, respectively. Thirteen high-severity IDs per candidate involved FFmpeg and cJSON without a listed fix. Application exposure is unconfirmed.
+- The full development verification with these image inputs passed 1,890 Node tests and 83 Android JVM tests. Its playback checks used isolated test services and generated media. The separate Docker-only checkout passed 13/13 release and container contract checks and 4/4 original-language checks. Verify the public multi-platform image and revision after publication.
+
 2026-12-21, release 3.8.7 (Android and Apple build 524)
 - Windows `npm.cmd run verify:full` exited 0. All 610 inputs matched the checkout before documentation edits. **1,883/1,883 Node tests, 0 failed, 0 skipped**. Android lint, 83/83 JVM tests, debug build, VOD, CC, IPTV and concurrent playback checks passed. Android TV emulator stress passed with 20 retunes, two PiP loops, ten seeks and no warnings or failures.
 - Reproduced ignored Right on an unfinalized local MKV with a zero duration and no seek index. Tested a disposable copy with Android TV Media3 and direct-capable audio flags. Build 524 showed 1:09:33 from the last validated cluster. Right advanced 171 → 201 seconds, Down → Up → Left returned to 174, then Right advanced to 204. Closed at 206 and saw 213 after reopening and playing for seven seconds. An indexed 180-second control stayed direct and advanced 5 → 38 seconds. Headless Windows Edge rendered 1080p after five seeks including 52:20 → 2:42 on the original episode copy.

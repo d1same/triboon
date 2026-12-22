@@ -1,6 +1,13 @@
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 WORKDIR /app
 
+# The server starts with Node directly and has no runtime npm dependencies.
+# Apply Alpine's security patches even when the pinned Node base lags them.
+RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules/npm \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx \
+ && node --version
+
 ARG TARGETARCH
 ARG YTDLP_VERSION=2026.12.12
 ARG YTDLP_SHA256=64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
