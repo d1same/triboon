@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Waiting for owner approval on 2026-12-23** · `fix/audit-and-coming-soon` on top of `efaf669` (3.8.7) · not pushed, no version bump. Google Play 3.8.7 (build 524) is in review. A `v*` tag starts the Google Play workflow, so do not tag until that review clears and the owner agrees. See the [2026-12-23 evidence](#latest-evidence).
+**Merging to main on 2026-12-23** · [PR 108](https://github.com/d1same/triboon/pull/108) on top of `efaf669` (3.8.7) · no version bump and no tag. Google Play 3.8.7 (build 524) is in review. A `v*` tag starts the Google Play workflow, so do not tag until that review clears and the owner agrees. See the [2026-12-23 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -180,7 +180,8 @@ retrying any submission and only publish with the owner's authorization.
 - Physical Roku: sideloaded build played, sought and left playback with Back. The Calendar says it is empty instead of loading forever when its titles are hidden.
 - Real provider, isolated server on a copy of the test data: two movies and one episode were ready in 3.2 to 6.5 seconds, with seeks at or under 0.5 seconds. Age-limited Jellyfin accounts showed only allowed titles.
 - Linux container (Node 24, FFmpeg 7.1) on the same code: **1,902/1,902 passed**. On FFmpeg 5.1 an earlier run had five failures that also occur on the unchanged base.
-- Not tested: Fire TV hardware (none reachable), LG and Samsung hardware, the native Windows player and physical Apple devices.
+- Physical Fire TV stick (Fire OS 8, Android 11): a separate debug copy beside the installed app, with an isolated server and real TMDB lists. Hiding removed 2 unreleased titles from Home and 32 from Discover, leaving 0. A real 1080p movie showed a picture in 8.7 seconds in the native player without transcoding, moved forward and back with the remote, and Back returned to its page. No crash in the log. The test copy was removed.
+- Not tested: LG and Samsung hardware, the Android phone emulator, the native Windows player and physical Apple devices.
 
 2026-12-22, Docker security refresh for main on the 3.8.7 server
 - The server and web sources are unchanged. The image updates Alpine packages and removes npm and npx. Use the default container command or `node server/index.js` for custom overrides. Release tags and store builds stay unchanged.
