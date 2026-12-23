@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Merging to main on 2026-12-23** · [PR 108](https://github.com/d1same/triboon/pull/108) on top of `efaf669`, raised to 3.8.8 (build 525) for the Apple TV and Roku stores only · no tag. Google Play 3.8.7 (build 524) is in review. A `v*` tag starts the Google Play workflow, so do not tag until that review clears and the owner agrees. See the [2026-12-23 evidence](#latest-evidence).
+**Release candidate 3.8.9 on 2026-12-23** · build **526** · plays both halves of hour-long episodes · follows [3.8.8](https://github.com/d1same/triboon/releases/tag/v3.8.8) (build 525). Google Play 3.8.7 (build 524) is still in review. Apple TV 3.8.8 (build 525) is in App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of these episodes. See the [2026-12-23 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,15 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-23, release 3.8.9 (Android and Apple build 526)
+- An hour-long episode that release groups publish as two files (Friends "The One with the Proposal", 6x23 in the catalog) played only its first file, and Next skipped the second. Web, Android and other WebView clients now play part 1, then part 2, then the next episode. Both halves share one saved position and one Continue Watching card. Rewinding out of the credits now also cancels the native Up Next card.
+- Windows `npm.cmd run verify:full` exited 0 in one run on `676b6f5`. **1,917/1,917 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261223-181607.json`).
+- Linux container (Node 24, FFmpeg 7.1) on a clean clone of the same commit: **1,917/1,917 passed**.
+- Real provider, isolated server on a copy of the test data: on `fe6976f`, six Friends specials gave part 1 then part 2, while Friends 9x23 and The Office 4x01 resolved to one full-length file and stayed whole. On the Android TV emulator with the native player, Friends 6x23 passed 10/10 checks on `676b6f5`: both halves, Up Next, rewind, resume in each half, the next episode and the watched mark.
+- Real Chrome with real sources on `a98c8b9`: 30 checks passed with no page errors, including a source switch, Send to TV, Back on the Up Next card, a 3.8.8 saved position and ordinary episodes.
+- Measured on Windows: cold Play 3.8 to 6.6 seconds, warm Play 0.5 to 1.1, resume 0.9 to 1.8, resume after a server restart 3.3 to 3.7. Two cold starts on the Android TV emulator took 8.2 and 13.1 seconds.
+- The gate used fixtures and a stand-in catalog. Not tested in this pass: physical TVs, the native Windows player and Apple or Roku hardware. The native Roku and Apple TV apps do not use the new part handoff.
 
 2026-12-23, audit fixes and Hide coming soon on `fix/audit-and-coming-soon` (tested as 3.8.7, then raised to 3.8.8 build 525 with no other code change)
 - Windows `npm.cmd run verify:full` on the final code passed every step except the last one. **1,902/1,902 Node tests, 0 failed**, 83/83 Android JVM tests, lint, debug build, VOD, CC, IPTV and overlapping playback passed. The last step, Android ExoPlayer stress, stopped because the emulator process itself died when the harness opened the app, before any app check. This is the known fault of emulator 36.6.11 with this AVD, also seen on older commits. A rerun on a fresh emulator died the same way. The next one passed on the same code: 20 retunes, two PiP loops, ten seeks, 0 failures, 0 warnings (`android-tv-stress-20261223-140407.json`). The gate as a whole therefore did not exit 0 in one run.
