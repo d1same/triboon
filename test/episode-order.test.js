@@ -709,8 +709,8 @@ test('two-file episode, player: part 2 is queued, saved and resumed; a whole fil
 function realSaver({ playing, row = null, pos }) {
   const ui = webSrc();
   const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'currentPlayerKind', 'catalogRuntimeSeconds', 'fileRuntimeSeconds', 'streamRuntimeSeconds', 'playingPartCount',
-    'splitPartSeconds', 'splitWatchPayload', 'loadMultiViewPartLength', 'nextEpisodePart', 'noteFileDuration', 'knownPlaybackSeconds', 'fetchPlayerTracks', 'saveMultiViewVodProgress'];
-  const key = 'tmdb:tv:77:s3e4', sent = [];
+    'splitPartSeconds', 'splitWatchPayload', 'loadMultiViewPartLength', 'nextEpisodePart', 'queueNextEpisodePart', 'episodeCodeMeta', 'noteFileDuration', 'knownPlaybackSeconds', 'fetchPlayerTracks', 'saveMultiViewVodProgress'];
+  const key = 'tmdb:tv:77:s3e4', sent = [], asked = [];
   const item = { key, type: 'episode', runtime: 44, resume: 0 };
   const p = { item, startedAt: 1, lastSaved: 0, ...playing };
   const S = { watchMap: row ? { [key]: row } : {}, playing: p };
@@ -718,13 +718,13 @@ function realSaver({ playing, row = null, pos }) {
   S.multiView = { slots: [slot] };
   const env = {
     S, currentTime: () => S.pos, totalDuration: () => f.knownPlaybackSeconds(p, p.nativeDuration || p.duration || 0), takePlayedSeconds: () => 0, isGenuineEpisodeEof: () => false,
-    wlMeta: () => ({ type: 'episode' }), upsertWatchCache: (r) => { S.watchMap[key] = r; }, trackWatchPost: (j) => j, waitMs: () => null,
-    api: async (url, o) => { if (o) { sent.push(o.body); return { ok: true }; } return S.probe; },
+    wlMeta: () => ({ type: 'episode' }), upsertWatchCache: (r) => { S.watchMap[key] = r; }, trackWatchPost: (j) => j, waitMs: () => null, updateNextEpisodeButton() {},
+    api: async (url, o) => { if (o) { sent.push(o.body); return { ok: true }; } asked.push(url); if (!S.probe) throw new Error('busy'); return S.probe; },
     scheduleEmbeddedSubtitlePrewarm() {}, noteRuntimeMismatch() {}, multiViewSlotIsVod: () => true, multiViewSlotPosition: () => S.pos, multiViewSlotVideo: () => null,
   };
   const f = new Function(...Object.keys(env), `${names.map((n) => grabFrom(ui, n)).join('\n')}\nasync ${grabFrom(ui, 'saveWatch')}\nreturn { ${names.join(', ')}, saveWatch };`.replace(/async async/g, 'async'))(...Object.values(env));
   S.pos = pos;
-  return { f, S, p, slot, sent, key };
+  return { f, S, p, slot, sent, asked, key };
 }
 const HALF = { index: 1, of: 2, runtimeMin: 44, nextEp: 5 };
 
@@ -763,6 +763,31 @@ test('two-file episode, saving: a row or listing with the whole hour never doubl
   await whole.f.saveWatch(false);
   assert.deepEqual([whole.sent[0].position, whole.sent[0].meta.part], [1500, undefined]);
   assert.ok(whole.sent[0].duration >= 2600 && whole.sent[0].duration <= 2640);
+});
+
+test('two-file episode: the length request is repeated when it fails, and never answers for another file', async () => {
+  const t = realSaver({ playing: { splitPart: HALF, tracksUrl: '/a', tracks: null, duration: 0 }, pos: 30 });
+  t.S.nextEp = { item: { key: 'tmdb:tv:77:s3e5' } };
+  const tick = () => new Promise((r) => setImmediate(r));
+  t.f.queueNextEpisodePart(); await tick();
+  t.f.queueNextEpisodePart(); await tick();
+  assert.equal(t.asked.length, 1, 'not on every player tick');
+  t.S.probe = { duration: 1320 };
+  t.p._partProbeAt -= 21000;
+  t.f.queueNextEpisodePart(); await tick();
+  t.f.queueNextEpisodePart();
+  assert.equal(t.S.nextEp.item._part, 2);
+  // The old file's late answer after a switch.
+  let answer; t.S.probe = new Promise((r) => { answer = r; });
+  Object.assign(t.p, { tracksUrl: '/old', tracks: null });
+  const old = t.f.fetchPlayerTracks(t.p);
+  Object.assign(t.p, { tracksUrl: '/new', tracks: null, _tracksJob: null, duration: 0 });
+  const next = t.f.fetchPlayerTracks(t.p), job = t.p._tracksJob;
+  t.S.probe = null; answer({ duration: 1320 });
+  assert.equal(await old, null);
+  await next; await tick();
+  assert.equal(t.p.tracks.duration, 1320);
+  assert.ok(job);
 });
 
 test('two-file episode, Multiview: the saved row counts on the whole hour there too', async () => {

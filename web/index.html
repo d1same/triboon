@@ -21581,9 +21581,10 @@ async function fetchPlayerTracks(p, timeoutMs = 0) {
     return p.tracks;
   }
   if (!p._tracksJob) {
-    p._tracksJob = api(p.tracksUrl)
+    const url = p.tracksUrl; // a source switch changes it: a late answer about the old file is not for the new one
+    const job = p._tracksJob = api(p.tracksUrl)
       .then((t) => {
-        if (!S.playing || S.playing.tracksUrl !== p.tracksUrl) return null;
+        if (!S.playing || S.playing.tracksUrl !== p.tracksUrl || p.tracksUrl !== url) return null;
         p.tracks = t;
         if (t && t.duration) {
           noteFileDuration(p, t.duration);
@@ -21600,7 +21601,7 @@ async function fetchPlayerTracks(p, timeoutMs = 0) {
         scheduleEmbeddedSubtitlePrewarm(p);
         return t;
       })
-      .finally(() => { if (p) p._tracksJob = null; });
+      .finally(() => { if (p._tracksJob === job) p._tracksJob = null; });
   }
   return timeoutMs ? Promise.race([p._tracksJob, waitMs(timeoutMs, null)]) : p._tracksJob;
 }
@@ -24255,6 +24256,12 @@ function queueNextEpisodePart() {
   const part = nextEpisodePart(p);
   const cur = S.nextEp && S.nextEp.item;
   if (!part) {
+    // The length says whether part 2 follows. Ask again when that request failed.
+    if (p && p.splitPart && p.splitPart.index < p.splitPart.of && p.tracksUrl && !p.tracks && !p._tracksJob
+      && Date.now() - (p._partProbeAt || 0) > 20000 && typeof fetchPlayerTracks === 'function') {
+      p._partProbeAt = Date.now();
+      fetchPlayerTracks(p).catch(() => {});
+    }
     // Another file of this episode took over and holds the whole hour: back to the next episode.
     if (p && p.item && cur && cur.key === p.item.key && cur._part > 1) { S.nextEp = S.nextEp.after || null; S.nextEpPrepared = false; updateNextEpisodeButton(); }
     return;
