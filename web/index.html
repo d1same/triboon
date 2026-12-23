@@ -9779,7 +9779,7 @@ async function closeHostOnboarding(targetSettingsTab = null) {
   }
   if ($('home')) $('home').classList.add('show');
   switchView('home');
-  try { await loadHome(); } catch {}
+  try { await loadRows(); } catch {}
 }
 document.querySelectorAll('#gateOnboard [data-ob-jump]').forEach((btn) => {
   btn.addEventListener('click', async () => {
@@ -11634,7 +11634,7 @@ function buildCwItems(cw) {
     _kind: w.meta._kind, q: w.meta.q, qualityRank: normalizeQualityRank(w.meta.qualityRank),
     poster: poster || procBackdrop(280, 320, 5),
     backdrop: backdrop || procBackdrop(280, 320, 5),
-    progress: w.duration ? w.position / w.duration : (w.traktPct || 0) / 100,
+    progress: w.duration ? watchRowFraction(w) : (w.traktPct || 0) / 100,
     resume: w.position, _traktPct: w.traktPct || 0, _cw: true, _cwSortAt: w.updatedAt || 0,
     _localKey: (w.meta && w.meta.localKey) || undefined, // the library copy the server noted
     };
@@ -13589,7 +13589,7 @@ function makeCard(it, poster, onFocus, gridPoster = false) {
       // detail-first quality stop.
       return resumeContinueWatching(it);
     }
-    if (isContinueWatchingItem(it) && (+it.resume || 0) > 0) {
+    if (isContinueWatchingItem(it) && ((+it.resume || 0) > 0 || savedEpisodePart(it) > 1)) { // part 2 waits at 0:00
       // A Continue Watching cover IS the resume: one press picks up where you left off — movies
       // match episodes, the hero Resume button, and the pre-cache warmed on focus. Details stay
       // one hold-OK (TV) / ⋯ (web) away on the card menu. Personal-library files play the disk
@@ -14042,6 +14042,7 @@ function playbackRequestBody(it, picked = null, qRank = qualityRankForItem(it)) 
   if (ids.tvdbid) body.tvdbid = ids.tvdbid;
   if (ids.season != null) body.season = ids.season;
   if (ids.ep != null) body.ep = ids.ep;
+  if (it && it._part > 1) { body.part = it._part; if (it._partEp) body.partEp = it._partEp; }
   const aliases = searchAliasesFor(it);
   if (aliases.length) body.aliases = aliases;
   if (it && it.originalLanguage) body.originalLanguage = String(it.originalLanguage);
@@ -14108,7 +14109,7 @@ function playbackWarmKey(it, qRank) {
   if (!it) return '';
   const ids = sourceIdentityFor(it);
   const title = ids.imdbid || ids.tvdbid || it.tmdbId || it.key || '';
-  const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}` : '';
+  const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}${it._part > 1 ? 'p' + it._part : ''}` : '';
   return `${title}|${ep}|${qRank == null ? '' : qRank}`;
 }
 function markPlaybackPrepared(it, qRank) {
@@ -14217,7 +14218,7 @@ function prepareIdentityIsStrong(it) {
 function prepareTargetKey(it, qRank) {
   if (!it) return '';
   const ids = sourceIdentityFor(it);
-  const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}` : '';
+  const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}${it._part > 1 ? 'p' + it._part : ''}` : '';
   return `${it.tmdbId || it.key || queryFor(it) || ''}|${ep}|${qRank == null ? '' : qRank}`;
 }
 function clearPlaybackPrepared(it, qRank) {
@@ -14299,7 +14300,7 @@ function episodeCodeMeta(it) {
 function episodePlayerMeta(it) {
   const title = String((it && it.title) || '').trim();
   if (!it || it.type !== 'episode') return { title, subline: '' };
-  const code = episodeCodeMeta(it);
+  const code = episodeCodeMeta(it) + (it._part > 1 ? ` · Part ${it._part}` : '');
   const base = title
     .replace(/\s+[—-]\s+S\d{1,2}E\d{1,3}.*$/i, '')
     .replace(/\s+S\d{1,2}E\d{1,3}.*$/i, '')
@@ -14623,6 +14624,7 @@ function shouldReplayResumePin(src, it, qRank) {
   return true;
 }
 function hasPinnedNonLocalResume(it, qRank = qualityRankForItem(it), watchRow = null) {
+  if (it && it._part > 1 && !it._startOver) return true; // part 2 is its own release, never the library file
   if (!it || !it.key || !(Number(it.resume) > 0) || it._startOver) return false;
   const w = watchRow || (S.watchMap && S.watchMap[it.key]);
   const src = w && w.meta && w.meta.source;
@@ -14930,6 +14932,8 @@ function sourceSearchQuery(it, opts = {}) {
   if (ids.tvdbid) params.set('tvdbid', ids.tvdbid);
   if (ids.season != null) params.set('season', String(ids.season));
   if (ids.ep != null) params.set('ep', String(ids.ep));
+  if (it._part > 1) params.set('part', String(it._part));
+  if (it._part > 1 && it._partEp) params.set('partEp', String(it._partEp)); // that file's own number
   const aliases = searchAliasesFor(it);
   if (aliases.length) params.set('aliases', aliases.join('|'));
   if (it.originalLanguage) params.set('originalLanguage', String(it.originalLanguage));
@@ -15061,9 +15065,28 @@ function effectiveDetailQualityPref(it) {
   return qualityRankForItem(it) || normalizeQualityRank(S.qualityPref) || normalizeQualityRank(it && it.qualityRank)
     || savedQualityPref(it) || globalQualityPref() || 3;
 }
+// Some hour-long episodes exist only as two files (Friends "The One with the Proposal"). The saved
+// row says which part its position belongs to; a finished episode starts again at part 1.
+function savedEpisodePart(it) {
+  const w = it && it.key && S.watchMap && S.watchMap[it.key];
+  if (!w || watchLooksFinished(w)) return 1;
+  const part = Number(w.meta && w.meta.part);
+  return Number.isInteger(part) && part > 1 ? part : 1;
+}
+// The share of the whole episode a saved row stands for (part 2 at 0:00 is half way).
+function watchRowFraction(w) {
+  const frac = w && w.duration ? w.position / w.duration : 0;
+  const part = Number(w && w.meta && w.meta.part), of = Number(w && w.meta && w.meta.partOf);
+  return frac > 0 && part >= 1 && of > 1 && part <= of ? (part - 1 + Math.min(1, frac)) / of : frac;
+}
 function resolvePlaybackResume(it) {
   if (!it || it.type === 'live') return it;
   if (it._startOver) return { ...it, resume: 0 };
+  const saved = typeof savedEpisodePart === 'function' ? savedEpisodePart(it) : 1;
+  const part = Number(it._part) || saved;
+  // Another part of the same episode is another file: the saved second means nothing in it.
+  if (part !== saved) return { ...it, _part: part, resume: 0, _traktPct: 0 };
+  if (part > 1) it = { ...it, _part: part, _partEp: it._partEp || Number(S.watchMap[it.key].meta.partEp) || 0, _traktPct: 0 };
   const pos = resumePositionForItem(it);
   return pos > 0 ? { ...it, resume: pos } : it;
 }
@@ -15078,7 +15101,7 @@ function resumePositionForItem(it) {
   return +it.resume || 0;
 }
 function startOverItem(it) {
-  return it ? { ...it, resume: 0, _startOver: true } : it;
+  return it ? { ...it, resume: 0, _startOver: true, ...(it._part ? { _part: 0 } : {}) } : it;
 }
 const PLAY_NEXT_HANDOFF_MS = 50000;
 function clearPlayHandoffWatchdog() {
@@ -15124,7 +15147,7 @@ const PLAY_LOCK_MAX_MS = 90000;
 function playLockKey(it, pick) {
   if (!it) return '';
   const p = pick && typeof pick === 'object' ? (pick.pickKey || pick.name || '') : (pick || '');
-  return `${it.key || queryFor(it) || it.title || ''}|${p}`;
+  return `${it.key || queryFor(it) || it.title || ''}|${p}${it._part > 1 ? '|part' + it._part : ''}`;
 }
 function playLockHeld(key) {
   const lock = S._playLock;
@@ -15297,6 +15320,10 @@ async function playStart(it, pick, opts, playIntent) {
           if (typeof postPlayNote === 'function') postPlayNote('trace', `usenet Play failed (${why}) — playing the library file instead`, it);
           return playLocal({ ...fallback, _usenetFellBackToLocal: true }, { replacementStarted: true, nativeFirst, playTicket });
         }
+      }
+      if (it._afterPart && opts.why === 'next' && /no playable|no .*candidate|all candidates failed/i.test(String(e && e.message || ''))) {
+        setTimeout(() => { if (S._playTicket === playTicket && S.view === 'player') play(it._afterPart, null, { directHandoff: true, why: 'next' }); }, 0);
+        return;
       }
       closePlayer();
       // Server age gate (403): a restricted profile tried a title above its maturity level.
@@ -16566,7 +16593,7 @@ async function openSeasonEpisodes(show, seasonNumber, opts = {}) {
     (season.episodes || []).forEach((ep) => {
       const item = epItemOf(show, season, ep);
       const w = (S.watchMap || {})[item.key];
-      const progress = w && w.duration ? Math.min(1, w.position / w.duration) : 0;
+      const progress = w && w.duration ? Math.min(1, watchRowFraction(w)) : 0;
       const card = document.createElement('button');
       card.className = 'epCard focusable';
       card.dataset.season = String(seasonNumber);
@@ -16748,7 +16775,7 @@ function openLocalShowSeasonEpisodes(show, seasonNumber, opts = {}) {
   eps.forEach((ep) => {
     const item = localEpisodeItemOf(show, ep);
     const w = (S.watchMap || {})[item.key];
-    const progress = w && w.duration ? Math.min(1, w.position / w.duration) : 0;
+    const progress = w && w.duration ? Math.min(1, watchRowFraction(w)) : 0;
     const card = document.createElement('button');
     card.className = 'epCard focusable';
     card.dataset.season = String(seasonNumber);
@@ -20309,6 +20336,7 @@ async function openPlayer(it, mount, opts = {}) {
     size: mount.size || (mount.candidate && mount.candidate.sizeBytes) || 0,
     bufferGoalSec: mount.bufferGoalSec || 0, // server-side read-ahead goal → native player buffer depth
     episodePart: mount.episodePart || null, // this file also holds the episode(s) before this one
+    splitPart: mount.splitPart || null, // this file is one of the parts that make up this episode
     usingRemux: false, usingTranscode: false, startOffset: 0,
     duration: knownDuration, lastSaved: 0, triedRemux: false, triedTranscode: false, mountId: mount.id,
     tracks: null, _tracksJob: null, audioTrack: 0, subTrack: null, quality: 1080,
@@ -21807,6 +21835,11 @@ function tryNextNativeKind(failedKind, atSeconds, msg) {
 function catalogRuntimeSeconds(item) {
   return Math.max(0, (Number(item && item.runtime) || 0) * 60);
 }
+// The listed runtime of the FILE that plays. TMDB lists the whole hour for an episode released as two
+// files, and a 22 minute part 1 measured against 45 minutes looked like a broken stub.
+function fileRuntimeSeconds(p) {
+  return catalogRuntimeSeconds(p && p.item) / ((p && p.splitPart && p.splitPart.of) || 1);
+}
 // Seek-bar duration can be TMDB-padded so remux-so-far does not look like 100%.
 // Up Next must use the file clock, or a 42-minute episode in a 60-minute slot
 // only shows Next when the file actually ends.
@@ -21824,7 +21857,7 @@ function noteFileDuration(p, sec) {
   }
 }
 function playingFileSeconds(p, dur) {
-  const catalog = catalogRuntimeSeconds(p && p.item);
+  const catalog = fileRuntimeSeconds(p);
   const player = Math.max(
     0,
     Number(p && p._reportedFileDuration) || 0,
@@ -21843,7 +21876,7 @@ function playingFileSeconds(p, dur) {
 // Remux reports duration ≈ playhead while the header is still filling. That is not credits.
 // A shorter real cut (30-min BBC in a 60-min TMDB slot) has a stable file clock — show Next.
 function remuxDurationIsPlayhead(p, t, d) {
-  const catalog = catalogRuntimeSeconds(p && p.item);
+  const catalog = fileRuntimeSeconds(p);
   if (!catalog || catalog < 8 * 60) return false;
   if (d >= catalog * 0.65) return false;
   if ((d - t) < 20) return true;
@@ -21853,7 +21886,7 @@ function remuxDurationIsPlayhead(p, t, d) {
   return (now - grewAt) < 4000;
 }
 function playingFileLooksComplete(p, t, d) {
-  const catalog = catalogRuntimeSeconds(p && p.item);
+  const catalog = fileRuntimeSeconds(p);
   if (!catalog || catalog < 8 * 60) return true;
   if (d >= catalog * 0.65) return true;
   if (remuxDurationIsPlayhead(p, t, d)) return false;
@@ -21866,7 +21899,7 @@ function knownPlaybackSeconds(p, dur) {
     Number(p && p.nativeDuration) || 0,
     Number(p && p.duration) || 0,
     Number(p && p._lastKnownDuration) || 0,
-    catalogRuntimeSeconds(p && p.item)
+    fileRuntimeSeconds(p)
   );
 }
 // Remux/fMP4 often reports "so far" as duration. Never shrink a longer known title
@@ -22645,7 +22678,7 @@ function isGenuineEpisodeEof(p, pos, dur) {
   const t = Math.max(0, Number(pos) || Number(p.nativePos) || 0);
   const resume = Math.max(0, Number(p.item && p.item.resume) || Number(p.startOffset) || 0);
   if (resume > 30 && d > 0 && d + 8 < resume) return false;
-  const catalogSec = Math.max(0, (Number(p.item && p.item.runtime) || 0) * 60);
+  const catalogSec = Math.max(0, (Number(p.item && p.item.runtime) || 0) * 60) / ((p.splitPart && p.splitPart.of) || 1);
   const knownLonger = Math.max(catalogSec, Number(p._lastKnownDuration) || 0);
   // TMDB runtimes are rounded (22/30/45/60). The file is the episode unless it is
   // a stub — much shorter than the listing, like a 12-min replacement of a 22-min show.
@@ -22683,7 +22716,8 @@ function streamRuntimeSeconds(p) {
     return { sec: Number(p.nativeDuration), from: 'player' };
   }
   const catalog = catalogRuntimeSeconds(p && p.item);
-  if (catalog >= 60) return { sec: catalog, from: 'catalog' };
+  // Half of the listed hour is only an estimate of a part: not good enough to call an end real.
+  if (catalog >= 60 && !p.splitPart) return { sec: catalog, from: 'catalog' };
   return { sec: 0, from: '' };
 }
 // A native stream that ends is the real end only within 60 s of the known runtime. Earlier it is a
@@ -24125,6 +24159,36 @@ async function prepNextEpisodeJob(it) {
     // leaves a LIVE mount that play() joins even after the 60s search cache expires.
   } catch {}
 }
+// The part to play after this file, or 0. A file that already holds the whole hour has none, so the
+// real length decides: near the listed runtime it is the whole episode, whatever its name says.
+function nextEpisodePart(p) {
+  const sp = p && p.splitPart;
+  if (!sp || !(sp.index < sp.of) || !p.item || p.item.type !== 'episode') return 0;
+  if (sp.index === 1) {
+    const sec = Number(p.tracks && p.tracks.duration) || playingFileSeconds(p, totalDuration());
+    if (!(sec > 0) || !(sp.runtimeMin > 0) || sec >= sp.runtimeMin * 60 * 0.75) return 0;
+  }
+  return sp.index + 1;
+}
+// Part 2 of this episode comes before the next episode, for Up Next, autoplay and the Next button.
+function queueNextEpisodePart() {
+  const p = S.playing;
+  const part = nextEpisodePart(p);
+  if (!part) return;
+  const cur = S.nextEp && S.nextEp.item;
+  if (cur && cur.key === p.item.key && cur._part === part) return;
+  const { resume: _r, _startOver: _s, _preparedAt: _w, _local: _l, _localLookupPromise: _j, ...base } = p.item;
+  const code = episodeCodeMeta(p.item);
+  S.nextEp = {
+    // _afterPart: where Next goes when part 2 has no source today.
+    item: { ...base, _part: part, _partEp: p.splitPart.nextEp || 0, _afterPart: cur && cur.key !== p.item.key ? cur : null, resume: 0, _localLookupComplete: true },
+    still: p.item.backdrop || p.item.poster,
+    epName: `Part ${part}`,
+    tag: [code, `Part ${part}`].filter(Boolean).join(' · '),
+  };
+  S.nextEpPrepared = false;
+  updateNextEpisodeButton();
+}
 // Lead time before the episode end to mount the next episode so Play / autoplay feels local.
 // Two minutes is long enough to find a healthy file without holding connections for the whole show.
 const NEXT_EP_PREP_LEAD_SECONDS = 120;
@@ -24132,6 +24196,7 @@ const NEXT_EP_PREP_RETRY_MS = 20000;
 function maybePrepareNextEpisode(t, d) {
   const p = S.playing;
   const fileD = playingFileSeconds(p, d);
+  if (typeof queueNextEpisodePart === 'function') queueNextEpisodePart();
   if (!fileD || !S.nextEp || S.nextEpPrepared || (fileD - t) > NEXT_EP_PREP_LEAD_SECONDS || (fileD - t) <= 0) return;
   if (p && (p._sourceAdvancePending || p._reMounting)) return;
   if (!playingFileLooksComplete(p, t, fileD)) return;
@@ -24242,7 +24307,11 @@ function maybeShowUpNext(t, d, opts = {}) {
   if (!S.nextEp || S.upNextDismissed) return;
   if (!upNextWindowReady(S.playing, t, d)) {
     // Scrubbed backwards out of the credits window → cancel any live countdown and hide the card.
-    if (S.upNextTimer || S.upNextShown) hideUpNext();
+    // Only a real rewind does that: the exact last second and a source swap are "not ready" too, and
+    // hiding there stopped autoplay at the end of the file. The card may show again at the end.
+    const p = S.playing, fileD = playingFileSeconds(p, d);
+    const left = fileD - Math.max(0, Number(t) || Number(p && p.nativePos) || 0);
+    if ((S.upNextTimer || S.upNextShown) && fileD > 0 && left > upNextLeadSeconds(p, fileD) + 1) { hideUpNextUi(); S.upNextShown = false; }
     return;
   }
   showUpNext();
@@ -24257,6 +24326,7 @@ function maybeShowUpNext(t, d, opts = {}) {
   if (playing && (fileD - t) <= UP_NEXT_COUNTDOWN_SECONDS + 1) armUpNextCountdown();
 }
 function finishEpisodeToNext() {
+  if (typeof queueNextEpisodePart === 'function') queueNextEpisodePart();
   if (!S.nextEp) return false;
   const p = S.playing;
   if (p) p._ended = true;
@@ -24283,6 +24353,7 @@ function playNextEpisode() {
   const fromShell = S._shellNext === true;
   S._shellNext = false;
   if (S._nextBusy) return;
+  if (typeof queueNextEpisodePart === 'function') queueNextEpisodePart();
   const ne = S.nextEp;
   if (!ne) {
     const it = S.playing && S.playing.item;
@@ -24311,7 +24382,7 @@ function playNextEpisode() {
   updateNextEpisodeButton();
   hideUpNextUi();
   const cur = S.playing && S.playing.item;
-  if (cur && ne.item && ne.item.key === cur.key) {
+  if (cur && ne.item && ne.item.key === cur.key && (ne.item._part || 1) === (cur._part || 1)) {
     refuseNextEpisode('No next episode', fromShell);
     return;
   }
@@ -24889,6 +24960,20 @@ async function saveWatch(final, opts = {}) {
     watched, profile: S.profile ? S.profile.id : undefined,
     meta, // episodes resume + reopen
   };
+  const partAfter = typeof nextEpisodePart === 'function' ? nextEpisodePart(p) : 0;
+  if (partAfter || (p.splitPart && p.splitPart.index > 1)) {
+    meta.part = p.splitPart.index;
+    meta.partOf = p.splitPart.of;
+    if (p.item._part > 1 && p.item._partEp) meta.partEp = p.item._partEp;
+  }
+  // The end of part 1 is not the end of the episode: save "half way, part 2 is next", so Continue
+  // Watching offers part 2 and nothing marks the episode watched.
+  if (partAfter && (watched || (d > 0 && pos / d > 0.92))) {
+    meta.part = partAfter;
+    meta.partEp = p.splitPart.nextEp || undefined;
+    delete meta.source; // that pin is part 1's file
+    payload = { ...payload, position: 0, duration: 0, watched: false, traktPct: Math.round(100 * (partAfter - 1) / p.splitPart.of) };
+  }
   // The library copy behind a catalog key: the server checks it and notes the file (3.4.16).
   if (p.item._localKey && p.item._localKey !== payload.key) payload.localKey = p.item._localKey;
   if (playedSeconds > 0) payload.playedSeconds = playedSeconds;
@@ -24919,6 +25004,7 @@ async function saveWatch(final, opts = {}) {
   upsertWatchCache({
     key: payload.key, position: payload.position, duration: payload.duration,
     watched: payload.watched, meta: payload.meta, updatedAt: Date.now(),
+    ...(payload.traktPct ? { traktPct: payload.traktPct } : {}),
   }, write);
   S._homeWatchDirty = true;
   if (typeof paintHomeWatchNow === 'function') paintHomeWatchNow();
@@ -45735,13 +45821,13 @@ document.addEventListener('keydown', (e) => {
       }
       if (/Next/.test(k)) {
         if (isLive) zapChannel(1);
-        else seekBy(30);
+        else nudgeSeek(30);
         showOsd();
         return;
       }
       if (/Previous/.test(k)) {
         if (isLive) zapChannel(-1);
-        else seekBy(-10);
+        else nudgeSeek(-10);
         showOsd();
         return;
       }

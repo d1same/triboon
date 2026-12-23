@@ -492,3 +492,182 @@ test('scoring guard: non-shifted 4K TV and movies are never downgraded by episod
   });
   assert.match(budgetRanked[0].name, /x264-BHDStudio/, 'low-power TV box keeps H.264 ahead of x265');
 });
+
+// Friends "The One with the Proposal" exists only as two files. Play used to stop after part 1, mark
+// the episode watched and go to the next one.
+const grabFrom = (src, name) => {
+  const s = src.indexOf(`function ${name}(`);
+  assert.ok(s >= 0, `${name} exists`);
+  return src.slice(s, src.indexOf('\n}', s) + 2).replace(/\r/g, '');
+};
+const serverSrc = () => fs.readFileSync(path.join(__dirname, '..', 'server', 'index.js'), 'utf8');
+const webSrc = () => fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8').replace(/\r/g, '');
+
+test('two-file episode, server: part 2 searches only its own release number', () => {
+  const src = serverSrc();
+  const { selectEpisodePart, playSplitPart, playSearchParams, subtitleEpisodeFor } = new Function(
+    `${['releaseEpisodeOf', 'releaseEpisodeToOf', 'subtitleEpisodeFor', 'selectEpisodePart', 'playSplitPart', 'playSearchParams'].map((n) => grabFrom(src, n)).join('\n')}
+     return { selectEpisodePart, playSplitPart, playSearchParams, subtitleEpisodeFor };`)();
+  const facts = () => ({ q: 'Paper Street S03E04', season: 3, ep: 4, releaseEpisodes: [4, 5], wholeRuntimeMin: 44 });
+  const one = selectEpisodePart(facts());
+  assert.equal(playSearchParams(one).ep, 4);
+  assert.equal(playSearchParams(one).epTo, 5, 'part 1 still prefers a file with both parts');
+  assert.deepEqual(playSplitPart(one), { index: 1, of: 2, runtimeMin: 44, nextEp: 5 });
+  const two = selectEpisodePart({ ...facts(), part: 2 });
+  assert.equal(playSearchParams(two).ep, 5);
+  assert.equal(playSearchParams(two).epTo, undefined);
+  assert.equal(two.ep, 4, 'the card and the watch key keep the TMDB number');
+  assert.deepEqual(playSplitPart(two), { index: 2, of: 2, runtimeMin: 44, nextEp: undefined });
+  assert.equal(playSearchParams(selectEpisodePart(facts(), new URLSearchParams('ep=4&part=2'))).ep, 5, 'Sources sends the same choice as a query');
+  assert.deepEqual(subtitleEpisodeFor(two, null, 'Paper.Street.S03E05.mkv'), { season: 3, tmdbEp: 4, ep: 5 });
+  for (const bad of [3, 0, -1, '2x', 1.5, null, {}]) assert.equal(playSearchParams(selectEpisodePart({ ...facts(), part: bad })).ep, 4);
+  // A normal or shifted episode has no parts, whatever the page sends.
+  const normal = selectEpisodePart({ q: 'P', season: 3, ep: 6, releaseEpisodes: [7], episodeParts: [1, 2], episodePartIndex: 2, wholeRuntimeMin: 44, part: 2 });
+  assert.equal(playSearchParams(normal).ep, 7);
+  assert.equal(playSplitPart(normal), undefined);
+  assert.equal(playSplitPart(selectEpisodePart({ q: 'F', season: 1, ep: 2, part: 2 })), undefined);
+  assert.equal(playSplitPart(selectEpisodePart({ ...facts(), wholeRuntimeMin: 0 })), undefined, 'no listed runtime: today\'s behaviour');
+});
+
+test('two-file episode, server: the search for part 2 never returns part 1 or the next episode', async () => {
+  const src = serverSrc();
+  for (const route of ['search', 'play', 'prepare']) {
+    const s = src.indexOf(`\n  ${route}: async (ctx) => {`);
+    const facts = src.indexOf('catalogFactsFor(', s);
+    assert.match(src.slice(facts, facts + 700), /selectEpisodePart\(/, `${route} selects the part right after the TMDB facts`);
+  }
+  assert.ok(releaseMatches('Paper.Street.S03E05.Harbor.Lights.2.1080p.WEB-DL', parseWantedTitle('Paper Street S03E05')));
+  assert.ok(!releaseMatches('Paper.Street.S03E04.Harbor.Lights.1.1080p.WEB-DL', parseWantedTitle('Paper Street S03E05')));
+  assert.ok(!releaseMatches('Paper.Street.S03E06.Ledger.1080p.WEB-DL', parseWantedTitle('Paper Street S03E05')));
+});
+
+// Friends on TMDB: one 44 minute "Harbor Lights", no air-order list, two files on usenet.
+test('two-file episode without a TMDB air order: only the release names prove it', () => {
+  const { namesFirstPart, hourLongRuntime } = require('../server/episode-order');
+  const T = 'The One with the Harbor';
+  assert.ok(namesFirstPart('Paper.Street.S06E24.The.One.with.the.Harbor.1.1080p.WEB-DL', T));
+  assert.ok(namesFirstPart('Paper.Street.S06E24.The.One.with.the.Harbor.Part.1.1080p.WEB-DL', T));
+  for (const name of ['Paper.Street.S06E24.The.One.with.the.Harbor.1080p.WEB-DL', 'Paper.Street.S06E25.The.One.with.the.Harbor.2.1080p.WEB-DL',
+    'Paper.Street.S06E24.1080p.WEB-DL', 'Paper.Street.S06E24.Ledger.1.1080p.WEB-DL']) assert.ok(!namesFirstPart(name, T), name);
+  assert.ok(!namesFirstPart('Paper.Street.S02E12.After.the.Bowl.1.1080p', 'After the Bowl (1)'), 'TMDB already lists both halves');
+  assert.ok(!namesFirstPart('Paper.Street.S02E12.Area.Code.1.1080p', 'Area Code 1'), 'the number belongs to the title');
+  const rows = [22, 22, 23, 44, 22].map((runtime, i) => ({ n: i + 1, name: `E${i + 1}`, runtime }));
+  assert.equal(hourLongRuntime(rows, 4), 44);
+  assert.equal(hourLongRuntime(rows, 3), 0);
+  assert.equal(hourLongRuntime([{ n: 1, name: 'Bowl (1)', runtime: 44 }, ...rows.slice(1)], 1), 0);
+  assert.equal(hourLongRuntime([], 1), 0);
+});
+
+test('two-file episode without a TMDB air order, server: part 2 uses the number part 1 gave', () => {
+  const { selectEpisodePart, playSplitPart, playSearchParams } = new Function(
+    `${['releaseEpisodeOf', 'releaseEpisodeToOf', 'selectEpisodePart', 'playSplitPart', 'playSearchParams'].map((n) => grabFrom(serverSrc(), n)).join('\n')}
+     return { selectEpisodePart, playSplitPart, playSearchParams };`)();
+  const body = (x) => ({ q: 'Paper Street S06E23', season: 6, ep: 23, hourLongMin: 44, ...x });
+  const one = selectEpisodePart(body());
+  assert.equal(playSearchParams(one).ep, 23);
+  assert.deepEqual(playSplitPart(one, { splitPart: { ep: 24 } }), { index: 1, of: 2, runtimeMin: 44, nextEp: 25 });
+  assert.equal(playSplitPart(one, {}), undefined, 'names did not prove two files');
+  const two = selectEpisodePart(body({ part: 2, partEp: 25 }));
+  assert.equal(playSearchParams(two).ep, 25);
+  assert.equal(two.ep, 23, 'watch key and card keep the TMDB number');
+  for (const partEp of [undefined, 23, 1, 99, 24.5, 'x']) assert.equal(playSearchParams(selectEpisodePart(body({ part: 2, partEp }))).ep, 23);
+  // The page cannot turn a normal episode into another one.
+  assert.equal(playSearchParams(selectEpisodePart(body({ hourLongMin: 0, part: 2, partEp: 25 }))).ep, 23);
+});
+
+test('two-file episode, Trakt: the end of part 1 is half the episode', () => {
+  const f = new Function(`${grabFrom(serverSrc(), 'wholeEpisodeFraction')}\nreturn wholeEpisodeFraction;`)();
+  assert.equal(f({ position: 1300, duration: 1300, meta: { part: 1, partOf: 2 } }), 0.5);
+  assert.equal(f({ position: 650, duration: 1300, meta: { part: 2, partOf: 2 } }), 0.75);
+  assert.equal(f({ position: 650, duration: 1300, meta: {} }), 0.5);
+  assert.equal(f({ position: 650, duration: 1300 }), 0.5);
+  assert.equal(f({ position: 650, duration: 1300, meta: { part: 9, partOf: 2 } }), 0.5, 'nonsense parts are ignored');
+  assert.equal(f({ position: 5, duration: 0 }), 0);
+});
+
+test('two-file episode, player: part 2 is queued, saved and resumed; a whole file has no part 2', () => {
+  const ui = webSrc();
+  const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowFraction', 'resumePositionForItem', 'resolvePlaybackResume', 'startOverItem', 'nextEpisodePart', 'queueNextEpisodePart', 'episodeCodeMeta'];
+  const S = { watchMap: {} };
+  const f = new Function('S', 'totalDuration', 'playingFileSeconds', 'updateNextEpisodeButton',
+    `${names.map((n) => grabFrom(ui, n)).join('\n')}\nreturn { ${names.join(', ')} };`)(S, () => 0, (p) => p.duration || 0, () => {});
+  const key = 'tmdb:tv:77:s3e4';
+  const item = { key, type: 'episode', title: 'Paper Street — S03E04 · Harbor Lights', resume: 900, _preparedAt: 5 };
+  const sp = (index) => ({ index, of: 2, runtimeMin: 44 });
+  S.playing = { item, splitPart: sp(1), tracks: { duration: 1320 } };
+  S.nextEp = { item: { key: 'tmdb:tv:77:s3e5' } };
+  S.nextEpPrepared = true;
+  f.queueNextEpisodePart();
+  assert.equal(S.nextEp.item.key, key);
+  assert.equal(S.nextEp.item._part, 2);
+  assert.equal(S.nextEp.item._afterPart.key, 'tmdb:tv:77:s3e5', 'no source for part 2: Next still reaches the next episode');
+  assert.match(ui, /if \(it\._afterPart && opts\.why === 'next' && [^\n]+\{\n[^\n]+play\(it\._afterPart, null, \{ directHandoff: true, why: 'next' \}\)/);
+  assert.equal(S.nextEp.item.resume, 0);
+  assert.equal(S.nextEp.item._preparedAt, undefined, 'part 2 was not warmed yet');
+  assert.equal(S.nextEpPrepared, false);
+  assert.match(S.nextEp.tag, /S03E04 · Part 2/);
+  // Part 2, a normal episode, a file with the whole hour, and an unknown length all keep the next episode.
+  for (const playing of [
+    { item, splitPart: sp(2), tracks: { duration: 1320 } },
+    { item, splitPart: null, tracks: { duration: 1320 } },
+    { item, splitPart: sp(1), tracks: { duration: 2600 } },
+    { item, splitPart: sp(1), tracks: null, duration: 0 },
+  ]) {
+    S.playing = playing;
+    S.nextEp = { item: { key: 'tmdb:tv:77:s3e5' } };
+    f.queueNextEpisodePart();
+    assert.equal(S.nextEp.item.key, 'tmdb:tv:77:s3e5');
+  }
+  // The row saved at the end of part 1 opens part 2 at 0:00, never half way into a file.
+  S.watchMap[key] = { key, position: 0, duration: 0, watched: false, traktPct: 50, meta: { part: 2, partOf: 2 } };
+  let r = f.resolvePlaybackResume({ key, type: 'episode', _traktPct: 50, resume: 0 });
+  assert.deepEqual([r._part, r.resume, r._traktPct], [2, 0, 0]);
+  // Mid part 2 resumes there.
+  S.watchMap[key] = { key, position: 600, duration: 1320, watched: false, meta: { part: 2, partOf: 2 } };
+  r = f.resolvePlaybackResume({ key, type: 'episode', resume: 600 });
+  assert.deepEqual([r._part, r.resume], [2, 600]);
+  assert.ok(Math.abs(f.watchRowFraction(S.watchMap[key]) - (1 + 600 / 1320) / 2) < 1e-9);
+  // Start over is part 1.
+  r = f.resolvePlaybackResume(f.startOverItem(r));
+  assert.deepEqual([r._part, r.resume], [0, 0]);
+  // The saved minute of part 1 is not used for part 2.
+  S.watchMap[key] = { key, position: 1000, duration: 1320, watched: false, meta: { part: 1, partOf: 2 } };
+  r = f.resolvePlaybackResume({ key, type: 'episode', _part: 2, resume: 0 });
+  assert.deepEqual([r._part, r.resume], [2, 0]);
+  assert.equal(f.resolvePlaybackResume({ key, type: 'episode' }).resume, 1000);
+  // Finished: watching again starts at part 1.
+  S.watchMap[key] = { key, position: 1300, duration: 1320, watched: true, meta: { part: 2, partOf: 2 } };
+  r = f.resolvePlaybackResume({ key, type: 'episode', resume: 0 });
+  assert.ok(!(r._part > 1));
+});
+
+// Seeking back out of the credits called a function that does not exist: the countdown went on and
+// jumped to the next episode, and every player tick after it failed.
+test('Up Next: rewinding out of the credits cancels the countdown, and the card returns at the end', () => {
+  const ui = webSrc();
+  const S = { nextEp: { item: { key: 'k' } }, upNextShown: true, upNextTimer: 7, playing: {} };
+  let ready = false; const calls = [];
+  const f = new Function('S', 'upNextWindowReady', 'hideUpNextUi', 'showUpNext', '$', 'playingFileSeconds', 'armUpNextCountdown', 'UP_NEXT_COUNTDOWN_SECONDS',
+    `${grabFrom(ui, 'upNextLeadSeconds')}\n${grabFrom(ui, 'maybeShowUpNext')}\nreturn maybeShowUpNext;`)(S, () => ready, () => { calls.push('hide'); S.upNextTimer = null; },
+    () => { calls.push('show'); S.upNextShown = true; }, () => ({ paused: false }), () => 1320, () => calls.push('arm'), 10);
+  f(600, 1320);
+  assert.deepEqual([calls, S.upNextShown, S.upNextTimer], [['hide'], false, null]);
+  f(601, 1320);
+  assert.deepEqual(calls, ['hide'], 'hidden once');
+  ready = true;
+  f(1315, 1320);
+  assert.deepEqual(calls, ['hide', 'show', 'arm']);
+  // The last second of the file is not a rewind: the countdown that runs there must go on.
+  ready = false; S.upNextTimer = 8;
+  for (const t of [1319.9, 1320, 1321]) f(t, 1320);
+  assert.deepEqual([calls, S.upNextShown, S.upNextTimer], [['hide', 'show', 'arm'], true, 8]);
+  assert.ok(ui.includes('function hideUpNextUi()') && !/\bhideUpNext\(/.test(ui));
+});
+
+test('the page never calls a function it does not have (media keys, end of first setup)', () => {
+  const ui = webSrc();
+  for (const gone of ['hideUpNext', 'seekBy', 'loadHome']) assert.ok(!new RegExp(`(^|[^.\\w])${gone}\\(`, 'm').test(ui), gone);
+  for (const used of ['nudgeSeek', 'loadRows', 'hideUpNextUi']) assert.match(ui, new RegExp(`function ${used}\\(`));
+  assert.match(ui, /if \(isLive\) zapChannel\(1\);\s*else nudgeSeek\(30\);/);
+  assert.match(ui, /if \(isLive\) zapChannel\(-1\);\s*else nudgeSeek\(-10\);/);
+});

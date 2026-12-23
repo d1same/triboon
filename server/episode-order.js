@@ -215,7 +215,29 @@ function namedEpisode(name, seasonEpisodes) {
   return Number(hits[0].n);
 }
 
-module.exports = { titleWords, pickAirOrderGroup, releaseNumbering, positionalTitle, titleNames, namedEpisode, partNumber, releasePartNumber };
+// "Friends.S06E24.The.One.with.the.Proposal.1.1080p" is the first half of TMDB's hour-long "The One with
+// the Proposal": the whole title, then a lone 1 (or Part 1). A title that itself ends in a part number
+// ("The One After the Super Bowl (1)") is already split on TMDB and never counts.
+function namesFirstPart(name, tmdbTitle) {
+  if (partNumber(tmdbTitle) != null || !titleNames(positionalTitle(name), tmdbTitle)) return false;
+  if (releasePartNumber(name) === 1) return true;
+  const words = (t) => fold(t).toLowerCase().replace(/['’`]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+  if (/ (?:1|i)$/.test(words(tmdbTitle))) return false;
+  const after = words(name).split(/ (?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3}) /)[1] || '';
+  const title = [];
+  for (const w of after.split(' ')) { if (STOP_FOR_PART.test(w)) break; title.push(w); }
+  return title.length > 1 && /^(?:1|i)$/.test(title[title.length - 1]);
+}
+// The listed minutes of an episode TMDB counts once although it runs about twice as long as the rest of
+// its season (an hour-long special), or 0.
+function hourLongRuntime(rows, episode) {
+  const mine = (rows || []).find((r) => r && r.n === episode);
+  if (!mine || !(mine.runtime > 0) || partNumber(mine.name) != null) return 0;
+  const usual = medianOf(rows.map((r) => Number(r && r.runtime) || 0));
+  return usual > 0 && mine.runtime >= usual * 1.6 ? mine.runtime : 0;
+}
+
+module.exports = { titleWords, pickAirOrderGroup, releaseNumbering, positionalTitle, titleNames, namedEpisode, partNumber, releasePartNumber, namesFirstPart, hourLongRuntime };
 
 // One file holds several episodes ("S05E14E15", "S05E14-E15") and the viewer chose a later one:
 // { index, of } of that episode inside the file (index 2 of 2 for E15), or null when it is the first

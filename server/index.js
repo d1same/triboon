@@ -6942,6 +6942,42 @@ function subtitleEpisodeNumber(vf, season, ep) {
   const t = vf && vf._subEpisode;
   return t && t.season === parseInt(season, 10) && t.tmdbEp === parseInt(ep, 10) ? t.ep : ep;
 }
+// A TMDB episode that releases post as two files (Friends TMDB S06E15 = S06E15 + S06E16). The player
+// asks for `part` 2 after part 1, and then the search, the verifier and the subtitles all use that
+// file's own number. `episodeParts` is only ever set here, from the TMDB facts.
+function selectEpisodePart(src, query = null) {
+  if (query) for (const k of ['ep', 'part', 'partEp']) src[k] = query.get(k); // Sources sends a query, Play a body
+  delete src.episodeParts;
+  delete src.episodePartIndex;
+  const slots = Array.isArray(src.releaseEpisodes) ? src.releaseEpisodes : [];
+  const part = Number(src.part);
+  if (slots.length < 2) {
+    // No air-order list on TMDB (Friends): the names of part 1 gave the player part 2's number.
+    const partEp = Number(src.partEp), ep = Number(src.ep);
+    if (Number(src.hourLongMin) > 0 && part === 2 && Number.isInteger(partEp) && partEp > ep && partEp <= ep + 12) {
+      src.episodePartIndex = 2;
+      src.releaseEpisodes = [partEp];
+    }
+    return src;
+  }
+  src.episodeParts = slots.slice();
+  src.episodePartIndex = Number.isInteger(part) && part > 1 && part <= slots.length ? part : 1;
+  if (src.episodePartIndex > 1) src.releaseEpisodes = [slots[src.episodePartIndex - 1]];
+  return src;
+}
+// Tells the player which part this is and how long the whole episode runs. The player compares that
+// with the file's real length: a file that holds the whole hour has no part 2 to queue.
+function playSplitPart(src, candidate = null) {
+  if (!src) return undefined;
+  const index = src.episodePartIndex || 1;
+  if (Array.isArray(src.episodeParts)) {
+    if (!(Number(src.wholeRuntimeMin) > 0)) return undefined;
+    return { index, of: src.episodeParts.length, runtimeMin: Number(src.wholeRuntimeMin), nextEp: src.episodeParts[index] };
+  }
+  const half = candidate && candidate.splitPart;
+  if (!half || !(Number(src.hourLongMin) > 0)) return undefined;
+  return { index, of: 2, runtimeMin: Number(src.hourLongMin), nextEp: index === 1 ? Number(half.ep) + 1 : undefined };
+}
 function playSearchParams(src = {}) {
   const aliases = [];
   const addAlias = (v) => {
@@ -7270,7 +7306,9 @@ async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
     // whole hour, so a Part 1 file would wrongly fail the runtime check — that check is skipped then.
     const order = catalogFactsCache.get(orderKey);
     const slots = order && order[e];
+    out.hourLongMin = order ? 0 : episodeOrder.hourLongRuntime(rows, e);
     if (Array.isArray(slots) && slots.length && (slots.length !== 1 || slots[0] !== e)) {
+      if (slots.length > 1) out.wholeRuntimeMin = out.runtimeMin;
       out.releaseEpisodes = slots.slice();
       if (slots.length > 1) out.runtimeMin = 0;
     }
@@ -7316,6 +7354,7 @@ function noteRuntimeCheck(vf) {
 }
 function armRuntimeCheck(vf, policy, candidate, body) {
   if (!vf || !policy || !candidate) return;
+  if (candidate.splitPart) return; // half of an hour-long episode: its length never fits the listing
   const runtimeMin = Number(policy.wantedRuntimeMin) || 0;
   const tmdbId = parseInt(policy.catalogTmdbId, 10);
   // Films use the TMDB film runtime; episodes only run when TMDB knows THIS episode's runtime
@@ -7326,6 +7365,7 @@ function armRuntimeCheck(vf, policy, candidate, body) {
 }
 function playbackPolicyFor(user, { maxResolutionRank, preferResolutionRank, originalLanguage, preferredAudioLanguage, year, mediaType, akaTitles, otherYears, originCountry, articleSiblings, episodeTitle, otherEpisodeTitles, runtimeMin, tmdbId, season, ep, seasonEpisodes, releaseEpisodes, caps: rawCaps } = {}) {
   const hasDominantSibling = arguments[1] && arguments[1].hasDominantSibling;
+  const { hourLongMin, episodePartIndex } = arguments[1] || {};
   let policy = { ...user.policy, ...sizeCaps(), ...scoringPrefs() };
   // The admin's cap, kept apart from the per-play and per-device limits that narrow maxResolutionRank.
   // Those can be widened or overridden by a tap. This one cannot.
@@ -7349,6 +7389,8 @@ function playbackPolicyFor(user, { maxResolutionRank, preferResolutionRank, orig
   const tmdbS = parseInt(season, 10), tmdbE = parseInt(ep, 10);
   if (mediaType === 'tv' && Number.isInteger(tmdbS) && tmdbS >= 0 && Number.isInteger(tmdbE) && tmdbE > 0) {
     policy.tmdbEpisode = { s: tmdbS, e: tmdbE };
+    if (Number(hourLongMin) > 0) policy.hourLongMin = Number(hourLongMin);
+    if (Number(episodePartIndex) > 1) policy.episodePartIndex = Number(episodePartIndex);
     if (Array.isArray(seasonEpisodes) && seasonEpisodes.length) {
       policy.seasonEpisodes = seasonEpisodes.filter((r) => r && Number.isInteger(Number(r.n)) && r.name).map((r) => ({ n: Number(r.n), name: String(r.name).slice(0, 120) })).slice(0, 80);
     }
@@ -7960,6 +8002,13 @@ function canonicalLocalWatchKey(key, meta, { trustPosition = false } = {}) {
     }
     return libraryWatchKeyOf(item) || key;
   } catch { return key; }
+}
+// A saved position counts within its own file. For an episode split into parts, this is the share of
+// the whole episode, so the end of part 1 is 50% on Trakt and not a finished episode.
+function wholeEpisodeFraction(row) {
+  const frac = row && row.duration > 0 ? Math.max(0, Math.min(1, (row.position || 0) / row.duration)) : 0;
+  const part = Number(row && row.meta && row.meta.part), of = Number(row && row.meta && row.meta.partOf);
+  return Number.isInteger(part) && Number.isInteger(of) && of > 1 && part >= 1 && part <= of ? (part - 1 + frac) / of : frac;
 }
 function clientWatchMeta(meta) {
   const out = { ...(meta && typeof meta === 'object' ? meta : {}) };
@@ -9718,6 +9767,7 @@ const H = {
     ))) return maturityBlockedResponse(ctx);
     // Facts first: the search must use the same release numbers Play would (brief 127).
     const facts = await catalogFactsFor(ctx.url.searchParams.get('year'), ctx.url.searchParams.get('tmdbId'), ctx.url.searchParams.get('mediaType'), ctx.url.searchParams.get('season'), ctx.url.searchParams.get('ep'));
+    selectEpisodePart(facts, ctx.url.searchParams);
     if (isMovieUnreleased(facts, ctx.url.searchParams.get('mediaType'))) return send(ctx.res, 200, { errors: [], camOnly: false, unreleased: true, releaseDate: facts.earliestReleaseDate || '', candidates: [] });
     const { candidates, errors } = await pipeline.search(
       playSearchParams({
@@ -9789,6 +9839,7 @@ const H = {
     // HD/UHD toggle: a per-play resolution preference may tighten the cap DOWNWARD, never
     // above the admin-set cap (Plex semantics — user picks within their ceiling).
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
+    selectEpisodePart(body);
     if (isMovieUnreleased(body, body.mediaType)) {
       return send(ctx.res, 404, {
         error: body.earliestReleaseDate ? `Coming soon — expected ${body.earliestReleaseDate}` : 'Coming soon — this movie has not been released yet',
@@ -9876,6 +9927,8 @@ const H = {
         // One file holds this episode and the one(s) before it (S05E14E15 for E15): the player starts
         // at this part (brief 127).
         episodePart: playEpisodePart(body, playParams, candidate),
+        // One of two files that make up this episode: the player queues the next part.
+        splitPart: playSplitPart(body, candidate),
       }));
     } catch (e) {
       // A maturity denial outranks a pipeline failure: a restricted profile must see "restricted",
@@ -9976,7 +10029,7 @@ const H = {
     const body = await readJson(ctx.req);
     if (!body.q) return send(ctx.res, 400, { error: 'q required' });
     if (throttleUserRoute(ctx, 'prepare', { max: 20, windowMs: 60000, lockMs: 60000 })) return;
-    // Same age gate as play() — don't even prewarm a mount for a restricted profile.
+    // Same age gate as play(): no prewarm for a restricted profile.
     if (!(await maturityAllowsPlay(profileLevelFor(ctx.user, body.profileId, ctx), body.tmdbId, body.mediaType))) {
       return maturityBlockedResponse(ctx);
     }
@@ -9985,7 +10038,7 @@ const H = {
     ctx.res.once('close', () => { if (!ctx.res.writableEnded) prepAc.abort(); });
     Object.assign(body, await catalogFactsFor(body.year, body.tmdbId, body.mediaType, body.season, body.ep));
     if (prepAc.signal.aborted || guardUnreleasedPrepare(ctx, body)) return;
-    const policy = playbackPolicyFor(ctx.user, body);
+    const policy = playbackPolicyFor(ctx.user, selectEpisodePart(body));
     try {
       const { vf, candidate, attempts, prepared, searchWarmed } = await pipeline.prepare(
         {
@@ -14136,7 +14189,7 @@ Object.assign(H, {
     // through /sync/history instead. traktExportedAt is stamped by Trakt's onDelivered hook
     // ONLY once Trakt actually accepts the request AND only for the matching row revision (8th Audit).
     if (trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
-      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, ((b.position || 0) / b.duration) * 100, !!b.watched, { rowUpdatedAt: savedStamp, profile });
+      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, wholeEpisodeFraction(b) * 100, !!b.watched, { rowUpdatedAt: savedStamp, profile });
       else if (b.watched) trakt.history(ctx.user.id, b.key, true, { rowUpdatedAt: savedStamp, profile });
       if (b.watched === false && b.unwatch) trakt.history(ctx.user.id, b.key, false, { profile });
     }

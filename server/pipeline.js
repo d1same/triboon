@@ -4431,6 +4431,14 @@ class Pipeline {
     const confirmed = !!(tmdbE && named[tmdbE]);
     const evidence = tmdbE && !policy._episodeEvidenceRetry ? episodeNumberEvidence(named, tmdbE) : null;
     const canPrefetch = !evidence && (!policy._episodeEvidenceRetry || confirmed);
+    // An hour-long TMDB episode that releases post as two files (Friends "The One with the Proposal").
+    // One name with the full title and "1" proves it. Part 2 must carry the title too: an untitled file
+    // with the next number could be the next episode.
+    const isPart2 = Number(policy.hourLongMin) > 0 && Number(policy.episodePartIndex) > 1;
+    const numbered = (r) => { const info = episodeInfo(r && r.name, Number(params.season), Number(params.ep)); return info.matched && !info.multiple; };
+    const twoFiles = Number(policy.hourLongMin) > 0 && (isPart2 ? confirmed
+      : results.some((r) => numbered(r) && episodeOrder.namesFirstPart(r.name, policy.episodeTitle)));
+    if (isPart2 && !confirmed) return { candidates: [], errors, confirmed, named, fromCache };
     // Deep prefetch: warm the TOP candidate's NZB in the background while the user is still
     // looking at the title page. Track it per quality policy: warming the 1080p top pick
     // must not prevent a later 4K toggle from warming the UHD top pick too.
@@ -4457,9 +4465,13 @@ class Pipeline {
       }
     }
     const enriched = results.map((r) => {
-      const v = lookupVerdict(this.verdicts, r, policy.catalogTmdbId);
+      let v = lookupVerdict(this.verdicts, r, policy.catalogTmdbId);
+      const half = twoFiles && numbered(r);
+      // Older versions measured half an episode against the whole hour and remembered it as a wrong film.
+      if (half && v && v.verdict === 'wrong-runtime') v = null;
       return {
         ...r,
+        ...(half ? { splitPart: { ep: Number(params.ep) } } : {}),
         streamClass: cachedStreamClass(v),
         health: v ? (v.verdict === 'ok' ? 'verified' : v.verdict) : undefined,
         ...(v && v.verdict === 'wrong-runtime' && v.detail ? { runtimeMismatch: { fileMin: v.detail.fileMin, titleMin: v.detail.titleMin } } : {}),
