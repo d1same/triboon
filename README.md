@@ -20,6 +20,7 @@ All state lives in `/data`, with sensitive settings encrypted at rest (`AES-256-
 | **Libraries** | Scan local folders for movies, TV shows, music, and audiobooks. Resume positions and **Up next** follow your media files across library refreshes. |
 | **Multi-User** | Separate accounts, profiles, optional PINs, invite links, Quick Connect sign-in, and watch history. |
 | **Original language** | Home and Discover show recommendations in all languages by default. Each profile can choose one original language and switch back to **All languages** at any time. Audio and subtitle preferences are separate. |
+| **Hide coming soon** | Each profile can hide movies still only in cinemas and shows that have not started. Search still finds them. |
 | **Integrations** | Optional TMDB metadata, Wyzie / OpenSubtitles captions (with optional `alass` auto-sync), Trakt two-way sync, and user-supplied media or playlist sources. |
 | **Web UI** | Single-page interface built for desktop browsers, phones, and keyboard/remote navigation. |
 | **TV browsing** | Choose rows or a full-screen grid for Movies & TV Shows and separately for Watchlist. Set backdrops on each TV. |

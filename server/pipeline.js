@@ -5559,6 +5559,12 @@ class Pipeline {
       // allowed to try yet. Re-search is a cache hit (raw results re-scored under the relaxed
       // policy), so this costs no network. A dead 4K Sources tap walks remaining 4K first, then
       // this same lower-res relax if every 4K release is also dead.
+      // A failed same-quality rescue must still reach the lower-resolution step below, or a 4K
+      // Play fails outright while a healthy 1080p copy exists. A cancelled Play stops here.
+      let lastErr = e;
+      const rescueTried = new Set();
+      const canRelaxAfter = (err) => policy.exactResolutionRank != null
+        && !(err && err.code === 'ABORT_ERR') && !(mountOpts.signal && mountOpts.signal.aborted);
       // Usenet-first DMCA rescue: if Usenet returned hits (so slow Torznab was skipped/trimmed
       // during search to keep Usenet instant), and EVERY Usenet candidate died (e.g. DMCA 430),
       // run one 6s Torznab rescue query now so Debrid still plays the movie.
@@ -5626,7 +5632,9 @@ class Pipeline {
                 return r;
               } catch (rescueErr) {
                 this.sessions.delete(sRescue.id);
-                throw rescueErr;
+                if (!canRelaxAfter(rescueErr)) throw rescueErr;
+                lastErr = rescueErr;
+                for (const c of fbDebrid) rescueTried.add(c.pickKey);
               }
             }
           }
@@ -5654,7 +5662,9 @@ class Pipeline {
             return r;
           } catch (rescueErr) {
             this.sessions.delete(sRescue.id);
-            throw rescueErr;
+            if (!canRelaxAfter(rescueErr)) throw rescueErr;
+            lastErr = rescueErr;
+            for (const c of fbUsenet) rescueTried.add(c.pickKey);
           }
         }
       }
@@ -5662,7 +5672,7 @@ class Pipeline {
         const relaxed = { ...policy };
         delete relaxed.exactResolutionRank;
         const retry = await this.search(params, relaxed);
-        const tried = new Set(playable.map((c) => c.pickKey));
+        const tried = new Set([...playable.map((c) => c.pickKey), ...rescueTried]);
         let fallback = this._playableCandidates(retry.candidates, params, relaxed).filter((c) => !tried.has(c.pickKey));
         if (fallback.length) {
           if (!explicitPick) fallback = this._orderForPipe(fallback, relaxed);
@@ -5684,7 +5694,7 @@ class Pipeline {
           }
         }
       }
-      throw e;
+      throw lastErr;
     }
   }
 

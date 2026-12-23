@@ -61,6 +61,10 @@ sub init()
     m.librariesMeta = []
     m.menuPrefs = invalid
     m.catalogLanguage = "all"
+    ' "1" hides titles that are not out yet, "0" shows them, "" lets the server use the profile's saved choice.
+    m.hideComingSoon = ""
+    m.comingSoonSaveTag = ""
+    m.comingSoonUnsaved = {}
     ' These choices belong to the TV, independent of the profile's shared menu.
     m.watchlistRowsMode = (TriboonRegRead("watchlistLayout") = "rows")
     m.catalogRowsMode = (TriboonRegRead("catalogLayout") = "rows")
@@ -779,6 +783,9 @@ sub fetchProfilePrefs()
     if m.currentUser <> invalid and m.currentUser.id <> invalid then m.catalogSaveTag = m.catalogSaveTag + "_" + m.currentUser.id.ToStr()
     m.catalogLanguageEdited = m.pendingTasks.DoesExist(m.catalogSaveTag)
     m.catalogLanguage = cachedCatalogLanguage()
+    m.comingSoonSaveTag = "save_coming_soon_" + Mid(m.catalogSaveTag, Len("save_catalog_language_") + 1)
+    m.hideComingSoon = ""
+    if m.comingSoonUnsaved.DoesExist(m.comingSoonSaveTag) then m.hideComingSoon = m.comingSoonUnsaved[m.comingSoonSaveTag]
     rebuildSidebarWithLibraries(m.librariesMeta)
     apiRequest("profile_prefs", "GET", "/api/me/prefs?profile=" + m.profileId.EncodeUriComponent(), invalid, true, 12)
 end sub
@@ -789,6 +796,12 @@ sub handleProfilePrefs(res as Object)
     if prefsObj = invalid or type(prefsObj) <> "roAssociativeArray" then return
     ' A selection on this Roku takes precedence over a delayed initial GET.
     if not m.catalogLanguageEdited then applyCatalogLanguage(prefsObj.catalogLanguage, false)
+    ' The server already used this saved choice for the first rows, so nothing needs to load again.
+    if not m.comingSoonUnsaved.DoesExist(m.comingSoonSaveTag)
+        m.hideComingSoon = "0"
+        if prefsObj.hideComingSoon <> invalid and prefsObj.hideComingSoon.ToStr() = "1" then m.hideComingSoon = "1"
+        if m.activeTab = "account" then renderAccountTab()
+    end if
     if prefsObj.menu <> invalid and prefsObj.menu.ToStr() <> ""
         parsed = ParseJson(prefsObj.menu.ToStr())
         if parsed <> invalid and type(parsed) = "roAssociativeArray"
@@ -916,6 +929,25 @@ sub applyCatalogLanguage(raw as Dynamic, fromPicker as Boolean)
         m.discoverTabCache = {}
         loadDiscoverTab()
         rebuildDiscoverRows()
+    end if
+end sub
+
+sub toggleComingSoon()
+    choice = "1"
+    if m.hideComingSoon = "1" then choice = "0"
+    m.hideComingSoon = choice
+    m.comingSoonUnsaved[m.comingSoonSaveTag] = choice
+    ' Home, Discover, Calendar and the grids load again when opened. Search keeps its trending titles.
+    m.searchTrendingCache = invalid
+    apiRequest(m.comingSoonSaveTag, "POST", "/api/me/prefs", { profile: m.profileId, prefs: { hideComingSoon: choice }, writerId: m.prefWriterId + "_soon", seq: nextPrefWriteSeq() }, true, 12)
+    renderAccountTab()
+end sub
+
+sub handleComingSoonSave(tag as String, res as Object)
+    if res.ok
+        m.comingSoonUnsaved.Delete(tag)
+    else if tag = m.comingSoonSaveTag and m.activeTab = "account"
+        m.browseStatus.text = "Coming soon choice works until you close Triboon. Profile sync failed."
     end if
 end sub
 
@@ -1649,6 +1681,12 @@ sub apiRequest(tag as String, method as String, path as String, body as Object, 
             reqPath = reqPath + sep + "_pf=" + m.profileId
         end if
     end if
+    ' Hide coming soon: the server leaves out titles that are not out yet. Search stays complete.
+    if m.hideComingSoon <> "" and Left(reqPath, 10) = "/api/tmdb/" and Left(reqPath, 17) <> "/api/tmdb/search/"
+        soonSep = "?"
+        if Instr(1, reqPath, "?") > 0 then soonSep = "&"
+        reqPath = reqPath + soonSep + "_rel=" + m.hideComingSoon
+    end if
     task.url = m.serverUrl + reqPath
     task.timeoutSec = timeoutSec
     if authenticated then task.token = m.authToken
@@ -1682,9 +1720,13 @@ sub cancelTabTasks()
     end for
 end sub
 
+' m.comingSoonUnsaved is not cleared here: its keys name the profile and user, so switching away and
+' back keeps a choice whose save has not landed yet.
 sub clearUserSessionCaches()
     cancelTabTasks()
     m.catalogSaveTag = ""
+    m.hideComingSoon = ""
+    m.comingSoonSaveTag = ""
     resetWatchlistFilters()
     m.watchlistRows = invalid
     m.watchlistView = []
@@ -1741,7 +1783,7 @@ sub onApiResponse(event as Object)
     if srcNode <> invalid then srcNode.unobserveField("response")
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
-    profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag
+    profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag or Left(tag, 17) = "save_coming_soon_"
     if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
@@ -1784,6 +1826,8 @@ sub onApiResponse(event as Object)
         handleProfilePrefs(res)
     else if tag = m.catalogSaveTag
         if not res.ok and m.activeTab = "account" then m.browseStatus.text = "Original language saved on this Roku. Profile sync failed."
+    else if Left(tag, 17) = "save_coming_soon_"
+        handleComingSoonSave(tag, res)
     else if tag = "save_profile_prefs" or tag = "save_profile_prefs_live_recent"
         ' Persisted remotely to /api/me/prefs; local registry already updated.
     else if tag = "home_watch_local_art"
@@ -2437,12 +2481,15 @@ sub renderAccountTab()
     row.title = "Account & Server"
     skipLbl = "Skip Startup Picker: Off"
     if m.skipProfilePicker then skipLbl = "Skip Startup Picker: On"
+    soonLbl = "Coming Soon Titles: Shown"
+    if m.hideComingSoon = "1" then soonLbl = "Coming Soon Titles: Hidden"
     actions = [
         { title: "Switch Profile", action: "switch_profile", desc: "Switch to another profile on this Triboon account." },
         { title: skipLbl, action: "toggle_skip_picker", desc: "Skip the profile picker when opening Triboon on this Roku." },
         { title: "Customize Left Menu", action: "customize_menu", desc: "Reorder or hide items in the left sidebar (syncs across devices)." },
         { title: "Display options", action: "display", desc: "Choose rows or a full-screen grid and show or hide backdrop art on this Roku." },
         { title: "Original Language", action: "catalog_language", desc: catalogLanguageLabel() + " • Filter movie and TV recommendations on Home and Discover for this profile." },
+        { title: soonLbl, action: "toggle_coming_soon", desc: "Show or hide movies still only in cinemas and shows that haven't started, for this profile. Search stays complete." },
         { title: "Change Server", action: "change_server", desc: "Connect this Roku to a different Triboon server address." },
         { title: "Sign Out", action: "sign_out", desc: "Sign out of this account on this Roku device." }
     ]
@@ -3234,6 +3281,7 @@ sub handleCalendarTabResponse(tag as String, res as Object)
             end if
         end if
         pumpCalendarTvQueue()
+        if m.calendarUpcoming.Count() = 0 then rebuildCalendarRows()
     end if
 end sub
 
@@ -3301,7 +3349,12 @@ sub rebuildCalendarRows()
     if m.calendarTabCache.DoesExist("soont")
         addTmdbRow(root, "Upcoming TV Premieres", m.calendarTabCache["soont"], "tv")
     end if
-    if root.getChildCount() > 0 then m.browseStatus.text = ""
+    if root.getChildCount() > 0
+        m.browseStatus.text = ""
+    else if not pendingRecommendations("cal_tab_") and not pendingRecommendations("cal_tv_")
+        m.browseStatus.text = "Nothing upcoming right now."
+        if m.hideComingSoon = "1" then m.browseStatus.text = "Nothing upcoming from your shows. Coming Soon Titles are hidden in Account."
+    end if
     setBrowseContent(root)
 end sub
 
@@ -5466,6 +5519,8 @@ sub openBrowseItem(item as Object)
                 m.pickedProfileThisSession = false
                 openProfilePicker(m.currentUser.profiles)
             end if
+        else if item.actionId = "toggle_coming_soon"
+            toggleComingSoon()
         else if item.actionId = "toggle_skip_picker"
             canToggleSkip = true
             if m.currentUser <> invalid and m.currentUser.profiles <> invalid and type(m.currentUser.profiles) = "roArray"
@@ -5505,6 +5560,7 @@ sub openBrowseItem(item as Object)
             TriboonRegWrite("authToken", "")
             TriboonRegWrite("profileId", "")
             TriboonRegWrite("skipProfilePicker", "0")
+            m.comingSoonUnsaved = {}
             clearUserSessionCaches()
             showView("connect")
         else if item.actionId = "sign_out"
@@ -5527,6 +5583,7 @@ sub openBrowseItem(item as Object)
             TriboonRegWrite("authToken", "")
             TriboonRegWrite("profileId", "")
             TriboonRegWrite("skipProfilePicker", "0")
+            m.comingSoonUnsaved = {}
             clearUserSessionCaches()
             showView("login")
             startQuickConnect()

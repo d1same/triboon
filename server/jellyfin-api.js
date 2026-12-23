@@ -2029,7 +2029,7 @@ function audioRelFromStreams(streams, wanted) {
 // The catalog site hands back 20 titles per page. Keep asking for the next page
 // until the shelf the app asked for is full, and tell it how many exist so it
 // keeps scrolling instead of stopping at the first page.
-async function catalogList(kind, start, limit, view) {
+async function catalogList(kind, start, limit, view, ageQuery = '') {
   const pageSize = 20;
   const maxPages = 500;
   const today = new Date().toISOString().slice(0, 10);
@@ -2048,6 +2048,7 @@ async function catalogList(kind, start, limit, view) {
   const extra = [
     year ? (kind === 'movie' ? `&primary_release_year=${year}` : `&first_air_date_year=${year}`) : '',
     genre ? `&with_genres=${genre}` : '',
+    genre && /with_genres/.test(ageQuery) ? '' : ageQuery,
   ].join('');
   const base = view && view.search
     ? (kind === 'movie'
@@ -2076,6 +2077,74 @@ async function catalogList(kind, start, limit, view) {
   const items = rows.slice(localStart, localStart + limit)
     .map((row) => (kind === 'movie' ? movieItem(row) : seriesItem(row)));
   return { items, total: cappedTotal, paged: true };
+}
+
+// Age limits. Playback always refused an over-limit title, but shelves, search and details still
+// listed it here. These helpers ask the same server rule the Triboon apps use. An account without
+// a limit skips them entirely.
+function ageLimited(ctx) {
+  return !!(typeof deps.jellyfinAgeLimited === 'function' && typeof deps.jellyfinAgeAllows === 'function'
+    && ctx && ctx.user && deps.jellyfinAgeLimited(ctx));
+}
+
+async function ageAllowsRef(ctx, parsed) {
+  if (!parsed || !ageLimited(ctx)) return true;
+  if (parsed.type === 'movie') return deps.jellyfinAgeAllows(ctx, { mediaType: 'movie', tmdbId: parsed.tmdbId });
+  if (parsed.type === 'series' || parsed.type === 'season' || parsed.type === 'episode') {
+    return deps.jellyfinAgeAllows(ctx, { mediaType: 'tv', tmdbId: parsed.tmdbId });
+  }
+  if (parsed.type === 'local' || parsed.type === 'localseason') {
+    return deps.jellyfinAgeAllows(ctx, { libId: parsed.libId, idx: parsed.idx });
+  }
+  return true;
+}
+
+async function ageAllowedItems(ctx, items) {
+  if (!Array.isArray(items) || !items.length || !ageLimited(ctx)) return items;
+  const keep = await mapLimit(items, 8, (item) => ageAllowsRef(ctx, item && parseItemId(item.Id)));
+  return items.filter((_, i) => keep[i]);
+}
+
+// Routes that name one title in their path.
+const AGE_GATED = new Set(['item', 'seasons', 'episodes', 'similar', 'playback', 'subtitle']);
+
+// Fill one page of a filtered shelf from its first title on, so a hidden title never leaves a
+// short page or shifts the next one. Answers are remembered, so later pages cost little.
+const AGE_SCAN_CHUNK = 40;
+const AGE_SCAN_MS = 8000;
+const AGE_CATALOG_SCAN_MAX = 800;
+const AGE_COUNT_SCAN_MAX = 400;
+async function ageAllowedPage(ctx, start, limit, load, scanMax) {
+  // Limit=0 only asks for the count: exact for a small shelf, the unfiltered count for a large one.
+  const want = limit === 0 ? Infinity : start + limit;
+  if (limit === 0) scanMax = Math.min(scanMax, AGE_COUNT_SCAN_MAX);
+  const deadline = Date.now() + AGE_SCAN_MS;
+  const kept = [];
+  let raw = 0, total = 0, more = true;
+  while (more && kept.length < want && raw < scanMax && Date.now() < deadline) {
+    const page = await load(raw, AGE_SCAN_CHUNK);
+    const items = (page && page.items) || [];
+    total = Number(page && page.total) || 0;
+    kept.push(...await ageAllowedItems(ctx, items));
+    raw += AGE_SCAN_CHUNK;
+    more = items.length > 0 && raw < total;
+  }
+  // A short page is the end of the list for the app. Promising more would make it ask forever.
+  const goesOn = more && (limit === 0 || kept.length >= want);
+  return { items: limit === 0 ? [] : kept.slice(start, want), total: goesOn ? Math.max(total, kept.length) : kept.length, paged: true };
+}
+
+function catalogFor(ctx, kind, start, limit, view) {
+  if (!ageLimited(ctx)) return catalogList(kind, start, limit, view);
+  // Ask TMDB for the right shelf first, so few titles need their own check and a strict limit
+  // does not scan hundreds of blocked ones.
+  const level = Number(deps.jellyfinAgeLevel ? deps.jellyfinAgeLevel(ctx) : 0);
+  const query = kind === 'movie'
+    ? `&certification_country=US&certification.lte=${encodeURIComponent(['G', 'PG', 'PG-13', 'R'][level] || 'R')}`
+    : (level === 0 ? '&with_genres=10762' : '');
+  if (limit === 0) return catalogList(kind, start, limit, view, query);
+  const scanMax = Math.min(AGE_CATALOG_SCAN_MAX, 400 + 4 * (start + limit));
+  return ageAllowedPage(ctx, start, limit, (from, size) => catalogList(kind, from, size, view, query), scanMax);
 }
 
 function pageOf(items, ctx) {
@@ -2412,6 +2481,7 @@ async function itemById(id, ctx) {
   const folder = libraryFolder(id);
   if (folder) return folder;
   const parsed = parseItemId(id);
+  if (!(await ageAllowsRef(ctx, parsed))) return null;
   if (parsed && parsed.type === 'locallib' && typeof deps.localLibraries === 'function') {
     const lib = deps.localLibraries(ctx).find((row) => row.id === parsed.libId);
     return lib ? localFolder(lib) : null;
@@ -2906,13 +2976,18 @@ function localView(view) {
   };
 }
 
-function watchShelf(ctx, kind, start, limit, view) {
+async function watchShelf(ctx, kind, start, limit, view) {
   const rows = typeof deps.jellyfinWatchRows === 'function' ? deps.jellyfinWatchRows(ctx) : [];
   const filtered = rows.filter((row) => {
     if (!row || !savedMatches(row, view.filters)) return false;
     if (kind === 'movie') return /^tmdb:movie:/.test(row.key);
     return /^tmdb:tv:\d+$/.test(row.key);
   });
+  if (ageLimited(ctx)) {
+    // Leave hidden titles out before cutting the page, or a page of them looks like the end.
+    const items = await ageAllowedItems(ctx, filtered.map((row) => itemFromWatchRow(ctx, row)).filter(Boolean));
+    return { items: items.slice(start, start + limit), total: items.length, paged: true };
+  }
   return {
     items: filtered.slice(start, start + limit).map((row) => itemFromWatchRow(ctx, row)).filter(Boolean),
     total: filtered.length,
@@ -2921,6 +2996,15 @@ function watchShelf(ctx, kind, start, limit, view) {
 }
 
 async function itemsFor(ctx, opts = {}) {
+  const found = await listItems(ctx, opts);
+  if (!ageLimited(ctx)) return found;
+  if (Array.isArray(found)) return ageAllowedItems(ctx, found);
+  const items = await ageAllowedItems(ctx, found.items);
+  const hidden = (found.items || []).length - (items || []).length;
+  return hidden > 0 ? { ...found, items, total: Math.max(items.length, (Number(found.total) || 0) - hidden) } : found;
+}
+
+async function listItems(ctx, opts = {}) {
   const q = ctx.url && ctx.url.searchParams;
   const rawIds = String(qGet(q, 'Ids', 'ids') || '').trim();
   if (rawIds) {
@@ -2949,7 +3033,8 @@ async function itemsFor(ctx, opts = {}) {
       seen.add(key);
       out.push(mt === 'movie' ? movieItem(row) : seriesItem(row));
     }
-    return { items: out.slice(start, start + limit), total: out.length, paged: true };
+    const shown = ageLimited(ctx) ? await ageAllowedItems(ctx, out.slice(0, 80)) : out;
+    return { items: shown.slice(start, start + limit), total: shown.length, paged: true };
   }
   const view = queryView(ctx);
   // Roku / Swiftfin sometimes query /Items?SeasonId=... or /Items?SeriesId=... without ParentId.
@@ -2957,6 +3042,7 @@ async function itemsFor(ctx, opts = {}) {
     || internalItemId(qGet(q, 'SeasonId', 'seasonId'))
     || internalItemId(qGet(q, 'SeriesId', 'seriesId'));
   const localParent = parseItemId(effectiveParent);
+  if (!(await ageAllowsRef(ctx, localParent))) return { items: [], total: 0, paged: true };
   if (localParent && localParent.type === 'locallib' && typeof deps.localPage === 'function') {
     const wanted = localView(view);
     if (opts.latest && !view.sortBy) wanted.sort = 'added.desc';
@@ -2968,11 +3054,24 @@ async function itemsFor(ctx, opts = {}) {
           ? deps.jellyfinWatchGet(ctx, `local:${localParent.libId}:${row.idx}`, row._watchKey) : null;
         return savedMatches(saved, view.filters);
       });
+      if (ageLimited(ctx)) {
+        const items = await ageAllowedItems(ctx, rows.map((row) => localJellyItem(row, localParent.libId)).filter(Boolean));
+        return { items: items.slice(start, start + limit), total: items.length, paged: true };
+      }
       return {
         items: rows.slice(start, start + limit).map((row) => localJellyItem(row, localParent.libId)).filter(Boolean),
         total: rows.length,
         paged: true,
       };
+    }
+    if (ageLimited(ctx)) {
+      return ageAllowedPage(ctx, start, limit, (from, size) => {
+        const part = deps.localPage(ctx, localParent.libId, from, size, undefined, wanted);
+        return part && {
+          items: part.items.map((row) => localJellyItem(row, localParent.libId)).filter(Boolean),
+          total: part.total,
+        };
+      }, Infinity);
     }
     const page = deps.localPage(ctx, localParent.libId, start, Math.max(limit, 1), undefined, wanted);
     if (!page) return [];
@@ -3003,11 +3102,11 @@ async function itemsFor(ctx, opts = {}) {
   if (!effectiveParent && onlyMarked) {
     const rows = (typeof deps.jellyfinWatchRows === 'function' ? deps.jellyfinWatchRows(ctx) : [])
       .filter((row) => savedMatches(row, view.filters));
-    const items = rows.map((row) => itemFromWatchRow(ctx, row)).filter((item) => {
+    const items = await ageAllowedItems(ctx, rows.map((row) => itemFromWatchRow(ctx, row)).filter((item) => {
       if (!item) return false;
       if (!typeList.length) return true;
       return typeList.includes(String(item.Type || '').toLowerCase());
-    });
+    }));
     return { items: items.slice(start, start + limit), total: items.length, paged: true };
   }
   if (!effectiveParent && view.search) return searchShelf(ctx, types, start, limit, view);
@@ -3020,14 +3119,14 @@ async function itemsFor(ctx, opts = {}) {
   }
   if (!effectiveParent && wantMovie && wantSeries) {
     if (onlyMarked) {
-      const m = watchShelf(ctx, 'movie', 0, start + limit, view);
-      const s = watchShelf(ctx, 'series', 0, start + limit, view);
+      const m = await watchShelf(ctx, 'movie', 0, start + limit, view);
+      const s = await watchShelf(ctx, 'series', 0, start + limit, view);
       const combined = m.items.concat(s.items);
       return { items: combined.slice(start, start + limit), total: m.total + s.total, paged: true };
     }
     const [movies, shows] = await Promise.all([
-      catalogList('movie', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
-      catalogList('series', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
+      catalogFor(ctx, 'movie', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
+      catalogFor(ctx, 'series', start, limit, view).then((p) => trimCatalog(ctx, p, view)),
     ]);
     return {
       items: movies.items.concat(shows.items).slice(0, limit),
@@ -3037,11 +3136,11 @@ async function itemsFor(ctx, opts = {}) {
   }
   if (effectiveParent === 'viewmovies' || (!effectiveParent && wantMovie)) {
     if (onlyMarked) return watchShelf(ctx, 'movie', start, limit, view);
-    return trimCatalog(ctx, await catalogList('movie', start, limit, view), view);
+    return trimCatalog(ctx, await catalogFor(ctx, 'movie', start, limit, view), view);
   }
   if (effectiveParent === 'viewshows' || (!effectiveParent && wantSeries)) {
     if (onlyMarked) return watchShelf(ctx, 'series', start, limit, view);
-    return trimCatalog(ctx, await catalogList('series', start, limit, view), view);
+    return trimCatalog(ctx, await catalogFor(ctx, 'series', start, limit, view), view);
   }
   const parsed = parseItemId(effectiveParent);
   if (parsed && parsed.type === 'series') {
@@ -3054,8 +3153,8 @@ async function itemsFor(ctx, opts = {}) {
   }
   if (!effectiveParent && !types) {
     const [movies, shows] = await Promise.all([
-      catalogList('movie', start, limit),
-      catalogList('series', start, limit),
+      catalogFor(ctx, 'movie', start, limit),
+      catalogFor(ctx, 'series', start, limit),
     ]);
     return { items: movies.items.concat(shows.items), total: movies.total + shows.total, paged: true };
   }
@@ -3068,8 +3167,8 @@ async function searchShelf(ctx, types, start, limit, view) {
   const wantShow = !wanted.length || wanted.includes('series') || wanted.includes('episode');
   const wantPerson = wanted.includes('person');
   const jobs = [];
-  if (wantMovie) jobs.push(catalogList('movie', 0, Math.max(limit, 1), view));
-  if (wantShow) jobs.push(catalogList('series', 0, Math.max(limit, 1), view));
+  if (wantMovie) jobs.push(catalogFor(ctx, 'movie', 0, Math.max(limit, 1), view));
+  if (wantShow) jobs.push(catalogFor(ctx, 'series', 0, Math.max(limit, 1), view));
   if (wantPerson && view && view.search) {
     jobs.push(tmdbGet(`/search/person?query=${encodeURIComponent(view.search)}&include_adult=false`).then((d) => ({
       items: ((d && d.results) || []).filter((r) => r && r.id && r.name).slice(0, Math.max(limit, 1)).map((r) => {
@@ -3095,6 +3194,7 @@ async function searchShelf(ctx, types, start, limit, view) {
     seen.add(item.Id);
     return true;
   });
+  items = await ageAllowedItems(ctx, items);
   return { items: items.slice(start, start + limit), total: items.length, paged: true };
 }
 
@@ -3907,7 +4007,7 @@ async function handleKind(kind, ctx) {
     const q = ctx.url && ctx.url.searchParams;
     const userId = qGet(q, 'userId', 'UserId');
     if (userId && !owns(ctx, userId)) return send(ctx.res, 403, { error: 'not your shelf' }, cors);
-    const items = await nextUpItems(ctx);
+    const items = await ageAllowedItems(ctx, await nextUpItems(ctx));
     return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
   }
   if (kind === 'emptyPage') return send(ctx.res, 200, emptyPage(), cors);
@@ -4146,8 +4246,9 @@ async function handleKind(kind, ctx) {
       if (matchesParentAndType(item)) ranked.push({ at: row.at || 0, item });
     }
     ranked.sort((a, b) => b.at - a.at);
-    const items = ranked.slice(start, start + limit).map((row) => row.item);
-    return send(ctx.res, 200, { Items: items, TotalRecordCount: ranked.length, StartIndex: start }, cors);
+    const shown = await ageAllowedItems(ctx, ranked.map((row) => row.item));
+    const items = shown.slice(start, start + limit);
+    return send(ctx.res, 200, { Items: items, TotalRecordCount: shown.length, StartIndex: start }, cors);
   }
   if (kind === 'progress' || kind === 'stopped') {
     let body = {};
@@ -4260,6 +4361,15 @@ async function handleKind(kind, ctx) {
       TotalRecordCount: items.length,
       StartIndex: 0,
     }, cors);
+  }
+  if (AGE_GATED.has(kind) && ageLimited(ctx)) {
+    const gated = parseItemId(kind === 'subtitle' ? ctx.m[1] : (ctx.m[2] || ctx.m[1]));
+    if (!(await ageAllowsRef(ctx, gated))) {
+      drainReq(ctx.req);
+      return kind === 'playback'
+        ? send(ctx.res, 403, { error: 'restricted' }, cors)
+        : send(ctx.res, 404, { error: 'not found' }, cors);
+    }
   }
   if (kind === 'item') {
     const userId = ctx.m[2] ? ctx.m[1] : '';
@@ -4441,7 +4551,8 @@ async function handleKind(kind, ctx) {
       : `/tv/${parsed.tmdbId}/recommendations`;
     const data = await tmdbGet(path);
     const rows = data && Array.isArray(data.results) ? data.results : [];
-    const items = rows.filter((row) => row && row.id).map((row) => (parsed.type === 'movie' ? movieItem(row) : seriesItem(row)));
+    const items = await ageAllowedItems(ctx, rows.filter((row) => row && row.id)
+      .map((row) => (parsed.type === 'movie' ? movieItem(row) : seriesItem(row))));
     return send(ctx.res, 200, paintPage(ctx, pageOf(items, ctx)), cors);
   }
   if (kind === 'theme') {

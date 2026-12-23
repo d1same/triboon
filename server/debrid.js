@@ -141,6 +141,23 @@ function isStrictTrue(v) {
   return v === true || v === 1;
 }
 
+// TorBox, AllDebrid and Debrid-Link can answer an add with a torrent the account already had.
+// A failed Play cleans up its own add, never someone's saved download. The margin absorbs clock
+// drift between this server and the provider.
+const DEBRID_PREOWNED_MARGIN_MS = 10 * 60 * 1000;
+function debridAddedAtMs(raw) {
+  if (raw == null || raw === '') return 0;
+  const n = Number(raw);
+  if (Number.isFinite(n)) return n > 1e12 ? n : (n > 1e9 ? n * 1000 : 0);
+  const text = String(raw).trim();
+  const ms = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text) ? text : `${text.replace(' ', 'T')}Z`);
+  return Number.isFinite(ms) ? ms : 0;
+}
+function debridWasPreowned(addedAt, startedAt) {
+  const at = debridAddedAtMs(addedAt);
+  return at > 0 && at < startedAt - DEBRID_PREOWNED_MARGIN_MS;
+}
+
 function matchMovieFileTitle(filePath, wantedTitle, wantedYear = null) {
   const base = String(filePath || '').split(/[\\/]/).pop().replace(VIDEO_EXT_RE, '');
   const fToks = normalizeMovieTokens(base);
@@ -246,6 +263,16 @@ function pickDebridFile(files, wantedEpisode = null, { audiobook = false, wanted
     const matched = pool.filter((f) => episodeInName(f.name, s, e));
     if (matched.length) {
       return matched.sort((a, b) => b.size - a.size)[0];
+    }
+    // "S01E05.The.Interview" is an episode whose title reads like an extra. Accept it only when
+    // it carries the exact episode number and is about as big as the other episodes, so a real
+    // sample or trailer still loses.
+    if (videos.length) {
+      const sizes = videos.map((f) => f.size).sort((a, b) => a - b);
+      const typical = sizes[Math.floor(sizes.length / 2)];
+      const titled = list.filter((f) => VIDEO_EXT_RE.test(f.name) && !isVideoFile(f.name)
+        && episodeInName(f.name, s, e) && typical > 0 && f.size >= typical * 0.4);
+      if (titled.length) return titled.sort((a, b) => b.size - a.size)[0];
     }
     // Single-file episode torrent whose inner filename omits SxxEyy — never accept an explicitly wrong episode!
     if (pool.length === 1 && !episodeLikeName(pool[0].name, s)) return pool[0];
@@ -1017,6 +1044,8 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
     }
   }
 
+  const startedAt = Date.now();
+  let item = null;
   const form = new URLSearchParams({ magnet: mag, seed: '1', allow_zip: 'false' }).toString();
   const add = await httpFn(`${base}/torrents/createtorrent`, {
     method: 'POST',
@@ -1040,7 +1069,6 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
 
   try {
     const deadline = Date.now() + Math.max(800, waitMs);
-    let item = null;
     while (Date.now() < deadline) {
       const r = await httpFn(`${base}/torrents/mylist?id=${encodeURIComponent(String(tid))}&bypass_cache=true`, {
         headers: authHdr,
@@ -1078,7 +1106,20 @@ async function resolveTorBox(provider, { infoHash, magnet, name = '', wantedEpis
     }
     return buildTorBoxResult(tid, item.files || [], picked, dlUrl);
   } catch (e) {
-    await cleanupTorrent();
+    const known = cachedCloud && String(cachedCloud.id) === String(tid);
+    if (!item && !known) {
+      // Play was stopped before the first status came back: ask once more, so a torrent the
+      // account already had is never deleted.
+      const r = await httpFn(`${base}/torrents/mylist?id=${encodeURIComponent(String(tid))}&bypass_cache=true`, {
+        headers: authHdr,
+        timeoutMs: 5000,
+      }).catch(() => null);
+      const d = r && r.json && r.json.data;
+      item = (Array.isArray(d) ? d[0] : d) || null;
+    }
+    const preowned = known
+      || debridWasPreowned(item && item.created_at, startedAt);
+    if (!preowned) await cleanupTorrent();
     throw e;
   }
 }
@@ -1153,6 +1194,7 @@ async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedE
   if (!mag) throw new Error('missing magnet or infohash');
   const form = (obj) => new URLSearchParams(obj).toString();
 
+  const startedAt = Date.now();
   const up = await httpFn(`${base}/v4/magnet/upload?agent=triboon`, {
     method: 'POST',
     headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -1173,23 +1215,29 @@ async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedE
     body: form({ id: String(mid) }),
     timeoutMs: 5000,
   }).catch(() => {});
+  let magnetInfo = null;
+  const magnetStatus = (sig) => httpFn(`${base}/v4.1/magnet/status?agent=triboon`, {
+    method: 'POST',
+    headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form({ id: String(mid) }),
+    timeoutMs: 6000,
+    signal: sig,
+  });
+  const magnetOf = (r) => {
+    const m = r && r.json && r.json.data && r.json.data.magnets;
+    return (Array.isArray(m) ? m[0] : m) || null;
+  };
 
   try {
     const deadline = Date.now() + Math.max(1500, waitMs);
     let ready = isStrictTrue(mEntry.ready);
     while (!ready && Date.now() < deadline) {
-      const st = await httpFn(`${base}/v4.1/magnet/status?agent=triboon`, {
-        method: 'POST',
-        headers: { ...authHdr, 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: form({ id: String(mid) }),
-        timeoutMs: 6000,
-        signal,
-      });
+      const st = await magnetStatus(signal);
       if (st.status === 401 || st.status === 403 || st.status === 429) {
         throw new Error((st.json && st.json.error && st.json.error.message) || `AllDebrid HTTP ${st.status}`);
       }
-      const magData = st.json && st.json.data && st.json.data.magnets;
-      const item = Array.isArray(magData) ? magData[0] : magData;
+      const item = magnetOf(st);
+      if (item) magnetInfo = item;
       if (item && Number(item.statusCode) === 4) { ready = true; break; }
       if (item && Number(item.statusCode) >= 5) throw new Error(`AllDebrid magnet ${item.status || 'failed'}`);
       await sleep(350, signal);
@@ -1251,7 +1299,9 @@ async function resolveAllDebrid(provider, { infoHash, magnet, name = '', wantedE
       readReleaseSub,
     };
   } catch (e) {
-    await cleanupMagnet();
+    // An already-ready magnet skipped the status poll, so its upload date is read here.
+    if (!magnetInfo) magnetInfo = magnetOf(await magnetStatus(null).catch(() => null));
+    if (!debridWasPreowned(magnetInfo && magnetInfo.uploadDate, startedAt)) await cleanupMagnet();
     throw e;
   }
 }
@@ -1414,6 +1464,7 @@ async function resolveDebridLink(provider, { infoHash, magnet, name = '', wanted
   const mag = magnet || buildMagnet(infoHash, name);
   if (!mag) throw new Error('missing magnet or infohash');
 
+  const startedAt = Date.now();
   const add = await httpFn(`${base}/seedbox/add`, {
     method: 'POST',
     headers: authHdr,
@@ -1484,7 +1535,7 @@ async function resolveDebridLink(provider, { infoHash, magnet, name = '', wanted
       readReleaseSub,
     };
   } catch (e) {
-    await cleanupTorrent();
+    if (!debridWasPreowned(item && item.created, startedAt)) await cleanupTorrent();
     throw e;
   }
 }

@@ -2894,6 +2894,26 @@ private struct TVSettingsTab: View {
                     .padding(18)
                 }
                 .buttonStyle(TVQuietRowButtonStyle(selected: false))
+
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Coming soon")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(TVTheme.text)
+                    Text("Hide removes shows that haven't started and movies still only in cinemas. Search, your Watchlist and your library stay the same.")
+                        .font(.system(size: 19))
+                        .foregroundStyle(TVTheme.muted)
+
+                    HStack(spacing: 6) {
+                        Button("Show") { appState.setHideComingSoon(false) }
+                            .buttonStyle(TVQuietSegmentButtonStyle(selected: appState.hideComingSoon != true))
+                        Button("Hide") { appState.setHideComingSoon(true) }
+                            .buttonStyle(TVQuietSegmentButtonStyle(selected: appState.hideComingSoon == true))
+                    }
+                    .padding(6)
+                    .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
+                }
+                .tvSettingRow()
             }
 
             TVBrowseSettings()
@@ -2918,6 +2938,7 @@ private struct TVSettingsTab: View {
                 .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
             }
+            .tvSettingRow()
 
             VStack(alignment: .leading, spacing: 14) {
                 Text("Text size for titles, overview, Live TV, and Settings labels.")
@@ -2936,6 +2957,7 @@ private struct TVSettingsTab: View {
                 .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
             }
+            .tvSettingRow()
 
             if appState.user?.canPlay4K ?? true {
                 VStack(alignment: .leading, spacing: 14) {
@@ -2956,6 +2978,7 @@ private struct TVSettingsTab: View {
                     .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
                 }
+                .tvSettingRow()
             }
 
             VStack(alignment: .leading, spacing: 14) {
@@ -2972,6 +2995,7 @@ private struct TVSettingsTab: View {
                 .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
             }
+            .tvSettingRow()
 
             VStack(alignment: .leading, spacing: 14) {
                 Text("Ambient screensaver")
@@ -2990,6 +3014,7 @@ private struct TVSettingsTab: View {
                 .background(TVTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(TVTheme.line, lineWidth: 1))
             }
+            .tvSettingRow()
         }
     }
 
@@ -3454,5 +3479,13 @@ private struct TVProfileQuickCard: View {
         )
         .scaleEffect(isFocused ? 1.04 : 1.0)
         .animation(.easeOut(duration: 0.14), value: isFocused)
+    }
+}
+
+private extension View {
+    /// Down skips short button groups that sit beside wide rows unless each group is a full-width focus section.
+    func tvSettingRow() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .focusSection()
     }
 }

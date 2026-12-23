@@ -5227,6 +5227,135 @@ async function maturityFilterList(level, data, opts = {}) {
   if (tasks.length) await Promise.all(tasks);
   return out;
 }
+// ---- Hide coming soon (per-profile setting) ----
+// List rows carry one date, which for a film is its cinema date. A profile that hides coming-soon
+// titles wants covers it can watch at home, so a recent film also needs its digital, disc or TV
+// date. Only films from the last year are looked up, and the answers are remembered.
+const HOME_RELEASE_LOOKBACK_DAYS = 365;
+const CINEMA_ONLY_DAYS = 120; // matches the detail page's Coming Soon label
+const releaseFactsCache = new Map(); // "movie:id" -> { home, cinema, primary, status, at }
+const releaseFactsInflight = new Map();
+const RELEASE_FACTS_MAX = 8000;
+const RELEASE_FACTS_TTL_MS = 12 * 3600 * 1000;
+const isoDaysAgo = (days, nowMs) => new Date(nowMs - days * 86400000).toISOString().slice(0, 10);
+const isoDay = (raw) => {
+  const iso = String(raw || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) && Number.isFinite(Date.parse(iso)) ? iso : '';
+};
+function releaseFactsFrom(type, d) {
+  const facts = { home: '', cinema: '', primary: isoDay(type === 'tv' ? d.first_air_date : d.release_date), status: String(d.status || ''), at: Date.now() };
+  for (const country of (d.release_dates && Array.isArray(d.release_dates.results)) ? d.release_dates.results : []) {
+    for (const entry of (country && Array.isArray(country.release_dates)) ? country.release_dates : []) {
+      const day = isoDay(entry && entry.release_date);
+      const kind = Number(entry && entry.type);
+      if (!day) continue;
+      if ((kind === 4 || kind === 5 || kind === 6) && (!facts.home || day < facts.home)) facts.home = day;
+      if ((kind === 2 || kind === 3) && (!facts.cinema || day < facts.cinema)) facts.cinema = day;
+    }
+  }
+  return facts;
+}
+// true = not watchable at home yet. null facts (TMDB did not answer) keep the cover.
+function factsAreComingSoon(type, facts, nowMs = Date.now()) {
+  if (!facts) return false;
+  const today = isoDaysAgo(0, nowMs);
+  if (type !== 'tv' && facts.home && facts.home <= today) return false;
+  const upcoming = /^(Planned|In Production|Post Production|Rumored|Pilot)$/i.test(facts.status);
+  if (type === 'tv') return facts.primary ? facts.primary > today : upcoming;
+  // Same answer as the detail page, so a cover that stays never opens as Coming Soon.
+  if (!facts.primary && (facts.home || upcoming)) return true;
+  const since = isoDaysAgo(CINEMA_ONLY_DAYS, nowMs);
+  return [facts.primary, facts.cinema].some((day) => day && day >= since);
+}
+async function releaseFactsFor(type, id) {
+  const key = `${type}:${id}`;
+  const hit = releaseFactsCache.get(key);
+  if (hit && Date.now() - hit.at < RELEASE_FACTS_TTL_MS) return hit;
+  let job = releaseFactsInflight.get(key);
+  if (!job) {
+    job = runWithMaturityLimit(() => tmdb.get(`/${type}/${id}${type === 'movie' ? '?append_to_response=release_dates' : ''}`, { noCache: true, timeoutMs: 3500 }))
+      .then((d) => {
+        const facts = releaseFactsFrom(type, d || {});
+        releaseFactsCache.delete(key);
+        releaseFactsCache.set(key, facts);
+        while (releaseFactsCache.size > RELEASE_FACTS_MAX) releaseFactsCache.delete(releaseFactsCache.keys().next().value);
+        return facts;
+      })
+      .catch(() => hit || null)
+      .finally(() => releaseFactsInflight.delete(key));
+    releaseFactsInflight.set(key, job);
+  }
+  return job;
+}
+async function rowIsComingSoon(row, defaultType, nowMs = Date.now()) {
+  if (!row || typeof row !== 'object') return false;
+  const kind = row.media_type || defaultType || (row.name && !row.title ? 'tv' : 'movie');
+  if (kind !== 'movie' && kind !== 'tv') return false;
+  const id = parseInt(row.id, 10);
+  // Trailers, reviews and genres share these list shapes but are not title cards.
+  if (!id || !('poster_path' in row)) return false;
+  const day = isoDay(kind === 'tv' ? row.first_air_date : row.release_date);
+  if (day && day > isoDaysAgo(0, nowMs)) return true;
+  if (day && (kind === 'tv' || day < isoDaysAgo(HOME_RELEASE_LOOKBACK_DAYS, nowMs))) return false;
+  return factsAreComingSoon(kind, await releaseFactsFor(kind, id), nowMs);
+}
+async function availableRows(rows, defaultType) {
+  if (!Array.isArray(rows) || !rows.length) return rows;
+  const soon = await mapLimit(rows, 8, (row) => rowIsComingSoon(row, defaultType));
+  return soon.some(Boolean) ? rows.filter((_, i) => !soon[i]) : rows;
+}
+// Every cover list a catalog answer can carry. The shared cached TMDB object is never changed.
+async function hideComingSoon(data, defaultType) {
+  if (!data || typeof data !== 'object') return data;
+  const out = { ...data };
+  const jobs = [];
+  const put = (holder, field, type) => {
+    if (!holder || !Array.isArray(holder[field])) return;
+    jobs.push(availableRows(holder[field], type).then((rows) => { holder[field] = rows; }));
+  };
+  put(out, 'results', defaultType);
+  put(out, 'parts', 'movie');
+  if (!defaultType) { put(out, 'cast', null); put(out, 'crew', null); }
+  for (const [name, type] of [['recommendations', defaultType], ['similar', defaultType]]) {
+    if (!out[name] || typeof out[name] !== 'object') continue;
+    out[name] = { ...out[name] };
+    put(out[name], 'results', type);
+  }
+  for (const [name, type] of [['combined_credits', null], ['movie_credits', 'movie'], ['tv_credits', 'tv']]) {
+    if (!out[name] || typeof out[name] !== 'object') continue;
+    out[name] = { ...out[name] };
+    put(out[name], 'cast', type);
+    put(out[name], 'crew', type);
+  }
+  await Promise.all(jobs);
+  return out;
+}
+// The app says what its profile chose (_rel=1 hides, _rel=0 shows). An app that does not know the
+// setting yet follows the saved choice, so switching it on once covers every TV on the account.
+async function comingSoonChoice(ctx, asked, profileId) {
+  if (asked === '1' || asked === '0') return { hide: asked === '1', saved: false };
+  let pid = profileId;
+  if (!pid) {
+    const proof = ctx.req && ctx.req.headers['x-triboon-profile'];
+    const claim = proof ? auth.verifyToken(proof, 'profile') : null;
+    pid = claim && claim.pid;
+  }
+  if (!pid) return { hide: false, saved: false };
+  const prefs = (await store.readAsync('prefs', {}).catch(() => null)) || {};
+  const own = prefs[`${ctx.user.id}:${pid}`];
+  const hide = !!(own && String(own.hideComingSoon) === '1');
+  return { hide, saved: hide };
+}
+// Drop future dates before TMDB fills the page, so a page is not mostly hidden titles.
+function releasedDiscoverQuery(path, p) {
+  const kind = /^discover\/(movie|tv)$/i.exec(path);
+  if (!kind) return;
+  const field = kind[1].toLowerCase() === 'tv' ? 'first_air_date.lte' : 'primary_release_date.lte';
+  const today = isoDaysAgo(0, Date.now());
+  const asked = isoDay(p.get(field));
+  if (!asked || asked > today) p.set(field, today);
+}
+
 async function maturityFilterLocalItems(level, items, { showTmdbByIdx = null, maxKeep = 0 } = {}) {
   if (level >= 4 || !Array.isArray(items) || !items.length) return items;
   const checkOne = async (item) => {
@@ -10050,6 +10179,12 @@ const H = {
       }
       const p = new URLSearchParams(ctx.url.search);
       if (pf !== null) p.delete('_pf');
+      const askedReleased = p.get('_rel');
+      if (askedReleased !== null) p.delete('_rel');
+      // Search stays complete: someone who types a title should find it, soon or not.
+      const comingSoon = /^search\//i.test(normPath) ? { hide: false, saved: false } : await comingSoonChoice(ctx, askedReleased, pf);
+      if (comingSoon.hide) releasedDiscoverQuery(normPath, p);
+      if (comingSoon.saved) cacheHeaders['cache-control'] = 'private, no-store';
       if (level <= 2 && /^search\//i.test(normPath) && isExplicitTextForLevel(level, p.get('query') || '')) {
         return send(ctx.res, 200, { page: 1, total_pages: 0, total_results: 0, results: [] }, cacheHeaders);
       }
@@ -10074,7 +10209,7 @@ const H = {
       const out = level < 4
         ? await maturityFilterList(level, data, { defaultType, skipPosterless: /^search\//i.test(normPath) })
         : data;
-      send(ctx.res, 200, out, cacheHeaders);
+      send(ctx.res, 200, comingSoon.hide ? await hideComingSoon(out, defaultType) : out, cacheHeaders);
     } catch (e) { send(ctx.res, e.status || 500, { error: e.message }); }
   },
 
@@ -19485,6 +19620,26 @@ function jellyfinLocalOne(ctx, libId, idx) {
   return jellyfinUnboundItem(item);
 }
 
+// The same age rule Jellyfin playback uses, for its shelves, search and details.
+// When every profile has a PIN, Jellyfin cannot say who is watching. Its shelves show what the
+// least limited profile may see, and playback still applies the strict rule.
+function jellyfinAgeLevel(ctx) {
+  const profiles = (ctx.user && ctx.user.profiles) || [];
+  if (profiles.length && profiles.every((p) => p && p.pinHash)) {
+    return Math.min(accountMaturityCapOf(ctx.user), Math.max(...profiles.map((p) => p.level ?? (p.kid ? 0 : 4))));
+  }
+  return profileLevelFor(ctx.user, null, ctx);
+}
+function jellyfinAgeLimited(ctx) {
+  return jellyfinAgeLevel(ctx) < 4;
+}
+async function jellyfinAgeAllows(ctx, ref) {
+  const level = jellyfinAgeLevel(ctx);
+  if (level >= 4) return true;
+  if (ref && ref.libId) return localItemMaturityAllowed(level, ref.libId, libraryItemByIndex(ref.libId, ref.idx));
+  return maturityAllowsPlay(level, ref && ref.tmdbId, ref && ref.mediaType);
+}
+
 async function jellyfinLocalPlay(ctx, libId, idx) {
   const found = localLibraryItemFor(ctx, libId, idx);
   if (found.error) return { status: found.status || 404, body: { error: found.error } };
@@ -19715,14 +19870,30 @@ function jellyfinLocalImage(ctx, libId, idx, wide) {
 
 const localProbeCache = new Map();
 const SUB_FILE = new Set(['.srt', '.vtt', '.ass', '.ssa']);
+const SIDECAR_VIDEO = /\.(mkv|mp4|avi|m4v|ts|webm|mov)$/i;
+const SIDECAR_EPISODE = /(?:^|[^a-z0-9])s(\d{1,2})[ ._-]*e(\d{1,3})(?!\d)/i;
 function jellyfinSidecarSubtitles(dir, videoBase) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return []; }
   const base = String(videoBase || '').toLowerCase();
+  // A season folder holds every episode's subtitles. Leave out a file that starts with another
+  // video's name or names another episode; a plain "English.srt" beside one film still counts.
+  const videos = names.filter((name) => SIDECAR_VIDEO.test(name)).map((name) => path.parse(name).name.toLowerCase());
+  const ownEpisode = SIDECAR_EPISODE.exec(base);
+  const belongsElsewhere = (stem) => {
+    let owner = '';
+    for (const video of videos) {
+      if (video.length > owner.length && (stem === video || (stem.startsWith(video) && /[^a-z0-9]/.test(stem[video.length])))) owner = video;
+    }
+    if (owner) return owner !== base;
+    const episode = ownEpisode && SIDECAR_EPISODE.exec(stem);
+    return !!episode && (Number(episode[1]) !== Number(ownEpisode[1]) || Number(episode[2]) !== Number(ownEpisode[2]));
+  };
   const rows = [];
   for (const name of names) {
     const ext = path.extname(name).toLowerCase();
     if (!SUB_FILE.has(ext)) continue;
+    if (base && belongsElsewhere(path.parse(name).name.toLowerCase())) continue;
     const parts = path.parse(name).name.toLowerCase().split(/[._\s-]+/).filter(Boolean);
     const forced = parts.includes('forced');
     const lang = [...parts].reverse().find((part) => /^[a-z]{2,3}$/.test(part) && !['forced', 'sdh', 'hi', 'cc'].includes(part)) || '';
@@ -20174,6 +20345,7 @@ const mediaAppDeps = {
   jellyfinPlay, jellyfinPrepare, jellyfinStream, jellyfinLocalPlay, jellyfinNextCatalog, jellyfinCoverFile: jellyfinCoverCustom,
   jellyfinSubtitleStreams, jellyfinSubtitleBody, jellyfinSubtitleWarm, jellyfinTracks, jellyfinStopPlayback, jellyfinIsPlaySessionStopped,
   jellyfinLiveTvEnabled, jellyfinLiveChannels, jellyfinLivePrograms, jellyfinLivePlayUrls, jellyfinLiveFavorite, jellyfinLiveLogo,
+  jellyfinAgeLevel, jellyfinAgeLimited, jellyfinAgeAllows,
   localLibraries: jellyfinLocalLibraries,
   localPage: jellyfinLocalPage,
   localOne: jellyfinLocalOne,

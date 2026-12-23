@@ -22,7 +22,12 @@ private final class CatalogFixture: URLProtocol {
                 ]]
             case "/api/music/token/abc123def45":
                 json = ["streamUrl": "/api/music/stream/abc123def45?t=fresh"]
+            case "/api/tmdb/movie/popular", "/api/tmdb/movie/upcoming", "/api/tmdb/discover/movie", "/api/tmdb/search/multi":
+                // Echo the query so the test can see exactly what was asked.
+                let asked = query.filter { ["_rel", "_pf", "page"].contains($0.name) }.map { "\($0.name)=\($0.value ?? "")" }.sorted()
+                json = ["results": [["id": 1, "title": asked.joined(separator: "&")]]]
             case "/api/tmdb/search/tv":
+                XCTAssertNil(param("_rel"), "search stays complete")
                 XCTAssertEqual(param("query"), "The Office")
                 json = ["results": [
                     ["id": 2996, "name": "The Office", "first_air_date": "2001-07-09", "poster_path": "/uk.jpg"],
@@ -137,6 +142,23 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(Set(greek.choices).count, greek.choices.count)
         for invalid in ["", "all", "eng", "12", "en&include_adult=true", "fa-IR", "éé", "a?"] {
             XCTAssertTrue(CatalogLanguage(invalid).isAll)
+        }
+    }
+
+    func testHideComingSoonTagsEveryCatalogListButNeverSearch() async throws {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [CatalogFixture.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        for (choice, tag) in [(nil, ""), (true, "&_rel=1"), (false, "&_rel=0")] as [(Bool?, String)] {
+            let api = TriboonAPIClient(baseOrigin: "https://tv.example.com", profileId: "tv", hideComingSoon: choice, session: session)
+            let popular = try await api.fetchTMDB("movie/popular")
+            XCTAssertEqual(popular.results.first?.title, "_pf=tv\(tag)")
+            let grid = try await api.fetchTMDBDiscover(mediaType: "movie", page: 2)
+            XCTAssertEqual(grid.results.first?.title, "_pf=tv\(tag)&page=2")
+            let search = try await api.searchTMDB(query: "Dune")
+            XCTAssertEqual(search.results.first?.title, "_pf=tv")
+            XCTAssertEqual(api.withToken("t").hideComingSoon, choice)
         }
     }
 

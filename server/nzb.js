@@ -30,35 +30,50 @@ function dropRepeatedParts(segments, numbered) {
   return kept;
 }
 
+// Walk <tag ...>body</tag> in one forward pass. A lazy regex rescans to the end of the text for
+// every opening tag that never closes, so a damaged or hostile NZB of a few hundred KB held the
+// whole server for seconds. Once no closing tag is left, no later opening tag can match either.
+function* elements(text, tag) {
+  const openRe = new RegExp(`<${tag}(?=[\\s/>])`, 'gi');
+  const closeRe = new RegExp(`</${tag}>`, 'gi');
+  let m;
+  while ((m = openRe.exec(text))) {
+    const attrsFrom = openRe.lastIndex;
+    const attrsTo = text.indexOf('>', attrsFrom);
+    if (attrsTo < 0) return;
+    // <meta type="category"/> has no body; without this it would swallow the next element.
+    // An odd number of quotes means the "/>" is part of a value, such as subject="a/>b".
+    if (text[attrsTo - 1] === '/' && text.slice(attrsFrom, attrsTo).split('"').length % 2) { openRe.lastIndex = attrsTo + 1; continue; }
+    closeRe.lastIndex = attrsTo + 1;
+    const close = closeRe.exec(text);
+    if (!close) return;
+    yield [text.slice(attrsFrom, attrsTo), text.slice(attrsTo + 1, close.index)];
+    openRe.lastIndex = closeRe.lastIndex;
+  }
+}
+
 function parseNzb(xml) {
   const files = [];
-  const fileRe = /<file\b([^>]*)>([\s\S]*?)<\/file>/gi;
-  let fm;
-  while ((fm = fileRe.exec(xml))) {
-    const attrs = fm[1];
-    const body = fm[2];
+  for (const [attrs, body] of elements(String(xml || ''), 'file')) {
     const subjM = /subject="([^"]*)"/i.exec(attrs);
     const subject = subjM ? decodeEntities(subjM[1]) : '';
     const posterM = /poster="([^"]*)"/i.exec(attrs);
     const dateM = /date="(\d+)"/i.exec(attrs);
 
     const groups = [];
-    const groupRe = /<group>([\s\S]*?)<\/group>/gi;
-    let gm;
-    while ((gm = groupRe.exec(body))) groups.push(decodeEntities(gm[1]).trim());
+    for (const [, name] of elements(body, 'group')) groups.push(decodeEntities(name).trim());
 
     const segments = [];
     const numbered = new WeakSet(); // segments whose `number` came from the NZB (review R9)
-    const segRe = /<segment\b([^>]*)>([\s\S]*?)<\/segment>/gi;
-    let sm, prevNum = -Infinity, inOrder = true;
-    while ((sm = segRe.exec(body))) {
-      const bytesM = /bytes="(\d+)"/i.exec(sm[1]);
-      const numM = /number="(\d+)"/i.exec(sm[1]);
+    let prevNum = -Infinity, inOrder = true;
+    for (const [segAttrs, msgId] of elements(body, 'segment')) {
+      const bytesM = /bytes="(\d+)"/i.exec(segAttrs);
+      const numM = /number="(\d+)"/i.exec(segAttrs);
       const num = numM ? parseInt(numM[1], 10) : segments.length + 1;
       if (num < prevNum) inOrder = false;
       prevNum = num;
       const seg = {
-        msgId: decodeEntities(sm[2]).replace(/[<>\r\n\0\s]/g, '').trim(),
+        msgId: decodeEntities(msgId).replace(/[<>\r\n\0\s]/g, '').trim(),
         bytes: bytesM ? parseInt(bytesM[1], 10) : 0,
         number: num,
       };
@@ -233,10 +248,12 @@ function fileNameFromSubject(subject) {
 
 // Obfuscation services sometimes ship the archive password inside the NZB itself.
 function nzbPassword(xml) {
-  const head = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(xml);
+  const head = elements(String(xml || ''), 'head').next().value;
   if (!head) return null;
-  const m = /<meta\s+type="password"\s*>([\s\S]*?)<\/meta>/i.exec(head[1]);
-  return m ? decodeEntities(m[1]).trim() : null;
+  for (const [attrs, body] of elements(head[1], 'meta')) {
+    if (/^\s+type="password"\s*$/i.test(attrs)) return decodeEntities(body).trim();
+  }
+  return null;
 }
 
 module.exports = {

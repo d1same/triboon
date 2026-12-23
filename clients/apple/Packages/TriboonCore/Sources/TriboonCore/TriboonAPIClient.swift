@@ -35,6 +35,9 @@ public final class TriboonAPIClient: Sendable {
     public let token: String?
     public let profileProof: String?
     public let profileId: String?
+    /// Hide coming soon: true hides titles that are not out yet, false shows them, nil lets the server
+    /// use the choice saved on the profile.
+    public let hideComingSoon: Bool?
     private let session: URLSession
 
     /// Dedicated ephemeral API URLSession: zero disk cache (protects tokens/invites from Cache.db),
@@ -58,12 +61,14 @@ public final class TriboonAPIClient: Sendable {
         token: String? = nil,
         profileProof: String? = nil,
         profileId: String? = nil,
+        hideComingSoon: Bool? = nil,
         session: URLSession? = nil
     ) {
         self.baseOrigin = baseOrigin
         self.token = token
         self.profileProof = profileProof
         self.profileId = profileId
+        self.hideComingSoon = hideComingSoon
         self.session = session ?? Self.defaultAPISession
     }
 
@@ -73,6 +78,7 @@ public final class TriboonAPIClient: Sendable {
             token: token,
             profileProof: profileProof,
             profileId: profileId,
+            hideComingSoon: hideComingSoon,
             session: session
         )
     }
@@ -401,6 +407,7 @@ public final class TriboonAPIClient: Sendable {
         if let profileId, !profileId.isEmpty {
             items.append(URLQueryItem(name: "_pf", value: profileId))
         }
+        items += comingSoonParam
         return try await request("GET", pathWithQuery("/api/tmdb/discover/\(kind)", items: items))
     }
 
@@ -1029,8 +1036,14 @@ public final class TriboonAPIClient: Sendable {
         guard var comps = URLComponents(string: path) else { return path }
         var items = comps.queryItems ?? []
         items.append(URLQueryItem(name: "_pf", value: profileId))
+        // Search builds its own path, so it stays complete.
+        if path.hasPrefix("/api/tmdb/"), !path.hasPrefix("/api/tmdb/search/") { items += comingSoonParam }
         comps.queryItems = items
         return comps.string ?? path
+    }
+
+    private var comingSoonParam: [URLQueryItem] {
+        hideComingSoon.map { [URLQueryItem(name: "_rel", value: $0 ? "1" : "0")] } ?? []
     }
 
     private func pathWithQuery(_ basePath: String, items: [URLQueryItem]) -> String {

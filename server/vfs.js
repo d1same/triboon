@@ -956,7 +956,10 @@ class NzbFileStream {
         piece.crcOk = dec.crcOk;
         piece.intact = dec.intact;
         piece.complete = dec.complete;
-        const begin = dec.part && Number.isFinite(dec.part.begin) ? dec.part.begin : piece.slot;
+        let begin = dec.part && Number.isFinite(dec.part.begin) ? dec.part.begin : piece.slot;
+        // A post that counts =ypart from 0 writes every begin one byte low (see checkPlaced). Play
+        // already allows for that; without it here the byte check blamed Triboon for good bytes.
+        if (begin === piece.slot - 1 && (i === 0 || this._partOrigin === -1 || this._partOriginOpen)) begin = piece.slot;
         piece.offGrid = begin !== piece.slot;
         const from = Math.max(begin, start);
         const to = Math.min(begin + dec.data.length, end);

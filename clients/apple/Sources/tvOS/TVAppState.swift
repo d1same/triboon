@@ -122,6 +122,9 @@ final class TVAppState: ObservableObject {
     @Published var libraries: [LocalLibrary] = []
     @Published var menuPrefs: MenuPrefs = MenuPrefs()
     @Published private(set) var catalogLanguage = CatalogLanguage(nil)
+    /// nil until the profile's saved choice is known. The server applies that saved choice meanwhile.
+    @Published private(set) var hideComingSoon: Bool? { didSet { invalidateAPICache() } }
+    private var comingSoonRevision = 0
     @Published private(set) var languageMovies: [TMDBTitle]?
     @Published private(set) var languageShows: [TMDBTitle]?
     private var languageTask: Task<Void, Never>?
@@ -282,7 +285,8 @@ final class TVAppState: ObservableObject {
             baseOrigin: origin,
             token: token,
             profileProof: profileProof,
-            profileId: activeProfileId
+            profileId: activeProfileId,
+            hideComingSoon: hideComingSoon
         )
         cachedAPI = client
         return client
@@ -651,6 +655,8 @@ final class TVAppState: ObservableObject {
         libraries = []
         menuPrefs = MenuPrefs()
         loadCatalogLanguage(CatalogLanguage(nil))
+        comingSoonRevision &+= 1
+        hideComingSoon = nil
         serverProfilePrefs = [:]
         iptvChannels = []
         iptvVisibleChannels = []
@@ -744,6 +750,16 @@ final class TVAppState: ObservableObject {
         languageRevision &+= 1
         queueProfilePrefSync(key: "catalogLanguage", value: language.code)
         loadCatalogLanguage(language)
+    }
+
+    func setHideComingSoon(_ hide: Bool) {
+        guard hide != (hideComingSoon ?? false) else { return }
+        comingSoonRevision &+= 1
+        hideComingSoon = hide
+        queueProfilePrefSync(key: "hideComingSoon", value: hide ? "1" : "0")
+        becauseYouWatchedItems = []
+        // Home keeps its rows between visits. Discover, Calendar and the grids load when opened.
+        Task { await refreshHome() }
     }
 
     // Keep the global trending / popular lists for Movies, Shows and Kids.
@@ -1010,6 +1026,7 @@ final class TVAppState: ObservableObject {
         // A local change can finish syncing before an older preference read returns.
         languageRevision &+= 1
         let requestedLanguageRevision = languageRevision
+        let requestedComingSoonRevision = comingSoonRevision
         isLoadingHome = true
         defer {
             if epoch == profileEpoch {
@@ -1028,6 +1045,7 @@ final class TVAppState: ObservableObject {
         // A debounced write may leave pendingPrefPatch and finish while the GET
         // still carries the old language. Preserve the selection in that case.
         let languagePendingAtRead = pendingPrefProfileId == pid && pendingPrefPatch["catalogLanguage"] != nil
+        let comingSoonPendingAtRead = pendingPrefProfileId == pid && pendingPrefPatch["hideComingSoon"] != nil
         async let serverInfoTask = try? api.verifyServer()
         // Home also awaits the catalog. Its watch snapshot may predate a player exit.
         let watchRevision = watchReadRevision
@@ -1051,7 +1069,8 @@ final class TVAppState: ObservableObject {
             npMoviesTask, oaShowsTask, pMoviesTask, pShowsTask, kidsMoviesTask, kidsShowsTask, libsTask, iptvProbeTask
         )
 
-        guard epoch == profileEpoch, !Task.isCancelled else { return }
+        // Coming soon changed while these rows loaded: the refresh it started brings the right ones.
+        guard epoch == profileEpoch, requestedComingSoonRevision == comingSoonRevision, !Task.isCancelled else { return }
 
         if let srvInfo {
             if let hasTmdb = srvInfo.tmdb {
@@ -1069,6 +1088,7 @@ final class TVAppState: ObservableObject {
             watchlist = wl
             watchlistKeys = Set(wl.map(\.key))
         }
+        var comingSoonRowsAreOld = false
         if let srvPrefs {
             let unsavedKeys: Set<String> = (pendingPrefProfileId == pid) ? Set(pendingPrefPatch.keys) : []
             var mergedPrefs = srvPrefs
@@ -1081,6 +1101,16 @@ final class TVAppState: ObservableObject {
                 loadCatalogLanguage(CatalogLanguage(srvPrefs["catalogLanguage"]))
             } else {
                 mergedPrefs["catalogLanguage"] = catalogLanguage.code
+            }
+            if !comingSoonPendingAtRead, !unsavedKeys.contains("hideComingSoon") {
+                let hide = srvPrefs["hideComingSoon"] == "1"
+                if hide != hideComingSoon {
+                    // Changed on another device: the rows below were asked for with the old choice.
+                    comingSoonRowsAreOld = hideComingSoon != nil
+                    hideComingSoon = hide
+                }
+            } else if let hideComingSoon {
+                mergedPrefs["hideComingSoon"] = hideComingSoon ? "1" : "0"
             }
             serverProfilePrefs = mergedPrefs
             if !unsavedKeys.contains("menu"),
@@ -1128,6 +1158,11 @@ final class TVAppState: ObservableObject {
                     return LiveShowReminder(idx: idx, chid: chid, channelName: name, title: title, start: start, stop: stop)
                 }
             }
+        }
+        if comingSoonRowsAreOld {
+            becauseYouWatchedItems = []
+            await refreshHome()
+            return
         }
         if let tMovies { trendingMovies = tMovies.results }
         if let tShows { trendingShows = tShows.results }

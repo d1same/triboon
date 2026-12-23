@@ -128,6 +128,8 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
+**Waiting for owner approval on 2026-12-23** · `fix/audit-and-coming-soon` on top of `efaf669` (3.8.7) · not pushed, no version bump. Google Play 3.8.7 (build 524) is in review. A `v*` tag starts the Google Play workflow, so do not tag until that review clears and the owner agrees. See the [2026-12-23 evidence](#latest-evidence).
+
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
 Start with `git status --short --branch`, `git log -1 --oneline` and
@@ -169,6 +171,16 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-23, audit fixes and Hide coming soon on `fix/audit-and-coming-soon` (3.8.7 code base, not released)
+- Windows `npm.cmd run verify:full` on the final code passed every step except the last one. **1,902/1,902 Node tests, 0 failed**, 83/83 Android JVM tests, lint, debug build, VOD, CC, IPTV and overlapping playback passed. The last step, Android ExoPlayer stress, stopped because the emulator process itself died when the harness opened the app, before any app check. This is the known fault of emulator 36.6.11 with this AVD, also seen on older commits. A rerun on a fresh emulator died the same way. The next one passed on the same code: 20 retunes, two PiP loops, ten seeks, 0 failures, 0 warnings (`android-tv-stress-20261223-140407.json`). The gate as a whole therefore did not exit 0 in one run.
+- New tests: `test/december-fixes.test.js` (11) and `test/hide-coming-soon.test.js` (8). Each regression check was run against the old code and failed there. On 20,000 generated NZB files the new linear parser returned the same results as 3.8.7.
+- Hide coming soon, checked with a stand-in catalog of released and unreleased titles: Android TV emulator, tvOS and iPhone simulators and a physical Roku showed no Soon covers on their browse pages when hidden. The tvOS UI test went from 16 Soon covers to 0 and stayed there after a restart. Search still finds unreleased titles. Real TMDB lists were checked through an isolated server.
+- The tvOS UI test also exposed a 3.8.7 fault: Down stopped at Show backdrop in Settings, so the size, text, playback version, subtitle and screensaver rows could not be reached. All rows are now reachable in both directions. Swift tests passed 46/46.
+- Physical Roku: sideloaded build played, sought and left playback with Back. The Calendar says it is empty instead of loading forever when its titles are hidden.
+- Real provider, isolated server on a copy of the test data: two movies and one episode were ready in 3.2 to 6.5 seconds, with seeks at or under 0.5 seconds. Age-limited Jellyfin accounts showed only allowed titles.
+- Linux container (Node 24, FFmpeg 7.1) on the same code: **1,902/1,902 passed**. On FFmpeg 5.1 an earlier run had five failures that also occur on the unchanged base.
+- Not tested: Fire TV hardware (none reachable), LG and Samsung hardware, the native Windows player and physical Apple devices.
 
 2026-12-22, Docker security refresh for main on the 3.8.7 server
 - The server and web sources are unchanged. The image updates Alpine packages and removes npm and npx. Use the default container command or `node server/index.js` for custom overrides. Release tags and store builds stay unchanged.

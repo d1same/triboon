@@ -850,9 +850,14 @@ class ProviderPool {
     this.capHitAt = Date.now();
     this.lastProbeAt = Date.now();
     const next = shrinkSizeFromLive(this.conns.length, learnedConnectionLimit(err));
-    if (next < this.size) this.size = next;
+    // Refused before a single line opened and no limit named: the refusal says the account is
+    // busy right now, not how many lines it allows. Keep the plan. Storing 0 here left the
+    // account on one line until a restart. The cooldown and one-line probe still hold it back.
+    if (next > 0 && next < this.size) this.size = next;
     const host = (this.opts && this.opts.host) || 'usenet';
-    const full = `${host} is full, so playback is using ${this.size} connections`;
+    const full = next > 0
+      ? `${host} is full, so playback is using ${this.size} connections`
+      : `${host} is full and no connection could open, so it is retried one connection at a time`;
     debug.fail('buffer', full);
     debug.issue(`account full — reason: ${full}`);
     story.noteOpen(`account full — reason: ${full}`);

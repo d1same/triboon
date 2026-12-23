@@ -335,7 +335,9 @@ Sources fan-out in half. A live provider `502 too many connections` follows the
 InfiniDysk model: Play does not wait. The pool learns the real cap, shrinks
 with ~10% teardown headroom, keeps every live socket working, and the next
 article spills to another provider immediately. It does not snap back to the
-typed plan or AUTH-spam. Some providers answer 480 when the account is full.
+typed plan or AUTH-spam. A 502 before any line opened, with no limit named, does
+not lower the plan: it says the account is busy, not how many lines it allows. The
+cooldown and one-line probe still apply. Some providers answer 480 when the account is full.
 After two of those, that account keeps the lines already open and does not get
 a new login for two minutes. The plan stays, so six people are not stuck
 sharing 4 lines for the rest of the night. After two minutes each movie can

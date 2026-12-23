@@ -643,7 +643,7 @@ end function
 ' profile, metadata or player objects used by the rest of the channel.
 function TriboonApiJson(body as Object) as String
     names = {}
-    for each fieldName in ["sessionId", "tmdbId", "mediaType", "profileId", "pickKey", "maxResolutionRank", "preferResolutionRank", "maxHeight", "writerId", "deviceName", "episodeTitle", "libId", "showIdx", "episodeIdx", "liveRecent", "catalogLanguage"]
+    for each fieldName in ["sessionId", "tmdbId", "mediaType", "profileId", "pickKey", "maxResolutionRank", "preferResolutionRank", "maxHeight", "writerId", "deviceName", "episodeTitle", "libId", "showIdx", "episodeIdx", "liveRecent", "catalogLanguage", "hideComingSoon"]
         names[LCase(fieldName)] = fieldName
     end for
     return FormatJson(TriboonApiFields(body, names))

@@ -934,6 +934,11 @@ async function mountNzb(pool, nzbXml, opts = {}) {
 async function unwrapNestedArchive(outerVols, outerFiles, opts = {}) {
   const nestedMembers = nestedArchiveVolumes(outerFiles);
   if (!nestedMembers) return null;
+  // Movie.mkv packed next to Subs.rar or proof.zip: the film is already here, so a small side
+  // archive must not replace it. Only a video bigger than the nested set counts, which keeps
+  // unwrapping a wrapped RAR set that ships with a sample clip.
+  const nestedBytes = nestedMembers.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  if ((outerFiles || []).some((f) => f && VIDEO_EXT.test(fileBaseName(f.name)) && Number(f.size) > nestedBytes)) return null;
   const wraps = nestedMembers.map((f) => new ArchiveVirtualFile({
     vols: outerVols, inner: f, container: 'rar', method: 'store', streamable: true, tags: [],
   }));

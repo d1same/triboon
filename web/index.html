@@ -3848,7 +3848,8 @@ body.tv:not(.abMiniOpen) #audiobooks{padding-bottom:var(--tvCoverBot)!important}
 #prefs .catalogLanguageField svg{position:absolute;left:14px;top:50%;transform:translateY(-50%);
   color:var(--text);opacity:.8;pointer-events:none}
 #prefs #prefCatalogLanguage{width:100%;min-height:46px;padding-left:44px;font-size:var(--ctSetCopy)}
-#prefs #catalogLanguageHint{margin:0;font-size:var(--ctSetMeta);color:rgba(var(--fg),.72)}
+#prefs #catalogLanguageHint,#prefs #comingSoonHint{margin:0;font-size:var(--ctSetMeta);color:rgba(var(--fg),.72)}
+#prefs #comingSoonHint{margin-top:12px}
 @media(max-width:600px){#prefs .catalogLanguageField{width:100%}}
 #settings .setGrid :is(.btn,.ghostMini,.profileAction,.profileAddBtn,.testBtn,.rm,.menuRow button):focus,
 #prefs .setGrid :is(.btn,.ghostMini,.profileAction,.profileAddBtn,.testBtn,.rm,.menuRow button):focus,
@@ -6841,6 +6842,14 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
       </div>
       <p id="catalogLanguageHint">Continue Watching, your library, audio and subtitles stay the same.</p>
     </div>
+    <div class="panel">
+      <h2 id="comingSoonLabel">Coming soon</h2>
+      <p>Show or hide movies and TV shows you can't watch yet, for this profile.</p>
+      <div class="sizePick" id="prefComingSoon" role="group" aria-labelledby="comingSoonLabel" aria-describedby="comingSoonHint">
+        <button type="button" data-soon="show">Show</button><button type="button" data-soon="hide">Hide</button>
+      </div>
+      <p id="comingSoonHint">Hide removes shows that haven't started and movies still only in cinemas. Search, your Watchlist and your library stay the same.</p>
+    </div>
     <div class="panel" style="display:none"><h2>Theme on this device</h2>
       <p>Accent colors for buttons, focus rings and badges.</p>
       <div id="themePick"></div>
@@ -8475,6 +8484,11 @@ const api = async function api(path, opts = {}) {
   const needsProfileTag = ((S.maxLevel ?? 4) < 4) || (isIptvPath && S.profile && S.profile.allowLiveTv === false);
   if (((!opts.method || opts.method === 'GET') ? isMaturityScopedGet : isIptvPath) && needsProfileTag && S.profile && S.profile.id && !/[?&]_pf=/.test(path)) {
     path += (path.includes('?') ? '&' : '?') + '_pf=' + encodeURIComponent(S.profile.id);
+  }
+  // Hide coming soon: the server drops titles that cannot be watched yet. Search stays complete.
+  if ((!opts.method || opts.method === 'GET') && path.startsWith('/api/tmdb/') && !path.startsWith('/api/tmdb/search/')) {
+    const soon = comingSoonPref();
+    if (soon) path += (path.includes('?') ? '&' : '?') + '_rel=' + (soon === 'hide' ? '1' : '0');
   }
   if (opts.body && typeof opts.body !== 'string') { opts.body = JSON.stringify(opts.body); headers['content-type'] = 'application/json'; }
   const fetchOpts = { ...opts, headers };
@@ -11855,6 +11869,42 @@ function saveCatalogLanguage(value) {
   syncProfilePrefsUp();
   refreshCatalogLanguage();
   toast(value === 'all' ? 'Showing all languages' : 'Original language · ' + catalogLanguageName(value));
+}
+// 'hide', 'show', or '' when this device has no saved choice yet. The server reads the account's
+// saved choice in that last case, so a new TV follows a setting made on another one.
+function comingSoonPref() {
+  if (!S.profile || !S.profile.id) return '';
+  try {
+    const v = localStorage.getItem(profilePrefKey('hideComingSoon'));
+    return v === '1' ? 'hide' : v === '0' ? 'show' : '';
+  } catch { return ''; }
+}
+function saveComingSoonPref(choice) {
+  if (!S.profile || !S.profile.id || (choice !== 'hide' && choice !== 'show')) return;
+  if (choice === (comingSoonPref() || 'show')) return;
+  try { localStorage.setItem(profilePrefKey('hideComingSoon'), choice === 'hide' ? '1' : '0'); }
+  catch { toast('Could not save this setting on this device'); return; }
+  syncProfilePrefsUp();
+  refreshComingSoon();
+  toast(choice === 'hide' ? 'Coming soon titles are hidden' : 'Coming soon titles are shown');
+}
+function paintComingSoonPref() {
+  const choice = comingSoonPref() || 'show';
+  syncChoiceButtons('#prefComingSoon button', (b) => b.dataset.soon === choice);
+}
+function refreshComingSoon() {
+  // Every catalog cover list can change, including the saved Movies, TV Shows and Kids pages,
+  // related titles on Details, and the screensaver artwork.
+  S.pageCache = {};
+  S.detailPageCache = {};
+  S.detailRelatedCache = {};
+  S._screensaverTrendingAt = 0;
+  S._screensaverTrendingItems = [];
+  try { localStorage.removeItem(SCREENSAVER_TRENDING_STORE); } catch {}
+  refreshCatalogLanguage();
+  if (S.view === 'movies' || S.view === 'tv') runBrowse(true);
+  else if (S.view === 'kids') runKidsBrowse(true);
+  if (S.view === 'prefs') paintComingSoonPref();
 }
 function refreshCatalogLanguage() {
   // Invalidate just the affected shelves. A late preference sync can arrive after first paint.
@@ -33879,7 +33929,7 @@ function showLiveBanner(it, epgOverride = null) {
   if ($('pRecent') && $('pRecent').classList.contains('open')) return;
   const mono = esc(String(payload.name || 'TV').slice(0, 2).toUpperCase());
   const logoHtml = payload.logo
-    ? `<div class="lbLogo"><img src="${esc(safeUrl(payload.logo))}" alt="" onerror="this.remove()"></div>`
+    ? `<div class="lbLogo"><img src="${safeUrl(payload.logo)}" alt="" onerror="this.remove()"></div>`
     : `<div class="lbLogo">${mono}</div>`;
   const numHtml = payload.num ? `<span class="lbNum">#${payload.num}</span>` : '';
   const nowLine = payload.nowTitle
@@ -34482,7 +34532,7 @@ function openLiveRecentBar() {
     btn.dataset.idx = String(ch.idx);
     const mono = esc(String(ch.name || 'TV').slice(0, 2).toUpperCase());
     const logoHtml = ch.logo
-      ? `<div class="prLogo"><img src="${esc(safeUrl(ch.logo))}" alt="" onerror="this.remove()"></div>`
+      ? `<div class="prLogo"><img src="${safeUrl(ch.logo)}" alt="" onerror="this.remove()"></div>`
       : `<div class="prLogo">${mono}</div>`;
     const sub = ch.epg || ch.group || 'Live TV';
     btn.innerHTML = `${logoHtml}<div class="prMeta"><div class="prName">${esc(ch.name)}</div><div class="prEpg">${esc(sub)}</div></div>`;
@@ -38023,6 +38073,7 @@ function openPrefs() { // populates the Preferences PAGE (it's a view now, not a
   $('prefALang').innerHTML = langOpts('alang');
   $('prefSLang').innerHTML = langOpts('slang');
   renderCatalogLanguagePicker();
+  paintComingSoonPref();
   // Playback: auto-play + caption size pickers reflect the saved choice
   syncChoiceButtons('#prefAutoplay button', (b) => b.dataset.ap === (prefAutoplay() ? '1' : '0'));
   syncChoiceButtons('#prefSubtitleMode button', (b) => b.dataset.submode === prefSubtitleMode());
@@ -39258,6 +39309,7 @@ document.querySelectorAll('#prefScreensaverDelay button').forEach((b) => b.addEv
   toast(+b.dataset.ssv ? `Screensaver starts after ${b.textContent}` : 'Screensaver disabled');
 }));
 $('prefCatalogLanguage').addEventListener('change', (event) => saveCatalogLanguage(event.target.value));
+document.querySelectorAll('#prefComingSoon button').forEach((b) => b.addEventListener('click', () => saveComingSoonPref(b.dataset.soon)));
 $('prefALang').addEventListener('change', () => { savePrefLang('alang', $('prefALang').value); toast('Audio language saved'); });
 $('prefSLang').addEventListener('change', () => { savePrefLang('slang', $('prefSLang').value); toast('Subtitle language saved'); });
 function personalIptvEditingMode() {
@@ -47218,11 +47270,13 @@ async function enterAppShell() {
   // Start browsing from this device's cache. A remote language change may arrive
   // after Home or Discover has already painted. Don't block first paint on prefs.
   const initialCatalogLanguage = catalogLanguage();
+  const initialComingSoon = comingSoonPref() || 'show';
   const profileGen = S._profileGen;
   const prefsLoaded = loadProfilePrefs();
   prefsLoaded.then(() => {
-    if (profileGen !== S._profileGen || initialCatalogLanguage === catalogLanguage()) return;
-    refreshCatalogLanguage();
+    if (profileGen !== S._profileGen) return;
+    if (initialComingSoon !== (comingSoonPref() || 'show')) refreshComingSoon();
+    else if (initialCatalogLanguage !== catalogLanguage()) refreshCatalogLanguage();
   });
   if (!S._railHoverWired) {
     S._railHoverWired = true;

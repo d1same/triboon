@@ -725,6 +725,41 @@ when the profile or filter changes. Search, Movies, TV Shows, Watchlist,
 Continue Watching, local libraries, playback, audio and captions keep their
 existing behavior.
 
+### Hide coming soon
+
+A profile can hide titles that cannot be watched at home yet. The
+`hideComingSoon` preference is `1`, `0` or missing (show). It syncs through
+`/api/me/prefs`. Choose **Coming soon** in **My settings → Display** on
+web-based clients, **Settings → Display & Playback** on Apple TV, or
+**Account** on Roku.
+
+The server does the filtering in `/api/tmdb/`. Clients send `_rel=1` to hide
+or `_rel=0` to show; the server removes the parameter before asking TMDB. An
+app that sends neither follows the choice saved for its profile. A film stays
+when it has a past digital, disc or TV date, or when its cinema date is more
+than 120 days old, which is the rule the detail page uses for its Coming Soon
+label. A show stays once its first episode has aired. List rows carry only the
+cinema date, so films from the last year need one extra TMDB lookup, kept in
+memory for 12 hours. If TMDB does not answer, the cover stays.
+
+Discover requests get today's date as their upper limit, so pages stay full.
+Search, Watchlist, Continue Watching, local libraries, a title's own page and
+upcoming episodes of watched shows are never filtered.
+
+### Age limits in Jellyfin apps
+
+Shelves, search, details, similar titles, Favorites, Resume and Next Up apply an
+age limit, as playback does. A Jellyfin app cannot say which profile is watching. The
+limit is therefore the least restricted profile without a PIN, or, when every
+profile has a PIN, the least restricted profile. In that last case playback still
+allows only G titles. The account cap always applies.
+
+Hidden titles are left out before a page is cut, so pages stay full. One request
+checks at most 800 catalogue titles and stops after 8 seconds. Certifications are
+remembered for 7 days, so the next request continues further. A count-only request
+(`Limit=0`) may include hidden titles in a large library. Accounts without a limit
+skip all of this. Hide coming soon does not apply to Jellyfin apps.
+
 ### Browsing on TV
 
 Movies, TV Shows and scanned local libraries share one layout choice.
