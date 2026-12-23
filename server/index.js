@@ -237,7 +237,7 @@ function scrubRemoteItem(it) {
   for (const k of ['key', 'type', 'title', 'epTitle', 'epLabel', 'poster', 'backdrop', 'imdbId', 'libId']) {
     if (it[k] !== undefined && it[k] !== null) out[k] = scrubActivityText(String(it[k]), k === 'poster' || k === 'backdrop' ? 300 : 180);
   }
-  for (const k of ['tmdbId', 'year', 'season', 'episode', 'resume', 'localId', 'runtime', 'duration']) {
+  for (const k of ['tmdbId', 'year', 'season', 'episode', 'resume', 'localId', 'runtime', 'duration', '_part', '_partEp']) {
     const n = Number(it[k]);
     if (Number.isFinite(n) && n >= 0) out[k] = n;
   }
@@ -6981,6 +6981,11 @@ function playSplitPart(src, candidate = null) {
   if (!half || !(Number(src.hourLongMin) > 0)) return undefined;
   return { index, of: 2, runtimeMin: Number(src.hourLongMin), nextEp: index === 1 ? Number(half.ep) + 1 : undefined };
 }
+function splitPartFacts(src) {
+  const out = {};
+  for (const k of ['season', 'releaseSeason', 'releaseEpisodes', 'episodeParts', 'episodePartIndex', 'wholeRuntimeMin', 'hourLongMin']) out[k] = src[k];
+  return out;
+}
 function playSearchParams(src = {}) {
   const aliases = [];
   const addAlias = (v) => {
@@ -9885,6 +9890,7 @@ const H = {
       vf._q = body.q; // remembered for online subtitle search (release names match poorly)
       vf._subQuery = episodeSubtitleQuery(body.q, body.season, body.ep);
       vf._subEpisode = session.subEpisode = subtitleEpisodeFor(body, candidate, subtitleReleaseName(vf));
+      session.splitFacts = splitPartFacts(body); // the next copy may be the whole hour, or one half
       vf._caps = parseCaps(body.caps); session.caps = vf._caps; // hardware claims ride the session
       armRuntimeCheck(vf, policy, candidate, body);
       rememberMountOwner(vf, ctx.user.id);
@@ -10181,6 +10187,7 @@ const H = {
           ...(vf.provider ? { provider: vf.provider } : {}),
         },
         attempts,
+        ...(session.splitFacts ? { splitPart: playSplitPart(session.splitFacts, candidate) || null } : {}),
       }));
     } catch (e) {
       debug.fail('play', `next source failed — ${playFailDetail(e)}`);
@@ -19764,7 +19771,10 @@ function jellyfinWatchSave(ctx, key, patch) {
     const prev = all[storeKey] || {};
     // UserData lookups can be slow. Fill in missing information, never replace
     // newer title, duration or playback fields with an old snapshot.
-    const keptDuration = patch.userData ? prev.duration || duration : duration || prev.duration || 0;
+    // Triboon's row of a split episode counts the whole hour; this app counts in its own file.
+    const prevParts = patch.position !== undefined && prev.meta && Number(prev.meta.partOf) > 1;
+    const prevDuration = prevParts ? Number(prev.meta.partLen) || 0 : prev.duration;
+    const keptDuration = patch.userData ? prevDuration || duration : duration || prevDuration || 0;
     const meta = patch.userData ? { ...patch.meta, ...prev.meta } : { ...prev.meta, ...patch.meta };
     // A Jellyfin app counts in the file it plays: the split-episode notes of the old row are void.
     if (patch.position !== undefined) for (const k of ['part', 'partOf', 'partAt', 'partLen', 'partEp']) delete meta[k];

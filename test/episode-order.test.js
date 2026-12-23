@@ -696,6 +696,116 @@ test('two-file episode, player: part 2 is queued, saved and resumed; a whole fil
   assert.ok(!(r._part > 1));
 });
 
+// The page's own code for the saved row, run for real. `row` is what the server returned before.
+function realSaver({ playing, row = null, pos }) {
+  const ui = webSrc();
+  const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'currentPlayerKind', 'catalogRuntimeSeconds', 'fileRuntimeSeconds', 'streamRuntimeSeconds', 'playingPartCount',
+    'splitPartSeconds', 'splitWatchPayload', 'nextEpisodePart', 'noteFileDuration', 'knownPlaybackSeconds', 'fetchPlayerTracks', 'saveMultiViewVodProgress'];
+  const key = 'tmdb:tv:77:s3e4', sent = [];
+  const item = { key, type: 'episode', runtime: 44, resume: 0 };
+  const p = { item, startedAt: 1, lastSaved: 0, ...playing };
+  const S = { watchMap: row ? { [key]: row } : {}, playing: p };
+  const slot = { item, lastSaved: 0, ...playing };
+  S.multiView = { slots: [slot] };
+  const env = {
+    S, currentTime: () => S.pos, totalDuration: () => f.knownPlaybackSeconds(p, p.nativeDuration || p.duration || 0), takePlayedSeconds: () => 0, isGenuineEpisodeEof: () => false,
+    wlMeta: () => ({ type: 'episode' }), upsertWatchCache: (r) => { S.watchMap[key] = r; }, trackWatchPost: (j) => j, waitMs: () => null,
+    api: async (url, o) => { if (o) { sent.push(o.body); return { ok: true }; } return S.probe; },
+    scheduleEmbeddedSubtitlePrewarm() {}, noteRuntimeMismatch() {}, multiViewSlotIsVod: () => true, multiViewSlotPosition: () => S.pos, multiViewSlotVideo: () => null,
+  };
+  const f = new Function(...Object.keys(env), `${names.map((n) => grabFrom(ui, n)).join('\n')}\nasync ${grabFrom(ui, 'saveWatch')}\nreturn { ${names.join(', ')}, saveWatch };`.replace(/async async/g, 'async'))(...Object.values(env));
+  S.pos = pos;
+  return { f, S, p, slot, sent, key };
+}
+const HALF = { index: 1, of: 2, runtimeMin: 44, nextEp: 5 };
+
+test('two-file episode, saving: a row or listing with the whole hour never doubles the length', async () => {
+  // 3.8.8 saved part 1 against the listed hour, with no parts; the player starts from that length.
+  const old = { position: 600, duration: 2640, meta: {} };
+  const t = realSaver({ playing: { splitPart: HALF, tracksUrl: '/t', tracks: null, duration: 2640, _lastKnownDuration: 2640 }, row: old, pos: 700 });
+  await t.f.saveWatch(false);
+  assert.deepEqual([t.sent[0].position, t.sent[0].duration, t.sent[0].meta.part], [700, 2640, undefined], 'length not known yet: a plain row');
+  t.S.probe = { duration: 1320 };
+  await t.f.fetchPlayerTracks(t.p);
+  assert.deepEqual([t.p.duration, t.p._lastKnownDuration], [1320, 1320], 'the probe of a half replaces the hour');
+  t.S.pos = 710;
+  for (let i = 0; i < 3; i++) { t.S.pos += 10; await t.f.saveWatch(false); }
+  let last = t.sent.at(-1);
+  assert.deepEqual([last.position, last.duration, last.watched], [740, 2640, false]);
+  assert.deepEqual([last.meta.part, last.meta.partAt, last.meta.partLen], [1, 740, 1320]);
+  t.S.pos = 1319; await t.f.saveWatch(true);
+  last = t.sent.at(-1);
+  assert.deepEqual([last.position, last.duration, last.watched, last.meta.part, last.meta.partEp], [1320, 2640, false, 2, 5], 'the end of part 1 is half way');
+
+  // Part 2 before its probe lands, seeded with the hour.
+  const two = realSaver({ playing: { splitPart: { index: 2, of: 2, runtimeMin: 44 }, tracks: null, duration: 2640 }, row: old, pos: 300 });
+  await two.f.saveWatch(false);
+  assert.deepEqual([two.sent[0].position, two.sent[0].duration], [1620, 2640]);
+
+  // A file with the whole hour stays a normal row.
+  const whole = realSaver({ playing: { splitPart: HALF, tracksUrl: '/t', tracks: null, duration: 0 }, pos: 1500 });
+  whole.S.probe = { duration: 2600 };
+  await whole.f.fetchPlayerTracks(whole.p);
+  await whole.f.saveWatch(false);
+  assert.deepEqual([whole.sent[0].position, whole.sent[0].meta.part], [1500, undefined]);
+  assert.ok(whole.sent[0].duration >= 2600 && whole.sent[0].duration <= 2640);
+});
+
+test('two-file episode, Multiview: the saved row counts on the whole hour there too', () => {
+  const t = realSaver({ playing: { splitPart: HALF, tracks: null, duration: 500 }, pos: 480 });
+  t.f.saveMultiViewVodProgress(0);
+  assert.equal(t.sent.length, 0, 'length not known: nothing is saved as watched');
+  t.slot.tracks = { duration: 1320 };
+  t.f.saveMultiViewVodProgress(0);
+  assert.deepEqual([t.sent[0].position, t.sent[0].duration, t.sent[0].watched, t.sent[0].meta.part], [480, 2640, false, 1]);
+  t.S.pos = 700; t.slot.duration = 705; // a remux reports its length so far
+  t.f.saveMultiViewVodProgress(0);
+  assert.deepEqual([t.sent.pop().position, t.S.watchMap[t.key].meta.part], [700, 1]);
+  t.S.pos = 1319;
+  t.f.saveMultiViewVodProgress(0);
+  assert.deepEqual([t.sent[1].position, t.sent[1].watched, t.sent[1].meta.part], [1320, false, 2]);
+  assert.match(grabFrom(webSrc(), 'playMultiViewVodItem'), /slot\.splitPart = \(mount && mount\.splitPart\) \|\| null;/);
+});
+
+test('two-file episode: another copy, the library file, and another device keep the right part', () => {
+  const ui = webSrc(), srv = serverSrc();
+  // The server tells the player again after every change of copy.
+  assert.match(srv, /session\.splitFacts = splitPartFacts\(body\)/);
+  assert.match(srv, /splitPart: playSplitPart\(session\.splitFacts, candidate\) \|\| null/);
+  assert.match(ui, /if \(r\.splitPart !== undefined\) p\.splitPart = r\.splitPart;/);
+  assert.match(ui, /p\.splitPart = r\.splitPart \|\| null;/);
+  // Your own library file is the whole episode or part 1, never part 2.
+  const key = 'tmdb:tv:77:s3e4', S = { watchMap: {}, localMap: { [key]: { streamUrl: '/l' } } };
+  const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'episodePartItem', 'resumePositionForItem', 'resolvePlaybackResume', 'localPlaybackForItem', 'localTitleHasPlayback', 'hasPinnedNonLocalResume', 'remoteVodItemPayload'];
+  const f = new Function('S', 'localCopiesForTmdbKey', 'qualityRankForItem', 'shouldReplayResumePin', 'episodeKeyParts', `${names.map((n) => grabFrom(ui, n)).join('\n')}\nreturn { ${names.join(', ')} };`)(
+    S, () => [], () => 3, () => false, () => null);
+  const row = { key, position: 1920, duration: 2640, watched: false, meta: { part: 2, partOf: 2, partAt: 600, partLen: 1320, partEp: 5 } };
+  const card = { key, type: 'episode', resume: 1920, _local: { streamUrl: '/l' } };
+  assert.equal(f.hasPinnedNonLocalResume(card, 3, row), true, 'the card is built before the saved rows are in the map');
+  assert.equal(f.hasPinnedNonLocalResume(card, 3, { ...row, meta: {} }), false);
+  S.watchMap[key] = row;
+  const two = f.resolvePlaybackResume(card);
+  assert.deepEqual([two._part, two.resume, two._local, f.localPlaybackForItem(two), f.localTitleHasPlayback(two)], [2, 600, undefined, null, false]);
+  S.watchMap = {};
+  assert.ok(f.localPlaybackForItem(card) && f.localTitleHasPlayback(card));
+  // Send to TV: the part and its own second arrive, and win over that TV's older row.
+  const sent = f.remoteVodItemPayload(two, two.resume);
+  assert.deepEqual([sent._part, sent._partEp, sent.resume], [2, 5, 600]);
+  const scrub = new Function('scrubActivityText', `${grabFrom(srv, 'scrubRemoteItem')}\nreturn scrubRemoteItem;`)((x) => x);
+  const got = scrub(sent);
+  assert.deepEqual([got._part, got._partEp, got.resume], [2, 5, 600]);
+  S.watchMap[key] = { key, position: 100, duration: 2640, watched: false, meta: { part: 1, partOf: 2, partAt: 100, partLen: 1320 } };
+  assert.equal(f.resolvePlaybackResume({ ...got, _sentPart: true }).resume, 600);
+  assert.match(grabFrom(ui, 'handleRemoteCommand'), /cmd\.item\._part \? \{ \.\.\.cmd\.item, _sentPart: true \}/);
+});
+
+test('Up Next: a browser player at 0:00 does not read the native clock', () => {
+  const ui = webSrc();
+  const f = new Function('playingFileSeconds', 'playingFileLooksComplete', `${grabFrom(ui, 'upNextLeadSeconds')}\n${grabFrom(ui, 'upNextWindowReady')}\nreturn upNextWindowReady;`)(() => 1320, () => true);
+  assert.equal(f({ item: {}, nativePos: 1310 }, 0, 1320), false);
+  assert.equal(f({ item: {}, nativePos: 1310, usingNative: true }, 0, 1320), true);
+});
+
 // Seeking back out of the credits called a function that does not exist: the countdown went on and
 // jumped to the next episode, and every player tick after it failed.
 test('Up Next: rewinding out of the credits cancels the countdown, and the card returns at the end', () => {

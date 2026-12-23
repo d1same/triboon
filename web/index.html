@@ -11549,7 +11549,7 @@ function clearPendingHomeNextForItem(item) {
 }
 function rememberPendingHomeNext(ne) {
   const it = ne && ne.item;
-  if (!it || !it.key || !it.tmdbId) return null;
+  if (!it || !it.key || !it.tmdbId || it._part > 1) return null; // part 2 is on this episode's own card
   const title = String(it.title || ne.epName || '').replace(/\s*[—-]\s*S\d+E\d+.*$/i, '').replace(/\s+S\d+E\d+.*$/i, '').trim()
     || String(ne.epName || 'Next episode');
   const card = {
@@ -14147,7 +14147,7 @@ function playbackIsWarmed(it, qRank) {
   return !!(at && (Date.now() - at) < 180000);
 }
 function startLocalPlaybackLookup(it) {
-  if (!it || it._local || it._localLookupPromise || it._localLookupComplete) return;
+  if (!it || it._part > 1 || it._local || it._localLookupPromise || it._localLookupComplete) return;
   it._localLookupPromise = ensureLocalPlaybackForItem(it).then((loc) => {
     if (loc) it._local = loc;
     it._localLookupComplete = true;
@@ -14627,7 +14627,7 @@ function shouldReplayResumePin(src, it, qRank) {
   return true;
 }
 function hasPinnedNonLocalResume(it, qRank = qualityRankForItem(it), watchRow = null) {
-  if (it && it._part > 1 && !it._startOver) return true; // part 2 is its own release, never the library file
+  if (it && !it._startOver && (it._part > 1 || (typeof savedEpisodePart === 'function' && savedEpisodePart(it, watchRow) > 1))) return true; // part 2 is its own release, never the library file
   if (!it || !it.key || !(Number(it.resume) > 0) || it._startOver) return false;
   const w = watchRow || (S.watchMap && S.watchMap[it.key]);
   const src = w && w.meta && w.meta.source;
@@ -14983,7 +14983,7 @@ function localScopedTmdbMapKey(libId, tmdbKey) {
   return `local:${libId}:${tmdbKey}`;
 }
 function localPlaybackForItem(it) {
-  if (!it) return null;
+  if (!it || it._part > 1) return null; // part 2 of an episode is its own release, never the library file
   if (it._local && it._local.streamUrl) return it._local;
   const key = String(it.key || '');
   if (/^tmdb:/i.test(key) && localCopiesForTmdbKey(key).length > 1) {
@@ -15071,8 +15071,8 @@ function effectiveDetailQualityPref(it) {
 }
 // Some hour-long episodes exist only as two files (Friends "The One with the Proposal"). The saved
 // row says which part its position belongs to; a finished episode starts again at part 1.
-function savedEpisodePart(it) {
-  const w = it && it.key && S.watchMap && S.watchMap[it.key];
+function savedEpisodePart(it, row = null) {
+  const w = row || (it && it.key && S.watchMap && S.watchMap[it.key]);
   if (!w || watchLooksFinished(w)) return 1;
   const part = Number(w.meta && w.meta.part);
   return Number.isInteger(part) && part > 1 ? part : 1;
@@ -15090,11 +15090,13 @@ function episodePartItem(it) {
   const part = savedEpisodePart(it);
   if (part < 2) return it;
   const w = S.watchMap[it.key];
-  return { ...it, _part: part, _partEp: Number(w.meta.partEp) || 0, resume: watchRowInFile(w).position, _traktPct: 0 };
+  // The library file starts this episode at 0:00: it is not part 2.
+  return { ...it, _part: part, _partEp: Number(w.meta.partEp) || 0, resume: watchRowInFile(w).position, _traktPct: 0, _local: undefined, _localLookupPromise: undefined };
 }
 function resolvePlaybackResume(it) {
   if (!it || it.type === 'live') return it;
   if (it._startOver) return { ...it, resume: 0 };
+  if (it._sentPart && it._part) return it; // sent from another device: its part and second, not this one's older row
   if (typeof episodePartItem === 'function') {
     it = episodePartItem(it);
     if (it._part) {
@@ -17203,7 +17205,7 @@ function playingFromLibraryFolder(it) {
   return !!(ctx && ctx._lib && ctx._lib.path && libraryShowIdx(ctx) != null);
 }
 function localTitleHasPlayback(it) {
-  if (!it) return false;
+  if (!it || it._part > 1) return false;
   if (it._local) return true;
   if (S.localMap && it.key && S.localMap[it.key]) return true;
   return it.type === 'tv' && localEpisodesForShow(it).length > 0;
@@ -17794,7 +17796,8 @@ function rememberPlayerReturnFocus(item, finished) {
   const rec = {
     ...parts,
     key: item.key || '', localKey: item._localKey || '',
-    finished: !!finished || !!(w && (w.watched || watchLooksFinished(w))),
+    // After part 1 of a two-file episode, part 2 is still to come.
+    finished: (!!finished && !(typeof nextEpisodePart === 'function' && nextEpisodePart(S.playing))) || !!(w && (w.watched || watchLooksFinished(w))),
     tmdbId: local ? null : (Number(item.tmdbId) || (episodeKeyParts(item) || {}).tmdbId || null),
     libId: local && item._lib ? item._lib.id : null,
     showIdx: local ? (item._showOpen != null ? item._showOpen : item._showIdx) : null,
@@ -18743,6 +18746,7 @@ function saveMultiViewVodProgress(i, final = false) {
   if (!S.multiView || !S.multiView.slots) return;
   const slot = S.multiView.slots[i];
   if (!multiViewSlotIsVod(slot) || !slot.item || !slot.item.key) return;
+  if (slot.splitPart && !slot.tracks) return; // one of two files or the whole hour? its real length says, and is still on its way
   const pos = multiViewSlotPosition(slot, i);
   const v = multiViewSlotVideo(i);
   const now = Date.now();
@@ -18769,6 +18773,9 @@ function saveMultiViewVodProgress(i, final = false) {
     profile: S.profile ? S.profile.id : undefined,
     meta: wlMeta(slot.item),
   };
+  if (slot.splitPart && playingPartCount(slot) > 1) {
+    payload = splitWatchPayload(slot, { ...payload, watched: pos / splitPartSeconds(slot, duration) > 0.92 }, pos, duration);
+  }
   if (slot.item._localKey && slot.item._localKey !== payload.key) payload.localKey = slot.item._localKey;
   if (playedSeconds > 0) payload.playedSeconds = playedSeconds;
   const pinSrc = slot.item && slot.item.source ? String(slot.item.source.pickKey || slot.item.source.name || '') : '';
@@ -19533,6 +19540,8 @@ async function playMultiViewVodItem(it, slotIndex = multiViewActiveSlot()) {
       return false;
     }
     if (mount && mount.sessionId) slot.sessionId = mount.sessionId;
+    slot.splitPart = (mount && mount.splitPart) || null;
+    if (slot.splitPart && mount.tracksUrl) api(mount.tracksUrl).then((t) => { slot.tracks = t; }).catch(() => {});
     const media = multiViewVodUrl(mount, item, item.resume || 0);
     if (!media.url) throw new Error('No playable browser URL');
     slot.name = mount.name || slot.name;
@@ -19567,6 +19576,7 @@ async function playMultiViewExistingVodFromPlayer(i = 0) {
     audioTrack: p.audioTrack || 0,
     quality: p.quality || 1080,
     forceAacRemux: !!p.forceAacRemux,
+    splitPart: p.splitPart || null, tracks: p.tracks || null,
     startOffset: kind === 'direct' ? 0 : Math.max(0, Math.floor(at || 0)),
     lastSaved: Math.max(0, Math.floor(at || 0)),
   };
@@ -21565,6 +21575,12 @@ async function fetchPlayerTracks(p, timeoutMs = 0) {
           noteFileDuration(p, t.duration);
           if (!p.duration || t.duration > p.duration * 1.05) p.duration = t.duration;
           if (t.duration > (p._lastKnownDuration || 0)) p._lastKnownDuration = t.duration;
+          // Half of an hour-long episode is shorter than the listing said: the probe is the truth.
+          if (p.splitPart && playingPartCount(p) > 1) {
+            p.duration = p._lastKnownDuration = t.duration;
+            if (p.nativeDuration > t.duration * 1.05) p.nativeDuration = t.duration;
+            if (p._reportedFileDuration > t.duration * 1.05) p._reportedFileDuration = t.duration;
+          }
         }
         noteRuntimeMismatch(p, t);
         scheduleEmbeddedSubtitlePrewarm(p);
@@ -21870,6 +21886,24 @@ function playingPartCount(p) {
 // Seek-bar duration can be TMDB-padded so remux-so-far does not look like 100%.
 // Up Next must use the file clock, or a 42-minute episode in a 60-minute slot
 // only shows Next when the file actually ends.
+// Length of the playing part on its own clock. Rows saved before parts existed (3.8.8) and the TMDB
+// listing hold the whole hour; taken as a part's length they doubled the episode.
+function splitPartSeconds(p, d) {
+  const probe = streamRuntimeSeconds(p).sec;
+  if (probe > 0) return probe;
+  const whole = (Number(p.splitPart.runtimeMin) || 0) * 60;
+  return whole > 0 && d > whole * 0.62 ? whole / p.splitPart.of : d;
+}
+// One saved row for the whole hour. The end of part 1 is half way: Continue Watching offers part 2.
+function splitWatchPayload(p, payload, pos, dur) {
+  const d = splitPartSeconds(p, dur);
+  if (!(d > 0)) return payload;
+  const next = payload.watched || pos / d > 0.92 ? nextEpisodePart(p) : 0;
+  const part = next || p.splitPart.index, at = next ? 0 : Math.min(Math.floor(pos), Math.floor(d));
+  const meta = { ...payload.meta, part, partOf: p.splitPart.of, partAt: at, partLen: Math.floor(d), partEp: (next ? p.splitPart.nextEp : p.item._partEp) || undefined };
+  if (next) delete meta.source; // that pin is part 1's file
+  return { ...payload, meta, position: Math.floor((part - 1) * d) + at, duration: Math.floor(p.splitPart.of * d), watched: payload.watched && !next };
+}
 function noteFileDuration(p, sec) {
   const incoming = Math.max(0, Number(sec) || 0);
   if (!p || incoming < 8) return;
@@ -23206,6 +23240,7 @@ async function reMountAndResume(reason = '', attempt = 0) {
     if (r.sessionId && r.sessionId !== p.sessionId) stopNamedActivity(p.sessionId);
     // Adopt the new mount (same field set autoAdvance maps), then resume the current source kind.
     p.sessionId = r.sessionId; p.streamUrl = r.streamUrl; p.remuxUrl = r.remuxUrl; p.transcodeUrl = r.transcodeUrl; p.hlsUrl = r.hlsUrl;
+    p.splitPart = r.splitPart || null;
     p.encoder = r.encoder; p.tracksUrl = r.tracksUrl; p.subtitleBase = r.subtitleBase; p.thumbBase = r.thumbBase || p.thumbBase; p.streamToken = r.streamToken;
     p.mountId = r.id; p.fileName = r.name; p.sourceAttributes = r.candidate && r.candidate.attributes;
     p.sourceKind = r.sourceKind || (r.candidate && r.candidate.sourceKind) || p.sourceKind || 'usenet';
@@ -23355,7 +23390,14 @@ async function autoAdvance(opts = {}) {
     let resumeAt = at;
     resumeAt = liveAt();
     if (typeof notePlaybackIssue === 'function') notePlaybackIssue('source', `switched release ${opts.allowMidstreamAdvance ? 'mid-stream' : 'before start'}: ${opts.reason || opts.cause || 'source unhealthy'}`, resumeAt);
+    // The whole-hour file died past half way and the next copy is only part 1: go on with part 2.
+    if (r.splitPart && playingPartCount(p) < 2 && r.splitPart.index < r.splitPart.of && r.splitPart.runtimeMin > 0
+      && resumeAt >= r.splitPart.runtimeMin * 60 / r.splitPart.of) {
+      play({ ...p.item, _part: r.splitPart.index + 1, _partEp: r.splitPart.nextEp || 0, _local: undefined, _startOver: undefined }, null, { directHandoff: true, why: 'next' });
+      return;
+    }
     const carriedSubTrack = carrySubtitleAcrossSourceSwap(p, p.subTrack);
+    if (r.splitPart !== undefined) p.splitPart = r.splitPart; // this copy may hold the whole hour, or one half
     p.streamUrl = r.streamUrl; p.remuxUrl = r.remuxUrl; p.transcodeUrl = r.transcodeUrl; p.hlsUrl = r.hlsUrl;
     p.encoder = r.encoder; p.fileName = r.name; p.sourceAttributes = r.candidate && r.candidate.attributes;
     p.sourceKind = r.sourceKind || (r.candidate && r.candidate.sourceKind) || 'usenet';
@@ -24203,7 +24245,7 @@ function queueNextEpisodePart() {
     return;
   }
   if (cur && cur.key === p.item.key && cur._part === part) return;
-  const { resume: _r, _startOver: _s, _preparedAt: _w, _local: _l, _localLookupPromise: _j, ...base } = p.item;
+  const { resume: _r, _startOver: _s, _preparedAt: _w, _local: _l, _localLookupPromise: _j, _sentPart: _t, ...base } = p.item;
   const code = episodeCodeMeta(p.item);
   S.nextEp = {
     // _afterPart: where Next goes when part 2 has no source today.
@@ -24324,7 +24366,7 @@ function upNextWindowReady(p, pos, dur) {
   if (!p || (p.item && p.item.type === 'live')) return false;
   if (p._sourceAdvancePending || p._reMounting) return false;
   const d = playingFileSeconds(p, dur);
-  const t = Math.max(0, Number(pos) || Number(p.nativePos) || 0);
+  const t = Math.max(0, Number(pos) || (p.usingNative ? Number(p.nativePos) : 0) || 0); // a web player at 0:00 keeps an old nativePos
   if (d <= 0 || (d - t) <= 0) return false;
   const fileLooksComplete = playingFileLooksComplete(p, t, d);
   if (!fileLooksComplete) return false;
@@ -24337,7 +24379,7 @@ function maybeShowUpNext(t, d, opts = {}) {
     // Only a real rewind does that: the exact last second and a source swap are "not ready" too, and
     // hiding there stopped autoplay at the end of the file. The card may show again at the end.
     const p = S.playing, fileD = playingFileSeconds(p, d);
-    const left = fileD - Math.max(0, Number(t) || Number(p && p.nativePos) || 0);
+    const left = fileD - Math.max(0, Number(t) || Number(p && p.usingNative && p.nativePos) || 0);
     if ((S.upNextTimer || S.upNextShown) && fileD > 0 && left > upNextLeadSeconds(p, fileD) + 1) { hideUpNextUi(); S.upNextShown = false; }
     return;
   }
@@ -24987,14 +25029,7 @@ async function saveWatch(final, opts = {}) {
     watched, profile: S.profile ? S.profile.id : undefined,
     meta, // episodes resume + reopen
   };
-  if (p.splitPart && playingPartCount(p) > 1 && d > 0) {
-    // One row for the whole hour. The end of part 1 is half way: Continue Watching offers part 2.
-    const next = watched || pos / d > 0.92 ? nextEpisodePart(p) : 0;
-    const part = next || p.splitPart.index, at = next ? 0 : Math.floor(pos);
-    Object.assign(meta, { part, partOf: p.splitPart.of, partAt: at, partLen: Math.floor(d), partEp: (next ? p.splitPart.nextEp : p.item._partEp) || undefined });
-    if (next) delete meta.source; // that pin is part 1's file
-    payload = { ...payload, position: Math.floor((part - 1) * d) + at, duration: Math.floor(p.splitPart.of * d), watched: watched && !next };
-  }
+  if (p.splitPart && playingPartCount(p) > 1) payload = splitWatchPayload(p, payload, pos, d);
   // The library copy behind a catalog key: the server checks it and notes the file (3.4.16).
   if (p.item._localKey && p.item._localKey !== payload.key) payload.localKey = p.item._localKey;
   if (playedSeconds > 0) payload.playedSeconds = playedSeconds;
@@ -29128,7 +29163,7 @@ function closeTvConnectMenu() {
 function remoteVodItemPayload(it, resumeSec) {
   if (!it) return null;
   const out = {};
-  for (const k of ['key', 'type', 'tmdbId', 'title', 'year', 'poster', 'backdrop', 'season', 'episode', 'epTitle', 'epLabel', 'imdbId', 'libId', 'localId', 'runtime']) {
+  for (const k of ['key', 'type', 'tmdbId', 'title', 'year', 'poster', 'backdrop', 'season', 'episode', 'epTitle', 'epLabel', 'imdbId', 'libId', 'localId', 'runtime', '_part', '_partEp']) {
     if (it[k] !== undefined && it[k] !== null) out[k] = it[k];
   }
   const pos = Number.isFinite(Number(resumeSec)) ? Math.max(0, Math.floor(Number(resumeSec))) : (Number(it.resume) || 0);
@@ -29199,10 +29234,12 @@ async function openTvConnectMenu(source = 'player') {
             title: (p.item && (p.item.title || p.item.name)) || '',
           });
         } else if (vodTarget) {
-          const resumeSec = (source === 'player' && p) ? currentTime() : (Number(vodTarget.resume) || 0);
+          // A saved part 2 travels as part 2, with the second inside its own file.
+          const sendItem = source === 'player' ? vodTarget : episodePartItem(vodTarget);
+          const resumeSec = (source === 'player' && p) ? currentTime() : (Number(sendItem.resume) || 0);
           await sendRemoteCommand(targetId, {
             action: 'play_vod',
-            item: remoteVodItemPayload(vodTarget, resumeSec),
+            item: remoteVodItemPayload(sendItem, resumeSec),
           });
         } else {
           toast('Nothing selected to send');
@@ -29232,7 +29269,7 @@ async function handleRemoteCommand(cmd) {
   if (cmd.action === 'play_vod' && cmd.item) {
     toast(`Playing from ${from}`);
     try {
-      let item = cmd.item;
+      let item = cmd.item._part ? { ...cmd.item, _sentPart: true } : cmd.item;
       if (item.key && /^local:/i.test(String(item.key)) && !localPlaybackForItem(item)) {
         try {
           const hit = await api('/api/libraries/local-lookup?key=' + encodeURIComponent(item.key));
