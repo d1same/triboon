@@ -19772,12 +19772,14 @@ function jellyfinWatchSave(ctx, key, patch) {
     // UserData lookups can be slow. Fill in missing information, never replace
     // newer title, duration or playback fields with an old snapshot.
     // Triboon's row of a split episode counts the whole hour; this app counts in its own file.
-    const prevParts = patch.position !== undefined && prev.meta && Number(prev.meta.partOf) > 1;
+    // "Unwatched" starts the episode over, at part 1.
+    const dropParts = patch.position !== undefined || unwatch;
+    const prevParts = dropParts && prev.meta && Number(prev.meta.partOf) > 1;
     const prevDuration = prevParts ? Number(prev.meta.partLen) || 0 : prev.duration;
     const keptDuration = patch.userData ? prevDuration || duration : duration || prevDuration || 0;
     const meta = patch.userData ? { ...patch.meta, ...prev.meta } : { ...prev.meta, ...patch.meta };
     // A Jellyfin app counts in the file it plays: the split-episode notes of the old row are void.
-    if (patch.position !== undefined) for (const k of ['part', 'partOf', 'partAt', 'partLen', 'partEp']) delete meta[k];
+    if (dropParts) for (const k of ['part', 'partOf', 'partAt', 'partLen', 'partEp']) delete meta[k];
     let position = requestedPosition;
     if (patch.position === undefined) {
       position = unwatch ? 0 : (patch.watched && keptDuration) || prev.position || 0;

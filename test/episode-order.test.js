@@ -649,6 +649,15 @@ test('two-file episode, player: part 2 is queued, saved and resumed; a whole fil
   S.playing = { ...S.playing, tracks: { duration: 2600 } };
   f.queueNextEpisodePart();
   assert.equal(S.nextEp.item.key, 'tmdb:tv:77:s3e5');
+  // The same on the last episode of a show: there is nothing after it.
+  S.playing = { ...S.playing, tracks: { duration: 1320 } };
+  S.nextEp = null;
+  f.queueNextEpisodePart();
+  assert.equal(S.nextEp.item._part, 2);
+  S.playing = { ...S.playing, tracks: { duration: 2600 } };
+  f.queueNextEpisodePart();
+  assert.equal(S.nextEp, null);
+  S.nextEp = { item: { key: 'tmdb:tv:77:s3e5' } };
   S.playing = { ...S.playing, tracks: { duration: 1320 } };
   f.queueNextEpisodePart();
   assert.match(S.nextEp.tag, /S03E04 · Part 2/);
@@ -700,7 +709,7 @@ test('two-file episode, player: part 2 is queued, saved and resumed; a whole fil
 function realSaver({ playing, row = null, pos }) {
   const ui = webSrc();
   const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'currentPlayerKind', 'catalogRuntimeSeconds', 'fileRuntimeSeconds', 'streamRuntimeSeconds', 'playingPartCount',
-    'splitPartSeconds', 'splitWatchPayload', 'nextEpisodePart', 'noteFileDuration', 'knownPlaybackSeconds', 'fetchPlayerTracks', 'saveMultiViewVodProgress'];
+    'splitPartSeconds', 'splitWatchPayload', 'loadMultiViewPartLength', 'nextEpisodePart', 'noteFileDuration', 'knownPlaybackSeconds', 'fetchPlayerTracks', 'saveMultiViewVodProgress'];
   const key = 'tmdb:tv:77:s3e4', sent = [];
   const item = { key, type: 'episode', runtime: 44, resume: 0 };
   const p = { item, startedAt: 1, lastSaved: 0, ...playing };
@@ -742,6 +751,11 @@ test('two-file episode, saving: a row or listing with the whole hour never doubl
   await two.f.saveWatch(false);
   assert.deepEqual([two.sent[0].position, two.sent[0].duration], [1620, 2640]);
 
+  // The same on a native player, whose length starts as a copy of that hour (Neon, round 3).
+  const tv = realSaver({ playing: { splitPart: { index: 2, of: 2, runtimeMin: 44 }, tracks: null, duration: 2640, nativeDuration: 2640, usingNative: true, startedAt: 1 }, row: old, pos: 300 });
+  await tv.f.saveWatch(false);
+  assert.deepEqual([tv.sent[0].position, tv.sent[0].duration, tv.sent[0].meta.partLen], [1620, 2640, 1320]);
+  assert.match(webSrc(), /duration: splitHour > 0 && knownDuration > splitHour \* 0\.62 \? 0 : knownDuration/);
   // A file with the whole hour stays a normal row.
   const whole = realSaver({ playing: { splitPart: HALF, tracksUrl: '/t', tracks: null, duration: 0 }, pos: 1500 });
   whole.S.probe = { duration: 2600 };
@@ -751,7 +765,7 @@ test('two-file episode, saving: a row or listing with the whole hour never doubl
   assert.ok(whole.sent[0].duration >= 2600 && whole.sent[0].duration <= 2640);
 });
 
-test('two-file episode, Multiview: the saved row counts on the whole hour there too', () => {
+test('two-file episode, Multiview: the saved row counts on the whole hour there too', async () => {
   const t = realSaver({ playing: { splitPart: HALF, tracks: null, duration: 500 }, pos: 480 });
   t.f.saveMultiViewVodProgress(0);
   assert.equal(t.sent.length, 0, 'length not known: nothing is saved as watched');
@@ -764,6 +778,23 @@ test('two-file episode, Multiview: the saved row counts on the whole hour there 
   t.S.pos = 1319;
   t.f.saveMultiViewVodProgress(0);
   assert.deepEqual([t.sent[1].position, t.sent[1].watched, t.sent[1].meta.part], [1320, false, 2]);
+  // Part 2 whose probe has no length: no division by zero, nothing marked watched.
+  const two = realSaver({ playing: { splitPart: { index: 2, of: 2, runtimeMin: 44 }, tracks: {}, duration: 0 }, pos: 15 });
+  two.f.saveMultiViewVodProgress(0);
+  assert.deepEqual([two.sent[0].position, two.sent[0].duration, two.sent[0].watched], [1335, 2640, false]);
+  const blind = realSaver({ playing: { splitPart: { index: 2, of: 2, runtimeMin: 0 }, tracks: {}, duration: 0 }, pos: 15 });
+  blind.f.saveMultiViewVodProgress(0);
+  assert.equal(blind.sent[0].watched, false);
+  // Opened from the player before the length was known, and when the probe fails.
+  t.S.probe = { duration: 1320 };
+  const slot = { splitPart: HALF, tracks: null };
+  t.f.loadMultiViewPartLength(slot, '/t');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(slot.tracks.duration, 1320);
+  const none = { splitPart: HALF, tracks: null };
+  t.f.loadMultiViewPartLength(none, '');
+  assert.deepEqual(none.tracks, {});
+  for (const fn of ['playMultiViewVodItem', 'playMultiViewExistingVodFromPlayer']) assert.match(grabFrom(webSrc(), fn), /loadMultiViewPartLength\(slot, /);
   assert.match(grabFrom(webSrc(), 'playMultiViewVodItem'), /slot\.splitPart = \(mount && mount\.splitPart\) \|\| null;/);
 });
 
@@ -776,7 +807,7 @@ test('two-file episode: another copy, the library file, and another device keep 
   assert.match(ui, /p\.splitPart = r\.splitPart \|\| null;/);
   // Your own library file is the whole episode or part 1, never part 2.
   const key = 'tmdb:tv:77:s3e4', S = { watchMap: {}, localMap: { [key]: { streamUrl: '/l' } } };
-  const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'episodePartItem', 'resumePositionForItem', 'resolvePlaybackResume', 'localPlaybackForItem', 'localTitleHasPlayback', 'hasPinnedNonLocalResume', 'remoteVodItemPayload'];
+  const names = ['watchLooksFinished', 'savedEpisodePart', 'watchRowInFile', 'episodePartItem', 'resumePositionForItem', 'libraryFileItem', 'resolvePlaybackResume', 'localPlaybackForItem', 'localTitleHasPlayback', 'hasPinnedNonLocalResume', 'remoteVodItemPayload'];
   const f = new Function('S', 'localCopiesForTmdbKey', 'qualityRankForItem', 'shouldReplayResumePin', 'episodeKeyParts', `${names.map((n) => grabFrom(ui, n)).join('\n')}\nreturn { ${names.join(', ')} };`)(
     S, () => [], () => 3, () => false, () => null);
   const row = { key, position: 1920, duration: 2640, watched: false, meta: { part: 2, partOf: 2, partAt: 600, partLen: 1320, partEp: 5 } };
@@ -786,6 +817,12 @@ test('two-file episode: another copy, the library file, and another device keep 
   S.watchMap[key] = row;
   const two = f.resolvePlaybackResume(card);
   assert.deepEqual([two._part, two.resume, two._local, f.localPlaybackForItem(two), f.localTitleHasPlayback(two)], [2, 600, undefined, null, false]);
+  // Opened from the library page itself: that file plays, from its start.
+  const opened = f.resolvePlaybackResume(f.libraryFileItem(card));
+  assert.deepEqual([opened.resume, opened._local], [0, card._local]);
+  assert.match(grabFrom(ui, 'playLocal'), /it = libraryFileItem\(it\);\r?\n  it = enrichLibraryEpisodeContext\(resolvePlaybackResume\(it\)\);/);
+  assert.match(ui, /_part: r\.splitPart\.index \+ 1, [^\n]+ resume: 0, _sentPart: undefined,/);
+  assert.match(srv, /const dropParts = patch\.position !== undefined \|\| unwatch;/);
   S.watchMap = {};
   assert.ok(f.localPlaybackForItem(card) && f.localTitleHasPlayback(card));
   // Send to TV: the part and its own second arrive, and win over that TV's older row.
