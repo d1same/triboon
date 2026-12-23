@@ -36,6 +36,7 @@ const {
 } = require('./scoring');
 const { TmdbProxy } = require('./tmdb');
 const episodeOrder = require('./episode-order');
+const { episodeInfo } = require('./nzb');
 const { normChName: normalizeXmltvChannelName, decodeXmltvPayload, parseXmltvInWorker, shutdownXmltvWorkers } = require('./xmltv');
 const { AudibleProxy } = require('./audible');
 const pubaudio = require('./pubaudio');
@@ -6970,6 +6971,8 @@ function selectEpisodePart(src, query = null) {
 function playSplitPart(src, candidate = null) {
   if (!src) return undefined;
   const index = src.episodePartIndex || 1;
+  // "S04E01E02" holds the whole hour, whatever TMDB says about its length.
+  if (candidate && episodeInfo(candidate.name, Number(src.releaseSeason || src.season), releaseEpisodeOf(src)).multiple) return undefined;
   if (Array.isArray(src.episodeParts)) {
     if (!(Number(src.wholeRuntimeMin) > 0)) return undefined;
     return { index, of: src.episodeParts.length, runtimeMin: Number(src.wholeRuntimeMin), nextEp: src.episodeParts[index] };
@@ -7093,7 +7096,8 @@ function normalizeCatalogMediaType(mediaType, season, ep) {
   return 'movie';
 }
 async function catalogFactsFor(year, tmdbId, mediaType, season, ep) {
-  const out = { year: parseCatalogYear(year) ? year : undefined, akaTitles: [], otherYears: [], articleSiblings: [], episodeTitle: '', otherEpisodeTitles: [], runtimeMin: 0, originCountry: '', earliestReleaseDate: '', tmdbStatus: '' };
+  const out = { year: parseCatalogYear(year) ? year : undefined, akaTitles: [], otherYears: [], articleSiblings: [], episodeTitle: '', otherEpisodeTitles: [], runtimeMin: 0, originCountry: '', earliestReleaseDate: '', tmdbStatus: '',
+    releaseEpisodes: undefined, wholeRuntimeMin: 0, hourLongMin: 0 }; // always set: a request body must not bring its own
   const id = parseInt(tmdbId, 10);
   if (!id || !settings.get().tmdbKey) return out;
   const type = normalizeCatalogMediaType(mediaType, season, ep);
@@ -8003,12 +8007,14 @@ function canonicalLocalWatchKey(key, meta, { trustPosition = false } = {}) {
     return libraryWatchKeyOf(item) || key;
   } catch { return key; }
 }
-// A saved position counts within its own file. For an episode split into parts, this is the share of
-// the whole episode, so the end of part 1 is 50% on Trakt and not a finished episode.
-function wholeEpisodeFraction(row) {
-  const frac = row && row.duration > 0 ? Math.max(0, Math.min(1, (row.position || 0) / row.duration)) : 0;
-  const part = Number(row && row.meta && row.meta.part), of = Number(row && row.meta && row.meta.partOf);
-  return Number.isInteger(part) && Number.isInteger(of) && of > 1 && part >= 1 && part <= of ? (part - 1 + frac) / of : frac;
+// A split episode saves its position on the whole hour (half way = the start of part 2), with the
+// second inside the part's own file in meta. Players that do not know parts only ever open part 1:
+// give them its own minutes, and nothing to resume once part 2 is next.
+function partlessWatchRow(row) {
+  const m = row && row.meta, part = Number(m && m.part);
+  if (!row || row.watched || !(part >= 1) || !(Number(m.partOf) > 1)) return row;
+  if (part === 1) return { ...row, duration: Number(m.partLen) || row.duration };
+  return { ...row, position: 0, duration: 0 };
 }
 function clientWatchMeta(meta) {
   const out = { ...(meta && typeof meta === 'object' ? meta : {}) };
@@ -8799,7 +8805,7 @@ function watchRowsForProfilesFromAll(all, uid, profileIds) {
     const key = rest.slice(sep + 1);
     const prev = rows.get(key);
     if (!prev || (value.updatedAt || 0) >= (prev.updatedAt || 0)) {
-      rows.set(key, { key, _profile: profile, ...value });
+      rows.set(key, partlessWatchRow({ key, _profile: profile, ...value })); // Jellyfin apps
     }
   }
   return [...rows.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -8810,7 +8816,7 @@ function watchRowForKeyFromProfiles(all, uid, profileIds, key) {
     const row = all && all[`${uid}:${profile}:${key}`];
     if (row && (!best || (row.updatedAt || 0) >= (best.updatedAt || 0))) best = row;
   }
-  return best;
+  return partlessWatchRow(best); // Jellyfin apps
 }
 function jellyfinWatchStoreProfile(user, key, all) {
   const ids = jellyfinWatchProfileIds(user);
@@ -13981,7 +13987,8 @@ Object.assign(H, {
     if (!profilePinAccessOk(ctx, profile)) return send(ctx.res, 403, { error: 'profile pin required' });
     const all = await store.readAsync('watch', {});
     if (store.readFailed('watch')) return send(ctx.res, 503, { error: 'watch history temporarily unavailable' });
-    send(ctx.res, 200, watchRowsForProfileFromAll(all, ctx.user.id, profile));
+    const rows = watchRowsForProfileFromAll(all, ctx.user.id, profile);
+    send(ctx.res, 200, ctx.url.searchParams.get('parts') === '1' ? rows : rows.map(partlessWatchRow));
   },
 
   watchNext: async (ctx) => {
@@ -14189,7 +14196,7 @@ Object.assign(H, {
     // through /sync/history instead. traktExportedAt is stamped by Trakt's onDelivered hook
     // ONLY once Trakt actually accepts the request AND only for the matching row revision (8th Audit).
     if (trakt.status(ctx.user.id).linked && Trakt.itemFor(b.key)) {
-      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, wholeEpisodeFraction(b) * 100, !!b.watched, { rowUpdatedAt: savedStamp, profile });
+      if (b.duration > 0) trakt.scrobble(ctx.user.id, b.key, ((b.position || 0) / b.duration) * 100, !!b.watched, { rowUpdatedAt: savedStamp, profile });
       else if (b.watched) trakt.history(ctx.user.id, b.key, true, { rowUpdatedAt: savedStamp, profile });
       if (b.watched === false && b.unwatch) trakt.history(ctx.user.id, b.key, false, { profile });
     }
@@ -19759,6 +19766,8 @@ function jellyfinWatchSave(ctx, key, patch) {
     // newer title, duration or playback fields with an old snapshot.
     const keptDuration = patch.userData ? prev.duration || duration : duration || prev.duration || 0;
     const meta = patch.userData ? { ...patch.meta, ...prev.meta } : { ...prev.meta, ...patch.meta };
+    // A Jellyfin app counts in the file it plays: the split-episode notes of the old row are void.
+    if (patch.position !== undefined) for (const k of ['part', 'partOf', 'partAt', 'partLen', 'partEp']) delete meta[k];
     let position = requestedPosition;
     if (patch.position === undefined) {
       position = unwatch ? 0 : (patch.watched && keptDuration) || prev.position || 0;

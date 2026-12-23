@@ -4434,7 +4434,8 @@ class Pipeline {
     // An hour-long TMDB episode that releases post as two files (Friends "The One with the Proposal").
     // One name with the full title and "1" proves it. Part 2 must carry the title too: an untitled file
     // with the next number could be the next episode.
-    const isPart2 = Number(policy.hourLongMin) > 0 && Number(policy.episodePartIndex) > 1;
+    const laterPart = Number(policy.episodePartIndex) > 1;
+    const isPart2 = Number(policy.hourLongMin) > 0 && laterPart;
     const numbered = (r) => { const info = episodeInfo(r && r.name, Number(params.season), Number(params.ep)); return info.matched && !info.multiple; };
     const twoFiles = Number(policy.hourLongMin) > 0 && (isPart2 ? confirmed
       : results.some((r) => numbered(r) && episodeOrder.namesFirstPart(r.name, policy.episodeTitle)));
@@ -4487,7 +4488,8 @@ class Pipeline {
     if (evidence) {
       const tried = new Set([Number(origParams.ep)]);
       let at = Number(origParams.ep);
-      let step = evidence;
+      // A later part has a known number; following the names would lead back to part 1.
+      let step = laterPart ? null : evidence;
       for (let hop = 0; hop < 4 && step; hop++) {
         const next = at + step.delta;
         if (!Number.isInteger(next) || next < 1 || tried.has(next)) break;

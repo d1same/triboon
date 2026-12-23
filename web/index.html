@@ -11100,7 +11100,7 @@ async function loadWatchState(force) {
     const profileParam = owner.profileId ? '?profile=' + encodeURIComponent(owner.profileId) : '';
     S._watchInflightCount = (S._watchInflightCount || 0) + 1;
     let rows;
-    try { rows = await api('/api/watch' + profileParam); }
+    try { rows = await api('/api/watch' + profileParam + (profileParam ? '&' : '?') + 'parts=1'); }
     finally { S._watchInflightCount = Math.max(0, (S._watchInflightCount || 1) - 1); }
     if (!Array.isArray(rows)) throw new Error('Invalid watch response');
     if (!owner.same() || watchCacheKey() !== key) return [];
@@ -11634,7 +11634,7 @@ function buildCwItems(cw) {
     _kind: w.meta._kind, q: w.meta.q, qualityRank: normalizeQualityRank(w.meta.qualityRank),
     poster: poster || procBackdrop(280, 320, 5),
     backdrop: backdrop || procBackdrop(280, 320, 5),
-    progress: w.duration ? watchRowFraction(w) : (w.traktPct || 0) / 100,
+    progress: w.duration ? w.position / w.duration : (w.traktPct || 0) / 100,
     resume: w.position, _traktPct: w.traktPct || 0, _cw: true, _cwSortAt: w.updatedAt || 0,
     _localKey: (w.meta && w.meta.localKey) || undefined, // the library copy the server noted
     };
@@ -13589,7 +13589,7 @@ function makeCard(it, poster, onFocus, gridPoster = false) {
       // detail-first quality stop.
       return resumeContinueWatching(it);
     }
-    if (isContinueWatchingItem(it) && ((+it.resume || 0) > 0 || savedEpisodePart(it) > 1)) { // part 2 waits at 0:00
+    if (isContinueWatchingItem(it) && (+it.resume || 0) > 0) {
       // A Continue Watching cover IS the resume: one press picks up where you left off — movies
       // match episodes, the hero Resume button, and the pre-cache warmed on focus. Details stay
       // one hold-OK (TV) / ⋯ (web) away on the card menu. Personal-library files play the disk
@@ -14015,6 +14015,7 @@ function traktResumeFractionForItem(it) {
   return pct > 2 ? Math.max(0, Math.min(0.96, pct / 100)) : 0;
 }
 function playbackRequestBody(it, picked = null, qRank = qualityRankForItem(it)) {
+  if (typeof episodePartItem === 'function') it = episodePartItem(it);
   const userPicked = !!(picked && (picked.name || picked.pickKey));
   const ids = sourceIdentityFor(it);
   // Resume replays the source that was actually playing (pinned in watch meta after ~30s of real
@@ -14083,7 +14084,7 @@ function playbackRequestBody(it, picked = null, qRank = qualityRankForItem(it)) 
   const resumeSec = +it.resume || 0;
   if (resumeSec > 0 && !userPicked) {
     const w = S.watchMap && it.key && S.watchMap[it.key];
-    const dur = +(w && w.duration) || +it.duration || 0;
+    const dur = (typeof watchRowInFile === 'function' ? watchRowInFile(w).duration : +(w && w.duration)) || +it.duration || 0;
     // Absolute seconds ride along even when the duration (and so resumeFrac) is unknown.
     body.resumeSeconds = Math.round(resumeSec);
     if (dur > 0) body.resumeFrac = Math.max(0, Math.min(0.98, resumeSec / dur));
@@ -14107,6 +14108,7 @@ function maybePrepareFocusedHomeCard() {
 }
 function playbackWarmKey(it, qRank) {
   if (!it) return '';
+  if (typeof episodePartItem === 'function') it = episodePartItem(it);
   const ids = sourceIdentityFor(it);
   const title = ids.imdbid || ids.tvdbid || it.tmdbId || it.key || '';
   const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}${it._part > 1 ? 'p' + it._part : ''}` : '';
@@ -14217,6 +14219,7 @@ function prepareIdentityIsStrong(it) {
 }
 function prepareTargetKey(it, qRank) {
   if (!it) return '';
+  if (typeof episodePartItem === 'function') it = episodePartItem(it);
   const ids = sourceIdentityFor(it);
   const ep = (ids.season != null && ids.ep != null) ? `s${ids.season}e${ids.ep}${it._part > 1 ? 'p' + it._part : ''}` : '';
   return `${it.tmdbId || it.key || queryFor(it) || ''}|${ep}|${qRank == null ? '' : qRank}`;
@@ -14925,6 +14928,7 @@ function qualityRankForItem(it) {
   return q || null;
 }
 function sourceSearchQuery(it, opts = {}) {
+  if (typeof episodePartItem === 'function') it = episodePartItem(it);
   const params = new URLSearchParams({ q: queryFor(it) });
   try { params.set('caps', JSON.stringify(clientCaps())); } catch {}
   const ids = sourceIdentityFor(it);
@@ -15073,20 +15077,33 @@ function savedEpisodePart(it) {
   const part = Number(w.meta && w.meta.part);
   return Number.isInteger(part) && part > 1 ? part : 1;
 }
-// The share of the whole episode a saved row stands for (part 2 at 0:00 is half way).
-function watchRowFraction(w) {
-  const frac = w && w.duration ? w.position / w.duration : 0;
-  const part = Number(w && w.meta && w.meta.part), of = Number(w && w.meta && w.meta.partOf);
-  return frac > 0 && part >= 1 && of > 1 && part <= of ? (part - 1 + Math.min(1, frac)) / of : frac;
+// A split episode's row counts on the whole hour, so bars, "watched" and Trakt need no special case.
+// This is the same row on the clock of the file that plays.
+function watchRowInFile(w) {
+  const m = (w && w.meta) || {}, part = Number(m.part);
+  if (!(part >= 1) || !(Number(m.partOf) > 1)) return { position: +(w && w.position) || 0, duration: +(w && w.duration) || 0 };
+  return { position: part > 1 ? +m.partAt || 0 : +w.position || 0, duration: +m.partLen || 0 };
+}
+// The item with the part its saved row stopped in. An item that already names its part keeps it.
+function episodePartItem(it) {
+  if (!it || it._part || it._startOver) return it;
+  const part = savedEpisodePart(it);
+  if (part < 2) return it;
+  const w = S.watchMap[it.key];
+  return { ...it, _part: part, _partEp: Number(w.meta.partEp) || 0, resume: watchRowInFile(w).position, _traktPct: 0 };
 }
 function resolvePlaybackResume(it) {
   if (!it || it.type === 'live') return it;
   if (it._startOver) return { ...it, resume: 0 };
-  const saved = typeof savedEpisodePart === 'function' ? savedEpisodePart(it) : 1;
-  const part = Number(it._part) || saved;
-  // Another part of the same episode is another file: the saved second means nothing in it.
-  if (part !== saved) return { ...it, _part: part, resume: 0, _traktPct: 0 };
-  if (part > 1) it = { ...it, _part: part, _partEp: it._partEp || Number(S.watchMap[it.key].meta.partEp) || 0, _traktPct: 0 };
+  if (typeof episodePartItem === 'function') {
+    it = episodePartItem(it);
+    if (it._part) {
+      const saved = savedEpisodePart(it);
+      // Another part of the same episode is another file: the saved second means nothing in it.
+      if (it._part !== saved) return { ...it, resume: 0, _traktPct: 0 };
+      if (saved > 1) return { ...it, resume: watchRowInFile(S.watchMap[it.key]).position, _traktPct: 0 };
+    }
+  }
   const pos = resumePositionForItem(it);
   return pos > 0 ? { ...it, resume: pos } : it;
 }
@@ -16593,7 +16610,7 @@ async function openSeasonEpisodes(show, seasonNumber, opts = {}) {
     (season.episodes || []).forEach((ep) => {
       const item = epItemOf(show, season, ep);
       const w = (S.watchMap || {})[item.key];
-      const progress = w && w.duration ? Math.min(1, watchRowFraction(w)) : 0;
+      const progress = w && w.duration ? Math.min(1, w.position / w.duration) : 0;
       const card = document.createElement('button');
       card.className = 'epCard focusable';
       card.dataset.season = String(seasonNumber);
@@ -16775,7 +16792,7 @@ function openLocalShowSeasonEpisodes(show, seasonNumber, opts = {}) {
   eps.forEach((ep) => {
     const item = localEpisodeItemOf(show, ep);
     const w = (S.watchMap || {})[item.key];
-    const progress = w && w.duration ? Math.min(1, watchRowFraction(w)) : 0;
+    const progress = w && w.duration ? Math.min(1, w.position / w.duration) : 0;
     const card = document.createElement('button');
     card.className = 'epCard focusable';
     card.dataset.season = String(seasonNumber);
@@ -20296,6 +20313,7 @@ function setVideoSleep(min) {
 }
 
 async function openPlayer(it, mount, opts = {}) {
+  if (mount && mount.splitPart && !it._part) it = { ...it, _part: 1 }; // reopening this file must not jump to part 2
   hideToast();
   resetSkipChapterUi();
   rememberPlayerReturn();
@@ -20315,7 +20333,7 @@ async function openPlayer(it, mount, opts = {}) {
   $('pSrc').textContent = it.type === 'live' ? '' : (playerMeta.subline || '');
   $('pHealth').innerHTML = ''; // verified/container chips stay off the clock; warnings paint later
   const watchRow = it && it.key && S.watchMap ? S.watchMap[it.key] : null;
-  const knownDuration = Math.max(0, Number(it.duration || (watchRow && watchRow.duration) || 0) || 0);
+  const knownDuration = Math.max(0, Number(it.duration || (watchRow && (typeof watchRowInFile === 'function' ? watchRowInFile(watchRow).duration : watchRow.duration)) || 0) || 0);
   S.playing = {
     sessionId: mount.sessionId, streamUrl: mount.streamUrl, remuxUrl: mount.remuxUrl,
     transcodeUrl: mount.transcodeUrl, hlsUrl: mount.hlsUrl, encoder: mount.encoder,
@@ -21838,7 +21856,16 @@ function catalogRuntimeSeconds(item) {
 // The listed runtime of the FILE that plays. TMDB lists the whole hour for an episode released as two
 // files, and a 22 minute part 1 measured against 45 minutes looked like a broken stub.
 function fileRuntimeSeconds(p) {
-  return catalogRuntimeSeconds(p && p.item) / ((p && p.splitPart && p.splitPart.of) || 1);
+  return catalogRuntimeSeconds(p && p.item) / playingPartCount(p);
+}
+// In how many files this episode comes, or 1. Part 1 counts as a part only when the file's real length
+// (never a remux's length-so-far) says so: a 42 minute file in a 60 minute slot is the whole episode.
+function playingPartCount(p) {
+  const sp = p && p.splitPart;
+  if (!sp || !(sp.of > 1)) return 1;
+  if (sp.index > 1) return sp.of;
+  const sec = streamRuntimeSeconds(p).sec;
+  return sec > 0 && sp.runtimeMin > 0 && sec < sp.runtimeMin * 60 * 0.62 ? sp.of : 1;
 }
 // Seek-bar duration can be TMDB-padded so remux-so-far does not look like 100%.
 // Up Next must use the file clock, or a 42-minute episode in a 60-minute slot
@@ -22678,7 +22705,7 @@ function isGenuineEpisodeEof(p, pos, dur) {
   const t = Math.max(0, Number(pos) || Number(p.nativePos) || 0);
   const resume = Math.max(0, Number(p.item && p.item.resume) || Number(p.startOffset) || 0);
   if (resume > 30 && d > 0 && d + 8 < resume) return false;
-  const catalogSec = Math.max(0, (Number(p.item && p.item.runtime) || 0) * 60) / ((p.splitPart && p.splitPart.of) || 1);
+  const catalogSec = Math.max(0, (Number(p.item && p.item.runtime) || 0) * 60) / (p.splitPart ? playingPartCount(p) : 1);
   const knownLonger = Math.max(catalogSec, Number(p._lastKnownDuration) || 0);
   // TMDB runtimes are rounded (22/30/45/60). The file is the episode unless it is
   // a stub — much shorter than the listing, like a 12-min replacement of a 22-min show.
@@ -24159,23 +24186,22 @@ async function prepNextEpisodeJob(it) {
     // leaves a LIVE mount that play() joins even after the 60s search cache expires.
   } catch {}
 }
-// The part to play after this file, or 0. A file that already holds the whole hour has none, so the
-// real length decides: near the listed runtime it is the whole episode, whatever its name says.
+// The part to play after this file, or 0. A file that already holds the whole hour has none.
 function nextEpisodePart(p) {
   const sp = p && p.splitPart;
   if (!sp || !(sp.index < sp.of) || !p.item || p.item.type !== 'episode') return 0;
-  if (sp.index === 1) {
-    const sec = Number(p.tracks && p.tracks.duration) || playingFileSeconds(p, totalDuration());
-    if (!(sec > 0) || !(sp.runtimeMin > 0) || sec >= sp.runtimeMin * 60 * 0.75) return 0;
-  }
-  return sp.index + 1;
+  return playingPartCount(p) > 1 ? sp.index + 1 : 0;
 }
 // Part 2 of this episode comes before the next episode, for Up Next, autoplay and the Next button.
 function queueNextEpisodePart() {
   const p = S.playing;
   const part = nextEpisodePart(p);
-  if (!part) return;
   const cur = S.nextEp && S.nextEp.item;
+  if (!part) {
+    // Another file of this episode took over and holds the whole hour: back to the next episode.
+    if (p && p.item && cur && cur.key === p.item.key && cur._part > 1 && S.nextEp.after) { S.nextEp = S.nextEp.after; S.nextEpPrepared = false; }
+    return;
+  }
   if (cur && cur.key === p.item.key && cur._part === part) return;
   const { resume: _r, _startOver: _s, _preparedAt: _w, _local: _l, _localLookupPromise: _j, ...base } = p.item;
   const code = episodeCodeMeta(p.item);
@@ -24185,6 +24211,7 @@ function queueNextEpisodePart() {
     still: p.item.backdrop || p.item.poster,
     epName: `Part ${part}`,
     tag: [code, `Part ${part}`].filter(Boolean).join(' · '),
+    after: cur && cur.key !== p.item.key ? S.nextEp : null,
   };
   S.nextEpPrepared = false;
   updateNextEpisodeButton();
@@ -24908,7 +24935,7 @@ async function saveWatch(final, opts = {}) {
   const cachedRow = (p.item && p.item.key && S.watchMap) ? S.watchMap[p.item.key] : null;
   let d = totalDuration();
   if (forcePin && !(d > 0) && cachedRow && Number(cachedRow.duration) > 0) {
-    d = Number(cachedRow.duration);
+    d = typeof watchRowInFile === 'function' ? watchRowInFile(cachedRow).duration : Number(cachedRow.duration);
   }
   const meta = wlMeta(p.item);
   // Pause always checkpoints. Do not treat "position / remux-so-far duration" as watched —
@@ -24919,7 +24946,7 @@ async function saveWatch(final, opts = {}) {
   const watched = opts && opts.watched != null ? !!opts.watched : (nearEnd || !!(p && p._ended));
   // One movie/episode owns one clock. A 4K→1080 hop (or any remount) can report 0:00
   // before the seek lands. Writing that would give 1080 its own resume point and wipe 4K.
-  const cachedResume = Number(cachedRow && cachedRow.position) || 0;
+  const cachedResume = (typeof watchRowInFile === 'function' ? watchRowInFile(cachedRow).position : Number(cachedRow && cachedRow.position)) || 0;
   const resumeAt = forcePin
     ? Math.max(Number(p.item && p.item.resume) || 0, cachedResume)
     : (Number(p.item && p.item.resume) || 0);
@@ -24960,19 +24987,13 @@ async function saveWatch(final, opts = {}) {
     watched, profile: S.profile ? S.profile.id : undefined,
     meta, // episodes resume + reopen
   };
-  const partAfter = typeof nextEpisodePart === 'function' ? nextEpisodePart(p) : 0;
-  if (partAfter || (p.splitPart && p.splitPart.index > 1)) {
-    meta.part = p.splitPart.index;
-    meta.partOf = p.splitPart.of;
-    if (p.item._part > 1 && p.item._partEp) meta.partEp = p.item._partEp;
-  }
-  // The end of part 1 is not the end of the episode: save "half way, part 2 is next", so Continue
-  // Watching offers part 2 and nothing marks the episode watched.
-  if (partAfter && (watched || (d > 0 && pos / d > 0.92))) {
-    meta.part = partAfter;
-    meta.partEp = p.splitPart.nextEp || undefined;
-    delete meta.source; // that pin is part 1's file
-    payload = { ...payload, position: 0, duration: 0, watched: false, traktPct: Math.round(100 * (partAfter - 1) / p.splitPart.of) };
+  if (p.splitPart && playingPartCount(p) > 1 && d > 0) {
+    // One row for the whole hour. The end of part 1 is half way: Continue Watching offers part 2.
+    const next = watched || pos / d > 0.92 ? nextEpisodePart(p) : 0;
+    const part = next || p.splitPart.index, at = next ? 0 : Math.floor(pos);
+    Object.assign(meta, { part, partOf: p.splitPart.of, partAt: at, partLen: Math.floor(d), partEp: (next ? p.splitPart.nextEp : p.item._partEp) || undefined });
+    if (next) delete meta.source; // that pin is part 1's file
+    payload = { ...payload, position: Math.floor((part - 1) * d) + at, duration: Math.floor(p.splitPart.of * d), watched: watched && !next };
   }
   // The library copy behind a catalog key: the server checks it and notes the file (3.4.16).
   if (p.item._localKey && p.item._localKey !== payload.key) payload.localKey = p.item._localKey;
@@ -25004,7 +25025,6 @@ async function saveWatch(final, opts = {}) {
   upsertWatchCache({
     key: payload.key, position: payload.position, duration: payload.duration,
     watched: payload.watched, meta: payload.meta, updatedAt: Date.now(),
-    ...(payload.traktPct ? { traktPct: payload.traktPct } : {}),
   }, write);
   S._homeWatchDirty = true;
   if (typeof paintHomeWatchNow === 'function') paintHomeWatchNow();

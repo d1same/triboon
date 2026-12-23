@@ -226,7 +226,8 @@ function namesFirstPart(name, tmdbTitle) {
   const after = words(name).split(/ (?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3}) /)[1] || '';
   const title = [];
   for (const w of after.split(' ')) { if (STOP_FOR_PART.test(w)) break; title.push(w); }
-  return title.length > 1 && /^(?:1|i)$/.test(title[title.length - 1]);
+  // "Pilot.5.1.1080p": that 1 belongs to the sound (2.1, 5.1, 7.1).
+  return title.length > 1 && /^(?:1|i)$/.test(title[title.length - 1]) && !/^[257]$/.test(title[title.length - 2]);
 }
 // The listed minutes of an episode TMDB counts once although it runs about twice as long as the rest of
 // its season (an hour-long special), or 0.
