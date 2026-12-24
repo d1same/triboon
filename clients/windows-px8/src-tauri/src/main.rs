@@ -206,6 +206,15 @@ fn server_info_is_triboon(body: &[u8]) -> bool {
     version_ok && object.get("needsSetup").is_some_and(|v| v.is_boolean())
 }
 
+/// The code in curl's "(22) The requested URL returned error: 502". The connect screen tells a
+/// server that is still starting behind a proxy apart from one that does not answer at all.
+fn curl_http_status(stderr: &[u8]) -> Option<u16> {
+    let text = String::from_utf8_lossy(stderr);
+    let after = text.split("returned error:").nth(1)?.trim_start();
+    let code: String = after.chars().take_while(char::is_ascii_digit).collect();
+    code.parse().ok().filter(|code| (100..600).contains(code))
+}
+
 #[cfg(target_os = "windows")]
 fn validate_server_reachable(server: &str) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -234,6 +243,9 @@ fn validate_server_reachable(server: &str) -> Result<(), String> {
         .output()
         .map_err(|_| "Windows curl is unavailable; could not verify the server".to_string())?;
     if !output.status.success() {
+        if let Some(status) = curl_http_status(&output.stderr) {
+            return Err(format!("Triboon server answered HTTP {status}"));
+        }
         return Err("Triboon server is unreachable or rejected /api/server".into());
     }
     if !server_info_is_triboon(&output.stdout) {
@@ -648,6 +660,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_http_status_reads_only_http_errors() {
+        assert_eq!(
+            curl_http_status(b"curl: (22) The requested URL returned error: 502\r\n"),
+            Some(502)
+        );
+        assert_eq!(
+            curl_http_status(b"curl: (22) The requested URL returned error: 404 Not Found"),
+            Some(404)
+        );
+        assert_eq!(
+            curl_http_status(b"curl: (7) Failed to connect to 127.0.0.1 port 7777"),
+            None
+        );
+        assert_eq!(curl_http_status(b""), None);
+    }
 
     #[test]
     fn bridge_init_script_is_guarded_by_the_saved_origin() {

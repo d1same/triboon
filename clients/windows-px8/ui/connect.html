@@ -6,6 +6,8 @@
   <meta name="color-scheme" content="dark">
   <title>Connect to Triboon</title>
   <style>
+    @font-face { font-family:"Sora"; font-weight:100 900; font-display:swap; src:url("fonts/Sora.woff2") format("woff2"); }
+    @font-face { font-family:"Albert Sans"; font-weight:100 900; font-display:swap; src:url("fonts/AlbertSans.woff2") format("woff2"); }
     :root {
       --ink:#09070e; --surface:#171120; --raise:#241a32; --text:#f5f1f8; --muted:#aa9fb6;
       --coral:#fb8b3c; --magenta:#c13bd6; --good:#67e8a4; --bad:#ff9595; --line:rgba(255,255,255,.12);
@@ -74,6 +76,7 @@
       <div class="note"><span class="dot"></span><span>The player reports <b>GPU active</b> only when libmpv confirms hardware decoding for the current video.</span></div>
     </div>
   </main>
+  <script src="connection-screen.js"></script>
   <script>
     (function () {
       'use strict';
@@ -111,8 +114,38 @@
         return null;
       }
 
+      // Set while the saved server reopens by itself; a failure then belongs on the connection
+      // screen, not on the address form.
+      let reopening = false;
+
+      function httpStatus(err) {
+        const match = /\bHTTP (\d{3})\b/.exec(String((err && (err.message || err)) || ''));
+        return match ? Number(match[1]) : 0;
+      }
+
+      function showConnectionScreen(server, status) {
+        window.TriboonConnection.show({
+          status,
+          device: 'computer',
+          // A successful connect navigates this window, so it is the check and the way in at once.
+          probe: (done) => transport()('connect', { server }).then(() => {}, (err) => {
+            const code = httpStatus(err);
+            done(window.TriboonConnection.serverIsAway(code) ? code : 0);
+          }),
+          onAnswered: () => {},
+          onChange: (screen) => {
+            screen.close();
+            setStatus('');
+            button.disabled = false;
+            input.focus();
+          },
+        });
+      }
+
       async function connect(event) {
         event.preventDefault();
+        const wasReopening = reopening;
+        reopening = false;
         const server = normalizeServer(input.value);
         if (!server) {
           setStatus('Enter an HTTP or HTTPS address without a path, username, or password.', 'error');
@@ -135,6 +168,10 @@
             setStatus('Server is reachable. Open this page in the Triboon Windows app to connect.', 'success');
           }
         } catch (err) {
+          if (wasReopening && window.TriboonConnection.serverIsAway(httpStatus(err))) {
+            showConnectionScreen(server, httpStatus(err));
+            return;
+          }
           const detail = String((err && (err.message || err)) || '').replace(/https?:\/\/\S+/gi, '').trim().slice(0, 140);
           setStatus(detail || 'Could not open that server. Check the address, port, and that Triboon is running.', 'error');
           button.disabled = false;
@@ -149,6 +186,7 @@
           if (!server) return;
           input.value = String(server);
           setStatus('Reconnecting to your Triboon server...');
+          reopening = true;
           form.requestSubmit();
         }).catch(() => {});
       }
