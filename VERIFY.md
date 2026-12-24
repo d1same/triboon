@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.10 on 2026-12-24** · build **527** · connection screens on every client · follows [3.8.9](https://github.com/d1same/triboon/releases/tag/v3.8.9) (build 526). Google Play 3.8.7 (build 524) was still in review on 2026-12-24: it is the first Production release, and each new submission cancels the one in review. Apple TV 3.8.8 (build 525) was submitted to App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-24 evidence](#latest-evidence).
+**Release 3.8.11 on 2026-12-24** · build **528** · iPhone and Apple TV accept http servers outside the home after a warning · follows [3.8.10](https://github.com/d1same/triboon/releases/tag/v3.8.10) (build 527). Google Play 3.8.7 (build 524) was still in review on 2026-12-24: it is the first Production release, and each new submission cancels the one in review. Apple TV 3.8.8 (build 525) was submitted to App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-24 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -172,12 +172,13 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
-2026-12-24, unreleased: iPhone and Apple TV accept http servers outside the home
+2026-12-24, release 3.8.11 (Android and Apple build 528): iPhone and Apple TV accept http servers outside the home
+- Windows `npm.cmd run verify:full` exited 0 in one run on `037949d`. **1,936/1,936 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261224-182819.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,936/1,936 passed**. Only the Apple apps and version numbers changed since 3.8.10.
 - Owner decision. It reverses the 3.7.0 restriction in `Info.plist`. A probe app on an iOS 27.2 simulator showed that `NSAllowsArbitraryLoads` has no effect while `NSAllowsLocalNetworking` is present, so it now stands alone. Before, http worked only for private addresses and `.local` names.
 - An address typed without a scheme tries https first. Plain http outside the home needs a yes before it is saved. A typed https address never becomes http. Private addresses connect as before.
 - 51/51 `TriboonCore` tests and 32/32 Apple client and release contract tests passed. Both apps built.
 - UI tests on iPhone 18 Pro and Apple TV 4K simulators passed on both: warning, cancel, cancel saves nothing, connect, sign-in, relaunch without a second question, a private address without a warning, and https first with a test certificate. A request log showed 1080p video streaming over the http name. The saved position reached 16 s on Apple TV and 35 s on iPhone. Screenshots do not capture the picture.
-- An independent review found no credential leak and six smaller faults: unusual host spellings, a connection check that could follow a redirect to plain http, and an unclear error when another website answers. All were fixed. The stricter test then found that `010.0.0.1` counted as private. That was fixed too. The redirect fix was checked against a local server that redirects. A second review found no blocking defects. Its suggestion to look for https again when a saved http name is typed was added, and all UI tests then passed again on both simulators.
+- An independent review found no credential leak and six smaller faults: unusual host spellings, a connection check that could follow a redirect to plain http, and an unclear error when another website answers. All were fixed. The stricter test then found that `010.0.0.1` counted as private. That was fixed too. The redirect fix was checked against a local server that redirects. A second review found no blocking defects. Its suggestion to look for https again when a saved http name is typed was added, and all UI tests then passed again on both simulators. A third review of the release commit found no blocking defects.
 - Not tested: physical Apple devices, a real server over the internet, Tailscale, subtitles and Live TV over the http name, and App Review.
 
 2026-12-24, release 3.8.10 (Android and Apple build 527)
