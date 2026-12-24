@@ -790,6 +790,35 @@ test('two-file episode: the length request is repeated when it fails, and never 
   assert.ok(job);
 });
 
+test('two-file episode, subtitles: part 2 starts its own subtitle, not the version picked for part 1', () => {
+  const ui = webSrc();
+  const at = ui.indexOf('function subChoiceKey(');
+  const block = ui.slice(at, ui.indexOf('function loadSubShift(', at));
+  const box = new Map();
+  const localStorage = { getItem: (k) => (box.has(k) ? box.get(k) : null), setItem: (k, v) => box.set(k, String(v)), removeItem: (k) => box.delete(k) };
+  const S = { profile: { id: 'p1' } };
+  const f = new Function('S', 'localStorage', 'cleanSubtitleLabel', `${block}\nreturn { loadSubChoice, loadSubChoiceLabel, saveSubChoice };`)(S, localStorage, (x) => x);
+  const item = { key: 'tmdb:tv:77:s3e4' };
+  const on = (part) => { S.playing = { item: part ? { ...item, _part: part } : item }; };
+  // The list of part 2 holds other files. Asking it for part 1's version is refused, and nothing shows.
+  on(0); f.saveSubChoice('os:en:1234', 'WEB-DL');
+  on(2); assert.equal(f.loadSubChoice(), 'os:en', 'the language is kept, the version is picked for this half');
+  assert.equal(f.loadSubChoiceLabel(), '');
+  // A pick made in part 2 stays there and does not replace the one of part 1.
+  f.saveSubChoice('os:en:5678', 'BluRay');
+  assert.equal(f.loadSubChoice(), 'os:en:5678');
+  assert.equal(f.loadSubChoiceLabel(), 'BluRay');
+  on(1); assert.equal(f.loadSubChoice(), 'os:en:1234');
+  assert.equal(f.loadSubChoiceLabel(), 'WEB-DL');
+  // Off, and a choice of the file's own track, carry over to the other half.
+  box.clear(); on(1); f.saveSubChoice(null);
+  on(2); assert.equal(f.loadSubChoice(), 'off');
+  box.clear(); on(1); f.saveSubChoice('fs:en:sdh', 'English SDH');
+  on(2); assert.equal(f.loadSubChoice(), 'fs:en:sdh');
+  assert.equal(f.loadSubChoiceLabel(), 'English SDH');
+  box.clear(); assert.equal(f.loadSubChoice(), '');
+});
+
 test('two-file episode, Multiview: the saved row counts on the whole hour there too', async () => {
   const t = realSaver({ playing: { splitPart: HALF, tracks: null, duration: 500 }, pos: 480 });
   t.f.saveMultiViewVodProgress(0);

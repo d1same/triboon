@@ -27429,17 +27429,31 @@ function subChoiceKey() {
   const p = S.playing; if (!p || !p.item) return '';
   const id = p.item.key || (p.item.type + ':' + p.item.tmdbId) || p.item.title || p.name || 'title';
   const profile = S.profile && S.profile.id ? S.profile.id : 'default';
-  return 'triboon.subchoice.' + encodeURIComponent(String(profile)) + '.' + encodeURIComponent(String(id));
+  return 'triboon.subchoice.' + encodeURIComponent(String(profile)) + '.' + encodeURIComponent(String(id))
+    + (p.item._part > 1 ? '.part' + p.item._part : ''); // the second file of an hour has its own subtitles
+}
+// Part 2 without a pick of its own follows part 1: off, or the same kind of track. An online version
+// belongs to part 1's file, so only its language carries over.
+function subChoiceFromFirstPart() {
+  const p = S.playing; if (!p || !p.item || !(p.item._part > 1)) return { rel: '', label: '' };
+  const k = subChoiceKey().replace(/\.part\d+$/, '');
+  const rel = localStorage.getItem(k) || '';
+  if (rel.startsWith('os:')) return { rel: rel.split(':').slice(0, 2).join(':'), label: '' };
+  return { rel, label: localStorage.getItem(k + '.label') || '' };
 }
 function subChoiceLabelKey() {
   const k = subChoiceKey();
   return k ? k + '.label' : '';
 }
 function loadSubChoice() {
-  try { const k = subChoiceKey(); return k ? (localStorage.getItem(k) || '') : ''; } catch { return ''; }
+  try { const k = subChoiceKey(); return k ? (localStorage.getItem(k) || subChoiceFromFirstPart().rel) : ''; } catch { return ''; }
 }
 function loadSubChoiceLabel() {
-  try { const k = subChoiceLabelKey(); return k ? cleanSubtitleLabel(localStorage.getItem(k) || '') : ''; } catch { return ''; }
+  try {
+    const k = subChoiceLabelKey(); if (!k) return '';
+    const label = localStorage.getItem(subChoiceKey()) ? localStorage.getItem(k) : subChoiceFromFirstPart().label;
+    return cleanSubtitleLabel(label || '');
+  } catch { return ''; }
 }
 function saveSubChoice(track, label = '') {
   try {
