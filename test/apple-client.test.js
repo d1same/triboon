@@ -188,14 +188,11 @@ test('Apple client: project.yml versions and Info.plist preservation stay aligne
   const iosPlist = read('clients/apple/Sources/iOS/Resources/Info.plist');
   assert.match(iosPlist, /<key>UILaunchScreen<\/key>[\s\S]*?<key>UIColorName<\/key>\s*<string>LaunchBackground<\/string>/);
   assert.ok(fs.existsSync(path.join(root, 'clients/apple/Sources/iOS/Resources/Assets.xcassets/LaunchBackground.colorset/Contents.json')));
-  assert.match(iosPlist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
-  assert.match(iosPlist, /<key>NSAllowsArbitraryLoadsForMedia<\/key>\s*<true\/>/);
-  assert.doesNotMatch(iosPlist, /<key>NSAllowsArbitraryLoads<\/key>/);
+  // Any other NSAllows key makes the system ignore NSAllowsArbitraryLoads, and http servers outside the home stop working.
+  assert.deepEqual(iosPlist.match(/<key>NSAllows\w+<\/key>\s*<\w+\/>/g).map((k) => k.replace(/\s+/g, '')), ['<key>NSAllowsArbitraryLoads</key><true/>']);
   assert.match(iosPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
   const tvPlist = read('clients/apple/Sources/tvOS/Resources/Info.plist');
-  assert.match(tvPlist, /<key>NSAllowsLocalNetworking<\/key>\s*<true\/>/);
-  assert.match(tvPlist, /<key>NSAllowsArbitraryLoadsForMedia<\/key>\s*<true\/>/);
-  assert.doesNotMatch(tvPlist, /<key>NSAllowsArbitraryLoads<\/key>/);
+  assert.deepEqual(tvPlist.match(/<key>NSAllows\w+<\/key>\s*<\w+\/>/g).map((k) => k.replace(/\s+/g, '')), ['<key>NSAllowsArbitraryLoads</key><true/>']);
   assert.match(tvPlist, /<key>ITSAppUsesNonExemptEncryption<\/key>\s*<false\/>/);
   assert.match(yml, /ASSETCATALOG_COMPILER_APPICON_NAME:\s*App Icon & Top Shelf Image/);
   const iosIcon = fs.readFileSync(path.join(root, 'clients/apple/Sources/iOS/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png'));

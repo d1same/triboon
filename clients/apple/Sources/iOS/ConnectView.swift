@@ -7,6 +7,7 @@ struct ConnectView: View {
     @State private var isConnecting = false
     @State private var errorMessage: String?
     @State private var connecting: Task<Void, Never>?
+    @State private var unprotected: String?
 
     private let ink = Color(red: 11 / 255, green: 8 / 255, blue: 18 / 255)
     private let surface = Color(red: 20 / 255, green: 14 / 255, blue: 30 / 255)
@@ -113,19 +114,23 @@ struct ConnectView: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .unprotectedServerAlert($unprotected) { submit($0, approved: $0) }
         .onAppear {
             if serverInput.isEmpty, let saved = session.serverOrigin { serverInput = saved }
         }
     }
 
-    private func submit() {
+    private func submit() { submit(serverInput) }
+
+    private func submit(_ candidate: String, approved: String? = nil) {
         guard !isConnecting else { return }
         errorMessage = nil
         isConnecting = true
-        let candidate = serverInput
         connecting = Task {
             do {
-                try await session.connect(to: candidate)
+                try await session.connect(to: candidate, approved: approved)
+            } catch let error as UnprotectedServerError {
+                unprotected = error.origin
             } catch {
                 errorMessage = error.localizedDescription
             }

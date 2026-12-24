@@ -159,10 +159,9 @@ final class IOSSessionController: ObservableObject {
         wirePlaybackEvents()
     }
 
-    func connect(to rawInput: String) async throws {
-        let normalized = try TriboonServerURL.normalizeServer(rawInput)
-        let client = TriboonAPIClient(baseOrigin: normalized)
-        _ = try await client.verifyServer()
+    /// `approved`: the plain http address the person just said yes to. The saved one had its yes before.
+    func connect(to rawInput: String, approved: String? = nil) async throws {
+        let (normalized, _) = try await TriboonAPIClient.findServer(rawInput, approved: approved ?? serverOrigin)
         try Task.checkCancellation() // Back was pressed while the server was being checked
         if let old = serverOrigin, old != normalized {
             forgetServer()

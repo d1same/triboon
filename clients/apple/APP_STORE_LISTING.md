@@ -39,4 +39,5 @@ Use only UI, Direct Play, performance, subtitles/CC, remote navigation, Resume/C
 ## Screenshot & App Review Hygiene
 - **Screenshots:** Capture ONLY copyright-free / Public Domain titles (*Big Buck Bunny*, *Elephants Dream*, *Sintel*, *Tears of Steel*, *Sherlock Holmes 1954*) — never commercial movie posters, studio TV artwork, or cable channel logos.
 - **Reviewer Account:** Provide the non-admin `reviewer@triboon.tv` account (`role: 'user'`) on the copyright-free store demo server (`TRIBOON_STORE_DEMO=1`). Never provide an admin account.
+- **Plain http (`NSAllowsArbitraryLoads`):** If App Review asks, answer: "Triboon connects only to a media server that the user runs at home. Many of these servers have no domain name or certificate. The app tries https first and asks the user before it connects to an http server outside the home network." The key must stay alone in `NSAppTransportSecurity`: any other `NSAllows…` key there makes iOS and tvOS ignore it.
 - **Export Compliance:** `ITSAppUsesNonExemptEncryption = false` is set in both `Info.plist` files.

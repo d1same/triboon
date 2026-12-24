@@ -172,6 +172,13 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-24, unreleased: iPhone and Apple TV accept http servers outside the home
+- Owner decision. It reverses the 3.7.0 restriction in `Info.plist`. A probe app on an iOS 27.2 simulator showed that `NSAllowsArbitraryLoads` has no effect while `NSAllowsLocalNetworking` is present, so it now stands alone. Before, http worked only for private addresses and `.local` names.
+- An address typed without a scheme tries https first. Plain http outside the home needs a yes before it is saved. A typed https address never becomes http. Private addresses connect as before.
+- 51/51 `TriboonCore` tests and 32/32 Apple client and release contract tests passed. Both apps built.
+- UI tests on iPhone 18 Pro and Apple TV 4K simulators passed on both: warning, cancel, cancel saves nothing, connect, sign-in, relaunch without a second question, a private address without a warning, and https first with a test certificate. A request log showed 1080p video streaming over the http name. The saved position reached 16 s on Apple TV and 35 s on iPhone. Screenshots do not capture the picture.
+- Not tested: physical Apple devices, a real server over the internet, Tailscale, subtitles and Live TV over the http name, and App Review.
+
 2026-12-24, release 3.8.10 (Android and Apple build 527)
 - Contains the connection screens described below, `androidx.core` 1.18.0 and one Windows fix. Dependabot PR 106 offered `androidx.core` 1.20.0, which needs compileSdk 37 and drops Android 6. 1.18.0 is the newest that builds with compileSdk 36.1 and API 23.
 - Windows `npm.cmd run verify:full` exited 0 in one run on `fa5bb03`. **1,936/1,936 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261224-090216.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,936/1,936 passed**.

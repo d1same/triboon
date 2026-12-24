@@ -7,6 +7,7 @@ struct TVConnectView: View {
     @State private var isConnecting = false
     @State private var errorText: String?
     @State private var connecting: Task<Void, Never>?
+    @State private var unprotected: String?
 
     var body: some View {
         VStack(spacing: 32) {
@@ -61,6 +62,7 @@ struct TVConnectView: View {
                 .stroke(TVTheme.line, lineWidth: 1)
         )
         .padding(60)
+        .unprotectedServerAlert($unprotected) { submit($0, approved: $0) }
         .onAppear {
             if serverInput.isEmpty, let saved = appState.serverOrigin { serverInput = saved }
         }
@@ -72,14 +74,17 @@ struct TVConnectView: View {
         appState.isChangingServer = false
     }
 
-    private func submit() {
+    private func submit() { submit(serverInput) }
+
+    private func submit(_ candidate: String, approved: String? = nil) {
         guard !isConnecting else { return }
         errorText = nil
         isConnecting = true
-        let candidate = serverInput
         connecting = Task {
             do {
-                try await appState.connect(to: candidate)
+                try await appState.connect(to: candidate, approved: approved)
+            } catch let error as UnprotectedServerError {
+                unprotected = error.origin
             } catch {
                 errorText = error.localizedDescription
             }

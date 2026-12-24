@@ -24,9 +24,11 @@
 	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsArbitraryLoadsForMedia</key>
-		<true/>
-		<key>NSAllowsLocalNetworking</key>
+		<!-- Servers are self-hosted and many have no certificate. This key works only alone: tvOS
+		     ignores it when NSAllowsLocalNetworking, NSAllowsArbitraryLoadsForMedia or
+		     NSAllowsArbitraryLoadsInWebContent is present. The app asks before it uses plain http
+		     outside the home: see ServerFinder.swift. -->
+		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
