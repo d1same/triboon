@@ -306,7 +306,12 @@ public final class TriboonAPIClient: Sendable {
     // MARK: - Server & Auth
 
     public func verifyServer(timeout: TimeInterval = 15) async throws -> TriboonServerInfo {
-        let info: TriboonServerInfo = try await request("GET", "/api/server", authenticated: false, timeout: timeout)
+        let info: TriboonServerInfo
+        do {
+            info = try await request("GET", "/api/server", authenticated: false, timeout: timeout)
+        } catch is DecodingError {
+            throw TriboonAPIError.notTriboonServer // some other website answered
+        }
         guard info.isValidTriboon else { throw TriboonAPIError.notTriboonServer }
         return info
     }

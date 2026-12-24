@@ -30,7 +30,8 @@ extension TriboonServerURL {
 
     /// Plain http to a server outside the home. Same ranges as the Android app.
     public static func isUnprotected(_ origin: String) -> Bool {
-        guard let url = URLComponents(string: origin), url.scheme?.lowercased() == "http" else { return false }
+        guard origin.lowercased().hasPrefix("http:") else { return false }
+        guard let url = URLComponents(string: origin) else { return true } // unreadable: ask
         return !isHomeHost(url.host ?? "")
     }
 
@@ -38,7 +39,10 @@ extension TriboonServerURL {
     static func isHomeHost(_ raw: String) -> Bool {
         let host = bare(raw)
         if host.isEmpty { return false }
-        if let v4 = bytes(host, AF_INET, 4) { return isHomeIPv4(v4) }
+        if let v4 = bytes(host, AF_INET, 4) {
+            // 010.0.0.1 is 10.0.0.1 here and 8.0.0.1 to the part of the system that connects.
+            return isHomeIPv4(v4) && v4.map(String.init).joined(separator: ".") == host
+        }
         if let v6 = bytes(host, AF_INET6, 16) {
             if v6 == Array(repeating: 0, count: 15) + [1] { return true } // ::1
             if v6[0] & 0xfe == 0xfc { return true } // fc00::/7
@@ -47,7 +51,10 @@ extension TriboonServerURL {
             return Array(v6[0..<12]) == mapped && isHomeIPv4(Array(v6[12...]))
         }
         if isNumeric(host) { return false } // 3232235777, 0x7f000001 and the like
-        return !host.contains(".") || [".local", ".lan", ".home.arpa"].contains { host.hasSuffix($0) }
+        // Some other alphabets have a dot of their own, which the system reads as a normal one.
+        if !host.contains(".") { return host.allSatisfy(\.isASCII) }
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        return name == "localhost" || [".local", ".lan", ".home.arpa"].contains { name.hasSuffix($0) }
     }
 
     private static func isHomeIPv4(_ b: [UInt8]) -> Bool {
@@ -62,7 +69,9 @@ extension TriboonServerURL {
     /// An IP address, or a number some systems read as one.
     private static func isNumeric(_ raw: String) -> Bool {
         let host = bare(raw)
-        return host.contains(":") || host.hasPrefix("0x") || host.allSatisfy { $0.isNumber || $0 == "." }
+        return host.contains(":") || host.split(separator: ".").allSatisfy { part in
+            part.hasPrefix("0x") ? part.dropFirst(2).allSatisfy(\.isHexDigit) : part.allSatisfy(\.isNumber)
+        }
     }
 
     private static func bare(_ raw: String) -> String {

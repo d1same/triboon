@@ -61,8 +61,22 @@ public enum TriboonConnection: String, Equatable, Sendable {
     public static func probe(origin: String) async -> Int {
         guard let url = URL(string: origin + "/api/server") else { return 0 }
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return 0 }
-        return (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard let (_, response) = try? await URLSession.shared.data(for: request, delegate: ProbeRedirects()) else { return 0 }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return (300..<400).contains(status) ? 0 : status
+    }
+
+    /// A Wi-Fi sign-in page that sends the app to plain http is not the server.
+    private final class ProbeRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(TriboonServerURL.isUnprotected(request.url?.absoluteString ?? "") ? nil : request)
+        }
     }
 }
 

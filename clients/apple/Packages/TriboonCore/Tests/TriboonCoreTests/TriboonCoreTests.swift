@@ -37,9 +37,9 @@ private final class ServerFixture: URLProtocol {
             return
         }
         let found = Self.triboon.contains(origin)
-        let response = HTTPURLResponse(url: request.url!, statusCode: found ? 200 : 404, httpVersion: nil, headerFields: nil)!
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data((found ? #"{"version":"3.8.11","needsSetup":false}"# : "{}").utf8))
+        client?.urlProtocol(self, didLoad: Data((found ? #"{"version":"3.8.11","needsSetup":false}"# : "<html></html>").utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -313,6 +313,7 @@ final class TriboonCoreTests: XCTestCase {
             ("https://stream.example.com", ["https://stream.example.com"]),
             ("https://stream.example.com:7777", ["https://stream.example.com:7777"]),
             ("203.0.113.9", ["http://203.0.113.9:7777"]),
+            ("0xmedia.example.com", ["https://0xmedia.example.com", "http://0xmedia.example.com:7777"]),
             ("http://[2001:db8::1]:7777", ["http://[2001:db8::1]:7777"]),
         ] {
             XCTAssertEqual(try TriboonServerURL.candidates(typed), expected, typed)
@@ -324,11 +325,12 @@ final class TriboonCoreTests: XCTestCase {
     func testUnprotectedMeansPlainHttpOutsideTheHome() {
         for home in ["10.1.2.3", "127.0.0.1", "169.254.1.1", "172.16.0.1", "172.31.255.1", "192.168.0.9", "100.64.0.1",
                      "100.127.9.9", "[::1]", "[fd00::1]", "[fe80::1]", "[::ffff:192.168.1.2]", "nas", "nas.local",
-                     "nas.lan", "nas.home.arpa", "localhost"] {
+                     "nas.lan", "nas.home.arpa", "localhost", "nas.local.", "localhost.", "0xnas"] {
             XCTAssertFalse(TriboonServerURL.isUnprotected("http://\(home):7777"), home)
         }
         for away in ["stream.example.com", "8.8.8.8", "172.15.0.1", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1",
-                     "[2001:db8::1]", "[::ffff:8.8.8.8]", "3232235777", "0x7f000001", "0x7f.0.0.1", "192.168.1", "192.168.1.2.example.com",
+                     "[2001:db8::1]", "[::ffff:8.8.8.8]", "3232235777", "0x7f000001", "010.0.0.1", "com.", "stream\u{3002}example\u{3002}com",
+                     "stream\u{ff0e}example\u{ff0e}com", "stream\u{ff61}example\u{ff61}com", "0x7f.0.0.1", "192.168.1", "192.168.1.2.example.com",
                      "nas.local.example.com", "10.0.0.1.nip.io", "box.tail.ts.net"] {
             XCTAssertTrue(TriboonServerURL.isUnprotected("http://\(away):7777"), away)
             XCTAssertFalse(TriboonServerURL.isUnprotected("https://\(away):7777"), away)
@@ -339,6 +341,7 @@ final class TriboonCoreTests: XCTestCase {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [ServerFixture.self]
         let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
         func find(_ typed: String, triboon: Set<String>, other: Set<String> = [], approved: String? = nil) async -> String {
             ServerFixture.triboon = triboon
             ServerFixture.other = other
@@ -369,6 +372,11 @@ final class TriboonCoreTests: XCTestCase {
         got = await find(plain, triboon: [plain], approved: "http://other.example.com:7777")
         XCTAssertEqual(got, "ask \(plain)", "a yes counts for one address only")
 
+        let short = "http://stream.example.com"
+        got = await find(short, triboon: [short], approved: short)
+        XCTAssertEqual(got, short)
+        XCTAssertEqual(ServerFixture.asked, [short], "after a yes the address is not looked for again")
+
         got = await find(safe, triboon: [plain, "http://stream.example.com"])
         XCTAssertEqual(got, "silent", "a typed https:// never becomes http://")
         XCTAssertEqual(ServerFixture.asked, [safe])
@@ -376,7 +384,7 @@ final class TriboonCoreTests: XCTestCase {
         got = await find("192.168.1.20", triboon: ["http://192.168.1.20:7777"])
         XCTAssertEqual(got, "http://192.168.1.20:7777")
         got = await find("stream.example.com", triboon: [], other: [plain])
-        XCTAssertEqual(got, "HTTP 404", "an address that answered is reported before a silent one")
+        XCTAssertEqual(got, "This address did not respond as a Triboon server.", "an answer is reported before silence")
     }
 
     func testOriginFromPageURLIgnoresHashRoutes() throws {

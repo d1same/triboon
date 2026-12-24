@@ -177,6 +177,7 @@ retrying any submission and only publish with the owner's authorization.
 - An address typed without a scheme tries https first. Plain http outside the home needs a yes before it is saved. A typed https address never becomes http. Private addresses connect as before.
 - 51/51 `TriboonCore` tests and 32/32 Apple client and release contract tests passed. Both apps built.
 - UI tests on iPhone 18 Pro and Apple TV 4K simulators passed on both: warning, cancel, cancel saves nothing, connect, sign-in, relaunch without a second question, a private address without a warning, and https first with a test certificate. A request log showed 1080p video streaming over the http name. The saved position reached 16 s on Apple TV and 35 s on iPhone. Screenshots do not capture the picture.
+- An independent review found no credential leak and six smaller faults: unusual host spellings, a connection check that could follow a redirect to plain http, and an unclear error when another website answers. All were fixed. The stricter test then found that `010.0.0.1` counted as private. That was fixed too. The redirect fix was checked against a local server that redirects.
 - Not tested: physical Apple devices, a real server over the internet, Tailscale, subtitles and Live TV over the http name, and App Review.
 
 2026-12-24, release 3.8.10 (Android and Apple build 527)
