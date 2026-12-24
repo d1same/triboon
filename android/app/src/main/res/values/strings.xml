@@ -17,4 +17,19 @@
     <string name="setup_connecting">Connecting to server…</string>
     <string name="setup_change_server">Change server</string>
     <string name="setup_cancelled">Connection cancelled — check the server address.</string>
+    <string name="connection_none_title">No connection</string>
+    <string name="connection_none_body">This device isn’t connected to a network. Check its Wi-Fi or mobile data.</string>
+    <string name="connection_none_body_tv">This TV isn’t connected to a network. Check its Wi-Fi or cable.</string>
+    <string name="connection_no_answer_title">Can’t reach your server</string>
+    <string name="connection_no_answer_body">This device is connected, but Triboon isn’t answering. Check that your server is turned on.</string>
+    <string name="connection_no_answer_body_tv">This TV is connected, but Triboon isn’t answering. Check that your server is turned on.</string>
+    <string name="connection_starting_title">Your server isn’t ready yet</string>
+    <string name="connection_starting_body">It may still be starting. Triboon will open by itself when it’s ready.</string>
+    <string name="connection_try_again">Try again</string>
+    <string name="connection_network_settings">Network settings</string>
+    <string name="connection_retry_in">Trying again in %1$ds</string>
+    <string name="connection_trying">Trying now…</string>
+    <string name="connection_this_tv">This TV</string>
+    <string name="connection_this_device">This device</string>
+    <string name="connection_your_server">Your server</string>
 </resources>

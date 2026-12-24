@@ -64,6 +64,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -176,6 +177,15 @@ public class MainActivity extends Activity {
     private boolean connectingServer;
     private static final long CONNECTING_OVERLAY_DELAY_MS = 2200L;
     private final Runnable showConnectingOverlay = this::revealConnectingOverlay;
+    private ConnectionScreen connectionScreen;
+    // The page that finished loading is an error page (WebView reports those as finished too).
+    private boolean mainFrameFailed;
+    // WebView reports an HTTP error before onPageStarted of the page that carries it.
+    private boolean httpErrorBeforeStart;
+    // The address was just typed: a failure belongs on the form, where it can be corrected.
+    private boolean connectingFromForm;
+    private int connectionProbeSeq;
+    private boolean formOpenedFromConnection;
     private EditText addr;
     private TextView setupMsg;
     // Set to a remote plain-HTTP URL after the first Connect tap warns about it; a second tap on the
@@ -783,6 +793,7 @@ public class MainActivity extends Activity {
             web.onResume();
             web.resumeTimers();
         }
+        if (connectionScreen != null) connectionScreen.resume();
         // Lazily bring up Google Cast on phones/tablets only (TV boxes are receivers, not senders;
         // skipping MediaRouter discovery on Android TV saves continuous mDNS/CPU wakeups).
         if (!isTvDevice() && !BuildConfig.AMAZON_DISTRIBUTION) {
@@ -838,6 +849,10 @@ public class MainActivity extends Activity {
             } else {
                 root.requestFocus();
             }
+            return;
+        }
+        if (connectionScreenVisible()) {
+            connectionScreen.keepFocus();
             return;
         }
         // IME / text-field focus: do not steal the WebView out from under Gboard.
@@ -1661,12 +1676,18 @@ public class MainActivity extends Activity {
             @Override public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
                 pageReady = false;
                 pageTvReady = false;
+                mainFrameFailed = httpErrorBeforeStart;
+                httpErrorBeforeStart = false;
                 currentWebUrl = url == null ? "" : url;
                 pendingTvKeys.clear();
             }
 
             @Override public void onPageFinished(WebView v, String url) {
+                httpErrorBeforeStart = false;
+                if (mainFrameFailed) return; // the connection screen or the form is already up
                 clearConnectingServer();
+                connectingFromForm = false;
+                hideConnectionScreen();
                 if (setup != null && setup.getVisibility() == View.VISIBLE) return;
                 pageReady = true;
                 currentWebUrl = url == null ? "" : url;
@@ -1676,9 +1697,14 @@ public class MainActivity extends Activity {
             }
 
             @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
-                if (req.isForMainFrame()) {
-                    resetWebPageState();
-                    showSetup("Couldn't reach the server — check the address and that Triboon is running.");
+                if (req.isForMainFrame()) onServerPageFailed(ConnectionState.NO_ANSWER);
+            }
+
+            // A proxy or tunnel in front of a stopped server answers with its own error page.
+            @Override public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse res) {
+                if (req.isForMainFrame() && res != null && ConnectionState.serverIsAway(res.getStatusCode())) {
+                    httpErrorBeforeStart = true;
+                    onServerPageFailed(res.getStatusCode());
                 }
             }
 
@@ -11908,13 +11934,145 @@ public class MainActivity extends Activity {
         connectingOverlay.setVisibility(View.GONE);
         root.addView(connectingOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        connectionScreen = new ConnectionScreen(this, isTvDevice(), new ConnectionScreen.Host() {
+            @Override public void retryConnection() { probeServer(true); }
+            @Override public void changeServerFromConnection() {
+                if (web != null) {
+                    try { web.stopLoading(); } catch (Throwable ignored) {}
+                    web.setVisibility(View.GONE);
+                }
+                showSetup(null);
+                formOpenedFromConnection = true;
+            }
+            @Override public void openNetworkSettings() { MainActivity.this.openNetworkSettings(); }
+        });
+        root.addView(connectionScreen, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // ---------- connection screen (the saved server cannot be opened) ----------
+    private boolean connectionScreenVisible() {
+        return connectionScreen != null && connectionScreen.isShowing();
+    }
+
+    private void hideConnectionScreen() {
+        connectionProbeSeq++;
+        if (web != null) web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (!connectionScreenVisible()) return;
+        connectionScreen.hide();
+        if (web != null) {
+            web.setVisibility(View.VISIBLE);
+            if (isTvDevice()) web.requestFocus();
+        }
+    }
+
+    private void onServerPageFailed(int httpStatus) {
+        mainFrameFailed = true;
+        // Change server or Cancel already moved the user to the form; a late error must not cover it.
+        if (setup != null && setup.getVisibility() == View.VISIBLE) return;
+        resetWebPageState();
+        if (connectingFromForm) {
+            connectingFromForm = false;
+            showSetup("Couldn't reach the server — check the address and that Triboon is running.");
+            return;
+        }
+        showConnectionScreen(httpStatus);
+    }
+
+    private void showConnectionScreen(int httpStatus) {
+        connectionProbeSeq++;
+        clearConnectingServer();
+        // Screen readers must not find WebView's own error page behind this screen.
+        if (web != null) web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        connectionScreen.show(ConnectionState.classify(hasNetworkLink(), httpStatus));
+    }
+
+    /** A connected network of any kind. Not "internet works": the server may be in the same house. */
+    private boolean hasNetworkLink() {
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || cm.getActiveNetwork() != null) return true;
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                if (caps != null && (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET))) return true;
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Asks the server for a sign of life away from the WebView, whose own connect timeout can take
+     * minutes on a silent address. The page loads only once something other than a proxy answers.
+     */
+    private void probeServer(boolean fromScreen) {
+        String server = normalizeServerUrl(prefs().getString(KEY_SERVER, ""));
+        if (server.isEmpty()) return;
+        final int seq = ++connectionProbeSeq;
+        if (fromScreen) connectionScreen.showTrying();
+        Thread probe = new Thread(() -> {
+            int status = ConnectionState.NO_ANSWER;
+            java.net.HttpURLConnection c = null;
+            try {
+                c = (java.net.HttpURLConnection) new java.net.URL(server + "/api/server").openConnection();
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(8000);
+                c.setUseCaches(false);
+                status = c.getResponseCode();
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) try { c.disconnect(); } catch (Throwable ignored) {}
+            }
+            final int answer = status;
+            new Handler(Looper.getMainLooper()).post(() -> onProbeResult(seq, answer, fromScreen, server));
+        }, "TriboonServerProbe");
+        probe.setDaemon(true);
+        probe.start();
+    }
+
+    private void onProbeResult(int seq, int status, boolean fromScreen, String server) {
+        if (seq != connectionProbeSeq || isFinishing() || web == null) return;
+        boolean away = status <= 0 || ConnectionState.serverIsAway(status);
+        if (away) {
+            // The first load may still be waiting on a silent address. It keeps running: if it does
+            // finish, onPageFinished takes this screen down again.
+            if (fromScreen || (connectingServer && !pageReady)) showConnectionScreen(Math.max(0, status));
+            return;
+        }
+        if (!fromScreen) return; // the first load is on its way
+        web.setVisibility(View.VISIBLE);
+        web.loadUrl(server);
+        // A page that neither finishes nor fails goes back to counting down.
+        final int loadSeq = connectionProbeSeq;
+        root.postDelayed(() -> {
+            if (loadSeq == connectionProbeSeq && connectionScreenVisible() && !pageReady) {
+                showConnectionScreen(ConnectionState.NO_ANSWER);
+            }
+        }, 25000);
+    }
+
+    private void openNetworkSettings() {
+        for (String action : new String[] {android.provider.Settings.ACTION_WIFI_SETTINGS,
+                android.provider.Settings.ACTION_SETTINGS}) {
+            try {
+                startActivity(new Intent(action));
+                return;
+            } catch (Throwable ignored) {}
+        }
+        probeServer(true);
     }
 
     private void revealConnectingOverlay() {
         if (!connectingServer || pageReady || connectingOverlay == null) return;
         if (setup != null && setup.getVisibility() == View.VISIBLE) return;
+        if (connectionScreenVisible()) return;
         connectingOverlay.setVisibility(View.VISIBLE);
         if (isTvDevice() && connectingCancelBtn != null) connectingCancelBtn.requestFocus();
+        if (!connectingFromForm) probeServer(false);
     }
 
     private void beginConnectingServer() {
@@ -11951,6 +12109,9 @@ public class MainActivity extends Activity {
     private void showSetup(String message) {
         pendingInsecureServer = null;
         clearConnectingServer();
+        connectionProbeSeq++;
+        formOpenedFromConnection = false;
+        if (connectionScreen != null) connectionScreen.hide();
         setupMsg.setText(message == null ? "" : message);
         String saved = prefs().getString(KEY_SERVER, "");
         if (!saved.isEmpty()) addr.setText(saved);
@@ -12003,6 +12164,7 @@ public class MainActivity extends Activity {
         }
         web.setVisibility(View.VISIBLE);
         if (isTvDevice()) web.requestFocus();
+        connectingFromForm = true;
         web.loadUrl(url);
         beginConnectingServer();
         if (!isTvDevice()) clearPhoneInitialWebInputFocus();
@@ -12020,6 +12182,15 @@ public class MainActivity extends Activity {
                     && !prefs().getString(KEY_SERVER, "").isEmpty() && pageReady) {
                 setSetupVisible(false);
                 web.requestFocus();
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
+
+        // The connection screen has ordinary native buttons; the page under it must not see keys.
+        if (connectionScreenVisible()) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (e.getAction() == KeyEvent.ACTION_UP) handleSystemBack();
                 return true;
             }
             return super.dispatchKeyEvent(e);
@@ -12341,7 +12512,17 @@ public class MainActivity extends Activity {
             if (!prefs().getString(KEY_SERVER, "").isEmpty() && pageReady) {
                 setSetupVisible(false);
                 web.requestFocus();
+            } else if (formOpenedFromConnection) {
+                formOpenedFromConnection = false;
+                setSetupVisible(false);
+                showConnectionScreen(ConnectionState.NO_ANSWER);
+                probeServer(true);
             } else finish();
+            return;
+        }
+
+        if (connectionScreenVisible()) {
+            finish();
             return;
         }
 
@@ -12652,6 +12833,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (connectionScreen != null) connectionScreen.pause();
         if (voiceListening && !voiceActivityInFlight) cancelVoiceFlow(true);
         stopCastDiscovery(); // foreground-only scan; a live cast SESSION is intentionally left running
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
@@ -12800,6 +12982,8 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         focusRecoveryEpoch++; // neutralize any pending postDelayed focus-recovery so it can't touch a dead Activity
         clearConnectingServer();
+        connectionProbeSeq++;
+        if (connectionScreen != null) connectionScreen.hide();
         AudioManager audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         if (audioManager != null) audioManager.unregisterAudioDeviceCallback(nativeAudioOutputCallback);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backInvokedCallback != null) {
