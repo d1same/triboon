@@ -86,6 +86,8 @@ final class TVAppState: ObservableObject {
     @Published var isSessionReady: Bool = false
     /// Set while the saved server does not open: the HTTP status, or 0 for no answer.
     @Published var connectionStatus: Int?
+    /// The server stopped answering while browsing. The page stays; only a small notice shows.
+    @Published private(set) var isConnectionLost: Bool = false
     /// The connect form is open over a saved server that does not answer; nothing is forgotten yet.
     @Published var isChangingServer: Bool = false
     @Published var needsProfilePick: Bool = false
@@ -290,7 +292,10 @@ final class TVAppState: ObservableObject {
             token: token,
             profileProof: profileProof,
             profileId: activeProfileId,
-            hideComingSoon: hideComingSoon
+            hideComingSoon: hideComingSoon,
+            onReach: { [weak self] answered in
+                Task { @MainActor in self?.noteReach(answered) }
+            }
         )
         cachedAPI = client
         return client
@@ -386,6 +391,46 @@ final class TVAppState: ObservableObject {
         }
         startSession()
         await sessionTask?.value
+    }
+
+    /// One failed request proves nothing. Two in a row ask the server itself, and only its silence
+    /// shows the notice. Same rule as the web app.
+    private func noteReach(_ answered: Bool) {
+        if answered {
+            missedRequests = 0
+            if isConnectionLost { connectionIsBack() }
+            return
+        }
+        missedRequests += 1
+        guard missedRequests >= 2, reachTask == nil, isSessionReady, connectionStatus == nil else { return }
+        reachTask = Task { @MainActor [weak self] in
+            while let self, let origin = self.serverOrigin, !Task.isCancelled {
+                let status = await TriboonConnection.probe(origin: origin)
+                guard !Task.isCancelled else { return }
+                guard TriboonConnection.serverIsAway(status) else {
+                    self.connectionIsBack()
+                    return
+                }
+                self.isConnectionLost = true
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        }
+    }
+
+    private func connectionIsBack() {
+        let wasLost = isConnectionLost
+        stopWatchingConnection()
+        // Rows that are already there stay as they are. A Home that could not load gets another try.
+        guard wasLost, isSessionReady, !needsProfilePick, !isLoadingHome,
+              trendingMovies.isEmpty, popularMovies.isEmpty, libraries.isEmpty else { return }
+        Task { await refreshHome() }
+    }
+
+    private func stopWatchingConnection() {
+        reachTask?.cancel()
+        reachTask = nil
+        missedRequests = 0
+        isConnectionLost = false
     }
 
     func beginChangingServer() {
@@ -968,6 +1013,7 @@ final class TVAppState: ObservableObject {
     func signOut() {
         sessionTask?.cancel()
         sessionTask = nil
+        stopWatchingConnection()
         errorBannerTask?.cancel()
         errorBannerTask = nil
         errorBanner = nil
@@ -2840,6 +2886,8 @@ final class TVAppState: ObservableObject {
     private var liveBannerTask: Task<Void, Never>?
     private var liveZapTask: Task<Void, Never>?
     private var liveFailoverTask: Task<Void, Never>?
+    private var missedRequests = 0
+    private var reachTask: Task<Void, Never>?
     private var errorBannerTask: Task<Void, Never>?
 
     func dismissErrorBanner() {

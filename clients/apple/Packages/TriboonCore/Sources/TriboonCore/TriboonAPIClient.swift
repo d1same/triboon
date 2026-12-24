@@ -38,6 +38,8 @@ public final class TriboonAPIClient: Sendable {
     /// Hide coming soon: true hides titles that are not out yet, false shows them, nil lets the server
     /// use the choice saved on the profile.
     public let hideComingSoon: Bool?
+    /// Told after every request whether the server itself answered.
+    private let onReach: (@Sendable (Bool) -> Void)?
     private let session: URLSession
 
     /// Dedicated ephemeral API URLSession: zero disk cache (protects tokens/invites from Cache.db),
@@ -62,6 +64,7 @@ public final class TriboonAPIClient: Sendable {
         profileProof: String? = nil,
         profileId: String? = nil,
         hideComingSoon: Bool? = nil,
+        onReach: (@Sendable (Bool) -> Void)? = nil,
         session: URLSession? = nil
     ) {
         self.baseOrigin = baseOrigin
@@ -69,6 +72,7 @@ public final class TriboonAPIClient: Sendable {
         self.profileProof = profileProof
         self.profileId = profileId
         self.hideComingSoon = hideComingSoon
+        self.onReach = onReach
         self.session = session ?? Self.defaultAPISession
     }
 
@@ -79,6 +83,7 @@ public final class TriboonAPIClient: Sendable {
             profileProof: profileProof,
             profileId: profileId,
             hideComingSoon: hideComingSoon,
+            onReach: onReach,
             session: session
         )
     }
@@ -1107,10 +1112,18 @@ public final class TriboonAPIClient: Sendable {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = rawBody
         }
-        let (data, response) = try await session.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            if TriboonConnection.awayStatus(of: error) != nil && !Task.isCancelled { onReach?(false) }
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else {
             throw TriboonAPIError.serverError(0, "No HTTP response.")
         }
+        onReach?(TriboonConnection.isAnswer(status: http.statusCode, contentType: http.value(forHTTPHeaderField: "Content-Type")))
         if http.statusCode == 401 {
             throw TriboonAPIError.unauthorized
         }

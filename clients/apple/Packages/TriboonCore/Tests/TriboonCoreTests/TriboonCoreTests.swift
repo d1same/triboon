@@ -2,6 +2,32 @@ import AVFoundation
 import XCTest
 @testable import TriboonCore
 
+/// Answers by path: /api/server in JSON, a proxy page, a JSON 404, or nothing at all.
+private final class ReachFixture: URLProtocol {
+    nonisolated(unsafe) static var mode = ""
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        if Self.mode == "silent" {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        let (status, type): (Int, String) = Self.mode == "proxy" ? (502, "text/html") : Self.mode == "missing" ? (404, "application/json") : (200, "application/json")
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class ReachLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [Bool] = []
+    func add(_ value: Bool) { lock.lock(); seen.append(value); lock.unlock() }
+    var last: Bool? { lock.lock(); defer { lock.unlock() }; return seen.last }
+}
+
 private final class CatalogFixture: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -1188,5 +1214,17 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertNil(TriboonConnection.awayStatus(of: TriboonAPIError.unauthorized))
         XCTAssertNil(TriboonConnection.awayStatus(of: TriboonAPIError.serverError(403, "Forbidden")))
         XCTAssertNil(TriboonConnection.awayStatus(of: CancellationError()))
+    }
+
+    func testRequestsTellWhetherTheServerItselfAnswered() async {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [ReachFixture.self]
+        let log = ReachLog()
+        let api = TriboonAPIClient(baseOrigin: "http://triboon.test", onReach: { log.add($0) }, session: URLSession(configuration: cfg)).withToken("t")
+        for (mode, answered) in [("silent", false), ("ok", true), ("proxy", false), ("missing", true)] {
+            ReachFixture.mode = mode
+            _ = try? await api.fetchTMDB("movie/popular")
+            XCTAssertEqual(log.last, answered, mode)
+        }
     }
 }

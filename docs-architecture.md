@@ -812,7 +812,7 @@ house still opens when the internet is down.
 - 401, 403 and 429 are answers from the server or its login wall, not a dead
   server. A normal start sends no extra request first.
 - If the connection drops while browsing, the page stays and a small notice
-  appears (Apple TV uses its own error banner). The screen never covers or takes the remote from a playing video.
+  appears after two failed requests and one failed check of the server itself. The screen never covers or takes the remote from a playing video.
 - The screen never shows the address or a raw error. **Network settings** is
   offered on Android only.
 - Web, Windows, Samsung and LG share `clients/shared/connection-screen.js`.

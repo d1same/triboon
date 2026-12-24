@@ -113,6 +113,23 @@ struct TriboonTVApp: App {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255).opacity(0.32), lineWidth: 1))
                     .padding(.bottom, 44)
                     .transition(.opacity)
+                } else if appState.isConnectionLost, appState.isSessionReady, appState.connectionStatus == nil {
+                    // Nothing to press: the remote stays with the page.
+                    HStack(spacing: 14) {
+                        Circle()
+                            .fill(TVTheme.amber)
+                            .frame(width: 10, height: 10)
+                        Text("Connection lost. Trying again…")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 16)
+                    .background(Color(red: 20 / 255, green: 22 / 255, blue: 27 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(TVTheme.line, lineWidth: 1))
+                    .padding(.bottom, 44)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
         }

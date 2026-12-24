@@ -172,12 +172,12 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
-2026-12-23, connection screens on `feat/connection-screens` (tested on `8533169`, not released; versions still 3.8.9 build 526)
+2026-12-23, connection screens on `feat/connection-screens` (not released; versions still 3.8.9 build 526)
 - When an app cannot open its saved server it now shows a Triboon screen with three states (No connection, Can't reach your server, Your server isn't ready yet), tries again every 10 seconds and opens by itself. Address and sign-in stay saved.
-- Windows `npm.cmd run verify:full` exited 0 in one run. **1,934/1,934 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with no warnings or failures (`android-tv-stress-20261223-235531.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,934/1,934 passed**.
-- Checked with a stand-in for a server that was off, silent, answering 502 or 404, asking for a login, cutting a page halfway, or sending the app to another address. Chrome checks covered the web, Samsung, LG and Windows start pages. iPhone and Apple TV simulators and the Android TV emulator each lost and regained the server and opened by themselves, still signed in.
+- Windows `npm.cmd run verify:full` exited 0 in one run on `8533169`. **1,934/1,934 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with no warnings or failures (`android-tv-stress-20261223-235531.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,934/1,934 passed**. A later commit changed only the Apple client, its tests and these notes. Run the full gate again on the release commit.
+- Checked with a stand-in for a server that was off, silent, answering 502 or 404, asking for a login, cutting a page halfway, or sending the app to another address. Chrome checks covered the web, Samsung, LG and Windows start pages. iPhone and Apple TV simulators and the Android TV emulator each lost and regained the server and opened by themselves, still signed in. On the Apple TV simulator the small notice for a lost connection while browsing appeared 16 seconds after the first request to a silent server and at once behind a 502 proxy, did not take the remote, and left by itself.
 - On the Android TV emulator a playing video kept the remote while the server was off, and Back then showed the connection screen. On a physical Roku the 502 screen, saved sign-in, in-app notice and Change server form worked on `1881410`; the Roku code has not changed since.
-- Three independent read-only reviews. The first two found 16 and 3 defects, all fixed with tests. The third found none.
+- Three independent read-only reviews. The first two found 16 and 3 defects, all fixed. The third found none.
 - Not tested: the No connection state on Apple and Roku, Fire TV, Samsung and LG hardware, physical Apple devices and the installed Windows app. A plain browser still shows its own error page when the server is off before Triboon loads.
 
 2026-12-23, release 3.8.9 (Android and Apple build 526)

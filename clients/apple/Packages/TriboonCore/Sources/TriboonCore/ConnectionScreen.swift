@@ -14,6 +14,12 @@ public enum TriboonConnection: String, Equatable, Sendable {
         status <= 0 || status == 404 || status >= 500
     }
 
+    /// Triboon answers 404 and 5xx itself, for a title without a source for example, always as JSON.
+    /// A proxy in front of a stopped server sends a page.
+    public static func isAnswer(status: Int, contentType: String?) -> Bool {
+        !serverIsAway(status) || contentType?.lowercased().contains("json") == true
+    }
+
     /// `hasNetwork` means "a network is connected", never "the internet works": a server in the
     /// house must still open while the internet is down.
     public static func classify(hasNetwork: Bool, status: Int) -> TriboonConnection {

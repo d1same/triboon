@@ -123,14 +123,28 @@ test('connection screen: Apple keeps the sign-in and the address until another s
     assert.ok(check > body.indexOf('verifyServer()') && check < body.search(/signOut\(\)|forgetServer\(\)/), 'Back during a check changes nothing');
   }
   assert.match(read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/ConnectionScreen.swift'), /if connected && inFront \{ askNow\(\) \}/);
+  assert.match(read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/ConnectionScreen.swift'), /\.onAppear \{ inFront = scenePhase == \.active \}/, 'no questions before the app is in front');
   const web = read('clients/apple/Sources/iOS/TriboonWebView.swift');
   const watch = ios.slice(ios.indexOf('func watchPageLoad'), ios.indexOf('private func startPageLoad'));
   assert.doesNotMatch(watch, /pageStarted = false/, 'a page that began before the watch started still counts');
+  assert.match(watch, /sleep\(nanoseconds: 15_000_000_000\)\s+guard !Task\.isCancelled, !pageStarted, !pageSettled else \{ return \}\s+webLoadStatus = 0/, 'the spinner always ends');
   assert.match(ios, /func pageOpened\(\) \{\s+pageSettled = true\s+isPageSlow = false/);
   assert.match(ios, /\.task\(id: session\.reloadToken\) \{ await session\.watchPageLoad\(origin: serverOrigin\) \}/, 'a silent network does not leave an empty screen');
   assert.match(web, /didFail navigation: WKNavigation![\s\S]*?pageFailed\(status: 0\)/, 'a page cut off halfway');
   assert.match(web, /navigationResponse\.isForMainFrame,[\s\S]*?serverIsAway\(status\)/, 'a proxy error page is never shown');
   assert.doesNotMatch(web, /pageFailed\([^)]*localizedDescription/);
+});
+
+test('connection screen: Apple TV shows a small notice while browsing and only after the server itself stayed silent', () => {
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  const note = state.slice(state.indexOf('private func noteReach'), state.indexOf('private func connectionIsBack'));
+  assert.match(note, /guard missedRequests >= 2, reachTask == nil, isSessionReady, connectionStatus == nil else \{ return \}/);
+  assert.ok(note.indexOf('TriboonConnection.probe(') < note.indexOf('isConnectionLost = true'), 'the server is asked first');
+  assert.doesNotMatch(note, /connectionStatus = |signOut|isSessionReady = /, 'the page is kept');
+  const app = read('clients/apple/Sources/tvOS/TriboonTVApp.swift');
+  const line = app.slice(app.indexOf('else if appState.isConnectionLost'));
+  assert.match(line, /Connection lost\. Trying again…/);
+  assert.doesNotMatch(line, /Button|focusable/, 'the notice never takes the remote');
 });
 
 test('connection screen: a page opened in the browser is covered, not signed out, and errors of the app itself keep their own message', () => {
