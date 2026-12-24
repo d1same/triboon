@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.9 on 2026-12-23** · build **526** · plays both halves of hour-long episodes · follows [3.8.8](https://github.com/d1same/triboon/releases/tag/v3.8.8) (build 525). Google Play 3.8.7 (build 524) is still in review. Apple TV 3.8.8 (build 525) is in App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of these episodes. See the [2026-12-23 evidence](#latest-evidence).
+**Release 3.8.10 on 2026-12-24** · build **527** · connection screens on every client · follows [3.8.9](https://github.com/d1same/triboon/releases/tag/v3.8.9) (build 526). Google Play 3.8.7 (build 524) was still in review on 2026-12-24: it is the first Production release, and each new submission cancels the one in review. Apple TV 3.8.8 (build 525) was submitted to App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-24 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -172,13 +172,21 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
-2026-12-23, connection screens on `feat/connection-screens` (not released; versions still 3.8.9 build 526)
+2026-12-24, release 3.8.10 (Android and Apple build 527)
+- Contains the connection screens described below, `androidx.core` 1.18.0 and one Windows fix. Dependabot PR 106 offered `androidx.core` 1.20.0, which needs compileSdk 37 and drops Android 6. 1.18.0 is the newest that builds with compileSdk 36.1 and API 23.
+- Windows `npm.cmd run verify:full` exited 0 in one run on `fa5bb03`. **1,936/1,936 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261224-090216.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,936/1,936 passed**.
+- Library update: lint and unsigned builds passed for the direct, Google Play and Amazon variants, and the Amazon variant still resolves no Google libraries. On the Android TV emulator a build with an older version code downloaded the published APK and opened the system install prompt, and the music notification showed its title and three actions. On the phone emulator the Cast device picker opened.
+- The packaged Windows app, built with a separate test identity, showed the connection screen without its styles, under the address form. The packager adds a nonce to the page's style rule and a style added later without it is dropped. Chrome checks of the same page could not show this. After the fix the packaged app passed: server off, 502, opening by itself, still signed in after a restart and the small notice while browsing. Rust tests passed 59/59 on `0df32ea`.
+- Two independent read-only reviews of the new commits found no blocking defects.
+- Not tested: a real Cast device, Fire TV, Samsung and LG hardware, physical Apple devices, and the No connection state on Apple and Roku.
+
+2026-12-23, connection screens, before the version was raised (released in 3.8.10)
 - When an app cannot open its saved server it now shows a Triboon screen with three states (No connection, Can't reach your server, Your server isn't ready yet), tries again every 10 seconds and opens by itself. Address and sign-in stay saved.
 - Windows `npm.cmd run verify:full` exited 0 in one run on `8533169`. **1,934/1,934 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with no warnings or failures (`android-tv-stress-20261223-235531.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,934/1,934 passed**. A later commit changed only the Apple client, its tests and these notes. Run the full gate again on the release commit.
 - Checked with a stand-in for a server that was off, silent, answering 502 or 404, asking for a login, cutting a page halfway, or sending the app to another address. Chrome checks covered the web, Samsung, LG and Windows start pages. iPhone and Apple TV simulators and the Android TV emulator each lost and regained the server and opened by themselves, still signed in. On the Apple TV simulator the small notice for a lost connection while browsing appeared 16 seconds after the first request to a silent server and at once behind a 502 proxy, did not take the remote, and left by itself.
 - On the Android TV emulator a playing video kept the remote while the server was off, and Back then showed the connection screen. On a physical Roku the 502 screen, saved sign-in, in-app notice and Change server form worked on `1881410`; the Roku code has not changed since.
 - Three independent read-only reviews. The first two found 16 and 3 defects, all fixed. The third found none.
-- Not tested: the No connection state on Apple and Roku, Fire TV, Samsung and LG hardware, physical Apple devices and the installed Windows app. A plain browser still shows its own error page when the server is off before Triboon loads.
+- Not tested: the No connection state on Apple and Roku, Fire TV, Samsung and LG hardware, physical Apple devices and, at that point, the installed Windows app. A plain browser still shows its own error page when the server is off before Triboon loads.
 
 2026-12-23, release 3.8.9 (Android and Apple build 526)
 - An hour-long episode that release groups publish as two files (Friends "The One with the Proposal", 6x23 in the catalog) played only its first file, and Next skipped the second. Web, Android and other WebView clients now play part 1, then part 2, then the next episode. Both halves share one saved position and one Continue Watching card. Rewinding out of the credits now also cancels the native Up Next card.
