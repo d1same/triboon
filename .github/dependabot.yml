@@ -17,6 +17,9 @@ updates:
       # mediarouter 1.9.x requires Android compileSdk 37; keep ignored while pinned to stable compileSdk 36.1.
       - dependency-name: "androidx.mediarouter:mediarouter"
         versions: [">= 1.9.0"]
+      # core 1.19+ requires compileSdk 37, and 1.20+ also drops Android 6 (API 23), which Triboon supports.
+      - dependency-name: "androidx.core:core"
+        versions: [">= 1.19.0"]
   - package-ecosystem: npm
     directory: /
     schedule: { interval: weekly }
