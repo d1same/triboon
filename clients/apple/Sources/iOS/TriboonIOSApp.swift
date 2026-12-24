@@ -176,22 +176,34 @@ final class IOSSessionController: ObservableObject {
         webLoadStatus = nil
         isChangingServer = false
         serverOrigin = normalized
-        pageSettled = false
-        reloadToken = UUID()
+        startPageLoad()
     }
 
     /// WebKit can stay silent far longer than its own time limit while the network swallows the
     /// request. After a moment without a page, ask the server directly. The page keeps loading: if
     /// it does open, `pageOpened` takes the screen down again.
     func watchPageLoad(origin: String) async {
-        pageStarted = false
-        isPageSlow = false
         try? await Task.sleep(nanoseconds: 2_500_000_000)
         guard !Task.isCancelled, !pageStarted, !pageSettled, webLoadStatus == nil else { return }
         isPageSlow = true
         let status = await TriboonConnection.probe(origin: origin)
-        guard !Task.isCancelled, !pageStarted, !pageSettled, TriboonConnection.serverIsAway(status) else { return }
-        webLoadStatus = status
+        guard !Task.isCancelled, !pageStarted, !pageSettled else { return }
+        if TriboonConnection.serverIsAway(status) {
+            webLoadStatus = status
+            return
+        }
+        // It answers, but no page comes, for example when it sends the app to another address.
+        try? await Task.sleep(nanoseconds: 15_000_000_000)
+        guard !Task.isCancelled, !pageStarted, !pageSettled else { return }
+        webLoadStatus = 0
+    }
+
+    /// Reset together with the new page, not in the task that watches it: a fast page can begin first.
+    private func startPageLoad() {
+        pageStarted = false
+        pageSettled = false
+        isPageSlow = false
+        reloadToken = UUID()
     }
 
     func pageBegan() {
@@ -201,8 +213,7 @@ final class IOSSessionController: ObservableObject {
 
     /// Loads the page again under the connection screen and returns once it opened or failed.
     func reopenPage() async {
-        pageSettled = false
-        reloadToken = UUID()
+        startPageLoad()
         for _ in 0..<100 where !pageSettled {
             try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
@@ -211,6 +222,7 @@ final class IOSSessionController: ObservableObject {
 
     func pageOpened() {
         pageSettled = true
+        isPageSlow = false
         webLoadStatus = nil
     }
 

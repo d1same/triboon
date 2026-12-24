@@ -124,6 +124,9 @@ test('connection screen: Apple keeps the sign-in and the address until another s
   }
   assert.match(read('clients/apple/Packages/TriboonCore/Sources/TriboonCore/ConnectionScreen.swift'), /if connected && inFront \{ askNow\(\) \}/);
   const web = read('clients/apple/Sources/iOS/TriboonWebView.swift');
+  const watch = ios.slice(ios.indexOf('func watchPageLoad'), ios.indexOf('private func startPageLoad'));
+  assert.doesNotMatch(watch, /pageStarted = false/, 'a page that began before the watch started still counts');
+  assert.match(ios, /func pageOpened\(\) \{\s+pageSettled = true\s+isPageSlow = false/);
   assert.match(ios, /\.task\(id: session\.reloadToken\) \{ await session\.watchPageLoad\(origin: serverOrigin\) \}/, 'a silent network does not leave an empty screen');
   assert.match(web, /didFail navigation: WKNavigation![\s\S]*?pageFailed\(status: 0\)/, 'a page cut off halfway');
   assert.match(web, /navigationResponse\.isForMainFrame,[\s\S]*?serverIsAway\(status\)/, 'a proxy error page is never shown');
@@ -271,6 +274,7 @@ test('connection screen: Windows does not open an address the user has left', ()
   const page = read('clients/windows-px8/ui/connect.html');
   assert.match(page, /onChange: \(screen\) => \{\s+screen\.close\(\);\s+cancelConnect\(\);/);
   assert.match(page, /if \(mine !== attempt\) return;/);
+  assert.match(page, /\.then\(\(\) => done\(200\)/, 'a page that never opens must not end the retries');
   assert.match(read('clients/windows-px8/src-tauri/capabilities/connect.json'), /"allow-cancel-connect"/);
   for (const other of ['catalog', 'player']) assert.doesNotMatch(read(`clients/windows-px8/src-tauri/capabilities/${other}.json`), /cancel-connect/);
 });

@@ -166,6 +166,7 @@ public struct TriboonConnectionView: View {
             }
         }
         .background(Self.ink.ignoresSafeArea())
+        .onAppear { inFront = scenePhase == .active }
         .task(id: round) { await run(round) }
         .onChange(of: failedStatus) { _, new in status = new }
         .onChange(of: scenePhase) { _, phase in

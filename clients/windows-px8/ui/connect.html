@@ -140,11 +140,11 @@
           status: code,
           device: 'computer',
           // A successful connect navigates this window, so it is the check and the way in at once.
-          probe: (done) => transport()('connect', { server }).then(() => {}, (err) => {
+          probe: (done) => transport()('connect', { server }).then(() => done(200), (err) => {
             done(httpStatus(err));
           }),
-          // Only a refusal gets here, since a good answer has already left this page.
           onAnswered: (screen, answer) => {
+            if (answer === 200) return; // this window is on its way to the server
             screen.close();
             setStatus('Triboon server answered HTTP ' + answer, 'error');
             button.disabled = false;
