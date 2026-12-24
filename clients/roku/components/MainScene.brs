@@ -170,6 +170,25 @@ sub bindNodes()
     m.connBtnLbl = [m.top.findNode("connBtnLbl0"), m.top.findNode("connBtnLbl1")]
     m.connectStatus = m.top.findNode("connectStatus")
 
+    m.connectionView = m.top.findNode("connectionView")
+    m.connectionTitle = m.top.findNode("connectionTitle")
+    m.connectionText = m.top.findNode("connectionText")
+    m.connectionWhen = m.top.findNode("connectionWhen")
+    m.connectionWire = m.top.findNode("connectionWire")
+    m.connectionDot = m.top.findNode("connectionDot")
+    m.connectionServerIcon = m.top.findNode("connectionServerIcon")
+    m.connectionButtons = m.top.findNode("connectionButtons")
+    m.connectionBtnFocus = [m.top.findNode("connectionBtnFocus0"), m.top.findNode("connectionBtnFocus1")]
+    m.connectionBtnLbl = [m.top.findNode("connectionBtnLbl0"), m.top.findNode("connectionBtnLbl1")]
+    m.connectionTimer = m.top.findNode("connectionTimer")
+    m.connectionBtnIdx = 0
+    m.connectionLeft = 0
+    m.connectionAsking = false
+    m.connectionStatus = 0
+    m.connectFromConnection = false
+    m.netNote = m.top.findNode("netNote")
+    m.netNoteTimer = m.top.findNode("netNoteTimer")
+
     m.loginView = m.top.findNode("loginView")
     m.loginServerLabel = m.top.findNode("loginServerLabel")
     m.qcCodeLabel = m.top.findNode("qcCodeLabel")
@@ -459,6 +478,8 @@ sub setupControls()
     m.vodRetryTimer.observeField("fire", "onVodRetry")
     m.liveBackupTimer.observeField("fire", "onLiveBackupTick")
     m.qcPollTimer.observeField("fire", "onQuickConnectPollTick")
+    m.connectionTimer.observeField("fire", "onConnectionTick")
+    m.netNoteTimer.observeField("fire", "askNetNote")
     m.watchSaveTimer.observeField("fire", "onWatchSaveTick")
     if m.hudTickTimer <> invalid
         m.hudTickTimer.observeField("fire", "onHudTick")
@@ -1556,6 +1577,13 @@ sub showView(name as String)
     if prevView <> name and (name = "detail" or name = "player")
         markListSelectionGuard()
     end if
+    if name <> "connection"
+        m.connectionTimer.control = "stop"
+        m.connectionAsking = false
+        cancelApiTask("connection_probe")
+    end if
+    if name <> "browse" and name <> "detail" then hideNetNote()
+    m.connectionView.visible = (name = "connection")
     m.connectView.visible = (name = "connect")
     m.loginView.visible = (name = "login")
     m.profileView.visible = (name = "profiles")
@@ -1587,7 +1615,7 @@ sub showView(name as String)
         if m.detailBackdrop <> invalid then m.detailBackdrop.uri = ""
     end if
 
-    if name = "connect" or name = "login" or name = "profiles"
+    if name = "connect" or name = "connection" or name = "login" or name = "profiles"
         if not m.dialogBeaconOpen
             m.top.signalBeacon("AppDialogInitiate")
             m.dialogBeaconOpen = true
@@ -1608,6 +1636,10 @@ sub showView(name as String)
         m.connectBtnIdx = 0
         updateConnectButtonsVisuals()
         m.connectButtons.setFocus(true)
+    else if name = "connection"
+        m.connectionBtnIdx = 0
+        updateConnectionButtons()
+        m.connectionButtons.setFocus(true)
     else if name = "login"
         m.loginServerLabel.text = "Server: " + m.serverUrl
         m.loginBtnIdx = 0
@@ -1808,8 +1840,14 @@ sub onApiResponse(event as Object)
         return
     end if
 
+    noteServerAnswer(tag, res)
+
     if tag = "verify_server"
         handleVerifyServer(res)
+    else if tag = "connection_probe"
+        handleConnectionProbe(res)
+    else if tag = "net_probe"
+        handleNetProbe(res)
     else if tag = "server_info"
         handleServerInfo(res)
     else if tag = "qc_create"
@@ -1946,7 +1984,141 @@ end sub
 sub handleServerInfo(res as Object)
     if res <> invalid and res.ok and TriboonIsValidServerInfo(res.data)
         applyServerInfo(res.data)
+    else if res <> invalid and m.activeView = "login" and m.qcCode = "" and serverIsAway(res)
+        ' Signed out and the saved server is off: a code or a password cannot work yet.
+        showConnection(res.status)
     end if
+end sub
+
+' =============================================================================
+' CONNECTION VIEW
+' Same rules and words as clients/shared/connection-screen.js.
+' =============================================================================
+
+' 404 and 5xx come from a proxy in front of a server that is not there. A page instead of
+' Triboon's own answer means the same. Being refused (401, 403) is a sign-in matter.
+function serverIsAway(res as Object) as Boolean
+    if res = invalid then return true
+    if res.ok then return res.data = invalid
+    return res.status <= 0 or res.status = 404 or res.status >= 500
+end function
+
+sub showConnection(status as Integer)
+    m.connectionStatus = status
+    if m.activeView <> "connection" then showView("connection")
+    drawConnection()
+    m.connectionAsking = false
+    m.connectionLeft = 10
+    m.connectionWhen.text = "Trying again in 10s"
+    m.connectionTimer.control = "start"
+end sub
+
+sub drawConnection()
+    ' Link status, never "the internet works": a server in the house opens without internet.
+    linked = true
+    info = CreateObject("roDeviceInfo")
+    if info <> invalid then linked = info.GetLinkStatus()
+    wire = 1225
+    m.connectionServerIcon.blendColor = "0x6B6E79FF"
+    if m.connectionStatus >= 502 and m.connectionStatus <= 504
+        m.connectionTitle.text = "Your server isn’t ready yet"
+        m.connectionText.text = "It may still be starting. Triboon will open by itself when it’s ready."
+        m.connectionServerIcon.blendColor = "0xEDEFF3FF"
+        wire = 1458
+    else if m.connectionStatus <= 0 and not linked
+        m.connectionTitle.text = "No connection"
+        m.connectionText.text = "This TV isn’t connected to a network. Check its Wi-Fi or cable."
+        wire = 117
+    else
+        m.connectionTitle.text = "Can’t reach your server"
+        m.connectionText.text = "This TV is connected, but Triboon isn’t answering. Check that your server is turned on."
+    end if
+    m.connectionWire.width = wire
+    m.connectionDot.translation = [230 + wire - 13, 291]
+end sub
+
+sub updateConnectionButtons()
+    for i = 0 to 1
+        foc = (i = m.connectionBtnIdx)
+        m.connectionBtnFocus[i].visible = foc
+        if foc then m.connectionBtnLbl[i].color = "0x14161AFF" else m.connectionBtnLbl[i].color = "0xEDEFF3FF"
+    end for
+end sub
+
+sub onConnectionTick()
+    if m.activeView <> "connection" or m.connectionAsking then return
+    m.connectionLeft = m.connectionLeft - 1
+    if m.connectionLeft <= 0
+        askConnection()
+    else
+        m.connectionWhen.text = "Trying again in " + m.connectionLeft.ToStr() + "s"
+    end if
+end sub
+
+sub askConnection()
+    if m.connectionAsking then return
+    m.connectionAsking = true
+    m.connectionTimer.control = "stop"
+    m.connectionWhen.text = "Trying now..."
+    apiRequest("connection_probe", "GET", "/api/server", invalid, false, 8)
+end sub
+
+sub handleConnectionProbe(res as Object)
+    if m.activeView <> "connection" then return
+    if serverIsAway(res) or (res.ok and not TriboonIsValidServerInfo(res.data))
+        showConnection(res.status)
+        return
+    end if
+    if res.ok then applyServerInfo(res.data)
+    if m.authToken <> ""
+        m.connectionWhen.text = "Opening Triboon..."
+        fetchMe()
+    else
+        showView("login")
+        startQuickConnect()
+    end if
+end sub
+
+' The page stays as it is when the server stops answering while browsing. One failed request can
+' be a slow one, so the notice waits until a plain question gets no answer either.
+sub noteServerAnswer(tag as String, res as Object)
+    if tag = "net_probe" or tag = "connection_probe" or m.currentUser = invalid then return
+    if m.activeView <> "browse" and m.activeView <> "detail" then return
+    if res.status > 0
+        netCameBack()
+    else if not m.pendingTasks.DoesExist("net_probe") and not m.netNote.visible
+        askNetNote()
+    end if
+end sub
+
+sub askNetNote()
+    if m.activeView <> "browse" and m.activeView <> "detail" then return
+    apiRequest("net_probe", "GET", "/api/server", invalid, false, 8)
+end sub
+
+sub handleNetProbe(res as Object)
+    if m.activeView <> "browse" and m.activeView <> "detail" then return
+    if res.status > 0
+        netCameBack()
+    else
+        m.netNote.visible = true
+        m.netNoteTimer.control = "start"
+    end if
+end sub
+
+sub netCameBack()
+    wasOut = m.netNote.visible
+    hideNetNote()
+    if not wasOut or m.activeView <> "browse" or m.menuEditorOpen then return
+    ' A page whose request was lost would show "Loading" or "Could not load" for good.
+    note = m.browseStatus.text
+    if Left(note, 7) = "Loading" or Left(note, 14) = "Could not load" then loadTab(m.activeTab)
+end sub
+
+sub hideNetNote()
+    m.netNoteTimer.control = "stop"
+    m.netNote.visible = false
+    cancelApiTask("net_probe")
 end sub
 
 sub handleVerifyServer(res as Object)
@@ -1959,8 +2131,22 @@ sub handleVerifyServer(res as Object)
         return
     end if
     applyServerInfo(res.data)
+    sameServer = (m.serverUrl = TriboonRegRead("serverUrl"))
     TriboonRegWrite("serverUrl", m.serverUrl)
     m.connectStatus.text = ""
+    if m.connectFromConnection
+        m.connectFromConnection = false
+        if sameServer and m.authToken <> ""
+            fetchMe() ' same address, still signed in
+            return
+        else if m.authToken <> ""
+            ' This sign-in belongs to the other server and must not be sent to the new one.
+            m.authToken = ""
+            m.profileProof = ""
+            TriboonRegWrite("authToken", "")
+            clearUserSessionCaches()
+        end if
+    end if
     showView("login")
     startQuickConnect()
 end sub
@@ -2053,6 +2239,11 @@ sub fetchMe()
 end sub
 
 sub handleMeResponse(res as Object)
+    ' No answer from the server says nothing about the sign-in: keep it and keep trying.
+    if serverIsAway(res)
+        showConnection(res.status)
+        return
+    end if
     if not res.ok or res.data = invalid
         showView("login")
         m.loginStatus.text = res.error
@@ -9969,6 +10160,29 @@ function onKeyEvent(key as String, press as Boolean) as Boolean
             return true
         else if key = "OK"
             onConnectButtonIdx(m.connectBtnIdx)
+            return true
+        else if key = "back" and m.connectFromConnection
+            m.connectFromConnection = false
+            cancelApiTask("verify_server")
+            m.serverUrl = TriboonRegRead("serverUrl")
+            m.connectStatus.text = ""
+            showConnection(m.connectionStatus)
+            return true
+        end if
+    else if m.activeView = "connection"
+        if key = "left" or key = "right"
+            m.connectionBtnIdx = 0
+            if key = "right" then m.connectionBtnIdx = 1
+            updateConnectionButtons()
+            return true
+        else if key = "OK"
+            if m.connectionBtnIdx = 0
+                askConnection()
+            else
+                cancelApiTask("me")
+                m.connectFromConnection = true
+                showView("connect")
+            end if
             return true
         end if
     else if m.activeView = "login"

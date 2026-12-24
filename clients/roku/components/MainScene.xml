@@ -52,6 +52,52 @@
         </Group>
 
         <!-- =============================================================== -->
+        <!-- CONNECTION VIEW: the saved server does not open                 -->
+        <!-- =============================================================== -->
+        <Group id="connectionView" visible="false">
+            <Poster uri="pkg:/images/ui/triboon-mark.png" width="56" height="56" translation="[128, 106]" />
+            <Label text="Triboon" translation="[202, 112]" height="56" vertAlign="center" color="0xF3EFF7FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="46" />
+            </Label>
+            <Poster uri="pkg:/images/ui/ic-tv.png" width="68" height="68" translation="[126, 270]" blendColor="0xEDEFF3FF" />
+            <Rectangle width="1458" height="2" translation="[230, 303]" color="0x3A3B43FF" />
+            <Rectangle id="connectionWire" width="1225" height="2" translation="[230, 303]" color="0xEDEFF3FF" />
+            <Rectangle id="connectionDot" width="26" height="26" translation="[1442, 291]" color="0xC13BD6FF" />
+            <Poster id="connectionServerIcon" uri="pkg:/images/ui/ic-server.png" width="68" height="68" translation="[1726, 270]" blendColor="0x6B6E79FF" />
+            <Label text="This TV" translation="[128, 364]" color="0x9BA1ADFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="28" />
+            </Label>
+            <Label text="Your server" translation="[1392, 364]" width="400" horizAlign="right" color="0x9BA1ADFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="28" />
+            </Label>
+            <Label id="connectionTitle" translation="[128, 476]" width="1664" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="68" />
+            </Label>
+            <Label id="connectionText" translation="[128, 590]" width="1480" wrap="true" maxLines="3" color="0x9BA1ADFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="36" />
+            </Label>
+            <Group id="connectionButtons" focusable="true" translation="[128, 896]">
+                <Group translation="[0, 0]">
+                    <Poster uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" />
+                    <Poster id="connectionBtnFocus0" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="true" />
+                    <Label id="connectionBtnLbl0" text="Try again" width="440" height="66" horizAlign="center" vertAlign="center" color="0x14161AFF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+                <Group translation="[476, 0]">
+                    <Poster uri="pkg:/images/ui/pill-wide-idle.png" width="444" height="70" translation="[-2, -2]" />
+                    <Poster id="connectionBtnFocus1" uri="pkg:/images/ui/pill-wide-focus.png" width="464" height="90" translation="[-12, -12]" visible="false" />
+                    <Label id="connectionBtnLbl1" text="Change server" width="440" height="66" horizAlign="center" vertAlign="center" color="0xEDEFF3FF">
+                        <Font role="font" uri="pkg:/fonts/Vazirmatn-Bold.ttf" size="26" />
+                    </Label>
+                </Group>
+            </Group>
+            <Label id="connectionWhen" translation="[1192, 896]" width="600" height="66" horizAlign="right" vertAlign="center" color="0x9BA1ADFF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="30" />
+            </Label>
+        </Group>
+
+        <!-- =============================================================== -->
         <!-- LOGIN / QUICK CONNECT VIEW                                      -->
         <!-- =============================================================== -->
         <Group id="loginView" visible="false">
@@ -884,7 +930,18 @@
             </Label>
         </Group>
 
+        <!-- Small notice while the server does not answer; the page underneath stays usable. -->
+        <Group id="netNote" visible="false" translation="[700, 24]">
+            <Rectangle width="520" height="60" color="0x1C1C22F2" />
+            <Rectangle width="14" height="14" translation="[34, 23]" color="0xC13BD6FF" />
+            <Label text="Connection lost. Trying again..." width="440" height="60" translation="[66, 0]" vertAlign="center" color="0xEDEFF3FF">
+                <Font role="font" uri="pkg:/fonts/Vazirmatn-Regular.ttf" size="25" />
+            </Label>
+        </Group>
+
         <!-- TIMERS & ROKU CHANNEL STORE (RFI) -->
+        <Timer id="connectionTimer" repeat="true" duration="1" />
+        <Timer id="netNoteTimer" repeat="false" duration="10" />
         <Timer id="qcPollTimer" repeat="true" duration="2.5" />
         <Timer id="watchSaveTimer" repeat="true" duration="15" />
         <Timer id="hudTickTimer" repeat="true" duration="1.0" />
