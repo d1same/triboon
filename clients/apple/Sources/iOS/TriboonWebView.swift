@@ -63,7 +63,7 @@ struct TriboonWebView: UIViewRepresentable {
         }
 
         if let url = URL(string: serverOrigin) {
-            webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+            webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15))
         }
         return webView
     }
@@ -314,9 +314,27 @@ struct TriboonWebView: UIViewRepresentable {
             decisionHandler(.cancel)
         }
 
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationResponse: WKNavigationResponse,
+            decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+        ) {
+            // A proxy's 502 or 404 page is not Triboon.
+            if navigationResponse.isForMainFrame,
+               let status = (navigationResponse.response as? HTTPURLResponse)?.statusCode,
+               TriboonConnection.serverIsAway(status) {
+                decisionHandler(.cancel)
+                MainActor.assumeIsolated {
+                    session?.pageFailed(status: status)
+                }
+                return
+            }
+            decisionHandler(.allow)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             MainActor.assumeIsolated {
-                session?.webLoadError = nil
+                session?.pageOpened()
                 session?.flushPendingDeepLink()
             }
         }
@@ -324,8 +342,10 @@ struct TriboonWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             let ns = error as NSError
             if ns.code == NSURLErrorCancelled { return }
+            // 102: this app refused the page itself, in the response check above.
+            if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
             MainActor.assumeIsolated {
-                session?.webLoadError = TriboonServerURL.redactURLs(in: error.localizedDescription)
+                session?.pageFailed(status: 0)
             }
         }
 

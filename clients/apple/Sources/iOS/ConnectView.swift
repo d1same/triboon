@@ -77,6 +77,15 @@ struct ConnectView: View {
                     .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .opacity(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
 
+                    if session.isChangingServer {
+                        Button("Back") { session.isChangingServer = false }
+                            .font(.headline)
+                            .foregroundStyle(text)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .disabled(isConnecting)
+                    }
+
                     Text("Your accounts, libraries, and settings stay private on your server.")
                         .font(.caption)
                         .foregroundStyle(muted)
@@ -100,6 +109,9 @@ struct ConnectView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
+        }
+        .onAppear {
+            if serverInput.isEmpty, let saved = session.serverOrigin { serverInput = saved }
         }
     }
 

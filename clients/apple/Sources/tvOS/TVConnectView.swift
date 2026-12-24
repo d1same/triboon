@@ -41,6 +41,12 @@ struct TVConnectView: View {
             .buttonStyle(TVQuietActionButtonStyle(prominent: true))
             .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+            if appState.isChangingServer {
+                Button("Back") { appState.isChangingServer = false }
+                    .buttonStyle(TVQuietActionButtonStyle())
+                    .disabled(isConnecting)
+            }
+
             if let errorText {
                 Text(errorText)
                     .font(.callout)
@@ -55,6 +61,10 @@ struct TVConnectView: View {
                 .stroke(TVTheme.line, lineWidth: 1)
         )
         .padding(60)
+        .onAppear {
+            if serverInput.isEmpty, let saved = appState.serverOrigin { serverInput = saved }
+        }
+        .onExitCommand(perform: appState.isChangingServer ? { appState.isChangingServer = false } : nil)
     }
 
     private func submit() {

@@ -29,8 +29,15 @@ struct TriboonTVApp: App {
             ZStack {
                 TVTheme.background
 
-                if appState.serverOrigin == nil {
+                if appState.serverOrigin == nil || appState.isChangingServer {
                     TVConnectView(appState: appState)
+                } else if let origin = appState.serverOrigin, let status = appState.connectionStatus {
+                    TriboonConnectionView(
+                        origin: origin,
+                        status: status,
+                        onAnswered: { await appState.reopenServer() },
+                        onChangeServer: { appState.beginChangingServer() }
+                    )
                 } else if appState.token == nil {
                     TVLoginView(appState: appState)
                 } else if !appState.isSessionReady {

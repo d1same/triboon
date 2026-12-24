@@ -84,6 +84,10 @@ final class TVAppState: ObservableObject {
     @Published var preferredQualityRank: Int = 3
     @Published var recentSearches: [String] = []
     @Published var isSessionReady: Bool = false
+    /// Set while the saved server does not open: the HTTP status, or 0 for no answer.
+    @Published var connectionStatus: Int?
+    /// The connect form is open over a saved server that does not answer; nothing is forgotten yet.
+    @Published var isChangingServer: Bool = false
     @Published var needsProfilePick: Bool = false
     @Published var isLoadingHome = false
     @Published var serverTmdbEnabled = true
@@ -353,9 +357,46 @@ final class TVAppState: ObservableObject {
         let client = TriboonAPIClient(baseOrigin: normalized)
         let info = try await client.verifyServer()
         if let hasTmdb = info.tmdb { serverTmdbEnabled = hasTmdb }
+        let sameServer = serverOrigin == normalized
+        // A sign-in belongs to one server and must not be sent to another.
+        if !sameServer && token != nil { signOut() }
         UserDefaults.standard.set(normalized, forKey: Self.serverKey)
         serverOrigin = normalized
         errorBanner = nil
+        connectionStatus = nil
+        isChangingServer = false
+        if sameServer && token != nil { startSession() }
+    }
+
+    private func startSession() {
+        sessionTask?.cancel()
+        isSessionReady = user != nil
+        sessionTask = Task { @MainActor [weak self] in
+            await self?.restoreSession()
+        }
+    }
+
+    /// The server answers again: carry on where the start stopped. Runs in a task of its own, so
+    /// the connection screen going away cannot cancel the first Home load.
+    func reopenServer() async {
+        guard token != nil else {
+            connectionStatus = nil
+            return
+        }
+        startSession()
+        await sessionTask?.value
+    }
+
+    func beginChangingServer() {
+        sessionTask?.cancel()
+        isChangingServer = true
+    }
+
+    /// True when the server cannot be reached at all; the connection screen then takes over.
+    func noteServerAway(_ error: Error) -> Bool {
+        guard let status = TriboonConnection.awayStatus(of: error) else { return false }
+        connectionStatus = status
+        return true
     }
 
     func completeSignIn(token: String, user: TriboonUser?) async {
@@ -964,19 +1005,23 @@ final class TVAppState: ObservableObject {
         pickedThisSession = false
         needsProfilePick = false
         isSessionReady = false
+        connectionStatus = nil
     }
 
     func changeServer() {
         signOut()
         UserDefaults.standard.removeObject(forKey: Self.serverKey)
         serverOrigin = nil
+        isChangingServer = false
     }
 
     func restoreSession() async {
         guard let api else { return }
         do {
             let me = try await api.fetchMe()
+            if Task.isCancelled { return }
             self.user = me
+            connectionStatus = nil
             if let profiles = me.profiles, !profiles.isEmpty {
                 let matched = profiles.first(where: { $0.id == activeProfileId })
                 let resolved = matched ?? profiles[0]
@@ -1011,6 +1056,9 @@ final class TVAppState: ObservableObject {
         } catch TriboonAPIError.unauthorized {
             signOut()
         } catch {
+            if Task.isCancelled { return }
+            // The server is off, not the sign-in: keep it and keep trying. The PIN gate still comes after.
+            if user == nil && noteServerAway(error) { return }
             // Fail closed on startup error if user/profiles are unknown: keep user on picker/retry rather than bypassing PIN.
             showError(for: error)
             if user == nil {

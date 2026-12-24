@@ -77,7 +77,7 @@ struct TriboonIOSApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let serverOrigin = session.serverOrigin {
+                if let serverOrigin = session.serverOrigin, !session.isChangingServer {
                     TriboonShellView(session: session, serverOrigin: serverOrigin)
                 } else {
                     ConnectView(session: session)
@@ -97,7 +97,10 @@ final class IOSSessionController: ObservableObject {
 
     @Published var serverOrigin: String?
     @Published fileprivate(set) var activePlayback: TriboonPlaybackRequest?
-    @Published var webLoadError: String?
+    /// Set while the page cannot be opened: the HTTP status, or 0 for no answer.
+    @Published var webLoadStatus: Int?
+    /// The connect form is open over a saved server that does not answer; nothing is forgotten yet.
+    @Published var isChangingServer = false
     @Published var reloadToken = UUID()
     @Published var playerToastText: String?
     @Published var liveFavorite: Bool = false
@@ -120,6 +123,7 @@ final class IOSSessionController: ObservableObject {
     private var errorCloseTask: Task<Void, Never>?
     private var lastPresentedPlayback: TriboonPlaybackRequest?
     private var pendingDeepLinkJSON: String?
+    private var pageSettled = false
 
     var hasUnclosedPlayback: Bool { lastPresentedPlayback != nil }
     private let mediaSession = IOSMediaSessionController()
@@ -156,10 +160,39 @@ final class IOSSessionController: ObservableObject {
         let normalized = try TriboonServerURL.normalizeServer(rawInput)
         let client = TriboonAPIClient(baseOrigin: normalized)
         _ = try await client.verifyServer()
+        if let old = serverOrigin, old != normalized {
+            changeServer()
+            // Finished before the new page loads, so its own first saves are not removed.
+            await WKWebsiteDataStore.default().removeData(
+                ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                modifiedSince: .distantPast
+            )
+        }
         UserDefaults.standard.set(normalized, forKey: Self.savedServerKey)
-        webLoadError = nil
+        webLoadStatus = nil
+        isChangingServer = false
         serverOrigin = normalized
         reloadToken = UUID()
+    }
+
+    /// Loads the page again under the connection screen and returns once it opened or failed.
+    func reopenPage() async {
+        pageSettled = false
+        reloadToken = UUID()
+        for _ in 0..<100 where !pageSettled {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if Task.isCancelled { return }
+        }
+    }
+
+    func pageOpened() {
+        pageSettled = true
+        webLoadStatus = nil
+    }
+
+    func pageFailed(status: Int) {
+        pageSettled = true
+        webLoadStatus = status
     }
 
     func changeServer() {
@@ -176,7 +209,8 @@ final class IOSSessionController: ObservableObject {
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
         ) {}
-        webLoadError = nil
+        webLoadStatus = nil
+        isChangingServer = false
         serverOrigin = nil
     }
 
@@ -681,36 +715,13 @@ struct TriboonShellView: View {
                 .id(session.reloadToken)
                 .ignoresSafeArea()
 
-            if let errorText = session.webLoadError {
-                VStack(spacing: 16) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.system(size: 40))
-                        .foregroundStyle(Color(red: 251 / 255, green: 139 / 255, blue: 60 / 255))
-                    Text("Could not reach your Triboon server")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                    Text(errorText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    HStack(spacing: 12) {
-                        Button("Retry") {
-                            session.webLoadError = nil
-                            session.reloadToken = UUID()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 193 / 255, green: 59 / 255, blue: 214 / 255))
-
-                        Button("Change Server") {
-                            session.changeServer()
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(28)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
-                .padding(24)
+            if let status = session.webLoadStatus {
+                TriboonConnectionView(
+                    origin: serverOrigin,
+                    status: status,
+                    onAnswered: { await session.reopenPage() },
+                    onChangeServer: { session.isChangingServer = true }
+                )
             }
         }
         .fullScreenCover(isPresented: playerPresented, onDismiss: {

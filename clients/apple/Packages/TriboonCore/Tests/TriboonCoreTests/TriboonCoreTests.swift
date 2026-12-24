@@ -1168,4 +1168,25 @@ final class TriboonCoreTests: XCTestCase {
         XCTAssertEqual(pubList.results?.first?.asAudiobookItem.isPublicDomain, true)
         XCTAssertEqual(pubList.results?.first?.asAudiobookItem.runtimeMin, 240)
     }
+
+    func testConnectionScreenPicksTheRightStateAndNeverBlamesTheSignIn() {
+        XCTAssertEqual(TriboonConnection.classify(hasNetwork: false, status: 0), .none)
+        XCTAssertEqual(TriboonConnection.classify(hasNetwork: true, status: 0), .silent)
+        XCTAssertEqual(TriboonConnection.classify(hasNetwork: true, status: 404), .silent)
+        XCTAssertEqual(TriboonConnection.classify(hasNetwork: true, status: 500), .silent)
+        for status in [502, 503, 504] {
+            XCTAssertEqual(TriboonConnection.classify(hasNetwork: true, status: status), .starting)
+            XCTAssertEqual(TriboonConnection.classify(hasNetwork: false, status: status), .starting)
+        }
+        for status in [0, 404, 500, 502, 530] { XCTAssertTrue(TriboonConnection.serverIsAway(status)) }
+        for status in [200, 204, 302, 401, 403, 429] { XCTAssertFalse(TriboonConnection.serverIsAway(status)) }
+
+        XCTAssertEqual(TriboonConnection.awayStatus(of: URLError(.timedOut)), 0)
+        XCTAssertEqual(TriboonConnection.awayStatus(of: URLError(.notConnectedToInternet)), 0)
+        XCTAssertEqual(TriboonConnection.awayStatus(of: TriboonAPIError.serverError(502, "HTTP 502")), 502)
+        XCTAssertNil(TriboonConnection.awayStatus(of: URLError(.cancelled)))
+        XCTAssertNil(TriboonConnection.awayStatus(of: TriboonAPIError.unauthorized))
+        XCTAssertNil(TriboonConnection.awayStatus(of: TriboonAPIError.serverError(403, "Forbidden")))
+        XCTAssertNil(TriboonConnection.awayStatus(of: CancellationError()))
+    }
 }

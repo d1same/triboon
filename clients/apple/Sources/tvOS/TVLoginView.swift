@@ -209,6 +209,7 @@ struct TVLoginView: View {
                 qcStatus = "Code expired. Select New Code to try again."
             }
         } catch {
+            if Task.isCancelled || appState.noteServerAway(error) { return }
             errorText = error.localizedDescription
         }
     }
