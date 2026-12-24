@@ -13,6 +13,7 @@ sub executeRequest()
         ok: false,
         status: 0,
         data: invalid,
+        isJson: false,
         error: "",
         tag: m.top.requestTag
     }
@@ -78,6 +79,7 @@ sub executeRequest()
             parsed = ParseJson(raw)
         end if
 
+        out.isJson = (parsed <> invalid)
         if code >= 200 and code < 300
             out.ok = true
             out.data = parsed

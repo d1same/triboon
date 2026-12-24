@@ -6,6 +6,7 @@ struct ConnectView: View {
     @State private var serverInput = ""
     @State private var isConnecting = false
     @State private var errorMessage: String?
+    @State private var connecting: Task<Void, Never>?
 
     private let ink = Color(red: 11 / 255, green: 8 / 255, blue: 18 / 255)
     private let surface = Color(red: 20 / 255, green: 14 / 255, blue: 30 / 255)
@@ -78,12 +79,14 @@ struct ConnectView: View {
                     .opacity(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
 
                     if session.isChangingServer {
-                        Button("Back") { session.isChangingServer = false }
+                        Button("Back") {
+                            connecting?.cancel()
+                            session.isChangingServer = false
+                        }
                             .font(.headline)
                             .foregroundStyle(text)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .disabled(isConnecting)
                     }
 
                     Text("Your accounts, libraries, and settings stay private on your server.")
@@ -120,7 +123,7 @@ struct ConnectView: View {
         errorMessage = nil
         isConnecting = true
         let candidate = serverInput
-        Task {
+        connecting = Task {
             do {
                 try await session.connect(to: candidate)
             } catch {

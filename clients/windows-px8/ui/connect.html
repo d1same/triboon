@@ -50,6 +50,8 @@
     button:hover { filter:brightness(1.08); }
     button:focus-visible { outline:0; box-shadow:0 0 0 3px rgba(251,139,60,.4),0 0 0 6px rgba(193,59,214,.2); }
     button:disabled { opacity:.56; cursor:wait; filter:none; }
+    button.quiet { margin-top:10px; background:rgba(255,255,255,.07); box-shadow:none; }
+    button[hidden] { display:none; }
     .status { min-height:24px; margin:13px 1px 0; color:var(--muted); font-size:13px; }
     .status.error { color:var(--bad); }
     .status.success { color:var(--good); }
@@ -69,6 +71,7 @@
       <input id="server" name="server" type="url" inputmode="url" placeholder="http://192.168.1.20:7777" autocomplete="url" autocapitalize="off" spellcheck="false" required>
       <span class="example">For example: http://192.168.1.20:7777</span>
       <button id="go" type="submit">Connect</button>
+      <button id="back" class="quiet" type="button" hidden>Back</button>
       <div id="status" class="status" role="status" aria-live="polite"></div>
     </form>
     <div class="notes">
@@ -82,6 +85,7 @@
       'use strict';
       const input = document.getElementById('server');
       const button = document.getElementById('go');
+      const back = document.getElementById('back');
       const status = document.getElementById('status');
       const form = document.getElementById('form');
 
@@ -117,26 +121,47 @@
       // Set while the saved server reopens by itself; a failure then belongs on the connection
       // screen, not on the address form.
       let reopening = false;
+      // A check of an address the user has left must not open it, or write over the form.
+      let attempt = 0;
+      function cancelConnect() {
+        attempt += 1;
+        const invoke = transport();
+        if (invoke) invoke('cancel_connect').catch(() => {});
+      }
 
       function httpStatus(err) {
         const match = /\bHTTP (\d{3})\b/.exec(String((err && (err.message || err)) || ''));
         return match ? Number(match[1]) : 0;
       }
 
-      function showConnectionScreen(server, status) {
+      function showConnectionScreen(server, code) {
+        back.hidden = true;
         window.TriboonConnection.show({
-          status,
+          status: code,
           device: 'computer',
           // A successful connect navigates this window, so it is the check and the way in at once.
           probe: (done) => transport()('connect', { server }).then(() => {}, (err) => {
-            const code = httpStatus(err);
-            done(window.TriboonConnection.serverIsAway(code) ? code : 0);
+            done(httpStatus(err));
           }),
-          onAnswered: () => {},
+          // Only a refusal gets here, since a good answer has already left this page.
+          onAnswered: (screen, answer) => {
+            screen.close();
+            setStatus('Triboon server answered HTTP ' + answer, 'error');
+            button.disabled = false;
+            input.focus();
+          },
           onChange: (screen) => {
             screen.close();
+            cancelConnect();
             setStatus('');
             button.disabled = false;
+            back.hidden = false;
+            back.onclick = () => {
+              cancelConnect();
+              input.value = server;
+              setStatus('');
+              showConnectionScreen(server, code);
+            };
             input.focus();
           },
         });
@@ -145,6 +170,7 @@
       async function connect(event) {
         event.preventDefault();
         const wasReopening = reopening;
+        const mine = ++attempt;
         reopening = false;
         const server = normalizeServer(input.value);
         if (!server) {
@@ -168,6 +194,7 @@
             setStatus('Server is reachable. Open this page in the Triboon Windows app to connect.', 'success');
           }
         } catch (err) {
+          if (mine !== attempt) return;
           if (wasReopening && window.TriboonConnection.serverIsAway(httpStatus(err))) {
             showConnectionScreen(server, httpStatus(err));
             return;
@@ -180,6 +207,7 @@
       }
 
       form.addEventListener('submit', connect);
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !back.hidden) back.click(); });
       const invoke = transport();
       if (invoke) {
         invoke('last_server').then((server) => {

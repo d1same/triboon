@@ -356,6 +356,7 @@ final class TVAppState: ObservableObject {
         let normalized = try TriboonServerURL.normalizeServer(rawInput)
         let client = TriboonAPIClient(baseOrigin: normalized)
         let info = try await client.verifyServer()
+        try Task.checkCancellation() // Back was pressed while the server was being checked
         if let hasTmdb = info.tmdb { serverTmdbEnabled = hasTmdb }
         let sameServer = serverOrigin == normalized
         // A sign-in belongs to one server and must not be sent to another.
@@ -1059,6 +1060,8 @@ final class TVAppState: ObservableObject {
             if Task.isCancelled { return }
             // The server is off, not the sign-in: keep it and keep trying. The PIN gate still comes after.
             if user == nil && noteServerAway(error) { return }
+            // It answered, so the connection screen has nothing left to wait for.
+            connectionStatus = nil
             // Fail closed on startup error if user/profiles are unknown: keep user on picker/retry rather than bypassing PIN.
             showError(for: error)
             if user == nil {

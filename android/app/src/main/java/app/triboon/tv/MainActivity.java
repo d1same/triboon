@@ -185,6 +185,8 @@ public class MainActivity extends Activity {
     // The address was just typed: a failure belongs on the form, where it can be corrected.
     private boolean connectingFromForm;
     private int connectionProbeSeq;
+    // The connection screen started the page load that is running now.
+    private boolean openingFromConnection;
     private boolean formOpenedFromConnection;
     private EditText addr;
     private TextView setupMsg;
@@ -851,7 +853,7 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (connectionScreenVisible()) {
+        if (connectionScreenInFront()) {
             connectionScreen.keepFocus();
             return;
         }
@@ -11755,6 +11757,11 @@ public class MainActivity extends Activity {
     private void showWebAfterNativePlayback() {
         if (web == null) return;
         web.setVisibility(View.VISIBLE);
+        if (connectionScreenVisible()) { // the page behind the video could not be opened again
+            connectionScreen.bringToFront();
+            connectionScreen.keepFocus();
+            return;
+        }
         web.requestFocus();
         web.postDelayed(() -> {
             if (web == null) return;
@@ -11956,12 +11963,21 @@ public class MainActivity extends Activity {
         return connectionScreen != null && connectionScreen.isShowing();
     }
 
+    /**
+     * The page can fail to reload behind a running video. The video keeps the remote and Back; the
+     * screen is there when it ends.
+     */
+    private boolean connectionScreenInFront() {
+        return connectionScreenVisible() && !nativePlayerOpen();
+    }
+
     private void hideConnectionScreen() {
         connectionProbeSeq++;
+        openingFromConnection = false;
         if (web != null) web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         if (!connectionScreenVisible()) return;
         connectionScreen.hide();
-        if (web != null) {
+        if (web != null && !nativePlayerOpen()) {
             web.setVisibility(View.VISIBLE);
             if (isTvDevice()) web.requestFocus();
         }
@@ -11977,15 +11993,20 @@ public class MainActivity extends Activity {
             showSetup("Couldn't reach the server — check the address and that Triboon is running.");
             return;
         }
+        // A first load can fail long after the screen took over. It has nothing new to say.
+        if (connectionScreenVisible() && !openingFromConnection) return;
         showConnectionScreen(httpStatus);
     }
 
     private void showConnectionScreen(int httpStatus) {
         connectionProbeSeq++;
+        openingFromConnection = false;
         clearConnectingServer();
         // Screen readers must not find WebView's own error page behind this screen.
         if (web != null) web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        connectionScreen.show(ConnectionState.classify(hasNetworkLink(), httpStatus));
+        boolean inFront = !nativePlayerOpen();
+        connectionScreen.show(ConnectionState.classify(hasNetworkLink(), httpStatus), inFront);
+        if (inFront) connectionScreen.bringToFront(); // the Live TV guide raises the page above it
     }
 
     /** A connected network of any kind. Not "internet works": the server may be in the same house. */
@@ -12044,7 +12065,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (!fromScreen) return; // the first load is on its way
-        web.setVisibility(View.VISIBLE);
+        if (!nativePlayerOpen()) web.setVisibility(View.VISIBLE);
+        openingFromConnection = true;
         web.loadUrl(server);
         // A page that neither finishes nor fails goes back to counting down.
         final int loadSeq = connectionProbeSeq;
@@ -12111,6 +12133,7 @@ public class MainActivity extends Activity {
         clearConnectingServer();
         connectionProbeSeq++;
         formOpenedFromConnection = false;
+        openingFromConnection = false;
         if (connectionScreen != null) connectionScreen.hide();
         setupMsg.setText(message == null ? "" : message);
         String saved = prefs().getString(KEY_SERVER, "");
@@ -12188,7 +12211,7 @@ public class MainActivity extends Activity {
         }
 
         // The connection screen has ordinary native buttons; the page under it must not see keys.
-        if (connectionScreenVisible()) {
+        if (connectionScreenInFront()) {
             if (code == KeyEvent.KEYCODE_BACK) {
                 if (e.getAction() == KeyEvent.ACTION_UP) handleSystemBack();
                 return true;
@@ -12521,7 +12544,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (connectionScreenVisible()) {
+        if (connectionScreenInFront()) {
             finish();
             return;
         }

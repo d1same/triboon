@@ -6,6 +6,7 @@ struct TVConnectView: View {
     @State private var serverInput = ""
     @State private var isConnecting = false
     @State private var errorText: String?
+    @State private var connecting: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 32) {
@@ -42,9 +43,8 @@ struct TVConnectView: View {
             .disabled(isConnecting || serverInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             if appState.isChangingServer {
-                Button("Back") { appState.isChangingServer = false }
+                Button("Back", action: goBack)
                     .buttonStyle(TVQuietActionButtonStyle())
-                    .disabled(isConnecting)
             }
 
             if let errorText {
@@ -64,7 +64,12 @@ struct TVConnectView: View {
         .onAppear {
             if serverInput.isEmpty, let saved = appState.serverOrigin { serverInput = saved }
         }
-        .onExitCommand(perform: appState.isChangingServer ? { appState.isChangingServer = false } : nil)
+        .onExitCommand(perform: appState.isChangingServer ? goBack : nil)
+    }
+
+    private func goBack() {
+        connecting?.cancel()
+        appState.isChangingServer = false
     }
 
     private func submit() {
@@ -72,7 +77,7 @@ struct TVConnectView: View {
         errorText = nil
         isConnecting = true
         let candidate = serverInput
-        Task {
+        connecting = Task {
             do {
                 try await appState.connect(to: candidate)
             } catch {

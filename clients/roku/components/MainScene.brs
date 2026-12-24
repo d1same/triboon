@@ -1807,6 +1807,11 @@ function iptvProfileParam() as String
     return "&_pf=" + m.profileId.EncodeUriComponent()
 end function
 
+' Plain questions to /api/server, sent without the sign-in.
+function isServerCheckTag(tag as String) as Boolean
+    return tag = "verify_server" or tag = "server_info" or tag = "connection_probe" or tag = "net_probe"
+end function
+
 sub onApiResponse(event as Object)
     res = event.getData()
     if res = invalid then return
@@ -1816,7 +1821,7 @@ sub onApiResponse(event as Object)
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
     profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag or Left(tag, 17) = "save_coming_soon_"
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "me" or isServerCheckTag(tag) or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
     end if
@@ -1829,7 +1834,8 @@ sub onApiResponse(event as Object)
 
     ' A delayed save from a previous profile or an earlier choice cannot update this screen.
     if Instr(1, tag, "save_catalog_language_") = 1 and tag <> m.catalogSaveTag then return
-    if res.status = 401 and tag <> "login" and tag <> "login_2fa" and tag <> "qc_poll"
+    ' A 401 to a question asked without the sign-in says nothing about the sign-in.
+    if res.status = 401 and tag <> "login" and tag <> "login_2fa" and tag <> "qc_poll" and not isServerCheckTag(tag)
         m.authToken = ""
         m.profileProof = ""
         TriboonRegWrite("authToken", "")
@@ -2084,7 +2090,10 @@ end sub
 sub noteServerAnswer(tag as String, res as Object)
     if tag = "net_probe" or tag = "connection_probe" or m.currentUser = invalid then return
     if m.activeView <> "browse" and m.activeView <> "detail" then return
-    if res.status > 0
+    ' Triboon answers 404 and 5xx itself, always as JSON. A proxy in front of a stopped server
+    ' sends a page.
+    fromProxy = (res.status = 404 or res.status >= 500) and res.isJson <> true
+    if res.status > 0 and not fromProxy
         netCameBack()
     else if not m.pendingTasks.DoesExist("net_probe") and not m.netNote.visible
         askNetNote()
@@ -2098,7 +2107,7 @@ end sub
 
 sub handleNetProbe(res as Object)
     if m.activeView <> "browse" and m.activeView <> "detail" then return
-    if res.status > 0
+    if not serverIsAway(res)
         netCameBack()
     else
         m.netNote.visible = true
@@ -2134,18 +2143,18 @@ sub handleVerifyServer(res as Object)
     sameServer = (m.serverUrl = TriboonRegRead("serverUrl"))
     TriboonRegWrite("serverUrl", m.serverUrl)
     m.connectStatus.text = ""
-    if m.connectFromConnection
-        m.connectFromConnection = false
-        if sameServer and m.authToken <> ""
-            fetchMe() ' same address, still signed in
-            return
-        else if m.authToken <> ""
-            ' This sign-in belongs to the other server and must not be sent to the new one.
-            m.authToken = ""
-            m.profileProof = ""
-            TriboonRegWrite("authToken", "")
-            clearUserSessionCaches()
-        end if
+    if not sameServer and m.authToken <> ""
+        ' This sign-in belongs to the other server and must not be sent to the new one.
+        m.authToken = ""
+        m.profileProof = ""
+        TriboonRegWrite("authToken", "")
+        clearUserSessionCaches()
+    end if
+    fromConnection = m.connectFromConnection
+    m.connectFromConnection = false
+    if fromConnection and m.authToken <> ""
+        fetchMe() ' same address, still signed in
+        return
     end if
     showView("login")
     startQuickConnect()

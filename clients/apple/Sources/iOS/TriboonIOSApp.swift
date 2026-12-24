@@ -99,6 +99,8 @@ final class IOSSessionController: ObservableObject {
     @Published fileprivate(set) var activePlayback: TriboonPlaybackRequest?
     /// Set while the page cannot be opened: the HTTP status, or 0 for no answer.
     @Published var webLoadStatus: Int?
+    /// Nothing has arrived for a moment: show that the app is waiting instead of an empty screen.
+    @Published var isPageSlow = false
     /// The connect form is open over a saved server that does not answer; nothing is forgotten yet.
     @Published var isChangingServer = false
     @Published var reloadToken = UUID()
@@ -124,6 +126,7 @@ final class IOSSessionController: ObservableObject {
     private var lastPresentedPlayback: TriboonPlaybackRequest?
     private var pendingDeepLinkJSON: String?
     private var pageSettled = false
+    private var pageStarted = false
 
     var hasUnclosedPlayback: Bool { lastPresentedPlayback != nil }
     private let mediaSession = IOSMediaSessionController()
@@ -160,8 +163,9 @@ final class IOSSessionController: ObservableObject {
         let normalized = try TriboonServerURL.normalizeServer(rawInput)
         let client = TriboonAPIClient(baseOrigin: normalized)
         _ = try await client.verifyServer()
+        try Task.checkCancellation() // Back was pressed while the server was being checked
         if let old = serverOrigin, old != normalized {
-            changeServer()
+            forgetServer()
             // Finished before the new page loads, so its own first saves are not removed.
             await WKWebsiteDataStore.default().removeData(
                 ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
@@ -172,7 +176,27 @@ final class IOSSessionController: ObservableObject {
         webLoadStatus = nil
         isChangingServer = false
         serverOrigin = normalized
+        pageSettled = false
         reloadToken = UUID()
+    }
+
+    /// WebKit can stay silent far longer than its own time limit while the network swallows the
+    /// request. After a moment without a page, ask the server directly. The page keeps loading: if
+    /// it does open, `pageOpened` takes the screen down again.
+    func watchPageLoad(origin: String) async {
+        pageStarted = false
+        isPageSlow = false
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        guard !Task.isCancelled, !pageStarted, !pageSettled, webLoadStatus == nil else { return }
+        isPageSlow = true
+        let status = await TriboonConnection.probe(origin: origin)
+        guard !Task.isCancelled, !pageStarted, !pageSettled, TriboonConnection.serverIsAway(status) else { return }
+        webLoadStatus = status
+    }
+
+    func pageBegan() {
+        pageStarted = true
+        isPageSlow = false
     }
 
     /// Loads the page again under the connection screen and returns once it opened or failed.
@@ -196,6 +220,14 @@ final class IOSSessionController: ObservableObject {
     }
 
     func changeServer() {
+        forgetServer()
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
+    }
+
+    private func forgetServer() {
         closeActivePlayback(ended: false, notifyWeb: false)
         mediaSession.stop()
         voiceSearch.stop(deliverResult: false)
@@ -205,10 +237,6 @@ final class IOSSessionController: ObservableObject {
         evaluateJS = nil
         UserDefaults.standard.removeObject(forKey: Self.savedServerKey)
         URLCache.shared.removeAllCachedResponses()
-        WKWebsiteDataStore.default().removeData(
-            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
-            modifiedSince: .distantPast
-        ) {}
         webLoadStatus = nil
         isChangingServer = false
         serverOrigin = nil
@@ -715,6 +743,17 @@ struct TriboonShellView: View {
                 .id(session.reloadToken)
                 .ignoresSafeArea()
 
+            if session.isPageSlow && session.webLoadStatus == nil {
+                VStack(spacing: 20) {
+                    Image("TriboonWordmark")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: 34)
+                        .accessibilityLabel("Triboon")
+                    ProgressView().tint(.white)
+                }
+            }
+
             if let status = session.webLoadStatus {
                 TriboonConnectionView(
                     origin: serverOrigin,
@@ -724,6 +763,7 @@ struct TriboonShellView: View {
                 )
             }
         }
+        .task(id: session.reloadToken) { await session.watchPageLoad(origin: serverOrigin) }
         .fullScreenCover(isPresented: playerPresented, onDismiss: {
             if !session.isPiPActive && session.activePlayback == nil && session.hasUnclosedPlayback {
                 session.closeActivePlayback(ended: false, notifyWeb: true)

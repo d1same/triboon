@@ -6,6 +6,7 @@
   "local": true,
   "permissions": [
     "allow-connect",
+    "allow-cancel-connect",
     "allow-windows-connect",
     "allow-last-server"
   ]

@@ -67,14 +67,14 @@ final class ConnectionScreen extends FrameLayout {
 
     boolean isShowing() { return getVisibility() == VISIBLE; }
 
-    void show(ConnectionState.Kind next) {
+    void show(ConnectionState.Kind next, boolean takeFocus) {
         kind = next;
         boolean wasShowing = isShowing();
         setVisibility(VISIBLE);
         if (title == null) build(Math.max(getWidth(), getResources().getDisplayMetrics().widthPixels));
         startCountdown();
         render();
-        if (!wasShowing) focusRetry();
+        if (!wasShowing && takeFocus) focusRetry();
     }
 
     void hide() {
@@ -101,7 +101,12 @@ final class ConnectionScreen extends FrameLayout {
         paused = false;
         if (!isShowing()) return;
         render();
-        host.retryConnection();
+        retryNow();
+    }
+
+    /** Never two questions at once: a running one ends in show() or hide(). */
+    private void retryNow() {
+        if (!trying) host.retryConnection();
     }
 
     private void startCountdown() {
@@ -148,7 +153,7 @@ final class ConnectionScreen extends FrameLayout {
         message.setText(bodyRes);
         second.setText(kind == ConnectionState.Kind.NO_NETWORK
                 ? R.string.connection_network_settings : R.string.setup_change_server);
-        path.setKind(kind, !paused);
+        path.setKind(kind, !paused && isShowing());
         renderStatus();
     }
 
@@ -225,7 +230,7 @@ final class ConnectionScreen extends FrameLayout {
 
         retry = button(true);
         retry.setText(R.string.connection_try_again);
-        retry.setOnClickListener(v -> host.retryConnection());
+        retry.setOnClickListener(v -> retryNow());
         second = button(false);
         second.setOnClickListener(v -> {
             if (kind == ConnectionState.Kind.NO_NETWORK) host.openNetworkSettings();

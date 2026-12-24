@@ -5,6 +5,7 @@
 (function (root) {
   'use strict';
   var RETRY_SECONDS = 10;
+  var OPEN_SECONDS = 25;
 
   // 404 and 5xx come from a proxy or tunnel in front of a server that is not there.
   // 401/403 are the user's own login wall and stay with the page.
@@ -62,7 +63,10 @@
     + '#tbConn .tbcRow{display:flex;align-items:center;margin-top:auto;padding-top:2.4em}'
     + '#tbConn button{-webkit-appearance:none;appearance:none;display:block;flex:none;width:auto;height:auto;min-width:0;min-height:0;margin:0 1em 0 0;padding:.92em 1.6em;border:0;box-shadow:none;transform:none;filter:none;transition:none;letter-spacing:normal;text-align:center;text-transform:none;border-radius:.45em;font:600 1em/1.2 Sora,"Albert Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;white-space:nowrap;cursor:pointer;background:#1C1C22;color:#EDEFF3;outline:0}'
     + '#tbConn button.tbcTry{background:#EDEFF3;color:#111215}'
-    + '#tbConn button.on,#tbConn button:focus-visible{box-shadow:0 0 0 .2em #0B0812,0 0 0 .36em #EDEFF3}'
+    // Two rules: a browser without :focus-visible drops a whole list that names it, and TVs before
+    // Chromium 86 would then show no focus at all.
+    + '#tbConn button.on{box-shadow:0 0 0 .2em #0B0812,0 0 0 .36em #EDEFF3}'
+    + '#tbConn button:focus-visible{box-shadow:0 0 0 .2em #0B0812,0 0 0 .36em #EDEFF3}'
     + '#tbConn .tbcWhen{order:1;margin-left:auto;white-space:nowrap;color:#9BA1AD;font-variant-numeric:tabular-nums}'
     + '#tbConn.tv{font-size:1.6667vw}#tbConn.tv .tbcIn{max-width:none;padding:3.4em 4em 3.1em}'
     + '@media (max-width:599px){#tbConn .tbcIn{padding:1.8em 1.5em 1.5em}#tbConn .tbcLogo{width:7.4em}#tbConn .tbcPath{margin-top:2.5em}#tbConn h1{font-size:1.7em}#tbConn p{font-size:1em}'
@@ -72,8 +76,10 @@
 
   var open = null;
 
-  /* o: { status, device: 'TV'|'device'|'computer', probe(done), onAnswered(), onChange() or null }
-     probe calls done(status): 0 for no answer, otherwise the HTTP code. */
+  /* o: { status, device: 'TV'|'device'|'computer', probe(done, pressed), onAnswered(screen, status),
+          onChange(screen) or null }
+     probe calls done(status): 0 for no answer, otherwise the HTTP code. pressed is true for the
+     Try again button and false for a retry by itself. */
   function show(o) {
     close();
     var doc = root.document;
@@ -116,11 +122,11 @@
       timer = setInterval(function () {
         if (doc.hidden) return; // a hidden tab or a TV in the background asks nothing
         left -= 1;
-        if (left <= 0) return ask();
+        if (left <= 0) return ask(false);
         when.textContent = 'Trying again in ' + left + 's';
       }, 1000);
     }
-    function ask() {
+    function ask(pressed) {
       if (asking || open !== me) return;
       asking = true;
       clearInterval(timer);
@@ -130,8 +136,11 @@
         if (mine !== seq || open !== me) return;
         asking = false;
         if (serverIsAway(status)) { draw(status); count(); return; }
-        o.onAnswered(me);
-      });
+        when.textContent = 'Opening Triboon\u2026';
+        // A page that never opens must not end the retries.
+        timer = setTimeout(count, OPEN_SECONDS * 1000);
+        o.onAnswered(me, status);
+      }, pressed);
     }
     // The highlight follows an index, not document.activeElement: TV shells send their keys to
     // the document and leave activeElement on the page body.
@@ -141,7 +150,7 @@
       try { buttons[at].focus({ preventScroll: true }); } catch (_e) {}
     }
     function press(i) {
-      if (i === 0) ask();
+      if (i === 0) ask(true);
       else if (o.onChange) o.onChange(me);
     }
     function key(e) {
@@ -155,7 +164,7 @@
       if (step) return mark(at + step);
       if (!e.repeat) press(at);
     }
-    function back() { if (!asking && !doc.hidden) ask(); } // network returned, or the app came to the front
+    function back() { if (!asking && !doc.hidden) ask(false); } // network returned, or the app came to the front
     function end() {
       clearInterval(timer);
       seq += 1;

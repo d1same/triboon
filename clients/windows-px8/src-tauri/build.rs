@@ -10,6 +10,7 @@ fn main() {
     // core:default (filesystem/window/menu/event APIs).
     let commands = &[
         "connect",
+        "cancel_connect",
         "windows_connect",
         "last_server",
         "windows_change_server",

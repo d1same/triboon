@@ -14,6 +14,7 @@ use std::fs;
 use std::path::PathBuf;
 #[cfg(target_os = "windows")]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Manager, State, WebviewWindow};
@@ -136,9 +137,20 @@ fn is_internal_app_url(raw: &str) -> bool {
 pub(crate) struct AppState {
     server: Mutex<Option<String>>,
     connect_url: Mutex<Option<String>>,
+    /// Counts connect requests. A check that finishes after a newer request, or after the user
+    /// went back to the address form, must neither save its server nor open it.
+    connect_attempt: AtomicU64,
 }
 
 impl AppState {
+    fn begin_connect(&self) -> u64 {
+        self.connect_attempt.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn is_current_connect(&self, attempt: u64) -> bool {
+        self.connect_attempt.load(Ordering::SeqCst) == attempt
+    }
+
     pub(crate) fn server_origin(&self) -> Option<String> {
         self.server.lock().ok().and_then(|value| value.clone())
     }
@@ -310,10 +322,14 @@ async fn connect(
         return Err("server changes must start from Triboon's local connect screen".into());
     }
     let server = normalize_server(&server)?;
+    let attempt = state.begin_connect();
     let verify = server.clone();
     tauri::async_runtime::spawn_blocking(move || validate_server_reachable(&verify))
         .await
         .map_err(|_| "server verification was interrupted".to_string())??;
+    if !state.is_current_connect(attempt) {
+        return Err("another server was chosen".into());
+    }
     persist_server(&app, &server)?;
     state.set_server(Some(server.clone()))?;
     window
@@ -323,6 +339,20 @@ async fn connect(
                 .map_err(|_| "invalid server URL".to_string())?,
         )
         .map_err(|e| format!("could not open Triboon: {e}"))
+}
+
+/// The user left the address being checked. Whatever that check finds no longer opens it.
+#[tauri::command]
+fn cancel_connect(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if window.label() != CONNECT_WINDOW_LABEL {
+        return Err("invalid setup window".into());
+    }
+    let caller = window.url().map_err(|e| e.to_string())?;
+    if !is_internal_app_url(caller.as_str()) {
+        return Err("server changes must start from Triboon's local connect screen".into());
+    }
+    state.begin_connect();
+    Ok(())
 }
 
 /// Compatibility alias for the production bridge; both names run the same native verification.
@@ -624,6 +654,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             connect,
+            cancel_connect,
             windows_connect,
             last_server,
             windows_change_server,
@@ -660,6 +691,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_newest_connect_request_may_open_its_server() {
+        let state = AppState::default();
+        let old = state.begin_connect();
+        assert!(state.is_current_connect(old));
+        let new = state.begin_connect();
+        assert!(!state.is_current_connect(old));
+        assert!(state.is_current_connect(new));
+    }
 
     #[test]
     fn curl_http_status_reads_only_http_errors() {

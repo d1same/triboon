@@ -182,20 +182,33 @@
     });
   }
 
+  function openServer(origin) {
+    saveServer(origin);
+    try { window.sessionStorage.setItem(LAUNCHED_KEY, '1'); } catch (_e) {}
+    window.location.assign(helpers.buildServerLaunchUrl(origin));
+  }
+
+  // Set while the form is open over a saved server that did not answer: Back returns to it.
+  let awayServer = null;
+
   // The saved server did not open. Its address stays saved; the form is one press away.
   function showConnectionScreen(origin, status) {
+    awayServer = null;
     window.TriboonConnection.show({
       status: status,
       device: 'TV',
       probe: (done) => {
         probeServer(origin).then(() => done(200), (err) => done((err && err.status) || 0));
       },
-      onAnswered: (screen) => {
+      onAnswered: (screen, answer) => {
+        if (answer === 200) { openServer(origin); return; } // the screen stays until the page opens
         screen.close();
-        connectTo(origin, { auto: true });
+        setStatus('Server responded with HTTP ' + answer + '.', 'err');
+        retryBtn.focus();
       },
       onChange: (screen) => {
         screen.close();
+        awayServer = { origin: origin, status: status };
         setStatus('Enter a new Triboon server address or press Connect to retry.', '');
         input.focus();
       },
@@ -222,11 +235,8 @@
       probeServer(origin)
         .then((info) => {
           if (seq !== connectSeq) return;
-          saveServer(origin);
-          try { window.sessionStorage.setItem(LAUNCHED_KEY, '1'); } catch (_e) {}
-          const launch = helpers.buildServerLaunchUrl(origin);
           setStatus('Connected to Triboon ' + (info.version || '') + '. Opening…', 'ok');
-          window.location.assign(launch);
+          openServer(origin);
         })
         .catch((err) => {
           if (seq !== connectSeq) return;
@@ -269,6 +279,12 @@
     if (code === 461 || e.key === 'GoBack' || e.key === 'Escape') {
       e.preventDefault();
       if (cancelConnect()) return;
+      if (awayServer) {
+        input.value = awayServer.origin;
+        activeOrigin = awayServer.origin;
+        showConnectionScreen(awayServer.origin, awayServer.status);
+        return;
+      }
       exitWebOSApp();
       return;
     }

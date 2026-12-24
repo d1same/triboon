@@ -174,7 +174,8 @@ public struct TriboonConnectionView: View {
             inFront = front
         }
         .onChange(of: link.isConnected) { _, connected in
-            if connected { askNow() }
+            // Coming back to the front asks by itself.
+            if connected && inFront { askNow() }
         }
     }
 

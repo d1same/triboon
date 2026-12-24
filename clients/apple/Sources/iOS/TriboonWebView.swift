@@ -332,6 +332,12 @@ struct TriboonWebView: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            MainActor.assumeIsolated {
+                session?.pageBegan()
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             MainActor.assumeIsolated {
                 session?.pageOpened()
@@ -344,6 +350,14 @@ struct TriboonWebView: UIViewRepresentable {
             if ns.code == NSURLErrorCancelled { return }
             // 102: this app refused the page itself, in the response check above.
             if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
+            MainActor.assumeIsolated {
+                session?.pageFailed(status: 0)
+            }
+        }
+
+        /// The server went away in the middle of sending the page.
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code == NSURLErrorCancelled { return }
             MainActor.assumeIsolated {
                 session?.pageFailed(status: 0)
             }
