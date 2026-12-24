@@ -160,11 +160,12 @@ test('connection screen: a page opened in the browser is covered, not signed out
 });
 
 // Runs the shipped file against a small stand-in page and a hand-driven clock.
-function screen(options) {
+function screen(options = {}) {
   const timers = new Map();
   let nextId = 1;
   const element = () => ({ textContent: '', className: '', listeners: {}, style: {}, setAttribute() {}, appendChild() {}, insertBefore() {}, removeChild() {}, focus() {}, addEventListener(name, fn) { this.listeners[name] = fn; } });
   const doc = { hidden: false, listeners: {}, body: element(), addEventListener(n, fn) { this.listeners[n] = fn; }, removeEventListener(n) { delete this.listeners[n]; } };
+  doc.querySelector = (q) => (q === 'style' ? options.pageStyle || null : null);
   let when;
   doc.createElement = () => {
     const box = element();
@@ -199,6 +200,13 @@ function screen(options) {
     },
   };
 }
+
+test('connection screen: carries the page nonce, or the packaged Windows app drops its styles', () => {
+  assert.match(screen({ pageStyle: { nonce: 'n0nce' } }).css(), /^<style nonce="n0nce">#tbConn/);
+  assert.match(screen({ pageStyle: { nonce: '' } }).css(), /^<style>#tbConn/);
+  assert.match(screen().css(), /^<style>#tbConn/);
+  assert.match(read('clients/windows-px8/ui/connect.html'), /<style>/, 'the packager puts the nonce on this element');
+});
 
 test('connection screen: asks by itself every ten seconds, one question at a time', () => {
   const s = screen();

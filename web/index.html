@@ -8183,7 +8183,10 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     box.id = 'tbConn';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-labelledby', 'tbcTitle');
-    box.innerHTML = '<style>' + CSS + '</style><div class="tbcIn">' + LOGO
+    // The packaged Windows page accepts a style only with the nonce its own style carries.
+    var styled = doc.querySelector('style');
+    var nonce = styled && styled.nonce ? ' nonce="' + styled.nonce + '"' : '';
+    box.innerHTML = '<style' + nonce + '>' + CSS + '</style><div class="tbcIn">' + LOGO
       + '<div class="tbcPath">' + ICON + (DEVICE[o.device] || DEVICE.computer) + '</svg>'
       + '<div class="tbcWire" aria-hidden="true"><i class="tbcOn"></i><i class="tbcOff"></i><b class="tbcDot"></b></div>'
       + ICON.replace('tbcIcon', 'tbcIcon tbcFar') + SERVER + '</svg></div>'
