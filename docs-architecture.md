@@ -799,6 +799,28 @@ Changing a layout preserves the existing sort, filters and playback paths.
 - Phone and desktop layouts have no TV controls. The settings stay on the
   device and do not change profile preferences on another client.
 
+### When the server cannot be opened
+
+Every app shows a Triboon connection screen in place of a browser error page or
+a bare address form. It has three states: **No connection** (the device has no
+network at all), **Can't reach your server**, and **Your server isn't ready
+yet** (502, 503 or 504). Working internet is never required, so a server in the
+house still opens when the internet is down.
+
+- It tries again every 10 seconds and opens Triboon when the server answers.
+  The address and the sign-in stay saved.
+- 401, 403 and 429 are answers from the server or its login wall, not a dead
+  server. A normal start sends no extra request first.
+- If the connection drops while browsing, the page stays and a small notice
+  appears (Apple TV uses its own error banner). The screen never covers or takes the remote from a playing video.
+- The screen never shows the address or a raw error. **Network settings** is
+  offered on Android only.
+- Web, Windows, Samsung and LG share `clients/shared/connection-screen.js`.
+  Edit that file, then run `node scripts/sync-connection-screen.js`. Android,
+  Apple and Roku have native versions with the same words and timing.
+- A plain browser that opens Triboon while the server is off still shows its own
+  error page, because nothing of Triboon has loaded yet.
+
 ### Web UI
 
 - Owns navigation, D-pad focus, browser player chrome, Live TV guide UI, Settings,

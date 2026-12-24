@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release candidate 3.8.9 on 2026-12-23** · build **526** · plays both halves of hour-long episodes · follows [3.8.8](https://github.com/d1same/triboon/releases/tag/v3.8.8) (build 525). Google Play 3.8.7 (build 524) is still in review. Apple TV 3.8.8 (build 525) is in App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of these episodes. See the [2026-12-23 evidence](#latest-evidence).
+**Release 3.8.9 on 2026-12-23** · build **526** · plays both halves of hour-long episodes · follows [3.8.8](https://github.com/d1same/triboon/releases/tag/v3.8.8) (build 525). Google Play 3.8.7 (build 524) is still in review. Apple TV 3.8.8 (build 525) is in App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of these episodes. See the [2026-12-23 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,14 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-23, connection screens on `feat/connection-screens` (tested on `8533169`, not released; versions still 3.8.9 build 526)
+- When an app cannot open its saved server it now shows a Triboon screen with three states (No connection, Can't reach your server, Your server isn't ready yet), tries again every 10 seconds and opens by itself. Address and sign-in stay saved.
+- Windows `npm.cmd run verify:full` exited 0 in one run. **1,934/1,934 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed with no warnings or failures (`android-tv-stress-20261223-235531.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,934/1,934 passed**.
+- Checked with a stand-in for a server that was off, silent, answering 502 or 404, asking for a login, cutting a page halfway, or sending the app to another address. Chrome checks covered the web, Samsung, LG and Windows start pages. iPhone and Apple TV simulators and the Android TV emulator each lost and regained the server and opened by themselves, still signed in.
+- On the Android TV emulator a playing video kept the remote while the server was off, and Back then showed the connection screen. On a physical Roku the 502 screen, saved sign-in, in-app notice and Change server form worked on `1881410`; the Roku code has not changed since.
+- Three independent read-only reviews. The first two found 16 and 3 defects, all fixed with tests. The third found none.
+- Not tested: the No connection state on Apple and Roku, Fire TV, Samsung and LG hardware, physical Apple devices and the installed Windows app. A plain browser still shows its own error page when the server is off before Triboon loads.
 
 2026-12-23, release 3.8.9 (Android and Apple build 526)
 - An hour-long episode that release groups publish as two files (Friends "The One with the Proposal", 6x23 in the catalog) played only its first file, and Next skipped the second. Web, Android and other WebView clients now play part 1, then part 2, then the next episode. Both halves share one saved position and one Continue Watching card. Rewinding out of the credits now also cancels the native Up Next card.
