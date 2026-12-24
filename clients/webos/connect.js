@@ -153,7 +153,9 @@
             return;
           }
           if (xhr.status < 200 || xhr.status >= 300) {
-            finish(new Error('Server responded with HTTP ' + xhr.status + '.'));
+            const httpError = new Error('Server responded with HTTP ' + xhr.status + '.');
+            httpError.status = xhr.status;
+            finish(httpError);
             return;
           }
           try {
@@ -177,6 +179,26 @@
       } catch (e) {
         finish(new Error((e && e.message) || 'Could not reach server.'));
       }
+    });
+  }
+
+  // The saved server did not open. Its address stays saved; the form is one press away.
+  function showConnectionScreen(origin, status) {
+    window.TriboonConnection.show({
+      status: status,
+      device: 'TV',
+      probe: (done) => {
+        probeServer(origin).then(() => done(200), (err) => done((err && err.status) || 0));
+      },
+      onAnswered: (screen) => {
+        screen.close();
+        connectTo(origin, { auto: true });
+      },
+      onChange: (screen) => {
+        screen.close();
+        setStatus('Enter a new Triboon server address or press Connect to retry.', '');
+        input.focus();
+      },
     });
   }
 
@@ -210,6 +232,11 @@
           if (seq !== connectSeq) return;
           setBusy(false);
           retryBtn.hidden = false;
+          const status = (err && err.status) || 0;
+          if (opts && opts.auto && window.TriboonConnection.serverIsAway(status)) {
+            showConnectionScreen(origin, status);
+            return;
+          }
           setStatus((err && err.message) || 'Could not connect to server.', 'err');
           retryBtn.focus();
         });
@@ -261,7 +288,7 @@
   });
 
   document.addEventListener('webOSRelaunch', () => {
-    if (busy) return;
+    if (busy || window.TriboonConnection.isOpen()) return;
     const savedNow = getSavedServer();
     if (savedNow) connectTo(savedNow);
     else input.focus();
@@ -280,6 +307,7 @@
   window.addEventListener('pageshow', (e) => {
     if (e && e.persisted) {
       consumeReturnedFlag();
+      window.TriboonConnection.close();
       cancelConnect();
       setBusy(false);
       setStatus('Enter a new Triboon server address or press Connect to retry.', '');

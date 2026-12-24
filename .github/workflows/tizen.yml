@@ -36,7 +36,7 @@ jobs:
           ver=$(node -p "require('./package.json').version")
           mkdir -p dist/tizen
           wgt="dist/tizen/Triboon-Samsung-Tizen-v${ver}.wgt"
-          (cd clients/tizen && zip -r "../../${wgt}" config.xml index.html server-url.js connect.js icon-512.png splash-1920x1080.png)
+          (cd clients/tizen && zip -r "../../${wgt}" config.xml index.html server-url.js connection-screen.js connect.js icon-512.png splash-1920x1080.png)
           test -s "$wgt" || { echo "Expected Samsung Tizen WGT at $wgt"; exit 1; }
           unzip -l "$wgt" | grep -q "config.xml"
           unzip -l "$wgt" | grep -q "index.html"
