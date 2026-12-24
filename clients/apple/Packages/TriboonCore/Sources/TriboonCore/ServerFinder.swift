@@ -86,10 +86,12 @@ extension TriboonServerURL {
 
 extension TriboonAPIClient {
     /// Finds the server behind what was typed. Throws `UnprotectedServerError` when it only answers
-    /// over plain http from outside the home, unless that exact address is `approved`.
+    /// over plain http from outside the home, unless that exact address is
+    /// `approved` (the person just said yes) or `saved` (they did so before).
     public static func findServer(
         _ typed: String,
         approved: String? = nil,
+        saved: String? = nil,
         session: URLSession? = nil
     ) async throws -> (origin: String, info: TriboonServerInfo) {
         let typedOrigin = try TriboonServerURL.normalizeServer(typed)
@@ -100,7 +102,7 @@ extension TriboonAPIClient {
                 // A closed door on the protected address must not hold up the plain one for long.
                 let info = try await TriboonAPIClient(baseOrigin: origin, session: session)
                     .verifyServer(timeout: index == origins.count - 1 ? 15 : 6)
-                if TriboonServerURL.isUnprotected(origin) && origin != approved {
+                if TriboonServerURL.isUnprotected(origin) && origin != approved && origin != saved {
                     throw UnprotectedServerError(origin: origin)
                 }
                 return (origin, info)

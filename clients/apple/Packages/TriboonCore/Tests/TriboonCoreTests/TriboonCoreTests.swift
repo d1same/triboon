@@ -342,12 +342,12 @@ final class TriboonCoreTests: XCTestCase {
         cfg.protocolClasses = [ServerFixture.self]
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
-        func find(_ typed: String, triboon: Set<String>, other: Set<String> = [], approved: String? = nil) async -> String {
+        func find(_ typed: String, triboon: Set<String>, other: Set<String> = [], approved: String? = nil, saved: String? = nil) async -> String {
             ServerFixture.triboon = triboon
             ServerFixture.other = other
             ServerFixture.asked = []
             do {
-                return try await TriboonAPIClient.findServer(typed, approved: approved, session: session).origin
+                return try await TriboonAPIClient.findServer(typed, approved: approved, saved: saved, session: session).origin
             } catch let error as UnprotectedServerError {
                 return "ask \(error.origin)"
             } catch let error as TriboonAPIError {
@@ -376,6 +376,11 @@ final class TriboonCoreTests: XCTestCase {
         got = await find(short, triboon: [short], approved: short)
         XCTAssertEqual(got, short)
         XCTAssertEqual(ServerFixture.asked, [short], "after a yes the address is not looked for again")
+
+        got = await find("stream.example.com", triboon: [plain], saved: plain)
+        XCTAssertEqual(got, plain, "a saved address had its yes before")
+        got = await find("stream.example.com", triboon: [safe, plain], saved: plain)
+        XCTAssertEqual(got, safe, "a protected address that came later is found")
 
         got = await find(safe, triboon: [plain, "http://stream.example.com"])
         XCTAssertEqual(got, "silent", "a typed https:// never becomes http://")
