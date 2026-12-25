@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.11 on 2026-12-24** · build **528** · iPhone and Apple TV accept http servers outside the home after a warning · follows [3.8.10](https://github.com/d1same/triboon/releases/tag/v3.8.10) (build 527). Google Play 3.8.7 (build 524) was still in review on 2026-12-24: it is the first Production release, and each new submission cancels the one in review. Apple TV 3.8.8 (build 525) was submitted to App Store review. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-24 evidence](#latest-evidence).
+**Release 3.8.12 on 2026-12-25** · build **529** · the TV keyboard's Next key signs in (Amazon rejected 3.8.11 for this) · follows [3.8.11](https://github.com/d1same/triboon/releases/tag/v3.8.11) (build 528). Google Play 3.8.7 (build 524) was still in review: it is the first Production release, and each new submission cancels the one in review. Apple 3.8.11 (build 528) was in App Store review for iPhone and Apple TV. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-25 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,16 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-25, release 3.8.12 (Android and Apple build 529): the TV keyboard Next key signs in
+- Windows `npm.cmd run verify:full` exited 0 in one run on `91793d7`. **1,937/1,937 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261225-130042.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,937/1,937 passed**.
+- Amazon rejected 3.8.11: Next did nothing after the password. Reproduced on a physical Fire TV. The gate key handler consumed the Enter that the keyboard sends.
+- The Fire TV keyboard sends that same Enter when Back closes it. Only a filled-in sign-in is sent. Setup, invite, add profile and the password dialog move to their button instead.
+- Physical Fire TV on the final code: name, Next, password, Next opens Home. Back in the password dialog saved nothing, Next moved to Save, and OK on Save sent it. Wrong password, retry and Down to Sign in passed on the first fix commit.
+- Android TV emulator with the Google TV keyboard, on the first fix commit: Next signs in, and a wrong password shows the error.
+- Sign-in and invites now return the same user details as `/api/me`. Before, a fresh sign-in showed Audiobooks until the next reload even when it was off. The store review demo now turns Audiobooks off. A fresh sign-in on the Fire TV showed Search, Home, Watchlist, Open Movies and Open TV.
+- An independent review of the first version found the password dialog fault and the sign-in fault. Both were fixed. A second review found no blocking defects.
+- Not tested: a physical Fire tablet, a physical Google TV, setup, invite and add profile on a device, 2FA sign-in with the TV keyboard, and Amazon review.
 
 2026-12-24, release 3.8.11 (Android and Apple build 528): iPhone and Apple TV accept http servers outside the home
 - Windows `npm.cmd run verify:full` exited 0 in one run on `037949d`. **1,936/1,936 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261224-182819.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,936/1,936 passed**. Only the Apple apps and version numbers changed since 3.8.10.
