@@ -45585,8 +45585,8 @@ function isTvKeyboardEnter(e, el, isTv = document.body.classList.contains('tv'))
     && !!el && el.tagName === 'INPUT' && !/^(checkbox|radio)$/.test(el.type);
 }
 // Finish a TV form from its LAST text field. Fire TV's keyboard sends the same Enter when BACK
-// closes it, so only a filled-in sign-in or password check is sent. Every other form just moves
-// to its main button: closing the keyboard must never create an account or a profile.
+// closes it, so only a filled-in sign-in is sent. Every other form just moves to its main button:
+// closing the keyboard must never create an account or a profile, or save a new password.
 function tvKeyboardDone(el) {
   const form = el.form;
   if (!form || !el.closest('.gate.open, #pwModal.open, #addProfileModal.open')) return false;
@@ -45595,7 +45595,7 @@ function tvKeyboardDone(el) {
   if (fields[fields.length - 1] !== el) return false;
   const go = form.querySelector('button[type="submit"]');
   if (!go || go.disabled) return false;
-  if (/^(gateLoginForm|pwModalForm)$/.test(form.id) && fields.every((f) => f.value.trim())) form.requestSubmit(go);
+  if (form.id === 'gateLoginForm' && fields.every((f) => f.value.trim())) go.click();
   else go.focus();
   return true;
 }

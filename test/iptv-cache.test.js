@@ -1002,6 +1002,16 @@ http://${req.headers.host}/bob.ts
     assert.strictEqual(edited.json.source.name, 'Alice IPTV Fixed');
     assert.strictEqual((await httpJson(srv.port, 'GET', '/api/me', null, alice)).json.iptvAllowed, true);
     assert.strictEqual((await httpJson(srv.port, 'GET', '/api/me', null, bob)).json.iptvAllowed, false);
+    // A fresh sign-in must carry the same section rules as /api/me, or the menu shows sections that
+    // are switched off until the app is reopened (seen on the store review demo with Audiobooks).
+    assert.strictEqual(bobJoin.json.user.audiobooksAllowed, true, 'joining by invite carries the rules too');
+    assert.strictEqual((await httpJson(srv.port, 'POST', '/api/settings', { audiobooksEnabled: false }, admin)).status, 200);
+    for (const [name, iptvAllowed] of [['alice', true], ['bob', false]]) {
+      const signIn = (await httpJson(srv.port, 'POST', '/api/login', { name, password: `${name}-pass` })).json;
+      assert.deepStrictEqual(signIn.user, (await httpJson(srv.port, 'GET', '/api/me', null, signIn.token)).json);
+      assert.strictEqual(signIn.user.iptvAllowed, iptvAllowed);
+      assert.strictEqual(signIn.user.audiobooksAllowed, false);
+    }
 
     const aliceView = await httpJson(srv.port, 'GET', '/api/iptv/channels', null, alice);
     assert.strictEqual(aliceView.json.configured, true);

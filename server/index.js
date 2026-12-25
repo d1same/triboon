@@ -1886,6 +1886,19 @@ function audiobooksAllowedFor(user, s = settings.peek()) {
   const list = Array.isArray(s.audiobooksUsers) ? s.audiobooksUsers : [];
   return !user || user.role === 'admin' || !list.length || list.includes(user.id);
 }
+// The signed-in user as the UI sees it. Sign-in and /api/me must send the same thing: when sign-in
+// left the section rules out, a fresh sign-in showed sections that were off until the next reload.
+function sessionUserView(user) {
+  const s = settings.get();
+  const iptvAllowed = user.role === 'admin' || iptvSourcesFromSettings(s).some((src) => userCanAccessIptvSource(user, src));
+  const view = { ...user, iptvAllowed, audiobooksAllowed: audiobooksAllowedFor(user, s) };
+  view.profiles = (view.profiles || []).map((p) => profileWithAvatarUrl(user.id, p));
+  return view;
+}
+// Only a finished sign-in gets the full view, never the step before a 2FA code.
+function signedIn(r) {
+  return r && r.token && r.user ? { ...r, user: sessionUserView(r.user) } : r;
+}
 // Persistent 24h cache for the slow pubaudio (LibriVox/Archive) discovery + search results.
 function pubaudioCacheSet(key, data) {
   store.update('pubaudio-cache', {}, (c) => {
@@ -9412,7 +9425,7 @@ const H = {
         if (trimmed && trimmed !== pass) r = auth.login(name, trimmed);
         else throw e;
       }
-      limiter.clear(key); limiter.clear(acctKey); send(ctx.res, 200, r);
+      limiter.clear(key); limiter.clear(acctKey); send(ctx.res, 200, signedIn(r));
     }
     catch { noteLoginFailure(ctx); send(ctx.res, 401, { error: 'invalid credentials' }); }
   },
@@ -9426,17 +9439,12 @@ const H = {
     try {
       const r = auth.completeTotpLogin(challenge, code);
       limiter.clear(key);
-      send(ctx.res, 200, r);
+      send(ctx.res, 200, signedIn(r));
     } catch (e) { send(ctx.res, e.status || 401, { error: e.message }); }
   },
 
   me: async (ctx) => {
-    const s = settings.get();
-    const sources = iptvSourcesFromSettings(s);
-    const iptvAllowed = ctx.user.role === 'admin' || sources.some((src) => userCanAccessIptvSource(ctx.user, src));
-    const me = { ...auth.publicUser(ctx.user), iptvAllowed, audiobooksAllowed: audiobooksAllowedFor(ctx.user, s) };
-    me.profiles = (me.profiles || []).map((p) => profileWithAvatarUrl(ctx.user.id, p));
-    send(ctx.res, 200, me);
+    send(ctx.res, 200, sessionUserView(auth.publicUser(ctx.user)));
   },
 
   meSecurity: async (ctx) => {
@@ -15565,7 +15573,7 @@ Object.assign(H, {
     await store.readAsync('users', { list: [] });
     if (auth.usersUnreadable()) return send(ctx.res, 503, { error: 'user data could not be read' });
     const { token, name, password } = await readJson(ctx.req);
-    try { send(ctx.res, 200, auth.acceptInvite(token, { name, password })); }
+    try { send(ctx.res, 200, signedIn(auth.acceptInvite(token, { name, password }))); }
     catch (e) { send(ctx.res, e.status || 400, { error: e.message }); }
   },
 

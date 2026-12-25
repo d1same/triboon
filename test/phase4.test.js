@@ -7830,8 +7830,8 @@ test('D-pad regression: the TV keyboard Next key finishes sign-in, and BACK can 
 
   const form = (id, values) => {
     const out = { submits: 0, focused: 0 };
-    const go = { disabled: false, focus() { out.focused++; } };
-    const f = { id, querySelector: () => go, requestSubmit() { out.submits++; } };
+    const go = { disabled: false, focus() { out.focused++; }, click() { out.submits++; } };
+    const f = { id, querySelector: () => go };
     const fields = values.map((value) => ({ type: 'text', value, disabled: false, offsetParent: {}, form: f, closest: () => ({}) }));
     f.querySelectorAll = () => fields;
     return { out, fields, press: (i) => tvKeyboardDone(fields[i]) };
@@ -7843,10 +7843,11 @@ test('D-pad regression: the TV keyboard Next key finishes sign-in, and BACK can 
   const empty = form('gateLoginForm', ['name', '']);
   empty.press(1);
   assert.deepStrictEqual(empty.out, { submits: 0, focused: 1 }, 'an unfinished form is not sent, but the key still responds');
-  for (const id of ['gateSetupForm', 'gateInviteForm', 'addProfileForm']) {
+  // pwModalForm also saves a new password for another user (Settings, Users, Reset password).
+  for (const id of ['gateSetupForm', 'gateInviteForm', 'addProfileForm', 'pwModalForm']) {
     const f = form(id, ['name', '1234']);
     f.press(1);
-    assert.deepStrictEqual(f.out, { submits: 0, focused: 1 }, `${id}: closing the keyboard must not create anything`);
+    assert.deepStrictEqual(f.out, { submits: 0, focused: 1 }, `${id}: closing the keyboard must not create or change anything`);
   }
   const dpadStart = ui.lastIndexOf("document.addEventListener('keydown', (e) => {", ui.indexOf('// FREEZE-FLOOD GUARD:'));
   const keydown = ui.slice(dpadStart, ui.indexOf("document.addEventListener('keyup', (e) => {", dpadStart));
