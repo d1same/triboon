@@ -73,6 +73,7 @@ test('store demo hardening: scrubStoreDemoSettings wipes Usenet, Debrid, indexer
   assert.strictEqual(res.xtPass, null);
   assert.strictEqual(res.tmdbKey, null);
   assert.strictEqual(res.openSubsKey, null);
+  assert.strictEqual(res.audiobooksEnabled, false, 'reviewers see only the bundled films and shows');
   assert.strictEqual(res.keepOtherSetting, true);
 });
 

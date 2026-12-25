@@ -369,6 +369,8 @@ function scrubStoreDemoSettings(settings) {
     xtPass: null,
     tmdbKey: null,
     openSubsKey: null,
+    // Store reviewers see only the bundled Open Movies and Open TV.
+    audiobooksEnabled: false,
   }));
 }
 
