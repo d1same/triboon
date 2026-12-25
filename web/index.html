@@ -45577,6 +45577,28 @@ function dpadCycle(scope, k) {
   else return;
   els[i] && els[i].focus({ preventScroll: false });
 }
+// The TV on-screen keyboard's Next/Go/Done key reaches the page as a trusted Enter with an EMPTY
+// code. The remote's OK on a field sends no Enter at all (the shell just opens the keyboard), and
+// the shell's own synthetic keys are untrusted, so this never mistakes OK for "I am finished".
+function isTvKeyboardEnter(e, el, isTv = document.body.classList.contains('tv')) {
+  return !!isTv && !!window.TriboonTV && e.key === 'Enter' && e.isTrusted && !e.repeat && !e.code
+    && !!el && el.tagName === 'INPUT' && !/^(checkbox|radio)$/.test(el.type);
+}
+// Finish a TV form from its LAST text field. Fire TV's keyboard sends the same Enter when BACK
+// closes it, so only a filled-in sign-in or password check is sent. Every other form just moves
+// to its main button: closing the keyboard must never create an account or a profile.
+function tvKeyboardDone(el) {
+  const form = el.form;
+  if (!form || !el.closest('.gate.open, #pwModal.open, #addProfileModal.open')) return false;
+  const fields = [...form.querySelectorAll('input')].filter((f) => !/^(checkbox|radio)$/.test(f.type)
+    && !f.disabled && f.offsetParent !== null);
+  if (fields[fields.length - 1] !== el) return false;
+  const go = form.querySelector('button[type="submit"]');
+  if (!go || go.disabled) return false;
+  if (/^(gateLoginForm|pwModalForm)$/.test(form.id) && fields.every((f) => f.value.trim())) form.requestSubmit(go);
+  else go.focus();
+  return true;
+}
 function isTvGateDpadKey(k, isTv = document.body.classList.contains('tv')) {
   return !!isTv && (k === 'Enter' || /^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(k));
 }
@@ -45936,6 +45958,7 @@ document.addEventListener('keydown', (e) => {
   // spatial nav; only text entry, dropdowns and textareas hand the keys back to the platform.
   let inInput = /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName)
     && !(ae.tagName === 'INPUT' && /^(checkbox|radio)$/.test(ae.type));
+  if (isTvKeyboardEnter(e, ae) && tvKeyboardDone(ae)) { e.preventDefault(); return; }
   // Login/setup/Quick Connect inputs still need remote traversal. Handle navigation keys before
   // the generic text-entry early return, while leaving ordinary characters to the IME.
   const openGate = [...document.querySelectorAll('.gate')].find((g) => g.classList.contains('open'));

@@ -7814,6 +7814,46 @@ test('D-pad regression: auth and setup inputs route arrows before native-input f
   assert.strictEqual(gateKey('x', true), false, 'ordinary text must always reach the IME');
 });
 
+test('D-pad regression: the TV keyboard Next key finishes sign-in, and BACK can never create anything', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  const src = ui.slice(ui.indexOf('function isTvKeyboardEnter('), ui.indexOf('function isTvGateDpadKey('));
+  const make = (tv = {}) => new Function('window', `${src}; return { isTvKeyboardEnter, tvKeyboardDone };`)({ TriboonTV: tv });
+  const { isTvKeyboardEnter, tvKeyboardDone } = make();
+  const box = { tagName: 'INPUT', type: 'password' };
+  const key = (o) => ({ key: 'Enter', isTrusted: true, repeat: false, code: '', ...o });
+  assert.strictEqual(isTvKeyboardEnter(key(), box, true), true, 'Fire TV Next arrives as a trusted Enter with no code');
+  assert.strictEqual(isTvKeyboardEnter(key({ isTrusted: false }), box, true), false, 'remote OK from the shell is not the keyboard');
+  assert.strictEqual(isTvKeyboardEnter(key({ code: 'Enter' }), box, true), false, 'a remote that sends a real Enter must still open the keyboard');
+  assert.strictEqual(isTvKeyboardEnter(key(), box, false), false, 'phones and browsers keep native submit');
+  assert.strictEqual(isTvKeyboardEnter(key(), { tagName: 'BUTTON' }, true), false);
+  assert.strictEqual(make(null).isTvKeyboardEnter(key(), box, true), false, 'only the Android TV shell is known to behave this way');
+
+  const form = (id, values) => {
+    const out = { submits: 0, focused: 0 };
+    const go = { disabled: false, focus() { out.focused++; } };
+    const f = { id, querySelector: () => go, requestSubmit() { out.submits++; } };
+    const fields = values.map((value) => ({ type: 'text', value, disabled: false, offsetParent: {}, form: f, closest: () => ({}) }));
+    f.querySelectorAll = () => fields;
+    return { out, fields, press: (i) => tvKeyboardDone(fields[i]) };
+  };
+  const full = form('gateLoginForm', ['name', 'secret']);
+  assert.strictEqual(full.press(1), true);
+  assert.deepStrictEqual(full.out, { submits: 1, focused: 0 }, 'Next after the password signs in');
+  assert.strictEqual(full.press(0), false, 'only the last field finishes the form');
+  const empty = form('gateLoginForm', ['name', '']);
+  empty.press(1);
+  assert.deepStrictEqual(empty.out, { submits: 0, focused: 1 }, 'an unfinished form is not sent, but the key still responds');
+  for (const id of ['gateSetupForm', 'gateInviteForm', 'addProfileForm']) {
+    const f = form(id, ['name', '1234']);
+    f.press(1);
+    assert.deepStrictEqual(f.out, { submits: 0, focused: 1 }, `${id}: closing the keyboard must not create anything`);
+  }
+  const dpadStart = ui.lastIndexOf("document.addEventListener('keydown', (e) => {", ui.indexOf('// FREEZE-FLOOD GUARD:'));
+  const keydown = ui.slice(dpadStart, ui.indexOf("document.addEventListener('keyup', (e) => {", dpadStart));
+  const route = keydown.indexOf('isTvKeyboardEnter(e, ae) && tvKeyboardDone(ae)');
+  assert.ok(route > 0 && route < keydown.indexOf('const openGate ='), 'the keyboard key is handled before the gate swallows Enter');
+});
+
 test('D-pad regression: closing playback restores visible detail focus', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const closePlayer = ui.slice(
