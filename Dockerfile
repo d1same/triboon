@@ -21,7 +21,7 @@ ARG ALASS_SHA256=7bd0b9ae7e035d3ba940eacffb21243614df36231d47f21f0b4ce42001ab7fc
 # gcompat lets the prebuilt (glibc x86_64) alass binary run on Alpine/musl (amd64 only;
 # arm64 skips the x86_64 ELF cleanly so it never fails with ENOEXEC at runtime).
 RUN apk add --no-cache ffmpeg su-exec python3 py3-pip \
- && python3 -m pip install --no-cache-dir --break-system-packages ytmusicapi==1.12.4 \
+ && python3 -m pip install --no-cache-dir --break-system-packages ytmusicapi==1.12.5 \
  && wget -qO /usr/local/bin/yt-dlp "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" \
  && echo "${YTDLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum -c - \
  && chmod +x /usr/local/bin/yt-dlp \
