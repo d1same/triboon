@@ -349,7 +349,11 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     + slice("$('searchInput').addEventListener('blur'", "$('searchInput').addEventListener('compositionstart'")
     + slice("$('searchInput').addEventListener('input'", "$('searchClearBtn').addEventListener('click'")
     + slice('function submitVoiceSearch(text) {', '// Search results are SECTIONED');
-  const openTitle = slice('  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }', '  bindLibrarySource(it);');
+  const stopOnSubmit = (ui.match(/function submitSearchAndFocus\(\) \{\s*clearTimeout\(searchTimer\);\s*searchTimer = null;\s*(if \(searchVoiceOn\(\)\) dropSearchVoice\(\);)/) || [])[1];
+  // Every card (title, library file, channel) stops the mic before it opens, and so does a title link.
+  assert.match(ui, /leaveSearchVoice\(\);\s*if \(it\._showOpen !== undefined\) \{\s*\/\/ From the home[\s\S]{0,1500}return playChannel\(it\);\s*openDetail\(it\);/);
+  assert.match(ui, /async function openDetail\(it, push = true, opts = \{\}\) \{\s*if \(!it\) return;\s*leaveSearchVoice\(\);/);
+  const openTitle = 'leaveSearchVoice();';
   const escape = slice("    if (S.view === 'search' && (k === 'Escape' || k === 'Backspace') && cancelSearchVoice()) return;", '    // TV remotes: the mic');
   assert.match(ui, /ae === \$\('searchInput'\)\) \{\s*const tv = [^\n]+\s*if \(k === 'Escape' && cancelSearchVoice\(\)\) \{ e\.preventDefault\(\); return; \}/);
   const page = (kind, box = '', rendered = '', opts = {}) => {
@@ -385,7 +389,7 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
        const cancelSearchMicLand = () => {}, reportTvInputState = () => {}, clearFocus = () => {}, catalogSearchSuggestions = () => [], paintInstantSearch = () => {};
        const clearSearchResults = () => { log.push('wipe'); searchRenderedQuery = ''; clearTimeout(searchTimer); };
        const doSearch = () => { searchRenderedQuery = $('searchInput').value.trim(); log.push('search ' + searchRenderedQuery); };
-       const submitSearchAndFocus = () => log.push('submit ' + $('searchInput').value);
+       const submitSearchAndFocus = () => { ${stopOnSubmit} log.push('submit ' + $('searchInput').value); };
        const focusSearchMicNow = () => log.push('focus mic');
        ${src}
        return { reset: resetSearchPage, clear: clearSearchQuery, enter: searchAndFocusResults, suggest: applySearchSuggest,
@@ -499,7 +503,8 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   const phone = page('app', 'walle', '', { iphone: true });
   phone.mic(); phone.mic();
   assert.equal(phone.listening(), false);
-  phone.voice('interstellar'); phone.input.value = 'interstellar';
+  phone.voice('interstellar');
+  assert.equal(phone.input.value, 'interstellar');
   assert.deepEqual(phone.log, ['native start', 'native stop', 'submit interstellar']);
   for (const answer of [true, false]) {
     const silent = page('app', 'walle', '', { iphone: true });

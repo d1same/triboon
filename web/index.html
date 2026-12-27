@@ -13878,6 +13878,7 @@ function makeCard(it, poster, onFocus, gridPoster = false) {
       // copy; usenet titles still go through play().
       return resumeContinueWatching(it);
     }
+    leaveSearchVoice();
     if (it._showOpen !== undefined) {
       // From the home "Recently added" row the library view isn't open yet — enter it first.
       const lib = it._lib || S.currentLib;
@@ -16337,7 +16338,7 @@ function loadDetailRelated(it, d, reqId) {
 }
 async function openDetail(it, push = true, opts = {}) {
   if (!it) return;
-  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }
+  leaveSearchVoice();
   bindLibrarySource(it);
   if (it.type === 'tv' && it._lib && it._lib.path) {
     const showIdx = libraryShowIdx(it);
@@ -40215,6 +40216,10 @@ function cancelSearchVoice() {
   searchTypedLeftover();
   return true;
 }
+// A card was opened while the mic listens: stop it, so it cannot search behind the new page.
+function leaveSearchVoice() {
+  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }
+}
 // The second mic press. Android throws the try away. The iPhone app answers with the words heard so
 // far, so wait for them; if none come, search the typed word.
 function endSearchVoiceByMic() {
@@ -40507,12 +40512,12 @@ $('searchClearBtn').addEventListener('keydown', (e) => {
 function submitSearchAndFocus() {
   clearTimeout(searchTimer);
   searchTimer = null;
+  if (searchVoiceOn()) dropSearchVoice(); // Enter or a suggestion takes the word in the box
   const q = $('searchInput').value.trim();
   if (!q) { clearSearchResults({ invalidate: true }); $('searchInput').focus(); return; }
   doSearch().then(() => focusSearchResultsSoon(18, q)).catch(() => focusSearchResultsSoon(18, q));
 }
 function searchAndFocusResults() {
-  if (searchVoiceOn()) dropSearchVoice(); // Enter takes the word in the box
   syncSearchClear();
   submitSearchAndFocus();
 }
@@ -41189,7 +41194,6 @@ function showSearchSuggest(hint, original) {
 function applySearchSuggest(hint) {
   const title = String(hint || ($('searchSuggestBtn') && $('searchSuggestBtn').dataset.hint) || '').trim();
   if (!title) return;
-  if (searchVoiceOn()) dropSearchVoice();
   $('searchInput').value = title;
   syncSearchClear();
   searchSuggestPicked = true;
