@@ -40216,7 +40216,7 @@ function restoreVoiceBox() {
   voicePartial = '';
 }
 function cancelSearchVoice() {
-  if (!searchVoiceOn()) return false;
+  if (!searchVoiceOn() && !voiceEnding) return false;
   dropSearchVoice();
   restoreVoiceBox();
   searchTypedLeftover();

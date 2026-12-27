@@ -524,6 +524,10 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     quick.setView('search'); quick.mic(); quick.voice('dune');
     assert.equal(quick.input.value, 'dune', `iPhone: ${act}: the next voice search works`);
   }
+  const giveUp = page('app', 'walle', '', { iphone: true });
+  giveUp.mic(); giveUp.mic(); giveUp.escape('Escape'); giveUp.voice('interstellar'); giveUp.runTimers();
+  assert.equal(giveUp.input.value, 'walle', 'iPhone: Escape before the words arrive drops them');
+  assert.equal(giveUp.log.filter((x) => x === 'search walle').length, 1);
   const tapped = page('app', 'walle', 'walle', { iphone: true });
   tapped.mic(); tapped.mic(); tapped.input.focus(); tapped.inputEvent(); tapped.voice('interstellar');
   assert.equal(tapped.input.value, 'interstellar', 'opening the box without typing still takes the words');

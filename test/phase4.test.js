@@ -14275,18 +14275,16 @@ test('The picture size chosen on Live TV never reshapes a movie, in any app', ()
   const src = js.slice(js.indexOf('    const ASPECT_MODES = ['), js.indexOf("    if ($('aspect')) $('aspect').addEventListener"));
   const start = (saved, mode) => {
     const sent = [], store = { triboon_win_aspect: saved }, state = { mode };
-    const cycle = new Function('state', '$', 'localStorage', 'send', 'showToast', 'nativeInvoke', `${src}\nreturn cycleAspect;`)(
+    const cycle = new Function('state', '$', 'localStorage', 'send', 'showToast', `${src}\nreturn cycleAspect;`)(
       state, () => null, { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; } },
-      (a, p) => sent.push(p.mode), () => {}, (c, a) => { sent.push('saved ' + a.payload.mode); return Promise.resolve(); });
+      (a, p) => sent.push(p.mode), () => {});
     return { sent, store, state, cycle };
   };
   const win = start('16:9', 'vod');
-  assert.deepStrictEqual(win.sent, ['saved 16:9'], 'the first channel opens the way the button says');
   win.cycle();
-  assert.deepStrictEqual([win.sent.length, win.store.triboon_win_aspect], [1, '16:9'], 'Z on a movie changes nothing');
+  assert.deepStrictEqual([win.sent.length, win.store.triboon_win_aspect], [0, '16:9'], 'Z on a movie changes nothing');
   win.state.mode = 'live'; win.cycle();
-  assert.deepStrictEqual(win.sent[1], '4:3');
-  assert.deepStrictEqual(start(null, 'live').sent, []);
+  assert.deepStrictEqual(win.sent, ['4:3']);
 });
 
 test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-9 channel entry, quick Multiview, and server-synced recent channels', () => {

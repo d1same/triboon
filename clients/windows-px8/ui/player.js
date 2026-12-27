@@ -1121,8 +1121,6 @@
       btn.classList.toggle('active', cur.id !== 'fit');
     }
     syncAspectButton();
-    // Tell the player about the saved choice, so the first channel opens the way the button says.
-    if (aspectIdx) nativeInvoke('windows_player_control', { action: 'aspect', payload: { mode: ASPECT_MODES[aspectIdx].id, playbackToken: 0 } }).catch(() => {});
     function cycleAspect() {
       if (state.mode !== 'live') return; // the Z key: movies always keep their own shape
       aspectIdx = (aspectIdx + 1) % ASPECT_MODES.length;
@@ -1397,6 +1395,14 @@
       if (tauri.window && tauri.window.getCurrentWindow) currentWindow = tauri.window.getCurrentWindow();
       else if (tauri.webviewWindow && tauri.webviewWindow.getCurrentWebviewWindow) currentWindow = tauri.webviewWindow.getCurrentWebviewWindow();
     } catch {}
+
+    // Tell the player about the saved Live TV picture size, so the first channel opens the way the
+    // button says. This needs `invoke`, so it cannot run any earlier.
+    let savedAspect = '';
+    try { savedAspect = localStorage.getItem('triboon_win_aspect') || ''; } catch {}
+    if (savedAspect && savedAspect !== 'fit') {
+      nativeInvoke('windows_player_control', { action: 'aspect', payload: { mode: savedAspect, playbackToken: 0 } }).catch(() => {});
+    }
 
     const listen = tauri.event && tauri.event.listen;
     if (typeof listen === 'function') {

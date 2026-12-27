@@ -977,6 +977,27 @@ test('Windows client (NEW-4A): handleKey executes live key events (z, Space, Arr
   assert.strictEqual(backs, 1, 'Escape must invoke handleBack');
 });
 
+test('Windows client: the real page start-up tells the player the saved Live TV picture size', async () => {
+  const start = async (saved) => {
+    const sent = [];
+    const node = () => new Proxy(function () {}, {
+      get: (t, k) => (k === Symbol.toPrimitive ? () => '' : k === Symbol.iterator ? [][Symbol.iterator] : k === 'then' ? undefined
+        : k in t && k !== 'name' && k !== 'length' ? t[k] : (t[k] = node())),
+      set: (t, k, v) => { t[k] = v; return true; }, apply: () => node(),
+    });
+    const window = { addEventListener() {}, __TAURI__: { core: { invoke: (cmd, args) => { sent.push([cmd, args.action, args.payload.mode]); return Promise.resolve(); } } } };
+    vm.runInNewContext(read('clients/windows-px8/ui/player.js'), {
+      window, document: node(), navigator: {}, localStorage: { getItem: (k) => (k === 'triboon_win_aspect' ? saved : null), setItem() {} },
+      setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {}, requestAnimationFrame() {}, console,
+    });
+    await new Promise((r) => setImmediate(r));
+    return sent.map(([cmd, action, mode]) => { assert.strictEqual(cmd, 'windows_player_control'); return mode ? `${action} ${mode}` : action; });
+  };
+  assert.deepStrictEqual(await start('16:9'), ['aspect 16:9', 'request_state']);
+  assert.deepStrictEqual(await start('fit'), ['request_state']);
+  assert.deepStrictEqual(await start(null), ['request_state']);
+});
+
 // Run the actual player handlers with a small DOM and deterministic timer queue.
 // Skip only the WebView2 bootstrap, painting and native IPC.
 function windowsPlayerHarness() {
