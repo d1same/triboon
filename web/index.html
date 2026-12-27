@@ -40159,11 +40159,27 @@ function stopActiveVoiceInput() {
 // Typing while the mic still listens: the keyboard wins. Without this the late voice text replaced
 // the typed word, and a voice try that heard nothing pulled the focus out of the box mid-word.
 let voiceTypedOver = false;
+let voiceBoxAtPress = '';
+// Leave the box before listening. The keyboard may still hand over the word it was composing, and
+// that late input event is not typing: it must not cancel the voice search that just started.
+function armSearchVoice() {
+  try { $('searchInput').blur(); } catch {}
+  voiceBoxAtPress = $('searchInput').value;
+  voiceTypedOver = false;
+}
 function dropVoiceForTyping() {
   if (!$('micBtn') || !$('micBtn').classList.contains('listening')) return;
+  const box = $('searchInput');
+  if (document.activeElement !== box || box.value === voiceBoxAtPress) return;
   voiceTypedOver = true; // an answer already on its way from the native recognizer is dropped too
   stopActiveVoiceInput();
   if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+}
+// The mic press cancels the typing timer. If voice ends with no words, search the word that is still
+// in the box, or the page stays blank under it.
+function searchTypedLeftover() {
+  const typed = $('searchInput').value.trim();
+  if (S.view === 'search' && typed && searchRenderedQuery !== typed) doSearch();
 }
 function clearSearchResults(opts = {}) {
   if (opts.invalidate) searchSeq++;
@@ -40185,6 +40201,7 @@ function clearSearchResults(opts = {}) {
 function resetSearchPage(opts = {}) {
   searchComposing = false;
   searchSuggestPicked = false;
+  voiceTypedOver = false;
   stopActiveVoiceInput();
   if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
   $('searchInput').value = '';
@@ -40513,10 +40530,7 @@ function submitVoiceSearch(text) {
   clearAllVoiceListeningUi();
   const q = String(text || '').trim();
   if (!q) {
-    // The mic press cancelled the typing timer. If voice heard nothing, search the word that is
-    // still in the box, or the page stays blank under it.
-    const typed = $('searchInput').value.trim();
-    if (S.view === 'search' && typed && searchRenderedQuery !== typed) doSearch();
+    searchTypedLeftover();
     if (S.view === 'search' && !document.querySelector('#grid .focus')) focusSearchMicNow();
     return;
   }
@@ -40547,12 +40561,13 @@ if (window.TriboonTV && TriboonTV.startVoice) {
     if ($('micBtn').classList.contains('listening') && TriboonTV.stopVoice) {
       $('micBtn').classList.remove('listening');
       try { TriboonTV.stopVoice(); } catch {}
+      searchTypedLeftover();
       return;
     }
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
-    voiceTypedOver = false;
+    armSearchVoice();
     $('micBtn').classList.add('listening');
     try { TriboonTV.startVoice(); } catch { $('micBtn').classList.remove('listening'); }
   });
@@ -40573,13 +40588,14 @@ if (SR) {
       const cur = rec;
       finish();
       try { cur.stop(); } catch { try { cur.abort(); } catch {} }
+      searchTypedLeftover();
       return;
     }
     stopActiveVoiceInput();
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
-    voiceTypedOver = false;
+    armSearchVoice();
     let gotFinal = false, lastTxt = '';
     const r = new SR();
     rec = r;
@@ -40587,7 +40603,7 @@ if (SR) {
     r.lang = navigator.language || 'en-US';
     r.interimResults = true;
     $('micBtn').classList.add('listening');
-    watch = setTimeout(() => { if (rec === r) { finish(); try { r.abort(); } catch {} } }, 15000);
+    watch = setTimeout(() => { if (rec === r) { finish(); try { r.abort(); } catch {} searchTypedLeftover(); } }, 15000);
     r.onresult = (e) => {
       if (rec !== r) return;
       const txt = [...e.results].map((x) => x[0].transcript).join('').trim();
@@ -40603,14 +40619,16 @@ if (SR) {
       if (rec !== r) return;
       finish();
       if (!gotFinal && lastTxt) submitVoiceSearch(lastTxt);
+      else if (!gotFinal) searchTypedLeftover();
     };
     r.onerror = (ev) => {
       if (rec !== r) return;
       finish();
       const err = ev && ev.error;
       if (err !== 'aborted' && err !== 'no-speech') toast('Voice search unavailable');
+      searchTypedLeftover();
     };
-    try { r.start(); } catch { finish(); }
+    try { r.start(); } catch { finish(); searchTypedLeftover(); }
   });
 }
 // Search results are SECTIONED (Movies / TV Shows / Live TV) — one flat soup of cards made
@@ -47038,6 +47056,7 @@ document.addEventListener('keydown', (e) => {
         if ($('micBtn').classList.contains('listening')) {
           stopActiveVoiceInput();
           if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+          searchTypedLeftover();
           return;
         }
         $('micBtn').classList.remove('focus'); $('micBtn').blur(); return enterRail();
