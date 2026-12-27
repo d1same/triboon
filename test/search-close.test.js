@@ -343,9 +343,13 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   // The real mic button, voice, typing and Escape handlers, for the app and for browsers.
   const src = slice('let voiceDropped = false;', 'function clearSearchResults(')
     + slice('function resetSearchPage(', '// Show/hide the clear (X)')
+    + slice('function clearSearchQuery() {', 'function searchSuggestEls() {')
+    + slice('function searchAndFocusResults() {', "$('searchInput').addEventListener('keydown'")
+    + slice('function applySearchSuggest(hint) {', "window.addEventListener('resize'")
     + slice("$('searchInput').addEventListener('blur'", "$('searchInput').addEventListener('compositionstart'")
     + slice("$('searchInput').addEventListener('input'", "$('searchClearBtn').addEventListener('click'")
     + slice('function submitVoiceSearch(text) {', '// Search results are SECTIONED');
+  const openTitle = slice('  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }', '  bindLibrarySource(it);');
   const escape = slice("    if (S.view === 'search' && (k === 'Escape' || k === 'Backspace') && cancelSearchVoice()) return;", '    // TV remotes: the mic');
   assert.match(ui, /ae === \$\('searchInput'\)\) \{\s*const tv = [^\n]+\s*if \(k === 'Escape' && cancelSearchVoice\(\)\) \{ e\.preventDefault\(\); return; \}/);
   const page = (kind, box = '', rendered = '', opts = {}) => {
@@ -368,9 +372,10 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     els.micBtn.noFocus = !!opts.micNoFocus;
     class Rec { constructor() { recs.push(this); } start() {} stop() {} abort() { log.push('web stop'); } }
     const win = kind === 'app'
-      ? { TriboonTV: { startVoice: () => { log.push('native start'); if (opts.startFails) throw new Error('no voice'); }, stopVoice: () => log.push('native stop') } }
+      ? { TriboonTV: { startVoice: () => { log.push('native start'); if (opts.startFails) throw new Error('no voice'); }, stopVoice: () => log.push('native stop'), __triboonAppleBridge: kind === 'app' && !!opts.iphone } }
       : { webkitSpeechRecognition: Rec };
     const timers = [];
+    const S = { view: 'search' };
     const app = new Function('window', 'TriboonTV', '$', 'document', 'S', 'log', 'rendered', 'setTimeout', 'clearTimeout', 'navigator', 'toast',
       `let searchComposing = false, searchSuggestPicked = false, searchTimer = null, tvVoiceTarget = 'search', _activeWebVoiceStop = null;
        let searchRenderedQuery = rendered;
@@ -383,13 +388,15 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
        const submitSearchAndFocus = () => log.push('submit ' + $('searchInput').value);
        const focusSearchMicNow = () => log.push('focus mic');
        ${src}
-       return { reset: resetSearchPage, escape: (k) => { const run = () => { ${escape} return 'not voice'; }; return run(); } };`)(
-      win, win.TriboonTV, (id) => els[id], doc, { view: 'search' }, log, rendered,
+       return { reset: resetSearchPage, clear: clearSearchQuery, enter: searchAndFocusResults, suggest: applySearchSuggest,
+         open: () => { ${openTitle} S.view = 'detail'; }, escape: (k) => { const run = () => { ${escape} return 'not voice'; }; return run(); } };`)(
+      win, win.TriboonTV, (id) => els[id], doc, S, log, rendered,
       (f, ms) => { const t = { f, ms, live: true }; timers.push(t); return t; }, (t) => { if (t) t.live = false; }, { language: 'en-US' }, () => {});
     const inputEvent = (e = {}) => els.searchInput.on.input(e);
     return {
       log, recs, input: els.searchInput, voice: win.__tvVoice, mic: () => els.micBtn.click(), inputEvent,
-      listening: () => els.micBtn.classList.contains('listening'), escape: app.escape, reset: app.reset,
+      setView: (v) => { S.view = v; },
+      listening: () => els.micBtn.classList.contains('listening'), ...app,
       runTimers: () => { for (const t of timers.splice(0)) if (t.live) { t.live = false; t.f(); } },
       hears: (words, isFinal = false) => recs[recs.length - 1].onresult({ results: [Object.assign([{ transcript: words }], { isFinal })] }),
       type: (v) => { els.searchInput.focus(); els.searchInput.value = v; inputEvent(); },
@@ -416,7 +423,6 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   // The keyboard hands over its composed word during or after the mic press: that is not typing. It
   // must not cancel voice, start a search under it, or wipe the results.
   for (const kind of ['app', 'web']) for (const finalWord of ['frozen', 'froze', '']) for (const when of ['during', 'after']) {
-    if (when === 'during' && !finalWord) continue;
     const name = `${kind}: "${finalWord}" ${when} the mic press`;
     const ime = page(kind, 'froze', 'froze');
     const commit = () => { ime.input.value = finalWord; ime.inputEvent(); };
@@ -478,6 +484,46 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     done.mic(); done.hears('star wars'); end(done); done.recs[0].onend();
     assert.deepEqual(done.log.filter((x) => /^(search|submit)/.test(x)), ['submit star wars'], name);
   }
+
+  // Erasing or finishing a half-heard word by hand is typing: the mic stops and cannot bring it back.
+  for (const [typed, heard, now, result] of [['', 'hello', '', []], ['walle', 'wall', 'walle', ['search walle']]]) {
+    const erase = page('web', typed, '');
+    erase.mic(); erase.hears(heard); erase.type(now);
+    assert.equal(erase.listening(), false, heard);
+    erase.hears(heard + ' again', true); erase.recs[0].onend(); erase.runTimers();
+    assert.equal(erase.input.value, now, heard);
+    assert.deepEqual(erase.log.filter((x) => /^(search|submit)/.test(x)), result, heard);
+  }
+
+  // iPhone: the second tap means "done". The app then sends the words it heard.
+  const phone = page('app', 'walle', '', { iphone: true });
+  phone.mic(); phone.mic();
+  assert.equal(phone.listening(), false);
+  phone.voice('interstellar'); phone.input.value = 'interstellar';
+  assert.deepEqual(phone.log, ['native start', 'native stop', 'submit interstellar']);
+  for (const answer of [true, false]) {
+    const silent = page('app', 'walle', '', { iphone: true });
+    silent.mic(); silent.mic(); if (answer) silent.voice(''); silent.runTimers();
+    assert.equal(silent.log.filter((x) => x === 'search walle').length, 1, 'no words: the typed word is searched once');
+  }
+  const phoneEscape = page('app', 'walle', 'walle', { iphone: true });
+  phoneEscape.mic(); phoneEscape.escape('Escape'); phoneEscape.voice('interstellar');
+  assert.equal(phoneEscape.input.value, 'walle', 'a real cancel still drops the words');
+
+  // X, Enter, a suggestion or opening a title while the mic listens: the mic stops and stays out.
+  for (const kind of ['app', 'web']) for (const [act, box] of [['clear', ''], ['enter', 'walle'], ['suggest', 'Dune'], ['open', 'walle']]) {
+    const busy = page(kind, 'walle', 'walle');
+    busy.mic(); if (kind === 'web' && act === 'open') busy.hears('st');
+    busy[act]('Dune');
+    assert.equal(busy.listening(), false, `${kind}: ${act}`);
+    const log = busy.log.length;
+    if (kind === 'app') busy.voice('pirates'); else { busy.hears('pirates', true); busy.recs[0].onend(); }
+    assert.equal(busy.input.value, box, `${kind}: ${act}`);
+    assert.equal(busy.log.length, log, `${kind}: ${act}: a late answer does nothing`);
+  }
+  const away = page('web', 'walle', 'walle');
+  away.mic(); away.setView('livetv'); away.hears('pirates', true);
+  assert.ok(!away.log.some((x) => x.startsWith('submit')), 'no search runs behind another page');
 
   // The answer of a cancelled native try can still arrive. It must not touch the page.
   for (const [name, stop] of [['second press', (p) => p.mic()], ['Escape', (p) => p.escape('Escape')], ['Search opened again', (p) => p.reset()],

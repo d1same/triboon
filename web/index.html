@@ -16337,6 +16337,7 @@ function loadDetailRelated(it, d, reqId) {
 }
 async function openDetail(it, push = true, opts = {}) {
   if (!it) return;
+  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }
   bindLibrarySource(it);
   if (it.type === 'tv' && it._lib && it._lib.path) {
     const showIdx = libraryShowIdx(it);
@@ -40167,13 +40168,15 @@ function stopActiveVoiceInput() {
 let voiceDropped = false;  // the native answer may still be on its way after a cancel: ignore it
 let voiceBoxAtPress = '';  // the typed word, to put back if voice is cancelled
 let voicePartial = '';     // words a browser recognizer already wrote into the box
+let voiceArming = false;   // the mic was pressed and the box is being left
 function searchVoiceOn() { return !!$('micBtn') && $('micBtn').classList.contains('listening'); }
 function armSearchVoice() {
   const mic = $('micBtn');
   // Leave the box first. The keyboard may hand over the word it was composing, now or a moment
   // later; that is not typing, and the search timer it starts must not run while voice listens.
+  voiceArming = true;
   try { $('searchInput').blur(); } catch {}
-  clearTimeout(searchTimer);
+  voiceArming = false;
   if (document.activeElement !== mic) {
     if (document.body.classList.contains('tv')) { clearFocus(); mic.classList.add('focus'); }
     try { mic.focus({ preventScroll: true }); } catch {}
@@ -40190,10 +40193,12 @@ function dropSearchVoice() {
 }
 // True when this input event belongs to the voice try (a late keyboard event), not to typing.
 function voiceKeepsBox() {
+  if (voiceArming) return true;
   if (!searchVoiceOn()) return false;
   const box = $('searchInput');
-  if (document.activeElement === box && box.value !== voiceBoxAtPress) { dropSearchVoice(); return false; }
-  if (box.value.trim()) voiceBoxAtPress = box.value;
+  // Compare with what voice last left in the box: erasing a half-heard word is typing too.
+  if (document.activeElement === box && box.value !== (voicePartial || voiceBoxAtPress)) { dropSearchVoice(); return false; }
+  if (!voicePartial && box.value.trim()) voiceBoxAtPress = box.value;
   return true;
 }
 function restoreVoiceBox() {
@@ -40208,6 +40213,17 @@ function cancelSearchVoice() {
   dropSearchVoice();
   restoreVoiceBox();
   searchTypedLeftover();
+  return true;
+}
+// The second mic press. Android throws the try away. The iPhone app answers with the words heard so
+// far, so wait for them; if none come, search the typed word.
+function endSearchVoiceByMic() {
+  if (!searchVoiceOn()) return false;
+  if (TriboonTV.__triboonAppleBridge !== true) return cancelSearchVoice();
+  stopActiveVoiceInput();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(searchTypedLeftover, 800);
+  try { TriboonTV.stopVoice(); } catch {}
   return true;
 }
 // The mic press cancels the typing timer. If voice ends with no words, search the word that is still
@@ -40356,7 +40372,7 @@ function focusSearchMic() {
 }
 // One clear action shared by the mouse click, the browser element-keydown, AND the on-device global
 // D-pad handler, so all three do exactly the same thing.
-function clearSearchQuery() { searchComposing = false; searchSuggestPicked = false; $('searchInput').value = ''; syncSearchClear(); showSearchSuggest(null); clearSearchResults({ invalidate: true }); $('searchInput').focus(); }
+function clearSearchQuery() { if (searchVoiceOn()) dropSearchVoice(); searchComposing = false; searchSuggestPicked = false; $('searchInput').value = ''; syncSearchClear(); showSearchSuggest(null); clearSearchResults({ invalidate: true }); $('searchInput').focus(); }
 function searchSuggestEls() {
   return [...document.querySelectorAll('#searchSuggest .searchSuggestItem')];
 }
@@ -40496,6 +40512,7 @@ function submitSearchAndFocus() {
   doSearch().then(() => focusSearchResultsSoon(18, q)).catch(() => focusSearchResultsSoon(18, q));
 }
 function searchAndFocusResults() {
+  if (searchVoiceOn()) dropSearchVoice(); // Enter takes the word in the box
   syncSearchClear();
   submitSearchAndFocus();
 }
@@ -40564,6 +40581,7 @@ function clearAllVoiceListeningUi() {
 }
 function submitVoiceSearch(text) {
   clearAllVoiceListeningUi();
+  if (S.view !== 'search') return; // a title was opened while the mic was still listening
   const q = String(text || '').trim();
   if (!q) {
     searchTypedLeftover();
@@ -40595,7 +40613,7 @@ if (window.TriboonTV && TriboonTV.startVoice) {
   $('micBtn').closest('.wrap').classList.add('hasMic');
   if ($('searchBar')) $('searchBar').classList.add('hasMic');
   $('micBtn').addEventListener('click', () => {
-    if (cancelSearchVoice()) return;
+    if (endSearchVoiceByMic()) return;
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
@@ -41171,6 +41189,7 @@ function showSearchSuggest(hint, original) {
 function applySearchSuggest(hint) {
   const title = String(hint || ($('searchSuggestBtn') && $('searchSuggestBtn').dataset.hint) || '').trim();
   if (!title) return;
+  if (searchVoiceOn()) dropSearchVoice();
   $('searchInput').value = title;
   syncSearchClear();
   searchSuggestPicked = true;
