@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.12 on 2026-12-25** · build **529** · the TV keyboard's Next key signs in (Amazon rejected 3.8.11 for this) · follows [3.8.11](https://github.com/d1same/triboon/releases/tag/v3.8.11) (build 528). Google Play 3.8.7 (build 524) was still in review: it is the first Production release, and each new submission cancels the one in review. Apple 3.8.11 (build 528) was in App Store review for iPhone and Apple TV. A `v*` tag starts both the Google Play and Apple workflows. Disable both before tagging and enable them afterwards. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-25 evidence](#latest-evidence).
+**Release 3.8.13 on 2026-12-27** · build **530** · movies keep their own shape, and Search keeps the right words when voice and typing are mixed · follows [3.8.12](https://github.com/d1same/triboon/releases/tag/v3.8.12) (build 529). On 2026-12-27 Google Play 3.8.7 (build 524) was live in Production with nothing in review, and Apple 3.8.11 (build 528) was live for iPhone and Apple TV. Look at both consoles again before each tag: a `v*` tag starts both the Google Play and Apple workflows, and a new submission cancels one in review. Roku 3.8.8 is scheduled for 2027-01-05: do not edit its listing before then. Amazon has not received 3.8.12 or later. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-27 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,14 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-27, release 3.8.13 (Android and Apple build 530): movie shape, and Search with voice and typing mixed
+- Windows `npm.cmd run verify:full` exited 0 in one run on `b39f5b5`. **1941/1941 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261227-140614.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1941/1941 passed**.
+- The Live TV aspect ratio choice was also applied to movies and episodes. A saved 16:9 made a wide movie 35% too tall on a physical Shield. The choice now applies only to live channels on Android, Windows, Apple TV and the web player.
+- Measured shape, 1.00 is correct: Android TV emulator movie 1.35 before and 0.99 after, live channel still 16:9, movie after a channel 0.99. Native Windows app after a restart: movie 1.00, live channel still 16:9.
+- Search: mixing voice and typing no longer loses or swaps words. Submitting a search, opening a card and leaving Search stop the microphone. The first microphone press after allowing it now listens. 20 of 20 mixed searches passed on the Android TV emulator.
+- An independent review found two faults in the first version: Windows sent the saved picture size too early, and Escape on iPhone kept late words. Both were fixed. The next review found no blocking defects.
+- Not tested with this version: playback on a physical Shield, iPhone or Apple TV. Two people reported that a whole Shield or Onn stops responding after repeated voice searches. It was not reproduced, and this release does not claim to fix it.
 
 2026-12-25, release 3.8.12 (Android and Apple build 529): the TV keyboard Next key signs in
 - Windows `npm.cmd run verify:full` exited 0 in one run on `91793d7`. **1,937/1,937 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261225-130042.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1,937/1,937 passed**.
