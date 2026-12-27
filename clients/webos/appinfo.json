@@ -1,6 +1,6 @@
 {
   "id": "app.triboon.webos",
-  "version": "3.8.12",
+  "version": "3.8.13",
   "vendor": "Disame",
   "type": "web",
   "main": "index.html",
