@@ -228,7 +228,8 @@ struct TVPlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TVVideoLayerView(playback: playback, aspectMode: appState.playerAspectMode)
+            // The picture size button is Live TV only, so its choice must never reshape a movie.
+            TVVideoLayerView(playback: playback, aspectMode: request.isLive ? appState.playerAspectMode : "fit")
                 .ignoresSafeArea()
 
             // Hidden focus anchor ONLY when OSD is collapsed AND no Skip button is active so pressing

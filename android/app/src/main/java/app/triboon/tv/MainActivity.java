@@ -5711,6 +5711,7 @@ public class MainActivity extends Activity {
                 }
             }
             nativeMode = mode;
+            showNativeAspect();
             boolean isLiveMode = "live".equals(mode);
             nativeKind = j.optString("kind", "direct");
             loadingKind = nativeKind;
@@ -7329,13 +7330,27 @@ public class MainActivity extends Activity {
 
     private void applyNativeAspectMode(int mode, boolean silent) {
         nativeAspectMode = ((mode % 4) + 4) % 4;
+        showNativeAspect();
+        if (nativeAspectBtn != null) {
+            nativeAspectBtn.setContentDescription("Aspect ratio: " + nativeAspectLabel(nativeAspectMode));
+        }
+        try {
+            getSharedPreferences("triboon_player", MODE_PRIVATE).edit().putInt("aspect_mode", nativeAspectMode).apply();
+        } catch (Exception ignored) {}
+        if (!silent) showNativePlayerToast("Aspect: " + nativeAspectLabel(nativeAspectMode));
+    }
+
+    // The saved picture size belongs to Live TV, the only place with a button for it. Movies and
+    // episodes always keep their own shape: a channel set to 16:9 must not stretch a wide film.
+    private void showNativeAspect() {
+        int mode = "live".equals(nativeMode) ? nativeAspectMode : 0;
         if (nativePlayerView != null) {
             View frame = nativePlayerView.findViewById(androidx.media3.ui.R.id.exo_content_frame);
-            if (nativeAspectMode == 1) {
+            if (mode == 1) {
                 nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
-            } else if (nativeAspectMode == 2) {
+            } else if (mode == 2) {
                 nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
-            } else if (nativeAspectMode == 3) {
+            } else if (mode == 3) {
                 nativePlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
                 if (frame instanceof AspectRatioFrameLayout) {
                     ((AspectRatioFrameLayout) frame).setAspectRatio(4f / 3f);
@@ -7350,13 +7365,6 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        if (nativeAspectBtn != null) {
-            nativeAspectBtn.setContentDescription("Aspect ratio: " + nativeAspectLabel(nativeAspectMode));
-        }
-        try {
-            getSharedPreferences("triboon_player", MODE_PRIVATE).edit().putInt("aspect_mode", nativeAspectMode).apply();
-        } catch (Exception ignored) {}
-        if (!silent) showNativePlayerToast("Aspect: " + nativeAspectLabel(nativeAspectMode));
     }
 
     private void cycleNativeAspectMode() {
@@ -12857,7 +12865,11 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (connectionScreen != null) connectionScreen.pause();
-        if (voiceListening && !voiceActivityInFlight) cancelVoiceFlow(true);
+        // Android's own "allow the microphone?" question pauses this screen too. Cancelling there made
+        // the first mic press do nothing after the person tapped Allow.
+        if (!voicePending) {
+            if (voiceListening && !voiceActivityInFlight) cancelVoiceFlow(true);
+        }
         stopCastDiscovery(); // foreground-only scan; a live cast SESSION is intentionally left running
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
         if (nativePlayer != null && !inPip) {

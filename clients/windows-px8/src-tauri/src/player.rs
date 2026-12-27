@@ -2271,6 +2271,7 @@ pub fn windows_player_control(
             eval_player_toast(&app, &message);
             return Ok(());
         }
+        ControlAction::Aspect(mode) => remember_live_picture(mode),
         _ => {}
     }
     if matches!(parsed, ControlAction::OpenGuide) {
@@ -3166,6 +3167,36 @@ fn mpv_alang(pref: &str) -> String {
     }
 }
 
+// The picture size chosen on the Live TV bar. Kept here because one shared mpv plays everything.
+static LIVE_PICTURE: Mutex<String> = Mutex::new(String::new());
+
+fn remember_live_picture(mode: &str) {
+    if let Ok(mut saved) = LIVE_PICTURE.lock() {
+        *saved = mode.to_string();
+    }
+}
+
+/// mpv `panscan` and `video-aspect-override` for a picture size. Only Live TV has the button, so
+/// movies and episodes always keep their own shape.
+fn picture_shape(session: SessionMode, mode: &str) -> (f64, &'static str) {
+    if session != SessionMode::Live {
+        return (0.0, "-1");
+    }
+    match mode {
+        "fill" => (1.0, "-1"),
+        "16:9" => (0.0, "16:9"),
+        "4:3" => (0.0, "4:3"),
+        _ => (0.0, "-1"),
+    }
+}
+
+#[cfg(all(feature = "player", target_os = "windows"))]
+fn apply_picture_shape(mpv: &libmpv2::Mpv, session: SessionMode, mode: &str) {
+    let (panscan, aspect) = picture_shape(session, mode);
+    let _ = mpv.set_property("panscan", panscan);
+    let _ = mpv.set_property("video-aspect-override", aspect);
+}
+
 #[cfg(all(feature = "player", target_os = "windows"))]
 fn load_session(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> Result<(), String> {
     let candidate = session
@@ -3192,6 +3223,8 @@ fn load_session(mpv: &libmpv2::Mpv, session: &mut NativeSession) -> Result<(), S
     let _ = mpv.set_property("aid", "auto");
     let _ = mpv.set_property("sid", "no");
     let _ = mpv.set_property("sub-delay", 0.0_f64);
+    let live_picture = LIVE_PICTURE.lock().map(|saved| saved.clone()).unwrap_or_default();
+    apply_picture_shape(mpv, session.mode, &live_picture);
     apply_session_buffer(mpv, session)?;
     if session.reset_audio_state {
         // The shared mpv keeps `mute` (and a volume of 0) from the previous title, so a new film
@@ -4723,26 +4756,7 @@ fn handle_control(
                 eval_callback(app, "__tvNativeLiveMultiview", Vec::new());
             }
         }
-        ControlAction::Aspect(mode) => {
-            match mode.as_str() {
-                "fill" => {
-                    let _ = mpv.set_property("video-aspect-override", "-1");
-                    let _ = mpv.set_property("panscan", 1.0_f64);
-                }
-                "16:9" => {
-                    let _ = mpv.set_property("panscan", 0.0_f64);
-                    let _ = mpv.set_property("video-aspect-override", "16:9");
-                }
-                "4:3" => {
-                    let _ = mpv.set_property("panscan", 0.0_f64);
-                    let _ = mpv.set_property("video-aspect-override", "4:3");
-                }
-                _ => {
-                    let _ = mpv.set_property("panscan", 0.0_f64);
-                    let _ = mpv.set_property("video-aspect-override", "-1");
-                }
-            }
-        }
+        ControlAction::Aspect(mode) => apply_picture_shape(mpv, active.mode, &mode),
         ControlAction::ControlsVisible(visible) => {
             // Lift libmpv subtitles cleanly above the Quiet Monochrome bottom bar when controls open.
             let margin: i64 = if visible { 128 } else { 34 };
@@ -5489,6 +5503,18 @@ mod tests {
         assert_eq!(request.candidates.len(), 1);
         assert!(request.candidates[0].url.contains("/api/iptv/channel"));
         assert!(request.candidates[0].host_header.is_empty());
+    }
+
+    #[test]
+    fn live_picture_size_never_reshapes_a_movie() {
+        for mode in ["fit", "fill", "16:9", "4:3", ""] {
+            assert_eq!(picture_shape(SessionMode::Vod, mode), (0.0, "-1"), "{mode}");
+        }
+        assert_eq!(picture_shape(SessionMode::Live, "fit"), (0.0, "-1"));
+        assert_eq!(picture_shape(SessionMode::Live, ""), (0.0, "-1"));
+        assert_eq!(picture_shape(SessionMode::Live, "fill"), (1.0, "-1"));
+        assert_eq!(picture_shape(SessionMode::Live, "16:9"), (0.0, "16:9"));
+        assert_eq!(picture_shape(SessionMode::Live, "4:3"), (0.0, "4:3"));
     }
 
     #[test]

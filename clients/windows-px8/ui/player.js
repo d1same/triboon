@@ -1121,7 +1121,10 @@
       btn.classList.toggle('active', cur.id !== 'fit');
     }
     syncAspectButton();
+    // Tell the player about the saved choice, so the first channel opens the way the button says.
+    if (aspectIdx) nativeInvoke('windows_player_control', { action: 'aspect', payload: { mode: ASPECT_MODES[aspectIdx].id, playbackToken: 0 } }).catch(() => {});
     function cycleAspect() {
+      if (state.mode !== 'live') return; // the Z key: movies always keep their own shape
       aspectIdx = (aspectIdx + 1) % ASPECT_MODES.length;
       const cur = ASPECT_MODES[aspectIdx];
       try { localStorage.setItem('triboon_win_aspect', cur.id); } catch {}

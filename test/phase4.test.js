@@ -14249,6 +14249,46 @@ test('Live TV TiviMate controls: 3s anti-surf dwell, previous channel A/B flip-f
   assert.match(winJs, /send\('live_prev'\)/);
 });
 
+test('The picture size chosen on Live TV never reshapes a movie, in any app', () => {
+  const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8').replace(/\r\n/g, '\n');
+  // Browser: every rule that changes the picture shape needs the live player.
+  const rules = read('web', 'index.html').match(/^#player[^\n{]*\.aspect-[^\n{]*\{/gm);
+  assert.strictEqual(rules.length, 3);
+  for (const r of rules) assert.match(r, /^#player\.live\.aspect-/);
+
+  // Android: the shape follows the kind of video, and is set again each time a video starts.
+  const java = read('android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java');
+  assert.match(java, /nativeMode = mode;\n\s*showNativeAspect\(\);/);
+  const show = java.slice(java.indexOf('private void showNativeAspect() {'), java.indexOf('private void cycleNativeAspectMode()'));
+  assert.match(show, /int mode = "live"\.equals\(nativeMode\) \? nativeAspectMode : 0;/);
+  assert.strictEqual((show.match(/nativeAspectMode/g) || []).length, 1, 'only the Live TV line may read the saved size');
+  assert.doesNotMatch(java.replace(show, ''), /RESIZE_MODE_(ZOOM|FILL)/, 'no other place may stretch or crop the picture');
+
+  // Apple TV
+  assert.match(read('clients', 'apple', 'Sources', 'tvOS', 'TVPlayerView.swift'), /aspectMode: request\.isLive \? appState\.playerAspectMode : "fit"\)/);
+
+  // Windows: one shared player, so each start sets the shape for its own kind of video.
+  const rs = read('clients', 'windows-px8', 'src-tauri', 'src', 'player.rs');
+  assert.match(rs, /fn load_session\([\s\S]{0,2500}apply_picture_shape\(mpv, session\.mode, &live_picture\);/);
+  assert.strictEqual((rs.match(/set_property\("(panscan|video-aspect-override)"/g) || []).length, 2, 'only one place sets the shape');
+  const js = read('clients', 'windows-px8', 'ui', 'player.js');
+  const src = js.slice(js.indexOf('    const ASPECT_MODES = ['), js.indexOf("    if ($('aspect')) $('aspect').addEventListener"));
+  const start = (saved, mode) => {
+    const sent = [], store = { triboon_win_aspect: saved }, state = { mode };
+    const cycle = new Function('state', '$', 'localStorage', 'send', 'showToast', 'nativeInvoke', `${src}\nreturn cycleAspect;`)(
+      state, () => null, { getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; } },
+      (a, p) => sent.push(p.mode), () => {}, (c, a) => { sent.push('saved ' + a.payload.mode); return Promise.resolve(); });
+    return { sent, store, state, cycle };
+  };
+  const win = start('16:9', 'vod');
+  assert.deepStrictEqual(win.sent, ['saved 16:9'], 'the first channel opens the way the button says');
+  win.cycle();
+  assert.deepStrictEqual([win.sent.length, win.store.triboon_win_aspect], [1, '16:9'], 'Z on a movie changes nothing');
+  win.state.mode = 'live'; win.cycle();
+  assert.deepStrictEqual(win.sent[1], '4:3');
+  assert.deepStrictEqual(start(null, 'live').sent, []);
+});
+
 test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-9 channel entry, quick Multiview, and server-synced recent channels', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
   const start = html.indexOf('const LIVE_RECENT_KEY =');
@@ -14256,11 +14296,11 @@ test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-
   assert.ok(start > 0 && end > start);
   const snippet = html.slice(start, end);
 
-  const classes = new Set();
+  const classes = new Set(['live']);
   const store = new Map();
   let syncCalls = 0;
   let notices = [];
-  const fakePlayer = { classList: { remove: (...a) => a.forEach((c) => classes.delete(c)), add: (...a) => a.forEach((c) => classes.add(c)) } };
+  const fakePlayer = { classList: { contains: (c) => classes.has(c), remove: (...a) => a.forEach((c) => classes.delete(c)), add: (...a) => a.forEach((c) => classes.add(c)) } };
   const fakeAspectBtn = { dataset: {}, title: '', classList: { toggle: () => {} } };
   const S = {
     profile: { id: 'p1' },
@@ -14300,6 +14340,15 @@ test('Live TV Wave 1: rich channel-switch banner, aspect ratio toggle, direct 0-
   assert.strictEqual(api.cyclePlayerAspect(), 'fit');
   assert.ok(classes.has('aspect-fit'));
   assert.ok(syncCalls >= 4, 'aspect changes sync to server profile prefs');
+
+  // On a movie the Z key does nothing: there is no button there to undo it
+  classes.delete('live');
+  const saved = store.get('triboon.profile.p1.playerAspect'), told = notices.length;
+  api.cyclePlayerAspect();
+  assert.strictEqual(store.get('triboon.profile.p1.playerAspect'), saved);
+  assert.strictEqual(notices.length, told);
+  assert.ok(classes.has('aspect-fit'));
+  classes.add('live');
 
   // 2) Rich live banner payload includes channel #, Now/Next EPG, progress %, and resolution badge
   const banner = api.buildLiveBannerPayload(S.liveList[1], {

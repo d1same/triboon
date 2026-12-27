@@ -1234,9 +1234,10 @@ body.tv #backdrop .layer.show{animation:none}
 #player{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:#000;display:none}
 #player.open{display:block}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
-#player.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
-#player.aspect-16-9:not(.guideMode):not(.splitMode) #video{width:100%;height:100%;object-fit:fill}
-#player.aspect-4-3:not(.guideMode):not(.splitMode) #video{width:min(100%,calc(100vh * 4 / 3));height:100%;margin:0 auto;display:block;object-fit:fill}
+/* The picture size button is Live TV only, so its choice must never reshape a movie. */
+#player.live.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
+#player.live.aspect-16-9:not(.guideMode):not(.splitMode) #video{width:100%;height:100%;object-fit:fill}
+#player.live.aspect-4-3:not(.guideMode):not(.splitMode) #video{width:min(100%,calc(100vh * 4 / 3));height:100%;margin:0 auto;display:block;object-fit:fill}
 #liveBanner{position:absolute;left:clamp(18px,3.2vw,42px);right:clamp(18px,3.2vw,42px);bottom:clamp(18px,2.4vh,28px);z-index:7;
   display:none;align-items:center;gap:14px;padding:14px 18px;border-radius:8px;pointer-events:none;
   background:rgba(16,18,22,.94);border:0;color:#EDEFF3;box-shadow:0 18px 48px rgba(0,0,0,.58)}
@@ -13863,6 +13864,7 @@ function makeCard(it, poster, onFocus, gridPoster = false) {
   attachCardMenuButton(c, c.querySelector('.art') || c, it, onFocus);
   c.addEventListener('click', () => {
     onFocus && onFocus();
+    leaveSearchVoice();
     if (tmdbAdult(it)) return;
     if (it.trailer) return openTrailer(it.trailer, it);
     if (it._nextEp) {
@@ -13878,7 +13880,6 @@ function makeCard(it, poster, onFocus, gridPoster = false) {
       // copy; usenet titles still go through play().
       return resumeContinueWatching(it);
     }
-    leaveSearchVoice();
     if (it._showOpen !== undefined) {
       // From the home "Recently added" row the library view isn't open yet — enter it first.
       const lib = it._lib || S.currentLib;
@@ -34305,6 +34306,7 @@ function applyPlayerAspect(mode, { silent = false } = {}) {
   return spec.id;
 }
 function cyclePlayerAspect() {
+  if (!$('player').classList.contains('live')) return; // the Z key: movies always keep their own shape
   const cur = S.playerAspect || loadPlayerAspect();
   const idx = PLAYER_ASPECT_MODES.findIndex((m) => m.id === cur);
   const next = PLAYER_ASPECT_MODES[(idx + 1) % PLAYER_ASPECT_MODES.length];
@@ -40170,6 +40172,7 @@ let voiceDropped = false;  // the native answer may still be on its way after a 
 let voiceBoxAtPress = '';  // the typed word, to put back if voice is cancelled
 let voicePartial = '';     // words a browser recognizer already wrote into the box
 let voiceArming = false;   // the mic was pressed and the box is being left
+let voiceEnding = false;   // iPhone, second press: the words heard so far are still on their way
 function searchVoiceOn() { return !!$('micBtn') && $('micBtn').classList.contains('listening'); }
 function armSearchVoice() {
   const mic = $('micBtn');
@@ -40186,17 +40189,20 @@ function armSearchVoice() {
   voiceBoxAtPress = $('searchInput').value;
   voicePartial = '';
   voiceDropped = false;
+  voiceEnding = false;
 }
 function dropSearchVoice() {
   voiceDropped = true;
+  voiceEnding = false;
   stopActiveVoiceInput();
   if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
 }
 // True when this input event belongs to the voice try (a late keyboard event), not to typing.
 function voiceKeepsBox() {
   if (voiceArming) return true;
-  if (!searchVoiceOn()) return false;
   const box = $('searchInput');
+  if (voiceEnding && document.activeElement === box && box.value !== voiceBoxAtPress) dropSearchVoice();
+  if (!searchVoiceOn()) return false;
   // Compare with what voice last left in the box: erasing a half-heard word is typing too.
   if (document.activeElement === box && box.value !== (voicePartial || voiceBoxAtPress)) { dropSearchVoice(); return false; }
   if (!voicePartial && box.value.trim()) voiceBoxAtPress = box.value;
@@ -40218,7 +40224,7 @@ function cancelSearchVoice() {
 }
 // A card was opened while the mic listens: stop it, so it cannot search behind the new page.
 function leaveSearchVoice() {
-  if (searchVoiceOn()) { dropSearchVoice(); restoreVoiceBox(); }
+  if (searchVoiceOn() || voiceEnding) { dropSearchVoice(); restoreVoiceBox(); }
 }
 // The second mic press. Android throws the try away. The iPhone app answers with the words heard so
 // far, so wait for them; if none come, search the typed word.
@@ -40226,6 +40232,7 @@ function endSearchVoiceByMic() {
   if (!searchVoiceOn()) return false;
   if (TriboonTV.__triboonAppleBridge !== true) return cancelSearchVoice();
   stopActiveVoiceInput();
+  voiceEnding = true;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(searchTypedLeftover, 800);
   try { TriboonTV.stopVoice(); } catch {}
@@ -40377,7 +40384,7 @@ function focusSearchMic() {
 }
 // One clear action shared by the mouse click, the browser element-keydown, AND the on-device global
 // D-pad handler, so all three do exactly the same thing.
-function clearSearchQuery() { if (searchVoiceOn()) dropSearchVoice(); searchComposing = false; searchSuggestPicked = false; $('searchInput').value = ''; syncSearchClear(); showSearchSuggest(null); clearSearchResults({ invalidate: true }); $('searchInput').focus(); }
+function clearSearchQuery() { if (searchVoiceOn() || voiceEnding) dropSearchVoice(); searchComposing = false; searchSuggestPicked = false; $('searchInput').value = ''; syncSearchClear(); showSearchSuggest(null); clearSearchResults({ invalidate: true }); $('searchInput').focus(); }
 function searchSuggestEls() {
   return [...document.querySelectorAll('#searchSuggest .searchSuggestItem')];
 }
@@ -40512,7 +40519,7 @@ $('searchClearBtn').addEventListener('keydown', (e) => {
 function submitSearchAndFocus() {
   clearTimeout(searchTimer);
   searchTimer = null;
-  if (searchVoiceOn()) dropSearchVoice(); // Enter or a suggestion takes the word in the box
+  if (searchVoiceOn() || voiceEnding) dropSearchVoice(); // Enter or a suggestion takes the word in the box
   const q = $('searchInput').value.trim();
   if (!q) { clearSearchResults({ invalidate: true }); $('searchInput').focus(); return; }
   doSearch().then(() => focusSearchResultsSoon(18, q)).catch(() => focusSearchResultsSoon(18, q));
@@ -40605,6 +40612,7 @@ window.__tvVoice = (text) => {
   clearAllVoiceListeningUi();
   if (tvVoiceTarget === 'music' && S.view === 'music') return submitMusicVoiceSearch(text);
   if (tvVoiceTarget === 'audiobooks' && S.view === 'audiobooks') return submitAudiobookVoiceSearch(text);
+  voiceEnding = false;
   if (S.view === 'search' && voiceDropped) return;
   if (S.view === 'search') return submitVoiceSearch(text);
 };

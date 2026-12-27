@@ -297,6 +297,8 @@ test('back-to-back voice and text search: mic-first Up/Back, abortable fetches, 
   assert.match(java, /ERROR_RECOGNIZER_BUSY && !retriedBusy/);
   assert.match(java, /EXTRA_PARTIAL_RESULTS, true/);
   assert.match(java, /if \(voiceListening && !voiceActivityInFlight\) cancelVoiceFlow\(true\)/);
+  // The microphone question pauses the app too: it must not cancel the press that asked it.
+  assert.match(java, /if \(!voicePending\) \{\s*if \(voiceListening && !voiceActivityInFlight\) cancelVoiceFlow\(true\);\s*\}/);
 });
 
 test('repeated multi-try searches: stale-grid clear, scroll reset, in-flight dedup, non-destructive Live TV append, and Android SpeechRecognizer leak fix', () => {
@@ -349,9 +351,10 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     + slice("$('searchInput').addEventListener('blur'", "$('searchInput').addEventListener('compositionstart'")
     + slice("$('searchInput').addEventListener('input'", "$('searchClearBtn').addEventListener('click'")
     + slice('function submitVoiceSearch(text) {', '// Search results are SECTIONED');
-  const stopOnSubmit = (ui.match(/function submitSearchAndFocus\(\) \{\s*clearTimeout\(searchTimer\);\s*searchTimer = null;\s*(if \(searchVoiceOn\(\)\) dropSearchVoice\(\);)/) || [])[1];
-  // Every card (title, library file, channel) stops the mic before it opens, and so does a title link.
-  assert.match(ui, /leaveSearchVoice\(\);\s*if \(it\._showOpen !== undefined\) \{\s*\/\/ From the home[\s\S]{0,1500}return playChannel\(it\);\s*openDetail\(it\);/);
+  const stopOnSubmit = (ui.match(/function submitSearchAndFocus\(\) \{\s*clearTimeout\(searchTimer\);\s*searchTimer = null;\s*(if \(searchVoiceOn\(\) \|\| voiceEnding\) dropSearchVoice\(\);)/) || [])[1];
+  // Every card (trailer, Continue Watching, title, library file, channel) stops the mic before it opens,
+  // and so does a title link.
+  assert.match(ui, /leaveSearchVoice\(\);\s*if \(tmdbAdult\(it\)\) return;\s*if \(it\.trailer\) return openTrailer\(it\.trailer, it\);\s*if \(it\._nextEp\) \{[\s\S]{0,2800}return playChannel\(it\);\s*openDetail\(it\);/);
   assert.match(ui, /async function openDetail\(it, push = true, opts = \{\}\) \{\s*if \(!it\) return;\s*leaveSearchVoice\(\);/);
   const openTitle = 'leaveSearchVoice();';
   const escape = slice("    if (S.view === 'search' && (k === 'Escape' || k === 'Backspace') && cancelSearchVoice()) return;", '    // TV remotes: the mic');
@@ -511,6 +514,19 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     silent.mic(); silent.mic(); if (answer) silent.voice(''); silent.runTimers();
     assert.equal(silent.log.filter((x) => x === 'search walle').length, 1, 'no words: the typed word is searched once');
   }
+  // Typing, X, Enter, a suggestion or opening a title before those words arrive: they come too late.
+  for (const [act, box] of [['type', 'lost'], ['clear', ''], ['enter', 'walle'], ['suggest', 'Dune'], ['open', 'walle']]) {
+    const quick = page('app', 'walle', 'walle', { iphone: true });
+    quick.mic(); quick.mic(); quick[act](act === 'type' ? 'lost' : 'Dune');
+    quick.voice('interstellar'); quick.runTimers();
+    assert.equal(quick.input.value, box, `iPhone: ${act}`);
+    assert.ok(!quick.log.includes('submit interstellar'), `iPhone: ${act}`);
+    quick.setView('search'); quick.mic(); quick.voice('dune');
+    assert.equal(quick.input.value, 'dune', `iPhone: ${act}: the next voice search works`);
+  }
+  const tapped = page('app', 'walle', 'walle', { iphone: true });
+  tapped.mic(); tapped.mic(); tapped.input.focus(); tapped.inputEvent(); tapped.voice('interstellar');
+  assert.equal(tapped.input.value, 'interstellar', 'opening the box without typing still takes the words');
   const phoneEscape = page('app', 'walle', 'walle', { iphone: true });
   phoneEscape.mic(); phoneEscape.escape('Escape'); phoneEscape.voice('interstellar');
   assert.equal(phoneEscape.input.value, 'walle', 'a real cancel still drops the words');
