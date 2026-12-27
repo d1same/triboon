@@ -40156,6 +40156,15 @@ function stopActiveVoiceInput() {
   if ($('musicMicBtn')) $('musicMicBtn').classList.remove('listening');
   if ($('abMicBtn')) $('abMicBtn').classList.remove('listening');
 }
+// Typing while the mic still listens: the keyboard wins. Without this the late voice text replaced
+// the typed word, and a voice try that heard nothing pulled the focus out of the box mid-word.
+let voiceTypedOver = false;
+function dropVoiceForTyping() {
+  if (!$('micBtn') || !$('micBtn').classList.contains('listening')) return;
+  voiceTypedOver = true; // an answer already on its way from the native recognizer is dropped too
+  stopActiveVoiceInput();
+  if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+}
 function clearSearchResults(opts = {}) {
   if (opts.invalidate) searchSeq++;
   if (opts.invalidate) { cancelSearchRequest(); cancelSearchFocusLoop(); }
@@ -40359,6 +40368,7 @@ $('searchInput').addEventListener('compositionend', () => {
 });
 $('searchInput').addEventListener('input', (e) => {
   cancelSearchMicLand();
+  dropVoiceForTyping();
   syncSearchClear();
   clearTimeout(searchTimer);
   const composing = searchComposing || !!(e && e.isComposing);
@@ -40503,6 +40513,10 @@ function submitVoiceSearch(text) {
   clearAllVoiceListeningUi();
   const q = String(text || '').trim();
   if (!q) {
+    // The mic press cancelled the typing timer. If voice heard nothing, search the word that is
+    // still in the box, or the page stays blank under it.
+    const typed = $('searchInput').value.trim();
+    if (S.view === 'search' && typed && searchRenderedQuery !== typed) doSearch();
     if (S.view === 'search' && !document.querySelector('#grid .focus')) focusSearchMicNow();
     return;
   }
@@ -40517,6 +40531,7 @@ window.__tvVoice = (text) => {
   clearAllVoiceListeningUi();
   if (tvVoiceTarget === 'music' && S.view === 'music') return submitMusicVoiceSearch(text);
   if (tvVoiceTarget === 'audiobooks' && S.view === 'audiobooks') return submitAudiobookVoiceSearch(text);
+  if (S.view === 'search' && voiceTypedOver) { voiceTypedOver = false; return; }
   if (S.view === 'search') return submitVoiceSearch(text);
 };
 // The shell bridge takes PRIORITY: the Chromium WebView still EXPOSES webkitSpeechRecognition
@@ -40537,6 +40552,7 @@ if (window.TriboonTV && TriboonTV.startVoice) {
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
+    voiceTypedOver = false;
     $('micBtn').classList.add('listening');
     try { TriboonTV.startVoice(); } catch { $('micBtn').classList.remove('listening'); }
   });
@@ -40563,6 +40579,7 @@ if (SR) {
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
+    voiceTypedOver = false;
     let gotFinal = false, lastTxt = '';
     const r = new SR();
     rec = r;

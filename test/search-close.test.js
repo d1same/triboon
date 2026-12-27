@@ -333,3 +333,56 @@ test('repeated multi-try searches: stale-grid clear, scroll reset, in-flight ded
   assert.match(java, /long settleMs = hadActive \? 180L : Math\.max\(0L, 320L - sinceEnd\);/,
     'back-to-back voice searches wait for previous SpeechRecognizer unbinding after finish()');
 });
+
+test('Switching between voice and typing: the keyboard wins, and a voice try that heard nothing keeps the typed search', () => {
+  const slice = (from, to) => {
+    const a = ui.indexOf(from), b = ui.indexOf(to, a);
+    assert.ok(a >= 0 && b > a, from);
+    return ui.slice(a, b);
+  };
+  const src = slice('let voiceTypedOver = false;', 'function clearSearchResults(')
+    + slice('function submitVoiceSearch(text) {', '// The shell bridge takes PRIORITY');
+  const make = (box, rendered) => {
+    const log = [];
+    const classes = new Set();
+    const mic = { classList: { contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } };
+    const input = { value: box };
+    const win = { TriboonTV: { stopVoice: () => log.push('native stop') } };
+    const app = new Function('window', 'TriboonTV', '$', 'document', 'S', 'tvVoiceTarget', 'searchRenderedQuery', 'log',
+      `let searchComposing = false, searchSuggestPicked = false;
+       const clearAllVoiceListeningUi = () => $('micBtn').classList.remove('listening');
+       const stopActiveVoiceInput = clearAllVoiceListeningUi;
+       const doSearch = () => log.push('search ' + $('searchInput').value);
+       const submitSearchAndFocus = () => log.push('submit ' + $('searchInput').value);
+       const focusSearchMicNow = () => log.push('focus mic');
+       const showSearchSuggest = () => {}, syncSearchClear = () => {};
+       ${src}
+       return { typed: dropVoiceForTyping, press: () => { voiceTypedOver = false; $('micBtn').classList.add('listening'); } };`)(
+      win, win.TriboonTV, (id) => (id === 'micBtn' ? mic : input), { querySelector: () => null }, { view: 'search' }, 'search', rendered, log);
+    return { ...app, log, input, voice: win.__tvVoice };
+  };
+  const late = make('', '');
+  late.press(); late.input.value = 'lost'; late.typed();
+  late.voice('pirates');
+  assert.equal(late.input.value, 'lost', 'late voice text must not replace typed text');
+  assert.deepEqual(late.log, ['native stop']);
+  late.press(); late.voice('dune');
+  assert.equal(late.input.value, 'dune', 'the next voice search works again');
+
+  const quiet = make('', '');
+  quiet.press(); quiet.input.value = 'lost'; quiet.typed(); quiet.voice('');
+  assert.ok(!quiet.log.includes('focus mic'), 'a silent voice try must not take the focus from the box');
+
+  const blank = make('walle', '');
+  blank.press(); blank.voice('');
+  assert.deepEqual(blank.log, ['search walle', 'focus mic'], 'the typed word is searched when voice heard nothing');
+  const shown = make('walle', 'walle');
+  shown.press(); shown.voice('');
+  assert.deepEqual(shown.log, ['focus mic'], 'results already on screen are not searched again');
+
+  const plain = make('walle', 'walle');
+  plain.typed();
+  assert.deepEqual(plain.log, [], 'typing without the mic changes nothing');
+  assert.equal(ui.split('voiceTypedOver = false;\n').length + ui.split('voiceTypedOver = false;\r\n').length - 2, 3);
+  assert.match(ui, /\$\('searchInput'\)\.addEventListener\('input', \(e\) => \{\s*cancelSearchMicLand\(\);\s*dropVoiceForTyping\(\);/);
+});
