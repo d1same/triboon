@@ -396,6 +396,10 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   quiet.mic(); quiet.type('lost'); quiet.voice('');
   assert.ok(!quiet.log.includes('focus mic'), 'a silent voice try must not take the focus from the box');
 
+  const entering = page('app');
+  entering.mic(); entering.input.focus(); entering.voice('');
+  assert.ok(!entering.log.includes('focus mic'), 'nor when the box is open but the first letter is not in yet');
+
   // The keyboard hands over its composed word after the mic press: that is not typing.
   for (const [kind, finalWord] of [['app', 'frozen'], ['app', 'froze'], ['app', ''], ['web', 'frozen'], ['web', 'froze']]) {
     const ime = page(kind, 'froze');
@@ -431,4 +435,24 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   plain.type('walle 2');
   assert.deepEqual(plain.log, [], 'typing without the mic changes nothing');
   assert.match(ui, /\$\('searchInput'\)\.addEventListener\('input', \(e\) => \{\s*cancelSearchMicLand\(\);\s*dropVoiceForTyping\(\);/);
+});
+
+test('Back from a title opened while a search was loading runs that search instead of staying on Searching', () => {
+  const a = ui.indexOf('function restoreDetailFocus(ret) {'), b = ui.indexOf('async function loadDetailTmdbPage(', a);
+  assert.ok(a >= 0 && b > a);
+  const run = (view, box, rendered) => {
+    const log = [];
+    const input = { value: '' };
+    new Function('S', '$', 'searchRenderedQuery', 'log', 'ret', `
+      const focusContent = () => log.push('content'), restoreDetailFocusRoots = () => {}, syncSearchClear = () => {}, clearFocus = () => {};
+      const submitSearchAndFocus = () => log.push('submit ' + $('searchInput').value);
+      const focusGrid = (i) => log.push('grid ' + i), document = { querySelectorAll: () => [] };
+      ${ui.slice(a, b)}
+      restoreDetailFocus(ret);`)({ view, gridRoot: {} }, () => input, rendered, log, { view, searchQuery: box, gridIdx: 3 });
+    return log;
+  };
+  assert.deepEqual(run('search', 'dune', ''), ['submit dune']);
+  assert.deepEqual(run('search', 'dune', 'alien'), ['submit dune']);
+  assert.deepEqual(run('search', 'dune', 'dune'), ['grid 3'], 'finished results keep the card you left');
+  assert.deepEqual(run('movies', 'dune', ''), ['grid 3'], 'other pages are untouched');
 });

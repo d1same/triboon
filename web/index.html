@@ -16223,6 +16223,12 @@ function restoreDetailFocus(ret) {
   const rowRoot = S.rowsView && S.rowsView.root;
   if (ret.searchQuery !== undefined && S.view === 'search') $('searchInput').value = ret.searchQuery;
   if (S.view === 'search') syncSearchClear();
+  if (S.view === 'search') {
+    // A search still loading when the title opened drops its answer (Search was not on screen), so
+    // Back used to show "Searching…" for ever with nothing selected. Run it now.
+    const typed = $('searchInput').value.trim();
+    if (typed && searchRenderedQuery !== typed) { clearFocus(); return submitSearchAndFocus(); }
+  }
   if (ret.view !== 'calendar' && rowRoot && Number.isFinite(ret.rowScrollTop)) rowRoot.scrollTop = ret.rowScrollTop;
   if (ret.view !== 'calendar' && gridRoot && Number.isFinite(ret.gridScrollTop)) gridRoot.scrollTop = ret.gridScrollTop;
   S.gridTopRow = ret.gridTopRow || 0;
@@ -40531,7 +40537,8 @@ function submitVoiceSearch(text) {
   const q = String(text || '').trim();
   if (!q) {
     searchTypedLeftover();
-    if (S.view === 'search' && !document.querySelector('#grid .focus')) focusSearchMicNow();
+    // Already in the box: the first letters are on their way, so leave the focus there.
+    if (S.view === 'search' && document.activeElement !== $('searchInput') && !document.querySelector('#grid .focus')) focusSearchMicNow();
     return;
   }
   searchComposing = false;
