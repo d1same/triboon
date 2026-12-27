@@ -340,46 +340,59 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     assert.ok(a >= 0 && b > a, from);
     return ui.slice(a, b);
   };
-  // The real mic button handlers, voice callbacks and typing guard, for the app and for browsers.
-  const src = slice('let voiceTypedOver = false;', 'function clearSearchResults(')
+  // The real mic button, voice, typing and Escape handlers, for the app and for browsers.
+  const src = slice('let voiceDropped = false;', 'function clearSearchResults(')
+    + slice('function resetSearchPage(', '// Show/hide the clear (X)')
+    + slice("$('searchInput').addEventListener('blur'", "$('searchInput').addEventListener('compositionstart'")
+    + slice("$('searchInput').addEventListener('input'", "$('searchClearBtn').addEventListener('click'")
     + slice('function submitVoiceSearch(text) {', '// Search results are SECTIONED');
-  const page = (kind, box = '', rendered = '') => {
+  const escape = slice("    if (S.view === 'search' && (k === 'Escape' || k === 'Backspace') && cancelSearchVoice()) return;", '    // TV remotes: the mic');
+  assert.match(ui, /ae === \$\('searchInput'\)\) \{\s*const tv = [^\n]+\s*if \(k === 'Escape' && cancelSearchVoice\(\)\) \{ e\.preventDefault\(\); return; \}/);
+  const page = (kind, box = '', rendered = '', opts = {}) => {
     const log = [];
     const recs = [];
-    const doc = { activeElement: null, querySelector: () => null };
+    const doc = { activeElement: null, querySelector: () => null, body: { classList: { contains: (x) => x === 'tv' && !!opts.tv } } };
     const el = () => {
       const c = new Set();
       const on = {};
       const node = {
         style: {}, value: '', on, classList: { add: (x) => c.add(x), remove: (x) => c.delete(x), contains: (x) => c.has(x) },
         addEventListener: (n, f) => { on[n] = f; }, click: () => on.click(), closest: () => el(),
-        focus: () => { doc.activeElement = node; }, blur: () => { if (doc.activeElement === node) doc.activeElement = null; },
+        focus: () => { if (!node.noFocus) doc.activeElement = node; },
+        blur: () => { if (doc.activeElement !== node) return; if (node.onCommit) node.onCommit(); doc.activeElement = null; if (on.blur) on.blur(); },
       };
       return node;
     };
     const els = { micBtn: el(), searchInput: el(), searchBar: el() };
     els.searchInput.value = box;
+    els.micBtn.noFocus = !!opts.micNoFocus;
     class Rec { constructor() { recs.push(this); } start() {} stop() {} abort() { log.push('web stop'); } }
     const win = kind === 'app'
-      ? { TriboonTV: { startVoice: () => log.push('native start'), stopVoice: () => log.push('native stop') } }
+      ? { TriboonTV: { startVoice: () => { log.push('native start'); if (opts.startFails) throw new Error('no voice'); }, stopVoice: () => log.push('native stop') } }
       : { webkitSpeechRecognition: Rec };
     const timers = [];
     const app = new Function('window', 'TriboonTV', '$', 'document', 'S', 'log', 'rendered', 'setTimeout', 'clearTimeout', 'navigator', 'toast',
       `let searchComposing = false, searchSuggestPicked = false, searchTimer = null, tvVoiceTarget = 'search', _activeWebVoiceStop = null;
-       const searchRenderedQuery = rendered;
+       let searchRenderedQuery = rendered;
        const clearAllVoiceListeningUi = () => $('micBtn').classList.remove('listening');
        const stopActiveVoiceInput = () => { const f = _activeWebVoiceStop; _activeWebVoiceStop = null; if (f) f(); clearAllVoiceListeningUi(); };
        const setTvVoiceTarget = () => {}, cancelSearchFocusLoop = () => {}, showSearchSuggest = () => {}, syncSearchClear = () => {};
-       const doSearch = () => log.push('search ' + $('searchInput').value);
+       const cancelSearchMicLand = () => {}, reportTvInputState = () => {}, clearFocus = () => {}, catalogSearchSuggestions = () => [], paintInstantSearch = () => {};
+       const clearSearchResults = () => { log.push('wipe'); searchRenderedQuery = ''; clearTimeout(searchTimer); };
+       const doSearch = () => { searchRenderedQuery = $('searchInput').value.trim(); log.push('search ' + searchRenderedQuery); };
        const submitSearchAndFocus = () => log.push('submit ' + $('searchInput').value);
        const focusSearchMicNow = () => log.push('focus mic');
        ${src}
-       return { inputEvent: dropVoiceForTyping };`)(
-      win, win.TriboonTV, (id) => els[id], doc, { view: 'search' }, log, rendered, (f) => timers.push(f), () => {}, { language: 'en-US' }, () => {});
+       return { reset: resetSearchPage, escape: (k) => { const run = () => { ${escape} return 'not voice'; }; return run(); } };`)(
+      win, win.TriboonTV, (id) => els[id], doc, { view: 'search' }, log, rendered,
+      (f, ms) => { const t = { f, ms, live: true }; timers.push(t); return t; }, (t) => { if (t) t.live = false; }, { language: 'en-US' }, () => {});
+    const inputEvent = (e = {}) => els.searchInput.on.input(e);
     return {
-      log, recs, timers, input: els.searchInput, voice: win.__tvVoice, mic: () => els.micBtn.click(),
-      listening: () => els.micBtn.classList.contains('listening'), inputEvent: app.inputEvent,
-      type: (v) => { els.searchInput.focus(); els.searchInput.value = v; app.inputEvent(); },
+      log, recs, input: els.searchInput, voice: win.__tvVoice, mic: () => els.micBtn.click(), inputEvent,
+      listening: () => els.micBtn.classList.contains('listening'), escape: app.escape, reset: app.reset,
+      runTimers: () => { for (const t of timers.splice(0)) if (t.live) { t.live = false; t.f(); } },
+      hears: (words, isFinal = false) => recs[recs.length - 1].onresult({ results: [Object.assign([{ transcript: words }], { isFinal })] }),
+      type: (v) => { els.searchInput.focus(); els.searchInput.value = v; inputEvent(); },
     };
   };
 
@@ -400,14 +413,22 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   entering.mic(); entering.input.focus(); entering.voice('');
   assert.ok(!entering.log.includes('focus mic'), 'nor when the box is open but the first letter is not in yet');
 
-  // The keyboard hands over its composed word after the mic press: that is not typing.
-  for (const [kind, finalWord] of [['app', 'frozen'], ['app', 'froze'], ['app', ''], ['web', 'frozen'], ['web', 'froze']]) {
-    const ime = page(kind, 'froze');
+  // The keyboard hands over its composed word during or after the mic press: that is not typing. It
+  // must not cancel voice, start a search under it, or wipe the results.
+  for (const kind of ['app', 'web']) for (const finalWord of ['frozen', 'froze', '']) for (const when of ['during', 'after']) {
+    if (when === 'during' && !finalWord) continue;
+    const name = `${kind}: "${finalWord}" ${when} the mic press`;
+    const ime = page(kind, 'froze', 'froze');
+    const commit = () => { ime.input.value = finalWord; ime.inputEvent(); };
     ime.input.focus();
+    if (when === 'during') ime.input.onCommit = commit;
     ime.mic();
-    ime.input.value = finalWord; ime.inputEvent();
-    assert.equal(ime.listening(), true, `${kind}: a late keyboard event must not cancel voice (${finalWord})`);
-    if (kind === 'app') { ime.voice('dune'); assert.equal(ime.input.value, 'dune'); }
+    if (when === 'after') commit();
+    assert.equal(ime.listening(), true, name);
+    if (kind === 'app') ime.runTimers();
+    assert.deepEqual(ime.log, kind === 'app' ? ['native start'] : [], name);
+    if (kind === 'app') { ime.voice('dune'); assert.equal(ime.input.value, 'dune', name); }
+    else { ime.recs[0].onend(); ime.runTimers(); assert.deepEqual(ime.log, finalWord === 'frozen' ? ['search frozen'] : [], name); }
   }
 
   const web = page('web');
@@ -420,8 +441,9 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
   const ends = {
     app: { silence: (p) => p.voice(''), 'second press': (p) => p.mic() },
     web: { silence: (p) => p.recs[0].onend(), 'no speech error': (p) => { p.recs[0].onerror({ error: 'no-speech' }); p.recs[0].onend(); },
-      'second press': (p) => { p.mic(); p.recs[0].onend(); }, timeout: (p) => { p.timers[0](); p.recs[0].onend(); } },
+      'second press': (p) => { p.mic(); p.recs[0].onend(); }, timeout: (p) => { p.runTimers(); p.recs[0].onend(); } },
   };
+  for (const kind of ['app', 'web']) for (const key of ['Escape', 'Backspace']) ends[kind][key] = (p) => p.escape(key);
   for (const [kind, ways] of Object.entries(ends)) for (const [name, end] of Object.entries(ways)) {
     const blank = page(kind, 'walle');
     blank.mic(); end(blank);
@@ -431,10 +453,52 @@ test('Switching between voice and typing: the keyboard wins, and a voice try tha
     assert.ok(!shown.log.some((x) => x.startsWith('search')), `${kind}: ${name}, results already on screen`);
   }
 
+  const failed = page('app', 'walle', '', { startFails: true });
+  failed.mic();
+  assert.equal(failed.listening(), false);
+  assert.ok(failed.log.includes('search walle'), 'voice that cannot start leaves no blank page');
+
+  // Safari, Firefox and touch screens leave no focus on the pressed button: Escape still works.
+  const mac = page('web', 'walle', 'walle', { micNoFocus: true });
+  mac.mic();
+  assert.equal(mac.escape('Escape'), undefined);
+  assert.equal(mac.listening(), false);
+  assert.equal(mac.escape('Escape'), 'not voice', 'the next Escape goes on to the page');
+
+  // A browser writes half-heard words into the box. An error or a cancel puts the typed word back.
+  for (const [name, end] of [['network error', (p) => p.recs[0].onerror({ error: 'network' })], ['Escape', (p) => p.escape('Escape')]]) {
+    const half = page('web', 'walle', 'walle');
+    half.mic(); half.hears('st'); end(half);
+    assert.equal(half.input.value, 'walle', name);
+    assert.ok(!half.log.some((x) => /^(search|submit)/.test(x)), `${name}: the results stay`);
+  }
+  // A second press, a pause or the time limit means "done": search what was heard.
+  for (const [name, end] of [['second press', (p) => p.mic()], ['pause', (p) => p.recs[0].onend()], ['time limit', (p) => p.runTimers()]]) {
+    const done = page('web', 'walle', 'walle');
+    done.mic(); done.hears('star wars'); end(done); done.recs[0].onend();
+    assert.deepEqual(done.log.filter((x) => /^(search|submit)/.test(x)), ['submit star wars'], name);
+  }
+
+  // The answer of a cancelled native try can still arrive. It must not touch the page.
+  for (const [name, stop] of [['second press', (p) => p.mic()], ['Escape', (p) => p.escape('Escape')], ['Search opened again', (p) => p.reset()],
+    ['typing, then Search opened again', (p) => { p.type('lost'); p.reset(); }]]) {
+    const gone = page('app', 'walle', 'walle');
+    gone.mic(); stop(gone);
+    const before = gone.input.value;
+    gone.voice('pirates');
+    assert.equal(gone.input.value, before, name);
+    assert.ok(!gone.log.some((x) => x.startsWith('submit')), name);
+    gone.mic(); gone.voice('dune');
+    assert.equal(gone.input.value, 'dune', `${name}: the next voice search works`);
+  }
+
   const plain = page('app', 'walle', 'walle');
   plain.type('walle 2');
-  assert.deepEqual(plain.log, [], 'typing without the mic changes nothing');
-  assert.match(ui, /\$\('searchInput'\)\.addEventListener\('input', \(e\) => \{\s*cancelSearchMicLand\(\);\s*dropVoiceForTyping\(\);/);
+  assert.deepEqual(plain.log, [], 'typing waits for a pause');
+  plain.runTimers();
+  assert.deepEqual(plain.log, ['search walle 2'], 'and then searches, as before');
+  plain.type('');
+  assert.deepEqual(plain.log, ['search walle 2', 'wipe']);
 });
 
 test('Back from a title opened while a search was loading runs that search instead of staying on Searching', () => {

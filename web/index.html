@@ -40162,30 +40162,61 @@ function stopActiveVoiceInput() {
   if ($('musicMicBtn')) $('musicMicBtn').classList.remove('listening');
   if ($('abMicBtn')) $('abMicBtn').classList.remove('listening');
 }
-// Typing while the mic still listens: the keyboard wins. Without this the late voice text replaced
-// the typed word, and a voice try that heard nothing pulled the focus out of the box mid-word.
-let voiceTypedOver = false;
-let voiceBoxAtPress = '';
-// Leave the box before listening. The keyboard may still hand over the word it was composing, and
-// that late input event is not typing: it must not cancel the voice search that just started.
+// Search voice and the keyboard share one box. Rules: typing beats the mic, a cancelled voice try
+// never changes the box, and a voice try without words leaves the typed search in place.
+let voiceDropped = false;  // the native answer may still be on its way after a cancel: ignore it
+let voiceBoxAtPress = '';  // the typed word, to put back if voice is cancelled
+let voicePartial = '';     // words a browser recognizer already wrote into the box
+function searchVoiceOn() { return !!$('micBtn') && $('micBtn').classList.contains('listening'); }
 function armSearchVoice() {
+  const mic = $('micBtn');
+  // Leave the box first. The keyboard may hand over the word it was composing, now or a moment
+  // later; that is not typing, and the search timer it starts must not run while voice listens.
   try { $('searchInput').blur(); } catch {}
+  clearTimeout(searchTimer);
+  if (document.activeElement !== mic) {
+    if (document.body.classList.contains('tv')) { clearFocus(); mic.classList.add('focus'); }
+    try { mic.focus({ preventScroll: true }); } catch {}
+  }
+  reportTvInputState();
   voiceBoxAtPress = $('searchInput').value;
-  voiceTypedOver = false;
+  voicePartial = '';
+  voiceDropped = false;
 }
-function dropVoiceForTyping() {
-  if (!$('micBtn') || !$('micBtn').classList.contains('listening')) return;
-  const box = $('searchInput');
-  if (document.activeElement !== box || box.value === voiceBoxAtPress) return;
-  voiceTypedOver = true; // an answer already on its way from the native recognizer is dropped too
+function dropSearchVoice() {
+  voiceDropped = true;
   stopActiveVoiceInput();
   if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+}
+// True when this input event belongs to the voice try (a late keyboard event), not to typing.
+function voiceKeepsBox() {
+  if (!searchVoiceOn()) return false;
+  const box = $('searchInput');
+  if (document.activeElement === box && box.value !== voiceBoxAtPress) { dropSearchVoice(); return false; }
+  if (box.value.trim()) voiceBoxAtPress = box.value;
+  return true;
+}
+function restoreVoiceBox() {
+  if (voicePartial && $('searchInput').value === voicePartial) {
+    $('searchInput').value = voiceBoxAtPress;
+    syncSearchClear();
+  }
+  voicePartial = '';
+}
+function cancelSearchVoice() {
+  if (!searchVoiceOn()) return false;
+  dropSearchVoice();
+  restoreVoiceBox();
+  searchTypedLeftover();
+  return true;
 }
 // The mic press cancels the typing timer. If voice ends with no words, search the word that is still
 // in the box, or the page stays blank under it.
 function searchTypedLeftover() {
   const typed = $('searchInput').value.trim();
-  if (S.view === 'search' && typed && searchRenderedQuery !== typed) doSearch();
+  if (S.view !== 'search' || !typed || searchRenderedQuery === typed) return;
+  clearTimeout(searchTimer);
+  doSearch();
 }
 function clearSearchResults(opts = {}) {
   if (opts.invalidate) searchSeq++;
@@ -40207,9 +40238,8 @@ function clearSearchResults(opts = {}) {
 function resetSearchPage(opts = {}) {
   searchComposing = false;
   searchSuggestPicked = false;
-  voiceTypedOver = false;
-  stopActiveVoiceInput();
-  if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
+  dropSearchVoice();
+  voicePartial = '';
   $('searchInput').value = '';
   $('micBtn').classList.remove('listening');
   showSearchSuggest(null);
@@ -40391,7 +40421,7 @@ $('searchInput').addEventListener('compositionend', () => {
 });
 $('searchInput').addEventListener('input', (e) => {
   cancelSearchMicLand();
-  dropVoiceForTyping();
+  if (voiceKeepsBox()) { syncSearchClear(); return; }
   syncSearchClear();
   clearTimeout(searchTimer);
   const composing = searchComposing || !!(e && e.isComposing);
@@ -40552,7 +40582,7 @@ window.__tvVoice = (text) => {
   clearAllVoiceListeningUi();
   if (tvVoiceTarget === 'music' && S.view === 'music') return submitMusicVoiceSearch(text);
   if (tvVoiceTarget === 'audiobooks' && S.view === 'audiobooks') return submitAudiobookVoiceSearch(text);
-  if (S.view === 'search' && voiceTypedOver) { voiceTypedOver = false; return; }
+  if (S.view === 'search' && voiceDropped) return;
   if (S.view === 'search') return submitVoiceSearch(text);
 };
 // The shell bridge takes PRIORITY: the Chromium WebView still EXPOSES webkitSpeechRecognition
@@ -40565,18 +40595,13 @@ if (window.TriboonTV && TriboonTV.startVoice) {
   $('micBtn').closest('.wrap').classList.add('hasMic');
   if ($('searchBar')) $('searchBar').classList.add('hasMic');
   $('micBtn').addEventListener('click', () => {
-    if ($('micBtn').classList.contains('listening') && TriboonTV.stopVoice) {
-      $('micBtn').classList.remove('listening');
-      try { TriboonTV.stopVoice(); } catch {}
-      searchTypedLeftover();
-      return;
-    }
+    if (cancelSearchVoice()) return;
     clearTimeout(searchTimer);
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
     armSearchVoice();
     $('micBtn').classList.add('listening');
-    try { TriboonTV.startVoice(); } catch { $('micBtn').classList.remove('listening'); }
+    try { TriboonTV.startVoice(); } catch { cancelSearchVoice(); }
   });
 }
 if (SR) {
@@ -40590,12 +40615,14 @@ if (SR) {
     rec = null;
     _activeWebVoiceStop = null;
   };
+  // No final answer came: search what was heard so far, or else the typed word.
+  const endOfWords = () => { if (voicePartial) submitVoiceSearch(voicePartial); else searchTypedLeftover(); };
   $('micBtn').addEventListener('click', () => {
     if (rec) {
       const cur = rec;
       finish();
       try { cur.stop(); } catch { try { cur.abort(); } catch {} }
-      searchTypedLeftover();
+      endOfWords();
       return;
     }
     stopActiveVoiceInput();
@@ -40603,21 +40630,18 @@ if (SR) {
     cancelSearchFocusLoop();
     setTvVoiceTarget('search');
     armSearchVoice();
-    let gotFinal = false, lastTxt = '';
     const r = new SR();
     rec = r;
     _activeWebVoiceStop = () => { if (rec === r) { finish(); try { r.abort(); } catch {} } };
     r.lang = navigator.language || 'en-US';
     r.interimResults = true;
     $('micBtn').classList.add('listening');
-    watch = setTimeout(() => { if (rec === r) { finish(); try { r.abort(); } catch {} searchTypedLeftover(); } }, 15000);
+    watch = setTimeout(() => { if (rec === r) { finish(); try { r.abort(); } catch {} endOfWords(); } }, 15000);
     r.onresult = (e) => {
       if (rec !== r) return;
       const txt = [...e.results].map((x) => x[0].transcript).join('').trim();
-      lastTxt = txt;
-      if (txt) { $('searchInput').value = txt; syncSearchClear(); }
+      if (txt) { voicePartial = txt; $('searchInput').value = txt; syncSearchClear(); }
       if (e.results[e.results.length - 1].isFinal) {
-        gotFinal = true;
         finish();
         submitVoiceSearch(txt);
       }
@@ -40625,14 +40649,14 @@ if (SR) {
     r.onend = () => {
       if (rec !== r) return;
       finish();
-      if (!gotFinal && lastTxt) submitVoiceSearch(lastTxt);
-      else if (!gotFinal) searchTypedLeftover();
+      endOfWords();
     };
     r.onerror = (ev) => {
       if (rec !== r) return;
       finish();
       const err = ev && ev.error;
       if (err !== 'aborted' && err !== 'no-speech') toast('Voice search unavailable');
+      restoreVoiceBox();
       searchTypedLeftover();
     };
     try { r.start(); } catch { finish(); searchTypedLeftover(); }
@@ -46040,6 +46064,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (inInput && S.view === 'search' && ae === $('searchInput')) {
     const tv = document.body.classList.contains('tv');
+    if (k === 'Escape' && cancelSearchVoice()) { e.preventDefault(); return; }
     if (k === 'ArrowDown') {
       e.preventDefault();
       moveSearchDownFromField();
@@ -47049,6 +47074,8 @@ document.addEventListener('keydown', (e) => {
         try { clr.focus({ preventScroll: true }); } catch { try { clr.focus(); } catch {} }
       }
     }
+    // Some browsers and touch screens leave no focus on the mic, so check the voice, not the focus.
+    if (S.view === 'search' && (k === 'Escape' || k === 'Backspace') && cancelSearchVoice()) return;
     // TV remotes: the mic (LEFT of the field) is the page's first stop — OK talks, → types.
     if (S.view === 'search' && document.activeElement === $('micBtn')) {
       if (k === 'Enter') return $('micBtn').click();
@@ -47060,12 +47087,6 @@ document.addEventListener('keydown', (e) => {
       if (k === 'ArrowRight') { $('micBtn').blur(); cancelSearchMicLand(); return $('searchInput').focus(); }
       if (k === 'ArrowLeft') { $('micBtn').classList.remove('focus'); $('micBtn').blur(); return enterRail(); }
       if (k === 'Escape' || k === 'Backspace') {
-        if ($('micBtn').classList.contains('listening')) {
-          stopActiveVoiceInput();
-          if (window.TriboonTV && TriboonTV.stopVoice) { try { TriboonTV.stopVoice(); } catch {} }
-          searchTypedLeftover();
-          return;
-        }
         $('micBtn').classList.remove('focus'); $('micBtn').blur(); return enterRail();
       }
       // Hardware keyboard / late IME letter while the remote is still on Mic: move to
