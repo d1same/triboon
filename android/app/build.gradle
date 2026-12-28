@@ -173,7 +173,7 @@ dependencies {
     // 1.11.0 (Aug 2026): dynamic scheduling on by default, mfra-based fMP4 seeking when sidx is
     // absent (helps the server remux path), and a 100ms audio-underrun debounce that stops
     // spurious "buffering" flickers. No API breaks from 1.10.x for our usage.
-    def media3Version = "1.11.0"
+    def media3Version = "1.11.2"
     compileOnly "androidx.annotation:annotation:1.11.0"
     implementation "androidx.core:core:1.18.0" // FileProvider for the in-app self-update installer; 1.19+ needs compileSdk 37, 1.20+ drops Android 6
     implementation "androidx.media3:media3-exoplayer:$media3Version"
@@ -181,7 +181,7 @@ dependencies {
     implementation "androidx.media3:media3-ui:$media3Version"
     // MediaSessionCompat + MediaStyle notification for the WebView-audio Music player: keeps music
     // playing in a foreground service when backgrounded and shows lock-screen/notification controls.
-    implementation "androidx.media:media:1.7.0"
+    implementation "androidx.media:media:1.7.1"
     // Android TV Home Screen (Play Next / WatchNextPrograms + Preview Channel). Pure AndroidX (~40 KB),
     // zero GMS dependency so Play, direct, and Amazon Fire TV builds all stay clean.
     implementation "androidx.tvprovider:tvprovider:1.1.0"
@@ -191,7 +191,7 @@ dependencies {
     for (String castCfg : ['debugImplementation', 'releaseImplementation', 'playReleaseImplementation']) {
         add(castCfg, "com.google.android.gms:play-services-cast-framework:21.5.0")
         add(castCfg, "androidx.mediarouter:mediarouter:1.7.0")
-        add(castCfg, "androidx.appcompat:appcompat:1.7.0")
+        add(castCfg, "androidx.appcompat:appcompat:1.7.1")
     }
     testImplementation "junit:junit:4.13.2"
 }
