@@ -27,9 +27,9 @@ updates:
     directory: /clients/windows-px8
     schedule: { interval: weekly }
     ignore:
-      # Keep @tauri-apps/api aligned with the pinned tauri = "=2.11.6" Rust crate in Cargo.toml.
+      # Keep @tauri-apps/api aligned with the pinned tauri = "=2.13.1" Rust crate in Cargo.toml.
       - dependency-name: "@tauri-apps/api"
-        versions: [">= 2.12.0"]
+        versions: [">= 2.14.0"]
   - package-ecosystem: cargo
     directory: /clients/windows-px8/src-tauri
     schedule: { interval: weekly }
