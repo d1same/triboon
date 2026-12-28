@@ -36,13 +36,13 @@
       "sha256": "e81a72f97f592910e909a2352d6b8c0de0801c51ac1383bad4ebf3f2ecdd2fd8"
     },
     "innoSetup": {
-      "version": "6.7.3",
-      "releaseTag": "is-6_7_3",
-      "fileName": "innosetup-6.7.3.exe",
-      "url": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe",
-      "sha256": "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732",
+      "version": "6.7.4",
+      "releaseTag": "is-6_7_4",
+      "fileName": "innosetup-6.7.4.exe",
+      "url": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe",
+      "sha256": "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c",
       "publisherSubject": "CN=Pyrsys B.V.",
-      "compilerSha256": "0a8757031b33777e4c9cbffee40f11a5062b36d25cbe144c1db73b6102b80ad7"
+      "compilerSha256": "f02fa0e5f237b47d7ed1edae9b991866ec94fe02af61eb6a73e94f92fe8e0604"
     }
   }
 }
