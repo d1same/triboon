@@ -12,16 +12,16 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$libMpvArchiveName = 'mpv-dev-lgpl-x86_64-20261022-git-00258e4d29.7z'
+$libMpvArchiveName = 'mpv-dev-lgpl-x86_64-20261228-git-ec8b33a694.7z'
 # Tried in order; every copy must match the same archive SHA-256. The first URL is Triboon's own
 # immutable mirror (prerelease `libmpv-<upstream tag>`, never "latest") because zhongfly deletes its
 # releases after about five weeks. When repinning, run scripts/mirror-libmpv.ps1 before tagging.
 $libMpvArchiveUrls = @(
-    'https://github.com/d1same/triboon/releases/download/libmpv-2026-10-22-00258e4d29/mpv-dev-lgpl-x86_64-20261022-git-00258e4d29.7z',
-    'https://github.com/zhongfly/mpv-winbuild/releases/download/2026-10-22-00258e4d29/mpv-dev-lgpl-x86_64-20261022-git-00258e4d29.7z'
+    'https://github.com/d1same/triboon/releases/download/libmpv-2026-12-28-ec8b33a694/mpv-dev-lgpl-x86_64-20261228-git-ec8b33a694.7z',
+    'https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-28-ec8b33a694/mpv-dev-lgpl-x86_64-20261228-git-ec8b33a694.7z'
 )
-$libMpvArchiveSha256 = 'fbdebb52f11935d9f18df6de0a34226c9e8409716191afb220b9662b24ef36fe'
-$libMpvDllSha256 = 'c3047da86af09cae91e3cecb0654872a41e3678b8fd9a2813fa8d2094d1cbbd8'
+$libMpvArchiveSha256 = '4cca8ed32be9eafc1228598416f5f3826aa14dabca00c9bf6d05da16b3d62423'
+$libMpvDllSha256 = '6d98235c7dd161ec8224438334ec73228cf515bd6ff27f4455c8effd7c47990a'
 $rustTarget = 'x86_64-pc-windows-msvc'
 
 if ($CheckLibMpvSources) {

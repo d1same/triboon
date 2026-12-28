@@ -635,9 +635,9 @@ test('Windows client: LGPL runtime and honest hardware verification are document
     assert.match(doc, /software\s+fallback|falls?\s+back\s+to\s+software/i,
       'unsupported hardware decode has a safe fallback');
   }
-  assert.match(source, /00258e4d29ccc286b8f4aeed1e0e346f662d9f88/);
-  assert.match(source, /b120d7d8a64d17bd40b893f585429ef3845ac766/);
-  assert.match(source, /fbdebb52f11935d9f18df6de0a34226c9e8409716191afb220b9662b24ef36fe/);
+  assert.match(source, /ec8b33a694830f50e9eb77e98de522963db94eb4/);
+  assert.match(source, /1379aa1e4041613cf63c2b98a0bb4faddce84128/);
+  assert.match(source, /4cca8ed32be9eafc1228598416f5f3826aa14dabca00c9bf6d05da16b3d62423/);
   const windowsPackage = read('clients/windows-px8/scripts/build-package.ps1');
   for (const url of windowsPackage.match(/'https:\/\/github\.com\/[^']+\.7z'/g)) {
     assert.ok(source.includes(url.slice(1, -1)), `LIBMPV-SOURCE.md lists every pinned archive URL: ${url}`);
