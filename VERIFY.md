@@ -175,9 +175,9 @@ retrying any submission and only publish with the owner's authorization.
 2026-12-28, libmpv repin to `ec8b33a694` (not released)
 - Mirror prerelease `libmpv-2026-12-28-ec8b33a694` published with `mirror-libmpv.ps1`. The re-downloaded copy matches the pinned SHA-256 `4cca8ed3…62423`. `-CheckLibMpvSources` reached both URLs. `/releases/latest` stayed on v3.8.13.
 - The archive is the baseline x86-64 LGPL build from run `52290477084`. The DLL still imports `vulkan-1.dll` plus Windows system libraries.
-- Windows `npm.cmd test`: **1941/1941 Node tests, 0 failed, 0 skipped**. Windows client: 60/60 Rust tests and the verified NSIS package with the new DLL.
+- Windows `npm.cmd run verify:full` exited 0 in one run on `a7d1363`, against an isolated server with fixture media. **1941/1941 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, IPTV and overlapping playback passed. The caption request got a 404, which the check accepts. Android TV emulator stress passed (`android-tv-stress-20261228-132208.json`). Apple, Roku, Samsung, LG, Amazon and Google Play build-only workflows passed on the same commit. Windows client: 60/60 Rust tests and the verified NSIS package with the new DLL.
 - A debug copy with a test identity played 1080p H.264 and 4K HEVC with `hwdec-current` d3d11va, advancing frames and 0 dropped, including pause, audio track change and the next-item handoff.
-- Not tested: audible output (no sound device), installing the package, HDR, NVIDIA, Intel or AMD specific behavior. `verify:full` was not repeated for this change; it passed on `7a2e1de` before it.
+- Not tested: audible output (no sound device), installing the package, HDR, NVIDIA, Intel or AMD specific behavior.
 - Amazon: the upload workflow skipped 3.8.13 because the rejected 3.8.11 still reads `PENDING` through the API. The signed 3.8.13 APK from that run replaced it in the console and was submitted on 2026-12-28. A green Amazon run does not prove an upload: read its notice.
 - Samsung: 3.6.1 submitted on 2026-11-28, nothing live yet.
 
