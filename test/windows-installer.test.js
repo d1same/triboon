@@ -147,7 +147,7 @@ test('Windows build dependencies use exact HTTPS URLs and reviewed SHA-256 locks
   assert.match(dependencyLock.artifacts.ytDlp.url, /\/releases\/download\/\d{4}\.\d{2}\.\d{2}\/yt-dlp\.exe$/);
   assert.match(dependencyLock.artifacts.innoSetup.compilerSha256, /^[0-9a-f]{64}$/);
   assert.match(dependencyLock.artifacts.innoSetup.url,
-    /github\.com\/jrsoftware\/issrc\/releases\/download\/is-6_7_3\/innosetup-6\.7\.3\.exe$/);
+    /github\.com\/jrsoftware\/issrc\/releases\/download\/is-6_7_4\/innosetup-6\.7\.4\.exe$/);
 });
 
 test('build script consumes only the dependency lock and verifies every bundled binary', () => {
