@@ -172,6 +172,14 @@ retrying any submission and only publish with the owner's authorization.
 
 ### Latest Evidence
 
+2026-12-28, dependency updates on 3.8.13 (not released)
+- Windows `npm.cmd run verify:full` exited 0 in one run on `7a2e1de` with FFmpeg 9.1, against an isolated server with fixture media. **1941/1941 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, IPTV and overlapping playback passed. The caption request got a 404, which the check accepts. Android TV emulator stress passed (`android-tv-stress-20261228-114308.json`).
+- Windows client on Tauri 2.13.1: 60/60 Rust tests and the verified NSIS package. A debug copy with a test identity played 1080p H.264 and 4K HEVC with `hwdec-current` d3d11va, advancing frames and 0 dropped, including pause, seek, audio track change and the next-item handoff. The 2.11.6 build gave the same results. The test PC has no sound device, so audible output was not checked.
+- Cast 22.3.1: the device picker opened on the phone emulator. The Amazon build still resolves no Google libraries.
+- LG package: `@webos-tools/cli` with `--no-minify` packs files identical to the source.
+- Not tested: a real Cast device, Android TV, Fire TV, phone or LG hardware, installing either Windows installer, NVIDIA and Intel encoding, and the main and tag Docker jobs with the new actions.
+- Stores on 2026-12-28: Apple and Microsoft 3.8.13 live. Google Play page 3.8.7, with 3.8.13 submitted to production on 2026-12-27. Amazon page 3.8.8; the 3.8.12 upload was skipped for a pending review and no Amazon workflow run exists for `v3.8.13`. Roku still `PUBLISHING` for 2027-01-05. LG 3.6.1 in QA round 2; round 1 failed on icon and tile color. Samsung not checked.
+
 2026-12-27, release 3.8.13 (Android and Apple build 530): movie shape, and Search with voice and typing mixed
 - Windows `npm.cmd run verify:full` exited 0 in one run on `b39f5b5`. **1941/1941 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, CC, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261227-140614.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1941/1941 passed**.
 - The Live TV aspect ratio choice was also applied to movies and episodes. A saved 16:9 made a wide movie 35% too tall on a physical Shield. The choice now applies only to live channels on Android, Windows, Apple TV and the web player.
