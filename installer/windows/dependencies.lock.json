@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "resolvedAt": "2026-12-13",
+  "resolvedAt": "2026-12-28",
   "artifacts": {
     "node": {
       "version": "v24.24.0",
@@ -16,11 +16,11 @@
       "sha256": "05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da"
     },
     "ffmpeg": {
-      "version": "8.1.2",
-      "fileName": "ffmpeg-8.1.2-essentials_build.zip",
-      "url": "https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip",
-      "sha256": "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec",
-      "checksumSource": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-8.1.2-essentials_build.zip.sha256"
+      "version": "9.1",
+      "fileName": "ffmpeg-9.1-essentials_build.zip",
+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+      "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+      "checksumSource": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip.sha256"
     },
     "ytDlp": {
       "version": "2026.12.12",
