@@ -31,13 +31,14 @@ jobs:
           node-version: '24'
       - name: Run LG webOS contract tests
         run: node --test test/webos-client.test.js
-      - name: Install LG webOS CLI (@webosose/ares-cli) and package IPK
+      - name: Install LG webOS CLI (@webos-tools/cli) and package IPK
         run: |
-          npm install --no-save @webosose/ares-cli@2.4.0
+          npm install --no-save @webos-tools/cli@3.2.6
           mkdir -p dist/webos stage/webos
           cp clients/webos/appinfo.json clients/webos/index.html clients/webos/server-url.js clients/webos/connection-screen.js clients/webos/connect.js \
              clients/webos/icon-80.png clients/webos/icon-130.png clients/webos/splash-1920x1080.png stage/webos/
-          npx --no-install ares-package stage/webos -o dist/webos
+          # --no-minify ships the exact files the tests check
+          npx --no-install ares-package --no-minify stage/webos -o dist/webos
           ver=$(node -p "require('./package.json').version")
           ipk="dist/webos/app.triboon.webos_${ver}_all.ipk"
           test -s "$ipk" || { echo "Expected packaged IPK at $ipk"; ls -la dist/webos; exit 1; }
