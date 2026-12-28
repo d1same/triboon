@@ -47,7 +47,7 @@ for Triboon.
 ## Windows native client
 
 Triboon for Windows dynamically loads `libmpv-2.dll` from the unmodified
-`mpv-dev-lgpl-x86_64-20261022-git-00258e4d29` package published by
+`mpv-dev-lgpl-x86_64-20261228-git-ec8b33a694` package published by
 `zhongfly/mpv-winbuild`. The archive URLs (a byte-identical Triboon mirror
 first, then upstream) and SHA-256 are locked in CI. The
 selected package is the LGPL x86-64 build; Triboon does not statically link it
@@ -61,5 +61,5 @@ licenses. The installed client carries this notice, Triboon's `LICENSE`,
 `LIBMPV-SOURCE.md` records the exact archive and DLL hashes, mpv source
 revision, builder revision/run, rebuild route, runtime prerequisite, license
 links, and replacement instructions. See
-the [exact mpv copyright notice](https://github.com/mpv-player/mpv/blob/00258e4d29ccc286b8f4aeed1e0e346f662d9f88/Copyright)
-and [LGPL license](https://github.com/mpv-player/mpv/blob/00258e4d29ccc286b8f4aeed1e0e346f662d9f88/LICENSE.LGPL).
+the [exact mpv copyright notice](https://github.com/mpv-player/mpv/blob/ec8b33a694830f50e9eb77e98de522963db94eb4/Copyright)
+and [LGPL license](https://github.com/mpv-player/mpv/blob/ec8b33a694830f50e9eb77e98de522963db94eb4/LICENSE.LGPL).
