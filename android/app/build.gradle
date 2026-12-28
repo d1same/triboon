@@ -189,8 +189,8 @@ dependencies {
     // debug, direct release, and Google Play builds — never linked into amazonRelease so Fire TV
     // APKs stay completely free of com.google.android.gms and com.google.android.datatransport.
     for (String castCfg : ['debugImplementation', 'releaseImplementation', 'playReleaseImplementation']) {
-        add(castCfg, "com.google.android.gms:play-services-cast-framework:21.5.0")
-        add(castCfg, "androidx.mediarouter:mediarouter:1.7.0")
+        add(castCfg, "com.google.android.gms:play-services-cast-framework:22.3.1")
+        add(castCfg, "androidx.mediarouter:mediarouter:1.8.1")
         add(castCfg, "androidx.appcompat:appcompat:1.7.1")
     }
     testImplementation "junit:junit:4.13.2"
