@@ -6080,6 +6080,82 @@ test('Ninth-Audit §2 & §3: Roku VOD TS copy + Apple vcopy HLS frame alignment,
   }
 });
 
+test('Safari kept window: a fast remux keeps every piece, starts at the first one, stays in step, and a skip closes the old window', async (t) => {
+  const ff = detectFfmpeg();
+  if (!ff) return t.skip('ffmpeg unavailable');
+  const dir = makeMediaFixtureDir('tb-safari-keep-');
+  const srv = await bootServer({ TRIBOON_DATA: path.join(dir, 'data'), TRIBOON_HLS_MAX_SEGMENTS: '' });
+  try {
+    await setupAdmin(srv.port);
+    const uid = srv.store.read('users', { list: [] }).list[0].id;
+    // Ten minutes, so an encoder that is not held back would be far past the first minute.
+    const movie = path.join(dir, 'long.mkv');
+    const made = require('child_process').spawnSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12', '-f', 'lavfi', '-i', 'sine=440:r=48000', '-t', '600',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '24', '-c:a', 'ac3', '-b:a', '96k', movie], { windowsHide: true });
+    assert.strictEqual(made.status, 0, String(made.stderr));
+    const vf = registerLocalMount(srv, movie, 'long.mkv');
+    const st = encodeURIComponent(srv.auth.streamToken(uid, vf.id));
+    const list = (start, keep, ps = 'phone') => httpRaw(srv.port, `/api/hls/${vf.id}?t=${st}&start=${start}&audio=0&audioSafe=1&keep=${keep}&ps=${ps}`);
+    const pieces = (r) => r.body.toString('utf8').split('\n').filter((l) => /seg\d+\.m4s/.test(l));
+    const windowOf = (ps) => [...vf._hls.values()].filter((s) => s.keepOwner === `${uid}:ps:${ps}`);
+
+    let r = await list(0, 1);
+    assert.strictEqual(r.status, 200, r.body.toString('utf8'));
+    assert.match(r.body.toString('utf8'), /#EXT-X-START:TIME-OFFSET=0/, 'the phone starts at the first piece, not at the newest one');
+    const first = pieces(r)[0];
+    assert.match(first, /seg00000\.m4s\?.*&keep=1&/);
+    const until = Date.now() + 15000;
+    while (pieces(r).length < 25 && Date.now() < until) { await new Promise((ok) => setTimeout(ok, 200)); r = await list(0, 1); }
+    assert.ok(pieces(r).length >= 25, 'more pieces than the old ten-piece window were made');
+    assert.strictEqual(pieces(r)[0], first, 'the first piece is still on the list');
+    assert.strictEqual((await httpRaw(srv.port, first)).status, 200, 'and still on disk');
+    await new Promise((ok) => setTimeout(ok, 2500));
+    r = await list(0, 1);
+    if (require('../server/transcode').supportsFfmpegPacing()) {
+      assert.ok(pieces(r).length < 60, `the encoder stays about a minute ahead, got ${pieces(r).length * 2}s`);
+    }
+
+    // A second phone at the same start has its own window, and a skip closes only the skipper's old one.
+    assert.strictEqual((await list(0, 1, 'other')).status, 200);
+    const old = windowOf('phone')[0];
+    assert.strictEqual((await list(300, 2)).status, 200);
+    assert.ok(old.closed, 'the window left behind is closed');
+    assert.strictEqual(windowOf('phone').length, 1);
+    assert.strictEqual(windowOf('other').length, 1, 'the other phone keeps watching');
+    assert.strictEqual((await list(0, 1)).status, 404, 'a late ask from the old window must not close the new one');
+    assert.strictEqual(windowOf('phone')[0].closed, false);
+
+    // Pieces long passed leave the disk and the list together.
+    const sess = windowOf('phone')[0];
+    const dirNow = sess.dir;
+    const ready = Date.now() + 10000;
+    while (pieces(await list(300, 2)).length < 15 && Date.now() < ready) await new Promise((ok) => setTimeout(ok, 200));
+    fs.writeFileSync(path.join(dirNow, 'seg00190.m4s'), 'x');
+    const q = pieces(await list(300, 2))[0].split('?')[1];
+    assert.strictEqual((await httpRaw(srv.port, `/api/hls/${vf.id}/seg00190.m4s?${q}`)).status, 200);
+    await new Promise((ok) => setTimeout(ok, 200));
+    assert.ok(!fs.existsSync(path.join(dirNow, 'seg00009.m4s')) && fs.existsSync(path.join(dirNow, 'seg00010.m4s')));
+    const cut = (await list(300, 2)).body.toString('utf8');
+    assert.match(cut, /#EXT-X-MEDIA-SEQUENCE:10\b/);
+    assert.match(cut.split('\n').find((l) => /seg\d+\.m4s/.test(l)), /seg00010\.m4s/);
+
+    // Picking a quality still encodes that quality, it does not fall to the 720p Jellyfin picture.
+    await require('../server/transcode').warmEncoder();
+    if (require('../server/transcode').detectEncoder()) {
+      const tc = await httpRaw(srv.port, `/api/hls/${vf.id}?t=${st}&start=0&audio=0&audioSafe=1&keep=3&ps=phone&transcode=1&height=480`);
+      assert.strictEqual(tc.status, 200, tc.body.toString('utf8'));
+      const now = windowOf('phone')[0];
+      assert.strictEqual(now.transcodeVideo, true);
+      assert.strictEqual(now.height, 480);
+      assert.strictEqual(now.hold, false, 'the Jellyfin list rules stay off');
+    }
+  } finally {
+    await srv.shutdown();
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
+  }
+});
+
 test('Ninth-Audit §4: Web profile preferences protect cleared storage across multiple saves, failed initial 503 GET, 120-key cap, 121-key migration, and sole-key deletion', async () => {
   const vm = require('node:vm');
   const html = read('web/index.html');

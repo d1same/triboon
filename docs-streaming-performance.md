@@ -830,6 +830,19 @@ Phases:
     adaptively. It is a SEPARATE path — the locked direct→remux→transcode ladder
     is untouched when the flag is off. Sessions are keyed per (start, audio),
     capped per mount, and their temp dirs are killed on mount eviction/shutdown.
+  - **Safari kept window** (`keep=<n>` on `/api/hls`, sent by the web player on
+    iPhone, iPad and Mac Safari; `keep=all` for the Apple app's transcode). A
+    copy-remux runs about 25 times faster than playback. With the ten-piece
+    rolling window, Safari lost pieces and jumped about eight minutes ahead every
+    20 seconds (measured 2026-12-28). A kept window lists every piece, starts at
+    the first one, and paces ffmpeg (`-readrate 1.2` after a 60-second burst).
+    Each start or skip raises `n`, which closes that viewer's older window, so
+    its encoder stops reading the provider. Pieces more than 180 behind the
+    newest one asked for are deleted and leave the list. The window belongs to
+    one play session; two phones on one movie never share it. ffmpeg older than
+    6.1 has no start burst and is not paced. With `TRIBOON_HLS_MAX_SEGMENTS` set,
+    old pieces are still deleted, so ffmpeg runs at playback speed instead, at
+    most half the kept window ahead. Never send Safari back to the rolling window.
 
 Owner action items to actually enable a custom receiver (Triboon cannot do
 these — they need a Google account Triboon has no access to):

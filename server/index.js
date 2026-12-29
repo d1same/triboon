@@ -59,7 +59,7 @@ const {
   applyBackup,
   MAX_UPLOAD_BYTES: BACKUP_MAX_BYTES,
 } = require('./backup');
-const { detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, supportsFfmpegHttpOptionAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
+const { detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, probeChapters, probeLiveVideoCodec, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioCopyOk, audioHintFromName, supportsFfmpegHttpOptionAsync, supportsFfmpegPacingAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, defaultAudioTrack } = require('./transcode');
 const { spawn } = require('child_process');
 const spawnResumePad = spawn;
 let resumePadReady = null;
@@ -6367,6 +6367,51 @@ async function ensureHlsSegment(sess, index, req) {
     const stat = await fs.promises.stat(full);
     return stat.size > 0 ? stat : null;
   } catch { return null; }
+}
+
+// ---- Kept windows (`keep=`): Safari's list of pieces, held in step with the viewer ----
+// Safari asks for `keep=<n>`, where n goes up by one each time its player starts or skips. `keep=all`
+// is the Apple app's transcode, whose player may come back to an earlier window, so it is never cut.
+const HLS_KEEP_BEHIND = 180; // pieces (about six minutes) left on disk behind the newest one asked for
+// A skip opens a new window. Close this viewer's older ones, so their encoders stop reading the
+// source and their files go away. Returns false when the ask itself is from a window already left.
+function claimKeptWindow(vf, owner, n) {
+  if (!(vf._hlsKeepTop instanceof Map)) vf._hlsKeepTop = new Map();
+  if (n < (vf._hlsKeepTop.get(owner) || 0)) return false;
+  vf._hlsKeepTop.delete(owner);
+  vf._hlsKeepTop.set(owner, n);
+  while (vf._hlsKeepTop.size > 200) vf._hlsKeepTop.delete(vf._hlsKeepTop.keys().next().value);
+  for (const [k, sess] of vf._hls || []) {
+    if (sess && sess.keepOwner === owner && sess.keepSeq < n) {
+      closeHlsSession(sess);
+      vf._hls.delete(k);
+    }
+  }
+  return true;
+}
+// Delete pieces the viewer passed long ago. Only the newest ask counts: the player never goes back
+// inside a window further than its own buffer, a skip back opens a new window.
+function trimKeptWindow(sess, index) {
+  const floor = index - HLS_KEEP_BEHIND;
+  if (!sess || !sess.keepOwner || floor <= (sess.trimmed || 0)) return;
+  const from = sess.trimmed || 0;
+  sess.trimmed = floor;
+  for (let i = from; i < floor; i++) {
+    fs.promises.unlink(path.join(sess.dir, `seg${String(i).padStart(5, '0')}.m4s`)).catch(() => {});
+  }
+}
+// The list must stop naming the deleted pieces, and its first number must move up with them.
+function trimmedHlsList(raw, floor) {
+  if (!(floor > 0)) return raw;
+  const lines = raw.split(/\r?\n/);
+  const out = [];
+  let cut = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^#EXTINF:/.test(lines[i]) && /^seg(\d+)\.m4s$/.exec(lines[i + 1] || '');
+    if (m && parseInt(m[1], 10) < floor) { cut++; i++; continue; }
+    out.push(lines[i]);
+  }
+  return out.join('\n').replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (_, n) => `#EXT-X-MEDIA-SEQUENCE:${parseInt(n, 10) + cut}`);
 }
 
 async function hlsSegmentListed(sess, name) {
@@ -16658,6 +16703,10 @@ Object.assign(H, {
       return false;
     };
     const isStoppedPs = (s = null) => isStoppedPsFor(sessUid, playSessionId, s);
+    const keepAsk = !tsSegments && !jellyfinPlaylist && !appleCopyVod
+      ? ((/^(?:all|[1-9]\d{0,14})$/.exec(ctx.url.searchParams.get('keep') || '') || [''])[0]) : '';
+    const keepSeq = keepAsk && keepAsk !== 'all' && playSessionId ? parseInt(keepAsk, 10) : 0;
+    const keepOwner = keepSeq ? mountPipeOwnerKey(sessUid, playSessionId) : '';
     const touchHlsConsumer = (s) => {
       if (!s) return false;
       if (!s.consumers) s.consumers = new Map();
@@ -16717,8 +16766,10 @@ Object.assign(H, {
     // (issued playlist/segment URLs), ALWAYS resolve by immutable `sid` FIRST so a competing playlist
     // or late FFprobe normalization can never silently switch an active URL to a different audio track (8th Audit #5).
     vf._hls = vf._hls || new Map();
+    // A kept window belongs to one viewer: two phones on the same movie are at different minutes.
+    const keptKey = keepAsk ? `:keep${keepAsk}:${playSessionId}` : '';
     const variantKey = jellyfinPlaylist ? (transcodeVideo ? `vod-tc${height}` : 'vod') : (transcodeVideo ? `tc${height}` : 'roll');
-    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}`;
+    const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}${keptKey}`;
     const findHlsSession = () => {
       if (reqSid) {
         for (const s of vf._hls.values()) {
@@ -16732,11 +16783,11 @@ Object.assign(H, {
       const exact = vf._hls.get(key);
       if (exact && !exact.closed) return exact;
       if (rawAudio !== null && rawAudio !== audioTrack) {
-        const rawKey = `${startKey}:${rawAudio}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}`;
+        const rawKey = `${startKey}:${rawAudio}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}${keptKey}`;
         const byRaw = vf._hls.get(rawKey);
         if (byRaw && !byRaw.closed) return byRaw;
         for (const s of vf._hls.values()) {
-          if (s && !s.closed && s.startKey === startKey && s.variantKey === variantKey
+          if (s && !s.closed && s.startKey === startKey && s.variantKey === variantKey && s.keptKey === keptKey
               && s.tsSegments === tsSegments && s.appleCopyVod === appleCopyVod
               && s.safeStereo === forceAudioSafe && s.hlsAudioMode === hlsAudioMode
               && s.requestedAudio === rawAudio) {
@@ -16759,6 +16810,7 @@ Object.assign(H, {
       // encoder even though the stopped playback no longer owns this window.
       if (!touchHlsConsumer(sess)) return send(ctx.res, 404, { error: 'playback session stopped' });
       sess.lastAccess = Date.now();
+      if (sess.keepOwner && /^seg\d+\.m4s$/.test(fileReq)) trimKeptWindow(sess, parseInt(fileReq.slice(3), 10));
       let full = path.join(sess.dir, fileReq);
       if ((fileReq === 'pad.m4s' || fileReq === 'padinit.mp4') && !fs.existsSync(full)) {
         full = path.join(require('os').tmpdir(), 'triboon-hls-pad', fileReq);
@@ -16808,6 +16860,9 @@ Object.assign(H, {
       return send(ctx.res, 404, { error: 'playback session stopped' });
     }
     if (isHlsGone()) return;
+    if (keepOwner && !claimKeptWindow(vf, keepOwner, keepSeq)) {
+      return send(ctx.res, 404, { error: 'a newer window replaced this one' });
+    }
     vf._hlsPending = vf._hlsPending || new Map();
     const HLS_ACTIVE_CONSUMER_MS = 30000;
     // Reserve the candidate while probing, but keep its segments available
@@ -17003,7 +17058,7 @@ Object.assign(H, {
           const outDir = dir;
           const spawnHlsAttempt = (useRelaxed, useAdts, curTrack = audioTrack, curTranscodeAud = hlsEffTranscodeAudio) => spawnHls(selfUrl, {
             startSeconds: hlsSpawnStartSec, audioTrack: curTrack, transcodeAudio: curTranscodeAud, transcodeVideo, height, hdr, safeStereo: forceAudioSafe,
-            outDir, segmentTime: 2, holdSegments: holdSegs, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4',
+            outDir, segmentTime: 2, holdSegments: holdSegs, keepSegments: !!keepAsk, allowVideoEncode, segmentType: tsSegments ? 'mpegts' : 'fmp4',
             relaxedProbe: useRelaxed, aacAdtsToAsc: useAdts, seekExactKeyframe: hlsSeekExactKf,
           });
           const victim = chooseWindow(pendingRec);
@@ -17024,7 +17079,7 @@ Object.assign(H, {
           const actualStart = (!tsSegments && jellyfinPlaylist) ? 0 : (hlsWillEncodeVideo ? sessionStart : (hlsStartOriginKnown ? hlsStartSec : null));
           const createdSess = {
             sid: hlsSid, dir: outDir, ff: firstFf, vf, uid: ctx.claims && ctx.claims.uid, createdAt: createdNow, lastAccess: createdNow, hold: jellyfinPlaylist, tsSegments, input: selfUrl,
-            audioTrack, requestedAudio: rawAudio !== null ? rawAudio : audioTrack, startKey, variantKey, appleCopyVod, hlsAudioMode,
+            audioTrack, requestedAudio: rawAudio !== null ? rawAudio : audioTrack, startKey, variantKey, appleCopyVod, hlsAudioMode, keptKey, keepOwner, keepSeq, trimmed: 0,
             transcodeAudio: hlsEffTranscodeAudio, transcodeVideo, safeStereo: forceAudioSafe, height, hdr, allowVideoEncode, segmentTime: 2, sessionStart, actualStart, actualStartExact: hlsStartOriginKnown, encodeAt: 0,
             duration: knownDur, exited: false, exitCode: null, closed: false, releaseSlot: acquiredHlsSlot ? releaseHlsSlotOnce : null,
             relaxedProbe: hlsIsTsInput, aacAdtsToAsc: hlsAacAdts, consumers: new Map(), stoppedConsumers: new Set(),
@@ -17277,7 +17332,8 @@ Object.assign(H, {
         ? '#EXT-X-START:TIME-OFFSET=0,PRECISE=YES'
         : `#EXT-X-START:TIME-OFFSET=${startAt},PRECISE=YES`;
       raw = raw.replace(/(#EXTM3U\r?\n)/, `$1${tag}\n`);
-    } else if (appleCopyVod && !/#EXT-X-START:/.test(raw)) {
+    } else if ((appleCopyVod || keepAsk) && !/#EXT-X-START:/.test(raw)) {
+      // Without this the phone joins a growing list near its newest piece, minutes into the movie.
       raw = raw.replace(/(#EXTM3U\r?\n)/, '$1#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n');
     }
     if (jellyfinPlaylist && /#EXT-X-ENDLIST/.test(raw) && segTestRe.test(raw)) {
@@ -17286,6 +17342,7 @@ Object.assign(H, {
       if (tsSegments) sess.clockShift = 0;
     }
     }
+    if (sess.trimmed) raw = trimmedHlsList(raw, sess.trimmed);
     // Rewrite bare segment/init filenames to tokened, same-scope route URLs the receiver can pull.
     const token = ctx.url.searchParams.get('t') || auth.streamToken(ctx.claims.uid, vf.id);
     const vod = jellyfinPlaylist ? '&vod=1' : '';
@@ -17296,7 +17353,7 @@ Object.assign(H, {
     const amQ = `&am=${hlsAudioMode}`;
     const psQ = playSessionId ? `&ps=${encodeURIComponent(playSessionId)}` : '';
     const sidQ = sess && sess.sid ? `&sid=${encodeURIComponent(sess.sid)}` : '';
-    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}${vcopyQ}${safeQ}${amQ}${psQ}${sidQ}`;
+    const q = `?t=${encodeURIComponent(token)}&start=${startKey}&audio=${audioTrack}${vod}${tc}${fmtQ}${vcopyQ}${keepAsk ? `&keep=${keepAsk}` : ''}${safeQ}${amQ}${psQ}${sidQ}`;
     // Keep the movie id on every piece. The phone reads it from the address,
     // and a piece without one makes play say "source error".
     const movie = ctx.m[2] ? `/${ctx.m[2]}` : '';
@@ -20940,6 +20997,7 @@ if (require.main === module) {
       detectFfmpegAsync(),
       detectFfprobeAsync(),
       supportsFfmpegHttpOptionAsync(),
+      supportsFfmpegPacingAsync(),
     ]).then(() => warmEncoder().then((enc) => { if (enc) console.log(`[boot] transcode encoder: ${enc.kind}`); })).catch(() => {});
     detectSubSyncAsync().catch(() => {});
     ytmusic.detectYtdlpAsync().catch(() => {});

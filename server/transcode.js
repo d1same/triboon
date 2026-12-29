@@ -265,6 +265,39 @@ function supportsFfmpegHttpOption(option) {
   }
   return new RegExp(`(^|\\s)-${option}\\s`).test(_ffmpegHttpOptions);
 }
+// `-readrate_initial_burst` (ffmpeg 6.1+) lets a paced encoder still make its first minute at full speed.
+// Pacing without it would delay the first picture, so an older ffmpeg is not paced at all.
+// ffmpeg 8+ also needs `-readrate_catchup`: by itself it makes up a source stall only 5% faster than
+// the pace, which leaves the player's buffer thin for minutes. Older ones catch up at full speed.
+let _ffmpegPacing;
+let _ffmpegCatchup = false;
+let _ffmpegPacingPromise = null;
+function readPacingHelp(text) {
+  _ffmpegCatchup = /(^|\s)-readrate_catchup\s/.test(text);
+  _ffmpegPacing = /(^|\s)-readrate_initial_burst\s/.test(text);
+  return _ffmpegPacing;
+}
+function supportsFfmpegPacing() {
+  if (_ffmpegPacing !== undefined) return _ffmpegPacing;
+  const ff = detectFfmpeg();
+  if (!ff) return false;
+  try {
+    const r = spawnSync(ff.path, ['-hide_banner', '-h', 'long'], { timeout: 5000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+    readPacingHelp(`${r.stdout || ''}\n${r.stderr || ''}`);
+  } catch { _ffmpegPacing = false; }
+  return _ffmpegPacing;
+}
+function supportsFfmpegPacingAsync() {
+  if (_ffmpegPacing !== undefined) return Promise.resolve(_ffmpegPacing);
+  if (_ffmpegPacingPromise) return _ffmpegPacingPromise;
+  _ffmpegPacingPromise = (async () => {
+    const ff = await detectFfmpegAsync();
+    if (!ff) return false;
+    const r = await execProbeAsync(ff.path, ['-hide_banner', '-h', 'long'], 5000);
+    return readPacingHelp(`${r.stdout || ''}\n${r.stderr || ''}`);
+  })().catch(() => false).finally(() => { _ffmpegPacingPromise = null; });
+  return _ffmpegPacingPromise;
+}
 function supportsFfmpegHttpOptionAsync() {
   if (_ffmpegHttpOptions !== undefined) return Promise.resolve(_ffmpegHttpOptions);
   if (_ffmpegHttpOptionsPromise) return _ffmpegHttpOptionsPromise;
@@ -916,7 +949,12 @@ function spawnRemux(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudi
 // to a temp dir and the /api/hls route serves the playlist + segments over HTTP Range. hls_flags
 // delete_segments keeps the on-disk footprint bounded (a rolling window) even for a long movie; the
 // route re-spawns from a seek offset when the player seeks past the retained window.
-function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, allowVideoEncode = true, startNumber = 0, initName = 'init.mp4', tsOffset = 0, segmentType = 'fmp4' } = {}) {
+//
+// keepSegments (Safari): a copy-remux runs far faster than anyone watches, so the rolling window
+// deleted pieces before the phone fetched them and the movie raced ahead (2026-12-28). Every piece
+// stays listed, the encoder is paced to stay a little ahead of the viewer, and the /api/hls route
+// removes pieces the viewer has long passed. It never changes how the picture or sound is encoded.
+function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio = false, transcodeVideo = false, height = 1080, hdr = false, safeStereo = false, outDir, playlistName = 'index.m3u8', segmentTime = 4, holdSegments = false, allowVideoEncode = true, startNumber = 0, initName = 'init.mp4', tsOffset = 0, segmentType = 'fmp4', keepSegments = false } = {}) {
   const ff = detectFfmpeg();
   if (!ff) throw new Error('ffmpeg not available');
   if (!outDir) throw new Error('spawnHls requires an output directory');
@@ -957,8 +995,15 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
         ? ['-ss', String(startSeconds)]
         : (seekExactKeyframe && isCopyVideo ? ['-seek2any', '1', '-ss', String(startSeconds)] : ['-noaccurate_seek', '-ss', String(startSeconds)]))
     : [];
-  const defaultListSize = holdSegments ? '0' : '10';
-  const listSize = hlsCap > 0 ? String(Math.min(holdSegments ? hlsCap : 10, hlsCap)) : defaultListSize;
+  // A TRIBOON_HLS_MAX_SEGMENTS server still deletes old pieces, so there the encoder must run at
+  // the viewer's own speed, never more than half the kept window ahead.
+  const paceArgs = keepSegments && supportsFfmpegPacing()
+    ? [...(hlsCap > 0
+        ? ['-readrate', '1', '-readrate_initial_burst', String(Math.max(2, Math.floor((hlsCap * segmentTime) / 2)))]
+        : ['-readrate', '1.2', '-readrate_initial_burst', '60']), ...(_ffmpegCatchup ? ['-readrate_catchup', '4'] : [])]
+    : [];
+  const defaultListSize = keepSegments ? '0' : (holdSegments ? '0' : '10');
+  const listSize = hlsCap > 0 ? String(Math.min(holdSegments || keepSegments ? hlsCap : 10, hlsCap)) : defaultListSize;
   const holdVideoArgs = holdSegments ? [
     '-vf', "scale=-2:'min(720,ih)',format=yuv420p",
     '-c:v', 'libx264', '-preset', 'veryfast', ...libx264ThreadArgs(), '-tune', 'zerolatency',
@@ -982,6 +1027,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     ...hlsProbeArgs,
     ...vaapiPre,
     ...seekArgs,
+    ...paceArgs,
     '-i', streamUrl,
     '-map', '0:v:0', '-map', audioTrack > 0 ? `0:a:${audioTrack}` : `0:a:${audioTrack}?`,
     // The phone asks for one piece at a time. A copied piece is about as big as
@@ -1005,7 +1051,7 @@ function spawnHls(streamUrl, { startSeconds = 0, audioTrack = 0, transcodeAudio 
     '-hls_time', String(segmentTime),
     '-hls_list_size', listSize,
     ...(effectiveHold ? ['-hls_playlist_type', 'event'] : []),
-    '-hls_flags', effectiveHold ? 'independent_segments+temp_file' : 'delete_segments+independent_segments+temp_file',
+    '-hls_flags', effectiveHold || (keepSegments && hlsCap === 0) ? 'independent_segments+temp_file' : 'delete_segments+independent_segments+temp_file',
     '-hls_segment_type', isTs ? 'mpegts' : 'fmp4',
     ...(isTs ? [] : ['-hls_fmp4_init_filename', initName]),
     '-hls_segment_filename', `${outDir.replace(/\\/g, '/')}/seg%05d.${isTs ? 'ts' : 'm4s'}`,
@@ -1307,4 +1353,4 @@ function probeCacheKey(name, size) {
   return `p2|${label}|${bytes}`;
 }
 
-module.exports = { detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, supportsFfmpegHttpOptionAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
+module.exports = { supportsFfmpegPacing, supportsFfmpegPacingAsync, detectFfmpeg, detectFfmpegAsync, detectFfprobe, detectFfprobeAsync, detectEncoder, warmEncoder, encoderIsHardware, setAllowSoftware4k, allowSoftware4k, canTranscode4k, setVideoTranscodeEnabled, videoTranscodeEnabled, videoTranscodeEnvDisabled, ffmpegThreads, maxVideoTranscodes, activeVideoTranscodes, tryAcquireVideoTranscodeSlot, releaseVideoTranscodeSlot, trackVideoTranscodeProcess, hlsMaxSegments, decidePlayback, tsVideoCopyUnsafe, probeTracks, parseProbeStreams, extractSkipSegments, isAudioDescriptionTrack, defaultAudioTrack, probeChapters, parseFfprobeChapters, probeLiveVideoCodec, liveVideoArgs, spawnRemux, spawnTranscode, spawnHls, spawnLiveHls, spawnLiveRemux, spawnLiveRemuxStdin, spawnSubtitleExtract, detectSubSync, detectSubSyncAsync, spawnSubSync, makeThumb, LADDER, audioNeedsTranscode, audioCopyOk, audioHintFromName, supportsFfmpegHttpOption, supportsFfmpegHttpOptionAsync, ffprobeKeyframeAtOrAfter, ffprobeKeyframeAtOrBefore, recallProbe, rememberProbe, probeCacheKey, LIVE_AUDIO_LAYOUTS };
