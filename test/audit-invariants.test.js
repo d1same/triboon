@@ -6131,11 +6131,21 @@ test('Safari kept window: a fast remux keeps every piece, starts at the first on
     const dirNow = sess.dir;
     const ready = Date.now() + 10000;
     while (pieces(await list(300, 2)).length < 15 && Date.now() < ready) await new Promise((ok) => setTimeout(ok, 200));
-    fs.writeFileSync(path.join(dirNow, 'seg00190.m4s'), 'x');
     const q = pieces(await list(300, 2))[0].split('?')[1];
-    assert.strictEqual((await httpRaw(srv.port, `/api/hls/${vf.id}/seg00190.m4s?${q}`)).status, 200);
-    await new Promise((ok) => setTimeout(ok, 200));
-    assert.ok(!fs.existsSync(path.join(dirNow, 'seg00009.m4s')) && fs.existsSync(path.join(dirNow, 'seg00010.m4s')));
+    const piece = (n) => httpRaw(srv.port, `/api/hls/${vf.id}/seg${String(n).padStart(5, '0')}.m4s?${q}`);
+    const onDisk = (n) => fs.existsSync(path.join(dirNow, `seg${String(n).padStart(5, '0')}.m4s`));
+    const gone = async (n) => { for (let i = 0; i < 100 && onDisk(n); i++) await new Promise((ok) => setTimeout(ok, 50)); return !onDisk(n); };
+    assert.strictEqual((await piece(999999)).status, 404, 'a piece that was never made');
+    assert.strictEqual(sess.trimmed, 0, 'and asking for it cuts nothing');
+    assert.strictEqual((await piece(0)).status, 200);
+    fs.writeFileSync(path.join(dirNow, 'seg00185.m4s'), 'x');
+    fs.writeFileSync(path.join(dirNow, 'seg00190.m4s'), 'x');
+    assert.strictEqual((await piece(185)).status, 200);
+    assert.ok(await gone(4) && onDisk(5), 'the first cut');
+    assert.strictEqual((await piece(190)).status, 200);
+    assert.ok(await gone(9) && onDisk(10), 'the second cut goes on from the first');
+    assert.strictEqual((await piece(3)).status, 404, 'a piece already cut');
+    assert.strictEqual(sess.trimmed, 10, 'an old piece never moves the cut back');
     const cut = (await list(300, 2)).body.toString('utf8');
     assert.match(cut, /#EXT-X-MEDIA-SEQUENCE:10\b/);
     assert.match(cut.split('\n').find((l) => /seg\d+\.m4s/.test(l)), /seg00010\.m4s/);
@@ -6154,6 +6164,155 @@ test('Safari kept window: a fast remux keeps every piece, starts at the first on
     await srv.shutdown();
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
+});
+
+test('Safari kept window: other viewers, skips during a start, a window closed in a long pause, capped servers and other players', async (t) => {
+  const ff = detectFfmpeg();
+  if (!ff) return t.skip('ffmpeg unavailable');
+  const dir = makeMediaFixtureDir('tb-safari-guard-');
+  const srv = await bootServer({ TRIBOON_DATA: path.join(dir, 'data'), TRIBOON_HLS_MAX_SEGMENTS: '' });
+  const tc = require('../server/transcode');
+  const realMkdtemp = fs.promises.mkdtemp;
+  const realReadFile = fs.promises.readFile;
+  try {
+    await setupAdmin(srv.port);
+    const uid = srv.store.read('users', { list: [] }).list[0].id;
+    const uid2 = srv.auth.createUser({ name: 'second', password: 'password123', role: 'user' }).id;
+    const movie = path.join(dir, 'long.mkv');
+    const made = require('child_process').spawnSync(ff.path, ['-hide_banner', '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=s=480x270:r=12', '-f', 'lavfi', '-i', 'sine=440:r=48000', '-t', '300',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '24', '-c:a', 'ac3', '-b:a', '96k', movie], { windowsHide: true });
+    assert.strictEqual(made.status, 0, String(made.stderr));
+    const vf = registerLocalMount(srv, movie, 'long.mkv');
+    const ask = (start, keep, { who = uid, ps = 'phone', more = '', on = vf } = {}) =>
+      httpRaw(srv.port, `/api/hls/${on.id}?t=${encodeURIComponent(srv.auth.streamToken(who, on.id))}&start=${start}&audio=0&audioSafe=1&keep=${keep}&ps=${ps}${more}`);
+    const body = (r) => r.body.toString('utf8');
+    const firstPiece = (r) => body(r).split('\n').find((l) => /seg\d+\.m4s/.test(l));
+    const windowsOf = (who, ps = 'phone') => [...vf._hls.values()].filter((s) => s.keepOwner === `${who}:ps:${ps}`);
+
+    // Two accounts, same movie, same minute, same numbers: two windows, and neither can reach the other's.
+    const mine = await ask(0, 5);
+    assert.strictEqual(mine.status, 200, body(mine));
+    assert.strictEqual((await ask(0, 5, { who: uid2 })).status, 200);
+    assert.strictEqual(windowsOf(uid).length, 1);
+    assert.strictEqual(windowsOf(uid2).length, 1);
+    const asOther = firstPiece(mine).replace(/([?&]t=)[^&]*/, `$1${encodeURIComponent(srv.auth.streamToken(uid2, vf.id))}`);
+    assert.strictEqual((await httpRaw(srv.port, asOther)).status, 404, "another account cannot read, or cut, this viewer's window");
+    assert.strictEqual((await ask(60, 6, { who: uid2 })).status, 200);
+    assert.strictEqual(windowsOf(uid)[0].closed, false, "the other account's skip leaves this window alone");
+
+    // A window the player already had, closed in a long pause: the same address must not start it over.
+    const paused = windowsOf(uid)[0];
+    for (const [k, s] of [...vf._hls]) if (s === paused) { s.closed = true; s.ff.kill('SIGKILL'); vf._hls.delete(k); }
+    const back = await ask(0, 5);
+    assert.strictEqual(back.status, 404, body(back));
+    assert.strictEqual(windowsOf(uid).length, 0, 'and it starts no encoder');
+    assert.strictEqual((await ask(40, 7)).status, 200, 'the page opens a new window at the paused minute');
+
+    // Skips that arrive while the window before them is still starting.
+    await tc.warmEncoder();
+    const encodes = !!tc.detectEncoder();
+    const more = encodes ? '&transcode=1&height=480' : '';
+    const slots = tc.activeVideoTranscodes();
+    let letGo;
+    const held = new Promise((ok) => { letGo = ok; });
+    let holds = 0;
+    fs.promises.mkdtemp = async (prefix, ...rest) => {
+      if (/triboon-hls-$/.test(String(prefix)) && holds++ < 2) await held;
+      return realMkdtemp.call(fs.promises, prefix, ...rest);
+    };
+    const until = async (ok) => { for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 25)); assert.ok(ok()); };
+    const a = ask(80, 10, { more });
+    await until(() => holds === 1);
+    const b = ask(120, 11, { more });
+    await until(() => holds === 2);
+    if (encodes) assert.strictEqual(tc.activeVideoTranscodes(), slots + 1, 'the first start gave its encoder slot back at once');
+    const c = await ask(160, 12, { more });
+    assert.strictEqual(c.status, 200, body(c));
+    letGo();
+    assert.strictEqual((await a).status, 404);
+    assert.strictEqual((await b).status, 404);
+    fs.promises.mkdtemp = realMkdtemp;
+    assert.deepStrictEqual(windowsOf(uid).map((s) => s.keepSeq), [12], 'only the last skip has a window');
+    assert.strictEqual(vf._hlsPending.size, 0);
+    if (encodes) assert.strictEqual(tc.activeVideoTranscodes(), slots + 1);
+    // Back to the plain copy: the encoder and its slot are gone.
+    assert.strictEqual((await ask(160, 13)).status, 200);
+    assert.strictEqual(tc.activeVideoTranscodes(), slots);
+
+    // A skip while the list of the window before it is still being made answers that ask at once.
+    const slow = windowsOf(uid)[0];
+    slow.list = null;
+    fs.promises.readFile = async (file, ...rest) => (String(file).startsWith(slow.dir) ? '#EXTM3U\n' : realReadFile.call(fs.promises, file, ...rest));
+    const waiting = ask(160, 13);
+    await new Promise((r) => setTimeout(r, 300));
+    const t0 = Date.now();
+    assert.strictEqual((await ask(200, 14)).status, 200);
+    assert.strictEqual((await waiting).status, 404);
+    assert.ok(Date.now() - t0 < 6000, 'not held for the ten-second "not ready" answer');
+    fs.promises.readFile = realReadFile;
+
+    // Roku, the Jellyfin list and the Apple app's copy list have their own rules; the number changes nothing there.
+    for (const kind of ['&fmt=ts&vod=1', '&vod=1', '&vcopy=1']) {
+      const other = registerLocalMount(srv, movie, 'long.mkv');
+      const r = await ask(0, 5, { on: other, more: kind });
+      assert.strictEqual(r.status, 200, `${kind}: ${body(r)}`);
+      assert.doesNotMatch(body(r), /[?&]keep=/, kind);
+      for (const s of other._hls.values()) assert.deepStrictEqual([s.keptKey, s.keepOwner, s.keepSeq], ['', '', 0], kind);
+    }
+
+    // A server told to keep few pieces still deletes old ones, so there the encoder stays close to the viewer.
+    if (tc.supportsFfmpegPacing()) {
+      process.env.TRIBOON_HLS_MAX_SEGMENTS = '10';
+      const capped = registerLocalMount(srv, movie, 'long.mkv');
+      assert.strictEqual((await ask(0, 1, { on: capped })).status, 200);
+      await new Promise((r) => setTimeout(r, 2500));
+      const r = await ask(0, 1, { on: capped });
+      assert.match(firstPiece(r), /seg00000\.m4s/, 'the first piece is still there');
+      assert.ok(body(r).match(/#EXTINF:/g).length <= 9, 'and it has not run past the pieces it may keep');
+    }
+  } finally {
+    fs.promises.mkdtemp = realMkdtemp;
+    fs.promises.readFile = realReadFile;
+    await srv.shutdown();
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
+  }
+});
+
+test('Safari kept window: the page numbers its own windows, the Apple app asks for one whole list, and a long pause opens a new window', () => {
+  const vm = require('node:vm');
+  const html = read('web/index.html');
+  const code = extractFn(html, 'function hlsPlaybackUrl(p', '\nfunction appleHlsVodUrl(')
+    + '\n' + extractFn(html, 'function hlsTranscodePlaybackUrl(p', '\nfunction selectedPlayerAudioTrack(');
+  let now = 1000000;
+  const ctx = { S: {}, Date: { now: () => now } };
+  vm.runInNewContext(`${code}\nthis.api = { hlsPlaybackUrl, hlsTranscodePlaybackUrl, keepWholeHls, safariWindowGone };`, ctx);
+  const { hlsPlaybackUrl, hlsTranscodePlaybackUrl, keepWholeHls, safariWindowGone } = ctx.api;
+  const p = { hlsUrl: '/api/hls/m1?t=x', sessionId: 'ps1', audioTrack: 0 };
+  assert.doesNotMatch(hlsPlaybackUrl(p, 0), /keep=/, 'Cast and other players send no number');
+  p._playsHls = true;
+  const num = (u) => { assert.strictEqual(u.match(/[?&]keep=/g).length, 1, u); return Number(/&keep=(\d+)/.exec(u)[1]); };
+  const one = num(hlsPlaybackUrl(p, 0));
+  assert.ok(num(hlsPlaybackUrl(p, 60)) > one, 'each skip has a higher number, even in the same millisecond');
+  const app = keepWholeHls(hlsTranscodePlaybackUrl(p, 60, 720));
+  assert.deepStrictEqual(app.match(/keep=[^&]*/g), ['keep=all'], app);
+  assert.match(app, /&ps=ps1&transcode=1&height=720/);
+
+  assert.strictEqual(safariWindowGone(p), false, 'playing');
+  p._pausedAt = now;
+  now += 140000;
+  assert.strictEqual(safariWindowGone(p), false, 'a short pause keeps the window');
+  now += 20000;
+  assert.strictEqual(safariWindowGone(p), true, 'a long pause does not');
+  hlsPlaybackUrl(p, 90);
+  assert.strictEqual(safariWindowGone(p), false, 'a skip while paused opened a new one');
+  now += 160000;
+  assert.strictEqual(safariWindowGone(p), true, 'and that one ends too');
+  assert.strictEqual(safariWindowGone({ ...p, _playsHls: false }), false, 'other players are left alone');
+  // Safari's own play button and the lock screen never reach togglePlay, so both ways check it.
+  assert.match(extractFn(html, 'const windowGone = safariWindowGone(playingRef);', 'v.onpause = () => {'),
+    /playingRef\._pausedAt = 0;[\s\S]*if \(windowGone\) remountWebRemuxResume\(playingRef\);/);
+  assert.match(extractFn(html, 'function togglePlay()', '\nlet _lastPpPaused'), /const windowGone = safariWindowGone\(p\);\s*p\._pausedAt = 0;\s*if \(windowGone\) \{ remountWebRemuxResume\(p\);/);
 });
 
 test('Ninth-Audit §4: Web profile preferences protect cleared storage across multiple saves, failed initial 503 GET, 120-key cap, 121-key migration, and sole-key deletion', async () => {

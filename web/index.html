@@ -20728,6 +20728,7 @@ async function openPlayer(it, mount, opts = {}) {
   v.onplaying = () => {
     if (S.playing !== playingRef || S.view !== 'player') return;
     markPictureMoving(playingRef);
+    const windowGone = safariWindowGone(playingRef); // resumed from the lock screen or Safari's own button
     clearWebRebufferRecovery(); clearPauseIdleExit(); cancelPauseWarmAhead(); playingRef._pausedAt = 0; playingRef._webResuming = false; playingRef._resumingSince = 0; markVodPlaybackStarted(playingRef);
     bumpPlayClock(playingRef);
     clearReadyFrame(); clearTimeout(S._waitT); $('playerLoader').classList.remove('show'); hideSeekHoldFrame();
@@ -20736,6 +20737,7 @@ async function openPlayer(it, mount, opts = {}) {
       updateSkipChapterBtn(currentTime());
     }
     runPendingWebSync();
+    if (windowGone) remountWebRemuxResume(playingRef);
   };
   v.onpause = () => {
     if (S.playing !== playingRef || S.view !== 'player') return;
@@ -21735,9 +21737,19 @@ function hlsPlaybackUrl(p, seekStart = 0) {
   // start or skip on this page, so the server can close the window this one replaces.
   if (p && p._playsHls) {
     S._hlsWindowSeq = Math.max((S._hlsWindowSeq || 0) + 1, Date.now());
+    p._hlsOpenedAt = Date.now();
     base += `&keep=${S._hlsWindowSeq}`;
   }
   return (p && p.sessionId && !/[?&]ps=/.test(base)) ? `${base}&ps=${encodeURIComponent(p.sessionId)}` : base;
+}
+// The Apple app's own player may come back to an earlier window, so the server never cuts this one.
+function keepWholeHls(url) {
+  return `${url.replace(/&keep=[^&]*/g, '')}&keep=all`;
+}
+// The server closes a window nobody has read for three minutes. What is left in Safari's buffer would
+// play on and then run into missing pieces, so a long pause resumes in a new window at this minute.
+function safariWindowGone(p) {
+  return !!(p && p._playsHls && p._pausedAt && Date.now() - Math.max(p._pausedAt, p._hlsOpenedAt || 0) > 150000);
 }
 function appleHlsVodUrl(p, seekStart = 0) {
   const audio = p && Number.isFinite(Number(p.audioTrack)) ? Number(p.audioTrack) : 0;
@@ -22017,7 +22029,7 @@ function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
   let nativeUrl = baseUrl;
   if (kind === 'transcode') {
     nativeUrl = `${p.transcodeUrl}&start=${seekStart}&audio=${p.audioTrack || 0}&height=${transcodeHeight}`;
-    if (appleAvPlayer && p.hlsUrl) nativeUrl = `${hlsTranscodePlaybackUrl(p, seekStart, transcodeHeight)}&keep=all`;
+    if (appleAvPlayer && p.hlsUrl) nativeUrl = keepWholeHls(hlsTranscodePlaybackUrl(p, seekStart, transcodeHeight));
   } else if (kind === 'remux') {
     nativeUrl = remuxPlaybackUrl(p, seekStart, { native: true }); // native ExoPlayer → 5.1, not the stereo audioSafe path
     if (appleAvPlayer && p.hlsUrl) nativeUrl = appleHlsVodUrl(p, seekStart);
@@ -22091,7 +22103,7 @@ function nativeVideoHandoff(p, kind, atSeconds, seekStart, sub, opts) {
   // Apple-native HLS VOD URLs (vcopy=1) so a startup hiccup never falls back to a hanging black screen.
   if (appleAvPlayer) {
     payload.remuxUrl = p.hlsUrl ? new URL(appleHlsVodUrl(p, seekStart), location.origin).href : '';
-    payload.transcodeUrl = p.hlsUrl && p.transcodeUrl ? new URL(`${hlsTranscodePlaybackUrl(p, seekStart, p.quality || 1080)}&keep=all`, location.origin).href : '';
+    payload.transcodeUrl = p.hlsUrl && p.transcodeUrl ? new URL(keepWholeHls(hlsTranscodePlaybackUrl(p, seekStart, p.quality || 1080)), location.origin).href : '';
   }
   if (sub.rel) {
     if (!(typeof p.subTrack === 'string' && p.subTrack)) p._subAutoPick = sub.rel; // the start-up pick (brief 143)
@@ -25816,9 +25828,7 @@ function togglePlay() {
     if (remux) {
       clearStaleResumeFlags(p);
       if (p._webResuming) { updPP(); return; }
-      // The server closes a window nobody has read for three minutes. The leftover would play on
-      // and then run into missing pieces, so open a new window at this minute instead.
-      const windowGone = !!(p._playsHls && p._pausedAt && Date.now() - p._pausedAt > 150000);
+      const windowGone = safariWindowGone(p);
       p._pausedAt = 0;
       if (windowGone) { remountWebRemuxResume(p); updPP(); return; }
       if (remuxResumeLooksLive(v)) {

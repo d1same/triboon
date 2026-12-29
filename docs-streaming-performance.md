@@ -839,7 +839,10 @@ Phases:
     Each start or skip raises `n`, which closes that viewer's older window, so
     its encoder stops reading the provider. Pieces more than 180 behind the
     newest one asked for are deleted and leave the list. The window belongs to
-    one play session; two phones on one movie never share it. ffmpeg older than
+    one account and play session; two phones on one movie never share it. A skip also
+    ends a window that is still starting. Once a window was closed (three idle
+    minutes, or room needed), its number answers 404 and is never started over;
+    the page opens a new window at the current minute. ffmpeg older than
     6.1 has no start burst and is not paced. With `TRIBOON_HLS_MAX_SEGMENTS` set,
     old pieces are still deleted, so ffmpeg runs at playback speed instead, at
     most half the kept window ahead. Never send Safari back to the rolling window.

@@ -6373,21 +6373,31 @@ async function ensureHlsSegment(sess, index, req) {
 // Safari asks for `keep=<n>`, where n goes up by one each time its player starts or skips. `keep=all`
 // is the Apple app's transcode, whose player may come back to an earlier window, so it is never cut.
 const HLS_KEEP_BEHIND = 180; // pieces (about six minutes) left on disk behind the newest one asked for
-// A skip opens a new window. Close this viewer's older ones, so their encoders stop reading the
-// source and their files go away. Returns false when the ask itself is from a window already left.
+// A skip opens a new window. Close this viewer's older ones, also those still starting, so their
+// encoders stop reading the source and their files go away. Returns the viewer's record, or null
+// when the ask itself is from a window already left.
 function claimKeptWindow(vf, owner, n) {
   if (!(vf._hlsKeepTop instanceof Map)) vf._hlsKeepTop = new Map();
-  if (n < (vf._hlsKeepTop.get(owner) || 0)) return false;
+  const had = vf._hlsKeepTop.get(owner);
+  if (had && n < had.n) return null;
+  const top = had && had.n === n ? had : { n, delivered: false };
   vf._hlsKeepTop.delete(owner);
-  vf._hlsKeepTop.set(owner, n);
+  vf._hlsKeepTop.set(owner, top);
   while (vf._hlsKeepTop.size > 200) vf._hlsKeepTop.delete(vf._hlsKeepTop.keys().next().value);
-  for (const [k, sess] of vf._hls || []) {
-    if (sess && sess.keepOwner === owner && sess.keepSeq < n) {
-      closeHlsSession(sess);
-      vf._hls.delete(k);
-    }
+  for (const sess of [...(vf._hls || new Map()).values()]) {
+    if (sess && sess.keepOwner === owner && sess.keepSeq < n) dropHlsSession(vf, sess);
   }
-  return true;
+  for (const [k, rec] of [...(vf._hlsPending || [])]) {
+    if (rec.keepOwner !== owner || rec.keepSeq >= n) continue;
+    rec.superseded = true;
+    if (rec.releaseSlot) rec.releaseSlot();
+    vf._hlsPending.delete(k);
+  }
+  return top;
+}
+function dropHlsSession(vf, sess) {
+  for (const [k, s] of [...vf._hls]) if (s === sess) vf._hls.delete(k);
+  closeHlsSession(sess);
 }
 // Delete pieces the viewer passed long ago. Only the newest ask counts: the player never goes back
 // inside a window further than its own buffer, a skip back opens a new window.
@@ -16767,13 +16777,14 @@ Object.assign(H, {
     // or late FFprobe normalization can never silently switch an active URL to a different audio track (8th Audit #5).
     vf._hls = vf._hls || new Map();
     // A kept window belongs to one viewer: two phones on the same movie are at different minutes.
-    const keptKey = keepAsk ? `:keep${keepAsk}:${playSessionId}` : '';
+    const keptKey = keepAsk ? `:keep${keepAsk}:${sessUid || ''}:${playSessionId}` : '';
     const variantKey = jellyfinPlaylist ? (transcodeVideo ? `vod-tc${height}` : 'vod') : (transcodeVideo ? `tc${height}` : 'roll');
     const key = `${startKey}:${audioTrack}:${variantKey}${tsSegments ? ':ts' : ''}${appleCopyVod ? ':vcopy' : ''}:${hlsAudioMode}${keptKey}`;
     const findHlsSession = () => {
       if (reqSid) {
         for (const s of vf._hls.values()) {
-          if (s && !s.closed && s.sid === reqSid && s.safeStereo === forceAudioSafe && s.tsSegments === tsSegments) {
+          if (s && !s.closed && s.sid === reqSid && s.safeStereo === forceAudioSafe && s.tsSegments === tsSegments
+              && (s.keptKey || '') === keptKey) {
             return s;
           }
         }
@@ -16787,7 +16798,7 @@ Object.assign(H, {
         const byRaw = vf._hls.get(rawKey);
         if (byRaw && !byRaw.closed) return byRaw;
         for (const s of vf._hls.values()) {
-          if (s && !s.closed && s.startKey === startKey && s.variantKey === variantKey && s.keptKey === keptKey
+          if (s && !s.closed && s.startKey === startKey && s.variantKey === variantKey && (s.keptKey || '') === keptKey
               && s.tsSegments === tsSegments && s.appleCopyVod === appleCopyVod
               && s.safeStereo === forceAudioSafe && s.hlsAudioMode === hlsAudioMode
               && s.requestedAudio === rawAudio) {
@@ -16810,7 +16821,6 @@ Object.assign(H, {
       // encoder even though the stopped playback no longer owns this window.
       if (!touchHlsConsumer(sess)) return send(ctx.res, 404, { error: 'playback session stopped' });
       sess.lastAccess = Date.now();
-      if (sess.keepOwner && /^seg\d+\.m4s$/.test(fileReq)) trimKeptWindow(sess, parseInt(fileReq.slice(3), 10));
       let full = path.join(sess.dir, fileReq);
       if ((fileReq === 'pad.m4s' || fileReq === 'padinit.mp4') && !fs.existsSync(full)) {
         full = path.join(require('os').tmpdir(), 'triboon-hls-pad', fileReq);
@@ -16831,6 +16841,8 @@ Object.assign(H, {
         }
         return send(ctx.res, 404, { error: 'segment not found' });
       }
+      // Only a piece that is really there moves the window: a made-up number must not empty it.
+      if (sess.keepOwner && /^seg\d+\.m4s$/.test(fileReq)) trimKeptWindow(sess, parseInt(fileReq.slice(3), 10));
       const type = fileReq.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl'
         : (fileReq.endsWith('.ts') ? 'video/mp2t' : (fileReq.endsWith('.mp4') ? 'video/mp4' : 'video/iso.segment'));
       const total = stat.size;
@@ -16860,9 +16872,10 @@ Object.assign(H, {
       return send(ctx.res, 404, { error: 'playback session stopped' });
     }
     if (isHlsGone()) return;
-    if (keepOwner && !claimKeptWindow(vf, keepOwner, keepSeq)) {
-      return send(ctx.res, 404, { error: 'a newer window replaced this one' });
-    }
+    const keepTop = keepOwner ? claimKeptWindow(vf, keepOwner, keepSeq) : null;
+    const windowLeft = () => !!keepOwner && keepSeq < ((vf._hlsKeepTop.get(keepOwner) || {}).n || 0);
+    const sendWindowLeft = () => send(ctx.res, 404, { error: 'a newer window replaced this one' });
+    if (keepOwner && !keepTop) return sendWindowLeft();
     vf._hlsPending = vf._hlsPending || new Map();
     const HLS_ACTIVE_CONSUMER_MS = 30000;
     // Reserve the candidate while probing, but keep its segments available
@@ -16906,6 +16919,10 @@ Object.assign(H, {
     while (!sess) {
       if (isHlsGone()) return;
       if (playSessionId && isStoppedPs()) return send(ctx.res, 404, { error: 'playback session stopped' });
+      if (windowLeft()) return sendWindowLeft();
+      // The player already had this window and it was closed since (a long pause). Opening it again
+      // would start its numbers over at the window's first minute. The page opens a new one instead.
+      if (keepTop && keepTop.delivered) return send(ctx.res, 404, { error: 'this window was closed' });
       const inflight = vf._hlsPending.get(key);
       if (inflight) {
         const joinToken = Symbol('hlsWaiter');
@@ -16955,6 +16972,7 @@ Object.assign(H, {
       const pendingRec = {
         waiters: waitersMap, uid: sessUid, playSessionId, createdAt: Date.now(), promise: null,
         replaceKey: replace?.[0], replaceSid: replace?.[1].sid,
+        keepOwner, keepSeq, superseded: false, releaseSlot: null,
       };
       const dropOwnerWaiter = () => { pendingRec.waiters.delete(ownerToken); };
       ctx.res.once('close', dropOwnerWaiter);
@@ -16966,13 +16984,14 @@ Object.assign(H, {
         let dir = null;
         let slotReleased = false;
         const releaseHlsSlotOnce = () => { if (acquiredHlsSlot && !slotReleased) { slotReleased = true; releaseVideoTranscodeSlot(); } };
+        pendingRec.releaseSlot = releaseHlsSlotOnce;
         const cleanupStartup = () => {
           releaseHlsSlotOnce();
           if (dir) { fsp.rm(dir, { recursive: true, force: true }).catch(() => {}); dir = null; }
         };
         try {
           dir = await fsp.mkdtemp(path.join(os2.tmpdir(), 'triboon-hls-'));
-          if (pendingRec.waiters.size === 0 || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
+          if (pendingRec.waiters.size === 0 || pendingRec.superseded || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
           const raced = findHlsSession();
           if (raced) { cleanupStartup(); return raced; }
           const selfUrl = selfMountStreamUrl(vf, ctx.claims.uid);
@@ -17047,7 +17066,7 @@ Object.assign(H, {
               }
             }
           }
-          if (pendingRec.waiters.size === 0 || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
+          if (pendingRec.waiters.size === 0 || pendingRec.superseded || mounts.get(vf.id) !== vf) { cleanupStartup(); return null; }
           const allWaitersStopped = [...pendingRec.waiters.values()].every((w) => w.playSessionId && isStoppedPsFor(w.uid, w.playSessionId));
           if (allWaitersStopped) { cleanupStartup(); throw startupErr(404, 'playback session stopped'); }
           const racedAfterProbe = findHlsSession();
@@ -17237,6 +17256,7 @@ Object.assign(H, {
     raw = sess.list || null;
     for (let i = 0; i < waitTicks; i++) {
       if (isHlsGone()) return;
+      if (keepOwner && sess.closed) return sendWindowLeft();
       try {
         const next = await fsp.readFile(playlistPath, 'utf8');
         if (/#EXTINF:/.test(next)) { raw = next; sess.list = next; }
@@ -17342,6 +17362,7 @@ Object.assign(H, {
       if (tsSegments) sess.clockShift = 0;
     }
     }
+    if (keepOwner && sess.closed) return sendWindowLeft();
     if (sess.trimmed) raw = trimmedHlsList(raw, sess.trimmed);
     // Rewrite bare segment/init filenames to tokened, same-scope route URLs the receiver can pull.
     const token = ctx.url.searchParams.get('t') || auth.streamToken(ctx.claims.uid, vf.id);
@@ -17370,6 +17391,7 @@ Object.assign(H, {
         ? { 'x-triboon-start-offset': String(sess.actualStart) }
         : {}),
     };
+    if (keepTop) ctx.res.once('finish', () => { keepTop.delivered = true; });
     send(ctx.res, 200, rewritten, hlsHeaders);
   },
 
