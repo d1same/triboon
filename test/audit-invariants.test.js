@@ -6174,6 +6174,7 @@ test('Safari kept window: other viewers, skips during a start, a window closed i
   const tc = require('../server/transcode');
   const realMkdtemp = fs.promises.mkdtemp;
   const realReadFile = fs.promises.readFile;
+  const realCap = process.env.TRIBOON_HLS_MAX_SEGMENTS;
   try {
     await setupAdmin(srv.port);
     const uid = srv.store.read('users', { list: [] }).list[0].id;
@@ -6241,16 +6242,31 @@ test('Safari kept window: other viewers, skips during a start, a window closed i
     assert.strictEqual(tc.activeVideoTranscodes(), slots);
 
     // A skip while the list of the window before it is still being made answers that ask at once.
-    const slow = windowsOf(uid)[0];
-    slow.list = null;
-    fs.promises.readFile = async (file, ...rest) => (String(file).startsWith(slow.dir) ? '#EXTM3U\n' : realReadFile.call(fs.promises, file, ...rest));
-    const waiting = ask(160, 13);
-    await new Promise((r) => setTimeout(r, 300));
-    const t0 = Date.now();
-    assert.strictEqual((await ask(200, 14)).status, 200);
-    assert.strictEqual((await waiting).status, 404);
-    assert.ok(Date.now() - t0 < 6000, 'not held for the ten-second "not ready" answer');
-    fs.promises.readFile = realReadFile;
+    // Twice: once closed between two reads, once closed while a read is still under way.
+    for (const [n, hang] of [[13, false], [14, true]]) {
+      const slow = windowsOf(uid)[0];
+      assert.strictEqual(slow.keepSeq, n);
+      slow.list = null;
+      let finishRead;
+      const reading = new Promise((ok) => { finishRead = ok; });
+      let reads = 0;
+      fs.promises.readFile = async (file, ...rest) => {
+        if (!String(file).startsWith(slow.dir)) return realReadFile.call(fs.promises, file, ...rest);
+        reads++;
+        if (hang) await reading;
+        return '#EXTM3U\n';
+      };
+      const waiting = ask(n === 13 ? 160 : 200, n);
+      await until(() => reads > 0);
+      const t0 = Date.now();
+      assert.strictEqual((await ask(n === 13 ? 200 : 240, n + 1)).status, 200);
+      await until(() => slow.exited);
+      finishRead();
+      const late = await waiting;
+      assert.strictEqual(late.status, 404, body(late));
+      assert.ok(Date.now() - t0 < 6000, 'not held for the ten-second "not ready" answer');
+      fs.promises.readFile = realReadFile;
+    }
 
     // Roku, the Jellyfin list and the Apple app's copy list have their own rules; the number changes nothing there.
     for (const kind of ['&fmt=ts&vod=1', '&vod=1', '&vcopy=1']) {
@@ -6274,6 +6290,7 @@ test('Safari kept window: other viewers, skips during a start, a window closed i
   } finally {
     fs.promises.mkdtemp = realMkdtemp;
     fs.promises.readFile = realReadFile;
+    if (realCap === undefined) delete process.env.TRIBOON_HLS_MAX_SEGMENTS; else process.env.TRIBOON_HLS_MAX_SEGMENTS = realCap;
     await srv.shutdown();
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }

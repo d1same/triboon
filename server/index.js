@@ -16874,7 +16874,7 @@ Object.assign(H, {
     if (isHlsGone()) return;
     const keepTop = keepOwner ? claimKeptWindow(vf, keepOwner, keepSeq) : null;
     const windowLeft = () => !!keepOwner && keepSeq < ((vf._hlsKeepTop.get(keepOwner) || {}).n || 0);
-    const sendWindowLeft = () => send(ctx.res, 404, { error: 'a newer window replaced this one' });
+    const sendWindowLeft = () => send(ctx.res, 404, { error: windowLeft() ? 'a newer window replaced this one' : 'this window was closed' });
     if (keepOwner && !keepTop) return sendWindowLeft();
     vf._hlsPending = vf._hlsPending || new Map();
     const HLS_ACTIVE_CONSUMER_MS = 30000;
@@ -16922,7 +16922,7 @@ Object.assign(H, {
       if (windowLeft()) return sendWindowLeft();
       // The player already had this window and it was closed since (a long pause). Opening it again
       // would start its numbers over at the window's first minute. The page opens a new one instead.
-      if (keepTop && keepTop.delivered) return send(ctx.res, 404, { error: 'this window was closed' });
+      if (keepTop && keepTop.delivered) return sendWindowLeft();
       const inflight = vf._hlsPending.get(key);
       if (inflight) {
         const joinToken = Symbol('hlsWaiter');
@@ -17189,7 +17189,7 @@ Object.assign(H, {
               // captured by the startup and retry handlers.
               createdSess.ff = null;
               createdSess.releaseSlot = null;
-              if (codeNum) noteFfmpegDeath('hls', vf, codeNum, err, { startSeconds: sessionStart, audio: curTranscodeAud ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy' });
+              if (codeNum && !createdSess.closed) noteFfmpegDeath('hls', vf, codeNum, err, { startSeconds: sessionStart, audio: curTranscodeAud ? (forceAudioSafe ? 'stereo-aac' : '5.1-aac') : 'copy' });
               if (codeNum && !createdSess.list && vf._hls && vf._hls.get(key) === createdSess) {
                 vf._hls.delete(key);
                 fsp.rm(outDir, { recursive: true, force: true }).catch(() => {});
@@ -17283,6 +17283,7 @@ Object.assign(H, {
       if (sess.exited && (!raw || !/#EXTINF:/.test(raw))) break;
       if (i + 1 < waitTicks) await new Promise((r) => setTimeout(r, 100));
     }
+    if (keepOwner && sess.closed) return sendWindowLeft(); // closed while the list was being read
     const realPieces = raw ? (raw.match(segMatchRe) || []).length : 0;
     // Once any movie piece exists, keep it. Replacing it with a longer card
     // and later swapping the card for the movie is what the desktop calls
