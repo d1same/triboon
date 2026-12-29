@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.13 on 2026-12-27** · build **530** · movies keep their own shape, and Search keeps the right words when voice and typing are mixed · follows [3.8.12](https://github.com/d1same/triboon/releases/tag/v3.8.12) (build 529). On 2026-12-27 Google Play 3.8.7 (build 524) was live in Production with nothing in review, and Apple 3.8.11 (build 528) was live for iPhone and Apple TV. Look at both consoles again before each tag: a `v*` tag starts both the Google Play and Apple workflows, and a new submission cancels one in review. Roku 3.8.8 is scheduled for 2027-01-05: do not edit its listing before then. Amazon has not received 3.8.12 or later. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-27 evidence](#latest-evidence).
+**Release 3.8.14 on 2026-12-28** · build **531** · movies in Safari stay in step with the viewer, plus the dependency updates of 2026-12-28 · follows [3.8.13](https://github.com/d1same/triboon/releases/tag/v3.8.13) (build 530). It went to Docker, the GitHub APK and the Windows installers only. The Google Play, Apple, Amazon and Microsoft workflows were disabled for the tag: Google Play 3.8.13 (build 530) was still in review on 2026-12-28, and the Safari fix lives in the server. Look at the store consoles again before each tag: a `v*` tag starts all four store workflows, and a new submission cancels one in review. Roku 3.8.8 is scheduled for 2027-01-05: do not edit its listing before then. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-28 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,15 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2026-12-28, release 3.8.14 (Android and Apple build 531): Safari movies stay in step with the viewer
+- Windows `npm.cmd run verify:full` exited 0 in one run on `aeb1a31`, against an isolated server with fixture media. **1944/1944 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261228-225254.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1944/1944 passed**.
+- The fault: Safari on iPhone, iPad and Mac got a rolling list of ten pieces while FFmpeg ran about 25 times faster than playback. Safari jumped about eight minutes ahead every 20 seconds. Old code showed film second 574, 1072 and 1572 after 35, 52 and 72 seconds of watching.
+- Now each viewer has a kept window (`keep=<n>`), FFmpeg stays about a minute ahead, and a skip closes the old window. See `docs-streaming-performance.md`.
+- Played on a film with a burned-in clock in Safari 27.3 on a Mac over the local network and in Safari on two iOS 27.2 simulators: normal play, quick skips to 600, 300, 900 and 120 seconds, a quality change, a pause over three minutes, a window closed by the server during a pause, and the end of the film. The film second was right each time, with no missing pieces.
+- Independent reviews found nine faults in the first versions, all fixed: one request could delete a viewer's pieces, a second account could reach a window, a skip during a start left an encoder running, and a long pause could restart the film. The last review found no blocking defects.
+- This release also contains the dependency updates and the libmpv repin below.
+- Not tested with this version: a physical iPhone or iPad, AirPlay, and the Apple app's transcode with `keep=all`.
 
 2026-12-28, libmpv repin to `ec8b33a694` (not released)
 - Mirror prerelease `libmpv-2026-12-28-ec8b33a694` published with `mirror-libmpv.ps1`. The re-downloaded copy matches the pinned SHA-256 `4cca8ed3…62423`. `-CheckLibMpvSources` reached both URLs. `/releases/latest` stayed on v3.8.13.
