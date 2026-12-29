@@ -6083,6 +6083,7 @@ test('Ninth-Audit §2 & §3: Roku VOD TS copy + Apple vcopy HLS frame alignment,
 test('Safari kept window: a fast remux keeps every piece, starts at the first one, stays in step, and a skip closes the old window', async (t) => {
   const ff = detectFfmpeg();
   if (!ff) return t.skip('ffmpeg unavailable');
+  const realCap = process.env.TRIBOON_HLS_MAX_SEGMENTS; // before bootServer, which sets its own
   const dir = makeMediaFixtureDir('tb-safari-keep-');
   const srv = await bootServer({ TRIBOON_DATA: path.join(dir, 'data'), TRIBOON_HLS_MAX_SEGMENTS: '' });
   try {
@@ -6161,6 +6162,7 @@ test('Safari kept window: a fast remux keeps every piece, starts at the first on
       assert.strictEqual(now.hold, false, 'the Jellyfin list rules stay off');
     }
   } finally {
+    if (realCap === undefined) delete process.env.TRIBOON_HLS_MAX_SEGMENTS; else process.env.TRIBOON_HLS_MAX_SEGMENTS = realCap;
     await srv.shutdown();
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }); } catch {}
   }
@@ -6169,12 +6171,12 @@ test('Safari kept window: a fast remux keeps every piece, starts at the first on
 test('Safari kept window: other viewers, skips during a start, a window closed in a long pause, capped servers and other players', async (t) => {
   const ff = detectFfmpeg();
   if (!ff) return t.skip('ffmpeg unavailable');
+  const realCap = process.env.TRIBOON_HLS_MAX_SEGMENTS; // before bootServer, which sets its own
   const dir = makeMediaFixtureDir('tb-safari-guard-');
   const srv = await bootServer({ TRIBOON_DATA: path.join(dir, 'data'), TRIBOON_HLS_MAX_SEGMENTS: '' });
   const tc = require('../server/transcode');
   const realMkdtemp = fs.promises.mkdtemp;
   const realReadFile = fs.promises.readFile;
-  const realCap = process.env.TRIBOON_HLS_MAX_SEGMENTS;
   try {
     await setupAdmin(srv.port);
     const uid = srv.store.read('users', { list: [] }).list[0].id;
@@ -6209,6 +6211,7 @@ test('Safari kept window: other viewers, skips during a start, a window closed i
     assert.strictEqual(back.status, 404, body(back));
     assert.strictEqual(windowsOf(uid).length, 0, 'and it starts no encoder');
     assert.strictEqual((await ask(40, 7)).status, 200, 'the page opens a new window at the paused minute');
+    fs.rmSync(paused.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 
     // Skips that arrive while the window before them is still starting.
     await tc.warmEncoder();
