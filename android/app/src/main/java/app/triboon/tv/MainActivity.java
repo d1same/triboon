@@ -1631,6 +1631,9 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
         web = new WebView(this);
         web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Fire TV draws a page's first video behind the page and cuts a hole for it. That hole does not go
+        // through a flattened layer: the first Multiview channel had sound but no picture.
+        if (getPackageManager().hasSystemFeature("amazon.hardware.fire_tv")) web.setLayerType(View.LAYER_TYPE_NONE, null);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
         }

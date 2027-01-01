@@ -1421,6 +1421,10 @@ body.nativeGuideMode #player.guideMode #video{display:none}
 .mvGrid.count4{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
 .mvSlot{position:relative;display:none;min-width:0;min-height:0;border-radius:10px;background:#000;overflow:hidden;border:1px solid rgba(var(--fg),.07);box-shadow:0 18px 58px rgba(0,0,0,.44)}
 .mvSlot.visible{display:block}
+/* Fire TV cuts a hole in the page for the first video. Round corners or a zoomed tile leave it black. */
+body.fireTv .mvSlot,body.fireTv .mvSlot.focusable.focus{border-radius:0;transform:none}
+body.fireTv .mvSlot.focusable::before{border-radius:0}
+body.fireTv .mvSlot.focusable.focus{outline:2px solid rgba(255,198,92,.8);outline-offset:1px}
 .mvSlot.active{border-color:rgba(255,198,92,.42);box-shadow:0 0 0 1px rgba(255,198,92,.14),0 18px 58px rgba(0,0,0,.46)}
 .mvSlot.swapSource{border-color:rgba(255,198,92,.56);box-shadow:0 0 0 1px rgba(255,198,92,.16),0 18px 58px rgba(0,0,0,.46)}
 .mvSlot.swapTarget{border-style:dashed}
@@ -8906,6 +8910,7 @@ function isLowMemTv() {
 }
 function syncLowMemTvClass() {
   if (document.body) document.body.classList.toggle('lowMemTv', isLowMemTv());
+  if (document.body) document.body.classList.toggle('fireTv', /\bAFT[A-Z0-9]+\b/.test(navigator.userAgent || ''));
 }
 syncLowMemTvClass();
 function setBackdrop(url) {

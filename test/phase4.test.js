@@ -7189,6 +7189,14 @@ test('Android native player: direct source and native chrome stay out of the web
     'Multiview borders and button focus rings should stay thin, neutral, and amber-toned instead of thick coral');
   assert.doesNotMatch(ui, /\.mvSlot\{[^}]*border:2px solid transparent|\.mvSlot\.active\{border-color:rgba\(251,139,60,\.98\)|\.mvAction:hover,[^}]+rgba\(251,139,60,\.62\)/,
     'Multiview chrome should not regress to thick red/coral outlines');
+  // Fire TV puts a page's first video on a surface behind the page. Round corners, a zoomed tile or a
+  // flattened WebView layer each leave that Multiview picture black (seen on a real Fire TV).
+  assert.ok(ui.includes("classList.toggle('fireTv', /\\bAFT[A-Z0-9]+\\b/.test(navigator.userAgent || ''))")
+      && ui.includes('body.fireTv .mvSlot,body.fireTv .mvSlot.focusable.focus{border-radius:0;transform:none}')
+      && ui.includes('body.fireTv .mvSlot.focusable.focus{outline:2px solid rgba(255,198,92,.8);outline-offset:1px}'),
+    'Fire TV Multiview tiles should stay square and unzoomed, with an outline to show the chosen tile');
+  assert.match(android, /hasSystemFeature\("amazon\.hardware\.fire_tv"\)\) web\.setLayerType\(View\.LAYER_TYPE_NONE, null\);/,
+    'The Fire TV page should not be flattened into one layer, or its first video has no picture');
   assert.ok(ui.includes('#player.live #ccBtn,#player.live #audBtn,#player.live #srndBtn,#player.live #qualBtn{display:none!important}'),
     'Live TV should hide VOD subtitle/audio/surround/quality controls instead of disabling the movie/show player controls globally');
   assert.doesNotMatch(ui, /#player\.live #favBtn,#player\.live #splitBtn\{display:grid\}/,
