@@ -1541,7 +1541,7 @@ test('Roku title pages continue from the saved place and can start from the begi
   assert.match(part('toggleSeasonWatched'), /m\.watchPlaces\.Delete\(epKey\)/);
   assert.match(part('stopPlayerAndReturn'), /showView\("detail"\)\s+refreshDetailActionBar\(\)/);
   assert.match(part('refreshDetailActionBar'), /acts\[0\]\.hint = "Resume at " \+ formatClockSec\(placeSec\)/);
-  assert.match(part('onActionMenuSelected'), /m\.startOver = true\s+if item\.epIdx <> invalid then playEpisodeNodeAt\(item\.rowIdx, item\.epIdx\) else onDetailButtonIdx\(0\)\s+m\.startOver = false/);
+  assert.match(part('onActionMenuSelected'), /m\.startOver = true\s+if item\.epIdx <> invalid then playEpisodeNodeAt\(item\.rowIdx, item\.epIdx\) else onDetailButtonIdx\(0\)\s+m\.startOver = false/);
   // Another profile, or a title taken out of Continue Watching, must not get the last place back.
   assert.match(part('clearUserSessionCaches'), /m\.watchPlaces = \{\}\s+m\.lastPlaceKey = ""/);
   assert.match(scene, /item\.act = "cw_remove"[\s\S]{0,200}m\.watchPlaces\.Delete\(item\.key\)\s+if m\.lastPlaceKey = item\.key then m\.lastPlaceKey = ""/);
