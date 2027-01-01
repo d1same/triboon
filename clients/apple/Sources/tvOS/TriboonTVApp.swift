@@ -12,6 +12,85 @@ private struct TVPlaybackSurface: View {
     }
 }
 
+/// Shows the player, its loading screen and the notices above this page.
+/// A title opened from the Top Shelf is a cover of its own. SwiftUI cannot open the app's player
+/// while that cover is up: the film then ran behind the title page. So that page shows the player itself.
+struct TVPlayerPresentation: ViewModifier {
+    @ObservedObject var appState: TVAppState
+    let onLinkedTitle: Bool
+
+    private var isFront: Bool { (appState.deepLinkTitle != nil) == onLinkedTitle }
+
+    private var playerPresented: Binding<Bool> {
+        Binding(
+            get: { appState.isPlayerFullScreen && appState.playerIsOnLinkedTitle == onLinkedTitle },
+            set: { if !$0 && appState.playerIsOnLinkedTitle == onLinkedTitle { appState.isPlayerFullScreen = false } }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(isPresented: playerPresented, onDismiss: {
+                // A previous cover can finish dismissing during the next episode's load.
+                if !appState.isLivePiP && !appState.isPlayerFullScreen && appState.activePlayback != nil {
+                    appState.stopPlayback()
+                }
+            }) {
+                TVPlaybackSurface(appState: appState)
+            }
+            .overlay {
+                if isFront, let pending = appState.pendingPlayback, !appState.isPlayerFullScreen {
+                    TVPlayerLoadingOverlay(
+                        title: pending.title,
+                        subtitle: pending.subtitle,
+                        backdropURL: pending.backdropURL,
+                        stage: pending.stage,
+                        onCancel: { appState.cancelPendingPlayback() }
+                    )
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isFront, let banner = appState.errorBanner {
+                    HStack(spacing: 14) {
+                        Circle()
+                            .fill(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255))
+                            .frame(width: 10, height: 10)
+                        Text(banner)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Button("Dismiss") { appState.dismissErrorBanner() }
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 16)
+                    .background(Color(red: 20 / 255, green: 22 / 255, blue: 27 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255).opacity(0.32), lineWidth: 1))
+                    .padding(.bottom, 44)
+                    .transition(.opacity)
+                } else if isFront, appState.isConnectionLost, appState.isSessionReady, appState.connectionStatus == nil {
+                    // Nothing to press: the remote stays with the page.
+                    HStack(spacing: 14) {
+                        Circle()
+                            .fill(TVTheme.amber)
+                            .frame(width: 10, height: 10)
+                        Text("Connection lost. Trying again…")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 26)
+                    .padding(.vertical, 16)
+                    .background(Color(red: 20 / 255, green: 22 / 255, blue: 27 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(TVTheme.line, lineWidth: 1))
+                    .padding(.bottom, 44)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
+    }
+}
+
 @main
 struct TriboonTVApp: App {
     @StateObject private var appState = TVAppState()
@@ -66,14 +145,6 @@ struct TriboonTVApp: App {
                     appState.checkpointPlayback()
                 }
             }
-            .fullScreenCover(isPresented: $appState.isPlayerFullScreen, onDismiss: {
-                // A previous cover can finish dismissing during the next episode's load.
-                if !appState.isLivePiP && !appState.isPlayerFullScreen && appState.activePlayback != nil {
-                    appState.stopPlayback()
-                }
-            }) {
-                TVPlaybackSurface(appState: appState)
-            }
             .overlay(alignment: .bottomTrailing) {
                 if appState.isLivePiP, let request = appState.activePlayback {
                     TVLivePiPOverlay(appState: appState, request: request)
@@ -82,56 +153,7 @@ struct TriboonTVApp: App {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .overlay {
-                if let pending = appState.pendingPlayback, !appState.isPlayerFullScreen {
-                    TVPlayerLoadingOverlay(
-                        title: pending.title,
-                        subtitle: pending.subtitle,
-                        backdropURL: pending.backdropURL,
-                        stage: pending.stage,
-                        onCancel: { appState.cancelPendingPlayback() }
-                    )
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let banner = appState.errorBanner {
-                    HStack(spacing: 14) {
-                        Circle()
-                            .fill(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255))
-                            .frame(width: 10, height: 10)
-                        Text(banner)
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(2)
-                        Button("Dismiss") { appState.dismissErrorBanner() }
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 16)
-                    .background(Color(red: 20 / 255, green: 22 / 255, blue: 27 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255).opacity(0.32), lineWidth: 1))
-                    .padding(.bottom, 44)
-                    .transition(.opacity)
-                } else if appState.isConnectionLost, appState.isSessionReady, appState.connectionStatus == nil {
-                    // Nothing to press: the remote stays with the page.
-                    HStack(spacing: 14) {
-                        Circle()
-                            .fill(TVTheme.amber)
-                            .frame(width: 10, height: 10)
-                        Text("Connection lost. Trying again…")
-                            .font(.callout.weight(.medium))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 26)
-                    .padding(.vertical, 16)
-                    .background(Color(red: 20 / 255, green: 22 / 255, blue: 27 / 255).opacity(0.95), in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(TVTheme.line, lineWidth: 1))
-                    .padding(.bottom, 44)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-                }
-            }
+            .modifier(TVPlayerPresentation(appState: appState, onLinkedTitle: false))
         }
     }
 }

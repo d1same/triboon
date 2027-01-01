@@ -16264,8 +16264,10 @@ test('Android phone: the small window is switched on while the film plays, not w
   const sync = body('private void syncNativePipAutoEnter()');
   assert.match(sync, /VERSION_CODES\.S \|\| isTvDevice\(\)\) return;[\s\S]+nativePipUseful\(\)[\s\S]+setAutoEnterEnabled\(true\)[\s\S]+nativePipAutoEnterOn = true;/);
   // Android 12+ refuses it once the screen is already on its way out, so it has to follow the player.
-  assert.match(body('public void onPlaybackStateChanged(int'), /syncNativePipAutoEnter\(\);/);
-  assert.match(body('public void onIsPlayingChanged(boolean'), /syncNativePipAutoEnter\(\);/);
+  const inListener = (head) => { const at = main.indexOf(head); assert.ok(at > 0, head); return main.slice(at, main.indexOf('\n                }\n', at)); };
+  for (const head of ['public void onPlaybackStateChanged(int', 'public void onIsPlayingChanged(boolean', 'public void onPlayWhenReadyChanged(boolean']) {
+    assert.match(inListener(head), /syncNativePipAutoEnter\(\);/, head);
+  }
   const useful = body('private boolean nativePipUseful()');
   assert.match(useful, /isTvDevice\(\)\) return false;/, 'never on a TV box');
   assert.match(useful, /nativeGuideMode\) return false;/, 'the guide has its own small picture');
@@ -16276,6 +16278,9 @@ test('Android phone: the small window is switched on while the film plays, not w
   assert.match(body('protected void onPause()'), /if \(nativePipAutoEnterOn\) inPip = true;[\s\S]+if \(nativePlayer != null && !inPip\)/);
   assert.match(body('protected void onStop()'), /offScreen = true;[\s\S]+if \(!inPip\) stopPlaybackOffScreen\(\);/);
   assert.match(body('private void stopPlaybackOffScreen()'), /nativeUserPause\("playback dismissed"\)/);
+  // That is the last save of the place, so the page sleeps only after it started.
+  assert.match(body('private void stopPlaybackOffScreen()'), /__tvPlaybackBackgrounded\(\);"[\s\S]+suspendWebAfter\(checkpoint\)/);
+  assert.doesNotMatch(body('private void stopPlaybackOffScreen()'), /web\.onPause\(\)/);
   // X on the small window: Android stops the screen first and reports the small window gone after.
   assert.match(body('public void onPictureInPictureModeChanged(boolean'), /\} else if \(offScreen\) \{[\s\S]+stopPlaybackOffScreen\(\);/);
 });
@@ -16292,7 +16297,12 @@ test('Android Cast: the TV gets a stream it can play, in film time, and the phon
   assert.match(sender, /if \(!running\) return;\s+f\.loading = false;\s+if \(!f\.playing\) \{ f\.playing = true; host\.onCastMediaLoaded\(\)/,
     'the phone player closes only when the TV really plays');
   assert.match(sender, /if \(f\.stream \+ 1 < f\.streams\.size\(\)\) \{ f\.stream\+\+; loadOnTv\(f\); return; \}\s+giveUp\(/, 'the other stream is tried before giving up');
-  assert.match(sender, /if \(!wasPlaying\) host\.onCastGaveUp\(\);/, 'a TV that never started gives the film back to the phone');
+  assert.match(sender, /if \(f\.playing\) \{ finish\(f\); return; \}\s+film = null;[^\n]*\s+host\.onCastGaveUp\(\);/, 'a TV that never started gives the film back to the phone');
+  assert.match(sender, /if \(on == null && f\.loading && !f\.accepted\) return;\s+int state/, 'late news about the failed stream does not fail the next one');
+  assert.match(sender, /void handleStop\(\) \{\s+film = null;/, 'after the phone stops the TV, the old film says nothing more');
+  assert.match(sender, /castPendingJson != null \? castPendingJson : host\.onCastWanted\(\)/, 'the film is asked for when the TV is picked, not when the list opened');
+  assert.match(sender, /void removeListeners\(\) \{[\s\S]{0,200}ui\.removeCallbacksAndMessages\(null\);/, 'no timer outlives the screen');
+  assert.match(main, /if \(castSender != null\) castSender\.cancelUnstarted\(\);/, 'a closed film does not start on the TV');
   assert.match(sender, /f\.at = f\.base \+ rmc\.getApproximateStreamPosition\(\) \/ 1000\.0;/, 'the start minute is added back');
 });
 
@@ -16303,12 +16313,25 @@ test('Android Cast: the phone shows the TV controls once, and the saved place fo
   const els = {};
   const $ = (id) => els[id] || (els[id] = { cls: new Set(), pause() {}, innerHTML: '', textContent: '',
     classList: { toggle(c, on) { if (on) els[id].cls.add(c); else els[id].cls.delete(c); }, remove(c) { els[id].cls.delete(c); } } });
-  const S = { playing: { item: { type: 'movie', title: 'X' }, usingNative: true } };
+  const S = { view: 'player', playing: { item: { type: 'movie', title: 'X' }, usingNative: true } };
   const win = {};
-  new Function('window', 'S', '$', 'revealWebPlayerShell', 'saveWatch', 'closePlayer', 'bumpPlayClock', 'esc', 'updPP', 'showOsd',
-    `${cut('function showCastNote(on) {', '\nfunction enterCastMode()')}\n${cut('window.__tvCast = (o) => {', '\nwindow.__tvCastError')}`)(
-    win, S, $, () => { calls.shell++; $('playerLoader').cls.add('show'); }, () => { calls.save++; }, (o) => calls.close.push(o), () => {}, (x) => x, () => {}, () => { calls.osd++; });
+  const timers = [];
+  const { armPauseIdleExit } = new Function('window', 'S', '$', 'setTimeout', 'clearTimeout', 'revealWebPlayerShell', 'saveWatch', 'closePlayer', 'bumpPlayClock', 'esc', 'updPP', 'showOsd',
+    `${cut('const PAUSE_IDLE_EXIT_MS', '\n// A JavaScript error')}\n${cut('function showCastNote(on) {', '\nfunction enterCastMode()')}\n${cut('window.__tvCast = (o) => {', '\nwindow.__tvCastError')}\nreturn { armPauseIdleExit };`)(
+    win, S, $, (fn) => timers.push(fn), (id) => { timers[id - 1] = null; }, () => { calls.shell++; $('playerLoader').cls.add('show'); }, () => { calls.save++; }, (o) => calls.close.push(o), () => {}, (x) => x, () => {}, () => { calls.osd++; });
+  // The phone pauses its own film for the TV. That starts the "paused for an hour" clock.
+  S.playing.nativePaused = true;
+  armPauseIdleExit(S.playing);
+  const hourLater = timers[0];
+  assert.equal(typeof hourLater, 'function');
+  win.__tvCast({ connected: false });
+  assert.deepEqual(calls.close, [], 'news about an earlier cast does not close a film that plays here');
   win.__tvCast({ connected: true, device: 'Living room', position: 3001, duration: 7200, state: 'playing' });
+  assert.equal(timers[0], null, 'the clock is off');
+  hourLater();
+  armPauseIdleExit(S.playing);
+  assert.equal(timers.length, 1, 'and is not started again while the TV plays');
+  assert.deepEqual(calls.close, [], 'a film on the TV is not closed after an hour');
   assert.equal(calls.shell, 1, 'the title page gives way to the player controls');
   assert.ok(!els.playerLoader.cls.has('show'), 'no loader is left spinning');
   assert.ok(els.player.cls.has('casting'));
@@ -16323,6 +16346,26 @@ test('Android Cast: the phone shows the TV controls once, and the saved place fo
   assert.deepEqual(calls.close, [{ _fromCast: true }]);
   assert.match(ui, /if \(S\.playing && S\.playing\.castingActive\) return; \/\/ the film is on the TV/, 'the controls do not fade while casting');
   assert.match(cut('function hidePlayerOsdForBack() {', '\nfunction '), /castingActive\) return false;[\s\S]+classList\.add\('hide'\)/, 'Back leaves the cast screen instead of hiding controls that come right back');
+});
+
+test('the next episode takes over from a cast: the TV stops and the old film is forgotten', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const cut = (from, to) => { const a = ui.indexOf(from); assert.ok(a > 0, from); return ui.slice(a, ui.indexOf(to, a)); };
+  const run = (casting) => {
+    const log = [];
+    const old = { sessionId: 's1', castingActive: casting };
+    const S = { playing: old };
+    const names = ['stopActivityHeartbeat', 'canUseNativeVideoPlayer', 'stopWebVideoElement', 'clearPlaybackTimers', 'closeTrackMenu', 'closePlayerGuide',
+      'hideUpNextUi', 'closePlayerEpisodes', 'closePlayerAbout', 'releasePlaybackSession', 'updateNextEpisodeButton', 'updatePlayerControlAvailability'];
+    new Function('S', '$', 'window', 'TriboonTV', '_castCtx', 'saveWatch', 'showCastNote', ...names,
+      `${cut('function stopCastSession() {', '\n// The film is on the TV')}\n${cut('function stopActivePlaybackForReplacement(', '\nwindow.__tvPlaybackIssue')}\nstopActivePlaybackForReplacement();`)(
+      S, () => ({ classList: { remove() {} } }), { TriboonTV: {} }, { castStop: () => log.push('stop') }, null,
+      () => log.push('save ' + !!old.castingActive), (on) => log.push('note ' + on), ...names.map(() => () => false));
+    assert.equal(S.playing, null);
+    return log;
+  };
+  assert.deepEqual(run(true), ['save true', 'stop', 'note false'], 'the TV clock is saved first, then the TV stops');
+  assert.deepEqual(run(false), ['save false'], 'without a cast nothing changes');
 });
 
 test('a title opened by link gives its name to the Resume target too', () => {

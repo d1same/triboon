@@ -1173,3 +1173,26 @@ test('tvOS library filters stay scoped to the active profile and library, page b
   assert.match(detail, /watchRow\(forKey: localItem\.resumeKey\(libId: libId\)\)/);
   assert.match(state, /watchKey: item\.resumeKey\(libId: libId\)/);
 });
+
+test('Apple TV shows the player above a title opened from the Top Shelf', () => {
+  const app = read('clients/apple/Sources/tvOS/TriboonTVApp.swift');
+  const home = read('clients/apple/Sources/tvOS/TVHomeView.swift');
+  const state = read('clients/apple/Sources/tvOS/TVAppState.swift');
+  // That title is its own cover, and the app's player cannot open while it is up.
+  assert.match(home, /fullScreenCover\(item: \$appState\.deepLinkTitle\)[\s\S]{0,160}TVDetailView\(appState: appState, item: linked\)\s*\}\s*\.modifier\(TVPlayerPresentation\(appState: appState, onLinkedTitle: true\)\)/);
+  assert.match(app, /\.modifier\(TVPlayerPresentation\(appState: appState, onLinkedTitle: false\)\)/);
+  assert.match(app, /get: \{ appState\.isPlayerFullScreen && appState\.playerIsOnLinkedTitle == onLinkedTitle \}/);
+  assert.match(app, /isFront, let pending = appState\.pendingPlayback/);
+  // Chosen when the player opens, so a link that arrives during a film does not move it.
+  assert.match(state, /didSet \{[\s\S]{0,160}if isPlayerFullScreen && !oldValue \{ playerIsOnLinkedTitle = deepLinkTitle != nil \}/);
+});
+
+test('Apple TV starts a picked version only after the version list has closed', () => {
+  const detail = read('clients/apple/Sources/tvOS/TVDetailView.swift').replace(/\r\n/g, '\n');
+  assert.match(detail, /\.sheet\(isPresented: \$showSourcesSheet, onDismiss: playPickedSource\)/);
+  assert.match(detail, /if let listedKey \{ pickedSource = \(listedKey, cand\.pickKey\) \}\s+showSourcesSheet = false\s+\} label:/);
+  const play = detail.split('private func playPickedSource()')[1].split('\n    }\n')[0];
+  assert.match(play, /guard let picked = pickedSource else \{ return \}\s+pickedSource = nil/);
+  assert.match(play, /guard picked\.listedKey == activeSourceKey, !isComingSoon else \{ return \}/);
+  assert.strictEqual(play.match(/pickKey: picked\.pickKey/g).length, 2);
+});

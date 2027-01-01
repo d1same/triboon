@@ -30,6 +30,7 @@ import com.google.android.gms.common.images.WebImage;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -50,7 +51,8 @@ final class CastSender {
     private RemoteMediaClient.Callback castCallback;
     private boolean castUnavailable;
     private volatile boolean castHasDevices;
-    private String castPendingJson;
+    private boolean castPending;     // the person is choosing a TV
+    private String castPendingJson;  // what the page wants there; null: whatever this phone plays by then
     private MediaRouter mediaRouter;
     private MediaRouter.Callback castRouteCallback;
     private boolean castDiscovering;
@@ -72,6 +74,7 @@ final class CastSender {
         String url = "";       // what the TV was asked to play
         int load;              // counts requests, so a late answer to an old one is ignored
         boolean loading, playing; // playing: the TV has really shown this film
+        boolean accepted;      // the TV took the newest request; before that, its news is about the last one
     }
 
     CastSender(Activity activity, CastSenderHost host) {
@@ -127,6 +130,10 @@ final class CastSender {
     }
 
     void removeListeners() {
+        // The screen goes away. What the TV plays stays on, but nothing here may touch it any more.
+        ui.removeCallbacksAndMessages(null);
+        detachMediaListeners();
+        film = null;
         if (castContext == null) return;
         try { if (castStateListener != null) castContext.removeCastStateListener(castStateListener); } catch (Throwable ignored) {}
         try { if (castSessionListener != null) castContext.getSessionManager().removeSessionManagerListener(castSessionListener, CastSession.class); } catch (Throwable ignored) {}
@@ -172,15 +179,27 @@ final class CastSender {
     void handleRequest(String json) {
         CastContext ctx = castCtx();
         if (ctx == null) { host.onCastError("Casting is not available on this device"); return; }
-        castPendingJson = (json == null ? "{}" : json);
+        castPending = true;
+        castPendingJson = json;
         CastSession cur = currentCastSession();
-        if (cur != null && cur.isConnected()) {
-            String j = castPendingJson;
-            castPendingJson = null;
-            loadCastMedia(cur, j);
-        } else {
-            showCastRoutePicker();
-        }
+        if (cur != null && cur.isConnected()) startPending(cur);
+        else showCastRoutePicker();
+    }
+
+    // Asked only now: while a TV was being picked, the film may have been closed or changed.
+    private void startPending(CastSession s) {
+        String j = castPendingJson != null ? castPendingJson : host.onCastWanted();
+        castPending = false;
+        castPendingJson = null;
+        if (j == null) endSession(true);
+        else loadCastMedia(s, j);
+    }
+
+    /** The phone closed the film before the TV showed it: the TV must not start it on its own. */
+    void cancelUnstarted() {
+        if (film == null || film.playing) return;
+        film = null;
+        endSession(true);
     }
 
     private void showCastRoutePicker() {
@@ -222,8 +241,8 @@ final class CastSender {
             new Thread(() -> {
                 String number = null;
                 try {
-                    InetAddress a = InetAddress.getByName(houseName);
-                    if (a.isSiteLocalAddress()) number = a.getHostAddress();
+                    for (InetAddress a : InetAddress.getAllByName(houseName))
+                    if (a instanceof Inet4Address && a.isSiteLocalAddress()) { number = a.getHostAddress(); break; }
                 } catch (Throwable ignored) {}
                 final String ip = number;
                 ui.post(() -> {
@@ -257,6 +276,7 @@ final class CastSender {
         f.base = fromHere ? start : 0;
         f.url = url;
         f.loading = true;
+        f.accepted = false;
         MediaMetadata md = new MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE);
         md.putString(MediaMetadata.KEY_TITLE, f.title);
         if (!f.poster.isEmpty()) {
@@ -273,9 +293,9 @@ final class CastSender {
         Log.i(TAG, "Cast load " + (f.stream + 1) + "/" + f.streams.size() + " at " + start + "s");
         try {
             rmc.load(req).setResultCallback(result -> {
-                if (film == f && f.load == load && !result.getStatus().isSuccess()) {
-                    streamFailed(f, load, "answer " + result.getStatus().getStatusCode());
-                }
+                if (film != f || f.load != load) return;
+                if (!result.getStatus().isSuccess()) streamFailed(f, load, "answer " + result.getStatus().getStatusCode());
+                else { f.accepted = true; onTvStatus(); }
             });
         } catch (Throwable t) { streamFailed(f, load, errMsg(t)); return; }
         ui.postDelayed(() -> { if (f.loading) streamFailed(f, load, "no picture in time"); }, LOAD_LIMIT_MS);
@@ -293,11 +313,19 @@ final class CastSender {
 
     private void giveUp(Film f, String msg) {
         if (film != f) return;
-        boolean wasPlaying = f.playing;
-        if (!wasPlaying) film = null; // the page never heard of the TV, so it must not hear "ended"
         host.onCastError(msg);
-        if (!wasPlaying) host.onCastGaveUp();
-        handleStop();
+        if (f.playing) { finish(f); return; }
+        film = null; // the page never heard of the TV, so it must not hear "ended"
+        host.onCastGaveUp();
+        endSession(true);
+    }
+
+    // The film on the TV is over. Told here, not when the session ends: that may have happened already.
+    private void finish(Film f) {
+        if (film != f) return;
+        film = null;
+        host.onCastPayload("{\"connected\":false}");
+        endSession(true);
     }
 
     // Every status from the TV comes through here.
@@ -313,6 +341,8 @@ final class CastSender {
             if (!f.loading && f.playing) { film = null; host.onCastPayload("{\"connected\":false}"); endSession(false); }
             return;
         }
+        // With no film named, this can still be the last word about the stream that just failed.
+        if (on == null && f.loading && !f.accepted) return;
         int state = st.getPlayerState();
         if (state == MediaStatus.PLAYER_STATE_IDLE) {
             int why = st.getIdleReason();
@@ -325,9 +355,9 @@ final class CastSender {
                 if (!CastPlan.filmIsOver(f.at, f.duration)) { pickUpAgain(f); return; }
                 if (f.duration > 0) f.at = f.duration;
                 pushCast("idle", s);
-                handleStop();
+                finish(f);
             } else if (why == MediaStatus.IDLE_REASON_CANCELED) {
-                handleStop(); // stopped with the TV's own remote or by voice
+                finish(f); // stopped with the TV's own remote or by voice
             }
             return;
         }
@@ -395,7 +425,14 @@ final class CastSender {
         ui.postDelayed(() -> { if (film == f && f.load == load) loadOnTv(f); }, SEEK_SETTLE_MS);
     }
 
-    void handleStop() { endSession(true); }
+    // The phone is done with the TV. It knows, so news about the old film must not reach it any more:
+    // that closed the next episode.
+    void handleStop() {
+        film = null;
+        castPending = false;
+        castPendingJson = null;
+        endSession(true);
+    }
 
     private void endSession(boolean stopTv) {
         try { if (castContext != null) castContext.getSessionManager().endCurrentSession(stopTv); } catch (Throwable ignored) {}
@@ -434,7 +471,7 @@ final class CastSender {
 
     private final class CastSessionWatcher implements SessionManagerListener<CastSession> {
         @Override public void onSessionStarted(CastSession s, String id) {
-            if (castPendingJson != null) { String j = castPendingJson; castPendingJson = null; loadCastMedia(s, j); }
+            if (castPending) startPending(s);
             else { attachCastMediaListeners(s.getRemoteMediaClient()); onTvStatus(); }
             host.onCastStateChanged();
         }
@@ -453,7 +490,7 @@ final class CastSender {
             else { host.onCastError("the TV closed the connection"); host.onCastGaveUp(); }
         }
         @Override public void onSessionStarting(CastSession s) {}
-        @Override public void onSessionStartFailed(CastSession s, int error) { castPendingJson = null; host.onCastError("Cast connection failed"); }
+        @Override public void onSessionStartFailed(CastSession s, int error) { castPending = false; castPendingJson = null; host.onCastError("Cast connection failed"); }
         @Override public void onSessionResuming(CastSession s, String id) {}
         @Override public void onSessionResumeFailed(CastSession s, int error) {}
         @Override public void onSessionSuspended(CastSession s, int reason) {}

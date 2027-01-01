@@ -1236,8 +1236,9 @@ body.tv #backdrop .layer.show{animation:none}
 #castNote{position:absolute;left:24px;right:24px;top:42%;transform:translateY(-50%);display:none;flex-direction:column;align-items:center;gap:14px;text-align:center;color:#e6e8ee;font-size:18px;pointer-events:none}
 #castNote svg{width:52px;height:52px;opacity:.8}
 #player.casting #castNote{display:flex}
+#player.casting video{opacity:.12}
 /* These drive the phone's own player; on a cast they would start the film here as well. */
-body.androidApp #player.casting :is(#ccBtn,#audBtn,#srndBtn,#qualBtn,#muteBtn,#fsBtn,#aspectBtn,#statsBtn){display:none!important}
+body.androidApp #player.casting :is(#ccBtn,#audBtn,#srndBtn,#qualBtn,.volWrap,#chGuide,#fsBtn,#aspectBtn,#statsBtn){display:none!important}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
 /* The picture size button is Live TV only, so its choice must never reshape a movie. */
 #player.live.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
@@ -20086,10 +20087,12 @@ function clearPauseIdleExit() {
 function armPauseIdleExit(p = S.playing) {
   clearPauseIdleExit();
   if (!p || !p.item || p.item.type === 'live' || S.view !== 'player') return;
+  if (p.castingActive) return; // paused here because it plays on the TV
   S._pauseIdleT = setTimeout(() => {
     S._pauseIdleT = null;
     const cur = S.playing;
     if (!cur || cur !== p || S.view !== 'player' || (cur.item && cur.item.type === 'live')) return;
+    if (cur.castingActive) return;
     const stillPaused = cur.usingNative ? !!cur.nativePaused : !!( $('video') && $('video').paused );
     if (!stillPaused) return;
     closePlayer();
@@ -20338,6 +20341,7 @@ function armWebRebufferRecovery(v, p) {
 function stopActivePlaybackForReplacement(opts = {}) {
   if (!S.playing) return;
   const leavingSessionId = S.playing.sessionId;
+  const wasCasting = !!S.playing.castingActive;
   saveWatch(true, S.playing._ended ? { watched: true } : {});
   stopActivityHeartbeat();
   // A direct episode handoff swaps the old Exo surface for the next native loading surface in
@@ -20358,6 +20362,7 @@ function stopActivePlaybackForReplacement(opts = {}) {
   S.nextEp = null;
   S.nextEpPrepared = false;
   const stopP = releasePlaybackSession(leavingSessionId);
+  if (wasCasting) { S.playing.castingActive = false; stopCastSession(); showCastNote(false); }
   S.playing = null;
   updateNextEpisodeButton();
   updatePlayerControlAvailability();
@@ -29410,6 +29415,10 @@ function castLoadCurrent() {
     enterCastMode();
   }).catch(() => toast('Cast could not load this title'));
 }
+function stopCastSession() {
+  try { const s = _castCtx && _castCtx.getCurrentSession(); if (s) s.endSession(true); } catch {} // browser Cast SDK
+  try { if (window.TriboonTV && TriboonTV.castStop) TriboonTV.castStop(); } catch {}                // native app bridge
+}
 // The film is on the TV: this screen has no picture of its own, so say where it is playing.
 function showCastNote(on) {
   $('player').classList.toggle('casting', !!on);
@@ -29789,6 +29798,7 @@ window.__tvNativeCastStart = () => {
 window.__tvCast = (o) => {
   const p = S.playing; if (!p) return;
   if (!o || !o.connected) {
+    if (!p.castingActive) return; // about an earlier film: this one plays here
     // Cast session ended: close the player. The heartbeat + this session's final save captured the
     // receiver position, so reopening the title resumes where the TV left off. _fromCast avoids a
     // redundant stop and keeps castingActive set while saveWatch reads the receiver clock.
@@ -29797,6 +29807,7 @@ window.__tvCast = (o) => {
   }
   if (!p.castingActive) {
     p.castingActive = true;
+    clearPauseIdleExit(); // the phone paused for the TV; an hour later that closed the film there
     try { $('video').pause(); } catch {}
     // The phone's own player has just closed and this page was hidden behind it, on the title page.
     // Show the player controls here, or there is no way to pause, skip or stop the TV.

@@ -6139,6 +6139,7 @@ public class MainActivity extends Activity {
                 @Override public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
                     if (listenerPlayer != nativePlayer || listenerPlaybackToken != nativePlaybackToken) return;
                     nativeLastPlayWhenReadyReason = reason;
+                    syncNativePipAutoEnter(); // headphones pulled while loading: no other event follows
                     if ("video".equals(nativeMode) && playWhenReady && nativeVideoStarted) {
                         nativeVideoUnhealthySinceMs = 0L;
                         nativeResumeGraceUntilMs = SystemClock.elapsedRealtime() + NATIVE_VIDEO_RESUME_GRACE_MS;
@@ -11610,6 +11611,7 @@ public class MainActivity extends Activity {
         if (nativeControlShade != null) nativeControlShade.setVisibility(View.GONE);
         if (nativeMetaBar != null) nativeMetaBar.setVisibility(View.GONE);
         nativeSheetReturnFocus = null;
+        if (castSender != null) castSender.cancelUnstarted();
         String mode = nativeMode;
         String posText = nativeSafePosPrecise();
         long dur = nativeDurSeconds();
@@ -11801,6 +11803,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCast && window.__tvCast(" + p + ")", null); });
                 }
                 @Override public void onCastError(String msg) { pushCastError(msg); }
+                @Override public String onCastWanted() { return castRequestJson(); }
                 @Override public double onCastStarting(String device) { return holdFilmForCast(device); }
                 @Override public void onCastMediaLoaded() { closeNativePlayback(false); }
                 @Override public void onCastGaveUp() { resumeFilmAfterCast(); }
@@ -11829,7 +11832,11 @@ public class MainActivity extends Activity {
     private void castCurrentNativeVideo() {
         CastSender cs = ensureCastSender();
         if (cs == null || !cs.isAvailable()) { pushCastError("Casting is not available on this device"); return; }
-        if (nativePlayer == null || !"video".equals(nativeMode)) return;
+        if (castRequestJson() == null) { pushCastError("No stream to cast"); return; }
+        cs.handleRequest(null); // it asks again once a TV is picked; the film may be another one by then
+    }
+    private String castRequestJson() {
+        if (nativePlayer == null || !"video".equals(nativeMode)) return null;
         String url = "";
         try {
             androidx.media3.common.MediaItem mi = nativePlayer.getCurrentMediaItem();
@@ -11842,7 +11849,7 @@ public class MainActivity extends Activity {
                 && CastPlan.pictureIsSafe(picture.sampleMimeType, picture.codecs, picture.height)
                 && CastPlan.lightEnough(nativePlaybackSizeBytes, nativeDurSeconds());
         java.util.List<String> streams = CastPlan.streams(nativeRemuxLink, nativeTranscodeLink, url, safe, castAudioTrack());
-        if (streams.isEmpty()) { pushCastError("No stream to cast"); return; }
+        if (streams.isEmpty()) return null;
         String title = (nativePlaybackTitle != null && !nativePlaybackTitle.trim().isEmpty()) ? nativePlaybackTitle : "Triboon";
         org.json.JSONObject j = new org.json.JSONObject();
         try {
@@ -11853,7 +11860,7 @@ public class MainActivity extends Activity {
             j.put("duration", nativeDurSeconds());
             j.put("contentType", "video/mp4");
         } catch (Throwable ignored) {}
-        handleCastRequest(j.toString());
+        return j.toString();
     }
     // The sound track playing now, counted the server's way; -1 lets the server choose.
     private int castAudioTrack() {
@@ -11886,7 +11893,7 @@ public class MainActivity extends Activity {
     private void handleCastRequest(String json) {
         CastSender cs = ensureCastSender();
         if (cs == null) { pushCastError("Casting is not available on this device"); return; }
-        cs.handleRequest(json);
+        cs.handleRequest(json == null ? "{}" : json);
     }
     private void detachCastMediaListeners() {
         CastSender cs = castSender;
@@ -12967,6 +12974,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    // The same order as in onPause(): save first, then sleep.
+    private void suspendWebAfter(String checkpoint) {
+        final int pauseEpoch = ++webPauseEpoch;
+        final Runnable sleep = () -> {
+            if (pauseEpoch != webPauseEpoch || web == null) return;
+            web.onPause();
+            web.pauseTimers();
+        };
+        web.evaluateJavascript(checkpoint, ignored -> sleep.run());
+        web.postDelayed(sleep, 250L);
+    }
+
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
@@ -13071,21 +13090,22 @@ public class MainActivity extends Activity {
     private void stopPlaybackOffScreen() {
         nativeProgress.removeCallbacksAndMessages(null);
         nativeProgressRunning = false;
+        String checkpoint = "";
         if (nativePlayer != null) {
             if ("video".equals(nativeMode) && !nativePercentResumePending) {
                 rememberNativeVideoPosition();
-                evalJs("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
+                checkpoint = "window.__tvNativeVideoProgress && __tvNativeVideoProgress("
                         + nativeSafePosPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ");"
-                        + "window.__tvPlaybackBackgrounded && window.__tvPlaybackBackgrounded()", null);
+                        + "window.__tvPlaybackBackgrounded && window.__tvPlaybackBackgrounded();";
             }
             if (nativeWantsPause() || nativeHoldWillAutoPlay()) {
                 try { nativeUserPause("playback dismissed"); } catch (Throwable ignored) {}
             }
         }
-        if (web != null && !musicServiceUp && !castActive()) {
-            try { web.onPause(); } catch (Throwable ignored) {}
-            try { web.pauseTimers(); } catch (Throwable ignored) {}
-        }
+        if (web == null) return;
+        // The small window's X comes without a fresh onPause(), so this is the last save: let it start first.
+        if (!musicServiceUp && !castActive()) suspendWebAfter(checkpoint);
+        else if (!checkpoint.isEmpty()) evalJs(checkpoint, null);
     }
 
     private void clearNativePipAutoEnter() {

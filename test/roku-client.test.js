@@ -1496,3 +1496,44 @@ test('Roku HD uses distinct 1080p and 720p TS encodes when a copy cannot play', 
   assert.match(choices, /if not caps\.uhd or needsEncode\s+TriboonAppendLiveCandidate[^\n]+vod=1&noPad=1&transcode=1&height=720&audioSafe=1&fmt=ts" \+ psQ \+ startQ, "hls"\)\s+end if\s+if not needsEncode\s+TriboonAppendLiveCandidate[^\n]+sep \+ "audioSafe=1&fmt=ts"/);
   assert.match(utils, /"height=720"\) > 0 then return "hls-tc-ts-720"/);
 });
+
+test('Roku links wait for the profile, ask for the title, and start a channel when the list arrives', () => {
+  const scene = read('clients/roku/components/MainScene.brs').replace(/\r\n/g, '\n');
+  const part = name => scene.split(new RegExp('^(?:sub|function) ' + name + '\\(', 'm'))[1].split(/^end (?:sub|function)/m)[0];
+  // Handled before the profile is known, a link is lost when Home loads over it.
+  assert.match(part('onDeepLinkArgs'), /if m\.profileReady and m\.authToken <> ""/);
+  for (const name of ['afterUserLoaded', 'completeProfileSelect']) {
+    assert.match(part(name), /loadTab\("home"\)\s+m\.profileReady = true\s+handlePendingDeepLink\(\)/);
+  }
+  assert.match(part('clearUserSessionCaches'), /m\.profileReady = false[\s\S]+cancelApiTask\("link_title"\)\s+m\.watchPlaces = \{\}/);
+  // The link has no name in it, and releases are found by name.
+  const link = part('handlePendingDeepLink');
+  assert.doesNotMatch(link, /startCatalogPlayback/);
+  assert.match(link, /apiRequest\("link_title", "GET", "\/api\/tmdb\/" \+ mType/);
+  const play = part('playLinkedTitle');
+  assert.match(play, /if m\.pendingTasks\.DoesExist\("home_watch"\) then return\s+m\.linkedTitle = invalid\s+if lt\.playSeq <> m\.playSeq then return/);
+  assert.match(play, /startCatalogPlayback\(title, lt\.mediaType, yearVal, lt\.tmdbId, lt\.season, lt\.episode, lt\.key, savedPlaceSec\(lt\.key\), meta, dispTitle\)/);
+  assert.match(part('handleHomeRowResponse'), /if tag = "home_watch" then playLinkedTitle\(\)\n[\s\S]*if m\.activeTab <> "home" then return/);
+  // Opening Live TV empties the channel list first.
+  assert.match(link, /loadTab\("livetv"\)[\s\S]{0,150}m\.linkedChannel = chQuery/);
+  assert.match(part('handleIptvChannels'), /wanted = m\.linkedChannel\s+m\.linkedChannel = ""[\s\S]+tuneLiveChannel\(/);
+  assert.match(part('loadTab'), /m\.linkedTitle = invalid\s+m\.linkedChannel = ""/);
+});
+
+test('Roku title pages continue from the saved place and can start from the beginning', () => {
+  const scene = read('clients/roku/components/MainScene.brs').replace(/\r\n/g, '\n');
+  const part = name => scene.split(new RegExp('^(?:sub|function) ' + name + '\\(', 'm'))[1].split(/^end (?:sub|function)/m)[0];
+  assert.match(part('rememberWatchPlace'), /isWatched or posSec <= 30 or \(durSec > 60 and posSec \/ durSec >= 0\.94\)\s+m\.watchPlaces\.Delete\(wk\)/);
+  assert.match(part('savedPlaceSec'), /m\.watchedMap\.DoesExist\(wk\) or not m\.watchPlaces\.DoesExist\(wk\) then return 0/);
+  assert.match(part('titleStartSec'), /if m\.startOver then return 0\s+return savedPlaceSec\(wk\)/);
+  // Every Play on a title page: show, local film, catalog title, and both kinds of episode.
+  assert.strictEqual(part('onDetailButtonIdx').match(/titleStartSec\(key\)/g).length, 3);
+  assert.strictEqual(part('playEpisodeNodeAt').match(/titleStartSec\(key\)/g).length, 2);
+  // An unknown length must not make a place look finished.
+  assert.match(part('saveWatchProgress'), /if not durReliable then knownDur = 0\s+rememberWatchPlace\(m\.playContext\.watchKey, playPos, knownDur, isWatched\)/);
+  assert.match(part('applyLocalWatchState'), /^[^\n]+\s+m\.watchPlaces\.Delete\(wk\)/);
+  assert.match(part('toggleSeasonWatched'), /m\.watchPlaces\.Delete\(epKey\)/);
+  assert.match(part('stopPlayerAndReturn'), /showView\("detail"\)\s+refreshDetailActionBar\(\)/);
+  assert.match(part('refreshDetailActionBar'), /acts\[0\]\.hint = "Resume at " \+ formatClockSec\(placeSec\)/);
+  assert.match(part('onActionMenuSelected'), /m\.startOver = true\s+if item\.epIdx <> invalid then playEpisodeNodeAt\(item\.rowIdx, item\.epIdx\) else onDetailButtonIdx\(0\)\s+m\.startOver = false/);
+});

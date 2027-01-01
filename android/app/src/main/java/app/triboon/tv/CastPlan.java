@@ -50,8 +50,13 @@ final class CastPlan {
         List<String> out = new ArrayList<>();
         add(out, pictureSafe ? remux : transcode);
         add(out, pictureSafe ? transcode : remux);
-        // A server without ffmpeg can only send the file. Some MP4 files do play as they are.
-        if (out.isEmpty()) add(out, playingUrl);
+        if (!out.isEmpty()) return out;
+        // Only the link this phone plays is known. If it is a converted stream, its own start minute has
+        // to go, or every skip on the TV would land there again.
+        if (startsAnywhere(playingUrl)) {
+            String bare = playingUrl.replaceAll("&(?:start|audioSafe)=[^&]*", "").replaceAll("[?](?:start|audioSafe)=[^&]*&", "?");
+            add(out, forTv(bare) + "&audioSafe=1");
+        } else add(out, playingUrl); // a server without ffmpeg can only send the file; some MP4s do play
         return out;
     }
 

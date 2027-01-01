@@ -258,6 +258,7 @@ struct TVHomeView: View {
                 NavigationStack {
                     TVDetailView(appState: appState, item: linked)
                 }
+                .modifier(TVPlayerPresentation(appState: appState, onLinkedTitle: true))
             }
             .overlay {
                 if showScreensaver {

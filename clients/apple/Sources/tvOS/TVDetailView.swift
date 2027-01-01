@@ -21,6 +21,9 @@ struct TVDetailView: View {
     @State private var catalogSources = CatalogSources()
     @State private var seasonRequestID = UUID()
     @State private var showSourcesSheet = false
+    /// The version picked in the list. It starts once the list has closed: the player cannot open
+    /// while the list is still on screen, and a fast server answers before that.
+    @State private var pickedSource: (listedKey: String, pickKey: String?)?
     @State private var seasonTask: Task<Void, Never>?
     @State private var prepareTask: Task<Void, Never>?
     @FocusState private var playFocused: Bool
@@ -60,6 +63,33 @@ struct TVDetailView: View {
         if !shown.isTV { return "\(prefix):movie" }
         guard let season, let episode else { return nil }
         return "\(prefix):s\(season)e\(episode)"
+    }
+
+    private func playPickedSource() {
+        guard let picked = pickedSource else { return }
+        pickedSource = nil
+        Task {
+            guard picked.listedKey == activeSourceKey, !isComingSoon else { return }
+            if shown.isTV {
+                guard let ep = activeTVTargetEpisode else { return }
+                await appState.playCatalogEpisode(
+                    show: shown,
+                    season: selectedSeason,
+                    episode: ep,
+                    seasonEpisodes: episodes,
+                    resumeAt: tvTargetResumeRow?.position ?? 0,
+                    startFraction: tvTargetResumeRow?.resumeFraction ?? 0,
+                    pickKey: picked.pickKey
+                )
+            } else {
+                await appState.playCatalogMovie(
+                    shown,
+                    resumeAt: movieResumeRow?.position ?? 0,
+                    startFraction: movieResumeRow?.resumeFraction ?? 0,
+                    pickKey: picked.pickKey
+                )
+            }
+        }
     }
 
     private var activeSourceKey: String? {
@@ -287,7 +317,7 @@ struct TVDetailView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $showSourcesSheet) {
+        .sheet(isPresented: $showSourcesSheet, onDismiss: playPickedSource) {
             sourcesPickerSheet
                 .task(id: activeSourceKey) {
                     guard sources.isEmpty, !isLoadingSources, !isComingSoon else { return }
@@ -901,29 +931,8 @@ struct TVDetailView: View {
                         ForEach(sources) { cand in
                             let listedKey = activeSourceKey
                             Button {
+                                if let listedKey { pickedSource = (listedKey, cand.pickKey) }
                                 showSourcesSheet = false
-                                Task {
-                                    guard let listedKey, listedKey == activeSourceKey, !isComingSoon else { return }
-                                    if shown.isTV {
-                                        guard let ep = activeTVTargetEpisode else { return }
-                                        await appState.playCatalogEpisode(
-                                            show: shown,
-                                            season: selectedSeason,
-                                            episode: ep,
-                                            seasonEpisodes: episodes,
-                                            resumeAt: tvTargetResumeRow?.position ?? 0,
-                                            startFraction: tvTargetResumeRow?.resumeFraction ?? 0,
-                                            pickKey: cand.pickKey
-                                        )
-                                    } else {
-                                        await appState.playCatalogMovie(
-                                            shown,
-                                            resumeAt: movieResumeRow?.position ?? 0,
-                                            startFraction: movieResumeRow?.resumeFraction ?? 0,
-                                            pickKey: cand.pickKey
-                                        )
-                                    }
-                                }
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(cand.name)

@@ -139,6 +139,10 @@ sub init()
     m.watchedMap = {}
     m.watchedShowIds = {}
     m.watchedItems = []
+    m.watchPlaces = {}
+    m.lastPlaceKey = ""
+    m.lastPlaceClock = CreateObject("roTimespan")
+    m.startOver = false
     m.localArtByKey = {}
 
     bindNodes()
@@ -395,6 +399,9 @@ sub bindNodes()
     m.rfiEmail = ""
     m.dialogBeaconOpen = false
     m.pendingDeepLink = invalid
+    m.profileReady = false
+    m.linkedTitle = invalid
+    m.linkedChannel = ""
 end sub
 
 sub setupControls()
@@ -1485,7 +1492,8 @@ sub onDeepLinkArgs(event as Object)
         mediaType: ""
     }
     if args.mediaType <> invalid then m.pendingDeepLink.mediaType = LCase(args.mediaType.ToStr())
-    if m.authToken <> "" and (m.activeView = "browse" or m.activeView = "detail" or m.activeView = "player")
+    ' The browse screen shows before the sign-in and profile are known. A link handled that early is lost when Home loads.
+    if m.profileReady and m.authToken <> "" and (m.activeView = "browse" or m.activeView = "detail" or m.activeView = "player")
         handlePendingDeepLink()
     end if
 end sub
@@ -1494,6 +1502,9 @@ sub handlePendingDeepLink()
     if m.pendingDeepLink = invalid then return
     dl = m.pendingDeepLink
     m.pendingDeepLink = invalid
+    m.linkedTitle = invalid
+    m.linkedChannel = ""
+    cancelApiTask("link_title")
     rawCid = dl.contentId.Trim()
     if Left(LCase(rawCid), 7) = "search:"
         qStr = Mid(rawCid, 8).Trim()
@@ -1509,18 +1520,8 @@ sub handlePendingDeepLink()
         if chQuery <> ""
             showView("browse")
             loadTab("livetv")
-            if m.liveAllChannels <> invalid and m.liveAllChannels.Count() > 0
-                for each ch in m.liveAllChannels
-                    if ch <> invalid and ch.name <> invalid and Instr(1, LCase(ch.name.ToStr()), chQuery) > 0
-                        chIdx = 0
-                        if ch.idx <> invalid then chIdx = Int(Val(ch.idx.ToStr()))
-                        chId = ""
-                        if ch.id <> invalid then chId = ch.id.ToStr()
-                        tuneLiveChannel(chIdx, chId, ch.name.ToStr())
-                        return
-                    end if
-                end for
-            end if
+            ' Opening the tab empties the channel list, so the channel starts when the list arrives.
+            m.linkedChannel = chQuery
             return
         end if
     end if
@@ -1550,9 +1551,57 @@ sub handlePendingDeepLink()
             episodeNum = 1
             key = key + ":s1e1"
         end if
-        meta = { title: "Triboon", type: mType, tmdbId: Int(cid) }
-        startCatalogPlayback("Triboon", mType, invalid, Int(cid), seasonNum, episodeNum, key, 0, meta)
+        ' The link only carries a number. Releases are found by name, so ask for the title first.
+        m.linkedTitle = { key: key, mediaType: mType, tmdbId: Int(cid), season: seasonNum, episode: episodeNum, data: invalid, playSeq: m.playSeq }
+        if m.activeView = "browse" then m.browseStatus.text = "Opening title..."
+        apiRequest("link_title", "GET", "/api/tmdb/" + mType + "/" + Int(cid).ToStr(), invalid, true, 12)
     end if
+end sub
+
+sub handleLinkedTitle(res as Object)
+    if m.linkedTitle = invalid then return
+    if not res.ok or type(res.data) <> "roAssociativeArray"
+        m.linkedTitle = invalid
+        if m.activeView = "browse" then m.browseStatus.text = "Could not open that title. Try searching for it."
+        return
+    end if
+    m.linkedTitle.data = res.data
+    playLinkedTitle()
+end sub
+
+sub playLinkedTitle()
+    lt = m.linkedTitle
+    if lt = invalid or lt.data = invalid then return
+    ' The saved place comes with the watch history that loads with Home.
+    if m.pendingTasks.DoesExist("home_watch") then return
+    m.linkedTitle = invalid
+    if lt.playSeq <> m.playSeq then return
+    d = lt.data
+    title = ""
+    dateStr = ""
+    if lt.mediaType = "tv"
+        if d.name <> invalid then title = d.name.ToStr()
+        if d.first_air_date <> invalid then dateStr = d.first_air_date.ToStr()
+    else
+        if d.title <> invalid then title = d.title.ToStr()
+        if d.release_date <> invalid then dateStr = d.release_date.ToStr()
+    end if
+    if title = ""
+        if m.activeView = "browse" then m.browseStatus.text = "Could not open that title. Try searching for it."
+        return
+    end if
+    yearVal = Int(Val(Left(dateStr, 4)))
+    meta = { title: title, type: lt.mediaType, tmdbId: lt.tmdbId, year: yearVal }
+    if d.poster_path <> invalid then meta.poster = d.poster_path.ToStr()
+    if d.backdrop_path <> invalid then meta.backdrop = d.backdrop_path.ToStr()
+    if d.overview <> invalid then meta.overview = d.overview.ToStr()
+    dispTitle = title
+    if lt.season <> invalid
+        meta.season = lt.season
+        meta.episode = lt.episode
+        dispTitle = title + " S" + lt.season.ToStr() + "E" + lt.episode.ToStr()
+    end if
+    startCatalogPlayback(title, lt.mediaType, yearVal, lt.tmdbId, lt.season, lt.episode, lt.key, savedPlaceSec(lt.key), meta, dispTitle)
 end sub
 
 sub markListSelectionGuard()
@@ -1766,6 +1815,11 @@ sub clearUserSessionCaches()
     m.watchedShowIds = {}
     m.watchedItems = []
     m.watchlistMap = {}
+    m.profileReady = false
+    m.linkedTitle = invalid
+    m.linkedChannel = ""
+    cancelApiTask("link_title")
+    m.watchPlaces = {}
     cancelApiTask("profile_prefs")
     cancelApiTask("iptv_fav")
     clearLiveGuide()
@@ -1874,6 +1928,8 @@ sub onApiResponse(event as Object)
         handleComingSoonSave(tag, res)
     else if tag = "save_profile_prefs" or tag = "save_profile_prefs_live_recent"
         ' Persisted remotely to /api/me/prefs; local registry already updated.
+    else if tag = "link_title"
+        handleLinkedTitle(res)
     else if tag = "home_watch_local_art"
         handleWatchArtLookup(res)
     else if tag = "home_watchlist"
@@ -2300,6 +2356,7 @@ sub afterUserLoaded()
     showView("browse")
     fetchProfilePrefs()
     loadTab("home")
+    m.profileReady = true
     handlePendingDeepLink()
 end sub
 
@@ -2367,6 +2424,7 @@ sub completeProfileSelect(p as Object)
     showView("browse")
     fetchProfilePrefs()
     loadTab("home")
+    m.profileReady = true
     handlePendingDeepLink()
 end sub
 
@@ -2497,6 +2555,8 @@ end sub
 
 sub loadTab(tabKey as String)
     cancelTabTasks()
+    m.linkedTitle = invalid
+    m.linkedChannel = ""
     m.watchlistRows = invalid
     m.watchlistView = []
     m.filterBtnIdx = 0
@@ -2737,7 +2797,33 @@ sub handleHomeLibrariesList(res as Object)
     end for
 end sub
 
+' Saved places by watch key, so a title page can continue where the viewer stopped.
+sub rememberWatchPlace(wk as String, posSec as Float, durSec as Float, isWatched as Boolean)
+    if wk = "" then return
+    if isWatched or posSec <= 30 or (durSec > 60 and posSec / durSec >= 0.94)
+        m.watchPlaces.Delete(wk)
+    else
+        m.watchPlaces[wk] = Int(posSec)
+    end if
+end sub
+
+' Where Play on a title page starts: the saved place, or 0 for "Start from Beginning".
+function titleStartSec(wk as String) as Integer
+    if m.startOver then return 0
+    return savedPlaceSec(wk)
+end function
+
+function savedPlaceSec(wk as String) as Integer
+    if wk = "" or m.watchedMap.DoesExist(wk) or not m.watchPlaces.DoesExist(wk) then return 0
+    return m.watchPlaces[wk]
+end function
+
 sub ingestWatchRows(watchRows as Object)
+    ' A list asked for just as a film stopped can still hold the place from before.
+    justSaved = (m.lastPlaceKey <> "" and m.lastPlaceClock.TotalSeconds() < 10)
+    lastPlace = 0
+    if justSaved then lastPlace = savedPlaceSec(m.lastPlaceKey)
+    m.watchPlaces = {}
     m.watchedMap = {}
     m.watchedShowIds = {}
     m.watchedItems = []
@@ -2754,8 +2840,18 @@ sub ingestWatchRows(watchRows as Object)
                     m.watchedShowIds["tmdb:tv:" + parts[2]] = true
                 end if
             end if
+        else
+            playPos = 0.0
+            playDur = 0.0
+            if w.position <> invalid then playPos = Val(w.position.ToStr())
+            if w.duration <> invalid then playDur = Val(w.duration.ToStr())
+            rememberWatchPlace(wk, playPos, playDur, false)
         end if
     end for
+    if justSaved
+        m.watchPlaces.Delete(m.lastPlaceKey)
+        if lastPlace > 0 then m.watchPlaces[m.lastPlaceKey] = lastPlace
+    end if
 end sub
 
 function isTmdbWatched(mType as String, tmdbId as Integer) as Boolean
@@ -2769,7 +2865,9 @@ end function
 sub handleHomeRowResponse(tag as String, res as Object)
     if tag = "home_watch" and res.ok and res.data <> invalid and type(res.data) = "roArray"
         ingestWatchRows(res.data)
+        if m.activeView = "detail" and m.detailContext <> invalid then refreshDetailActionBar()
     end if
+    if tag = "home_watch" then playLinkedTitle()
     if m.activeTab <> "home" then return
     if res.ok and res.data <> invalid
         m.homeRowsCache[tag] = res.data
@@ -4567,6 +4665,19 @@ sub handleIptvChannels(res as Object)
     end for
     m.liveSearchQuery = ""
     rebuildLiveGuideGroups(0, true)
+    wanted = m.linkedChannel
+    m.linkedChannel = ""
+    if wanted = "" or m.activeView <> "browse" then return
+    for each ch in m.liveAllChannels
+        if ch <> invalid and ch.name <> invalid and Instr(1, LCase(ch.name.ToStr()), wanted) > 0
+            chIdx = 0
+            if ch.idx <> invalid then chIdx = Int(Val(ch.idx.ToStr()))
+            chId = ""
+            if ch.id <> invalid then chId = ch.id.ToStr()
+            tuneLiveChannel(chIdx, chId, ch.name.ToStr())
+            return
+        end if
+    end for
 end sub
 
 sub rebuildLiveGuideGroups(selectIdx as Integer, focusGuide as Boolean)
@@ -6066,6 +6177,27 @@ function isCurrentDetailWatched() as Boolean
     return false
 end function
 
+' The watch key that Play on this title page starts.
+function detailPlayKey() as String
+    dc = m.detailContext
+    if dc = invalid then return ""
+    if dc.kind = "tmdb"
+        if dc.mediaType <> "tv" then return "tmdb:" + dc.mediaType + ":" + dc.tmdbId.ToStr()
+        sNum = 1
+        if dc.activeSeason <> invalid and dc.activeSeason >= 1 then sNum = Int(Val(dc.activeSeason.ToStr()))
+        return "tmdb:tv:" + dc.tmdbId.ToStr() + ":s" + sNum.ToStr() + "e1"
+    else if dc.kind = "local_show"
+        ep = dc.firstEp
+        if ep = invalid then return ""
+        if ep.watchKey <> invalid and ep.watchKey.ToStr() <> "" then return ep.watchKey.ToStr()
+        if ep.idx <> invalid then return "local:" + dc.libId + ":" + Int(Val(ep.idx.ToStr())).ToStr()
+    else if dc.kind = "local_movie"
+        if dc.watchKey <> invalid and dc.watchKey.ToStr() <> "" then return dc.watchKey.ToStr()
+        return "local:" + dc.libId + ":" + dc.localIdx.ToStr()
+    end if
+    return ""
+end function
+
 sub refreshDetailActionBar()
     if m.detailContext = invalid then return
     acts = []
@@ -6121,10 +6253,13 @@ sub refreshDetailActionBar()
         acts.Push({ id: "watchlist", kind: "icon", icon: "pkg:/images/ui/ic-bookmark.png", hint: wlHint, active: inWl })
         acts.Push({ id: "watched", kind: "icon", icon: "pkg:/images/ui/ic-check.png", hint: wHint, active: isWatched })
     end if
+    placeSec = savedPlaceSec(detailPlayKey())
+    if placeSec > 0 and acts.Count() > 0
+        if Left(acts[0].label, 5) = "Play " then acts[0].label = "Resume" + Mid(acts[0].label, 5) else acts[0].label = "Resume"
+        acts[0].hint = "Resume at " + formatClockSec(placeSec) + "  •  * Start from Beginning & More"
+    end if
     if m.detailContext.kind = "tmdb"
-        playKey = "tmdb:" + m.detailContext.mediaType + ":" + m.detailContext.tmdbId.ToStr()
-        if m.detailContext.mediaType = "tv" then playKey = playKey + ":s" + sNum.ToStr() + "e1"
-        if detailIsUnreleased(playKey)
+        if detailIsUnreleased(detailPlayKey())
             acts[0].label = "Coming Soon"
             acts[0].hint = "Not available to stream yet."
         end if
@@ -7147,7 +7282,7 @@ sub onDetailButtonIdx(idx as Integer)
         }
         if ep.s <> invalid then meta.season = Int(Val(ep.s.ToStr()))
         if ep.e <> invalid then meta.episode = Int(Val(ep.e.ToStr()))
-        startLocalPlayback(m.detailContext.libId, epIdx, epTitle, key, 0, meta)
+        startLocalPlayback(m.detailContext.libId, epIdx, epTitle, key, titleStartSec(key), meta)
         if m.playContext <> invalid then m.playContext.episodeIndex = 0
         return
     end if
@@ -7165,7 +7300,7 @@ sub onDetailButtonIdx(idx as Integer)
             backdrop: m.detailContext.backdropUrl,
             overview: m.detailContext.overview
         }
-        startLocalPlayback(m.detailContext.libId, m.detailContext.localIdx, m.detailContext.title, key, 0, meta)
+        startLocalPlayback(m.detailContext.libId, m.detailContext.localIdx, m.detailContext.title, key, titleStartSec(key), meta)
         return
     end if
 
@@ -7195,7 +7330,7 @@ sub onDetailButtonIdx(idx as Integer)
         end if
         if seasonNum <> invalid then meta.season = seasonNum
         if episodeNum <> invalid then meta.episode = episodeNum
-        startCatalogPlayback(m.detailContext.title, m.detailContext.mediaType, m.detailContext.year, m.detailContext.tmdbId, seasonNum, episodeNum, key, 0, meta)
+        startCatalogPlayback(m.detailContext.title, m.detailContext.mediaType, m.detailContext.year, m.detailContext.tmdbId, seasonNum, episodeNum, key, titleStartSec(key), meta)
         if m.detailContext.mediaType = "tv" and m.playContext <> invalid then m.playContext.episodeIndex = 0
     end if
 end sub
@@ -7226,7 +7361,7 @@ sub playEpisodeNodeAt(rowIdx as Integer, epIdx as Integer)
             backdrop: ep.HDPosterUrl,
             overview: m.detailContext.overview
         }
-        startLocalPlayback(ep.libId, ep.localIdx, rawEpTitle, key, 0, meta)
+        startLocalPlayback(ep.libId, ep.localIdx, rawEpTitle, key, titleStartSec(key), meta)
         if m.playContext <> invalid
             m.playContext.episodeRowIndex = rowIdx
             m.playContext.episodeIndex = epIdx
@@ -7251,7 +7386,7 @@ sub playEpisodeNodeAt(rowIdx as Integer, epIdx as Integer)
             meta.backdrop = m.detailContext.backdropPath
         end if
         dispTitle = m.detailContext.title + " S" + seaNum.ToStr() + "E" + epNum.ToStr()
-        startCatalogPlayback(m.detailContext.title, "tv", m.detailContext.year, m.detailContext.tmdbId, seaNum, epNum, key, 0, meta, dispTitle)
+        startCatalogPlayback(m.detailContext.title, "tv", m.detailContext.year, m.detailContext.tmdbId, seaNum, epNum, key, titleStartSec(key), meta, dispTitle)
         if m.playContext <> invalid
             m.playContext.episodeRowIndex = rowIdx
             m.playContext.episodeIndex = epIdx
@@ -9322,6 +9457,11 @@ sub saveWatchProgress(finished as Boolean)
     if finished
         m.watchedMap[m.playContext.watchKey] = true
     end if
+    knownDur = playDur
+    if not durReliable then knownDur = 0
+    rememberWatchPlace(m.playContext.watchKey, playPos, knownDur, isWatched)
+    m.lastPlaceKey = m.playContext.watchKey
+    m.lastPlaceClock.Mark()
     apiRequest("watch_save_" + wSeq.ToStr(), "POST", "/api/watch", payload, true, 10)
 end sub
 
@@ -9358,6 +9498,7 @@ sub stopPlayerAndReturn()
         showView("browse")
     else if m.detailContext <> invalid
         showView("detail")
+        refreshDetailActionBar()
     else
         showView("browse")
         if m.activeTab = "home"
@@ -9606,6 +9747,10 @@ sub openContextOptionsMenu()
                 if epNd <> invalid and epNd.HasField("episodeNum") then sourceEpisodeIndex = m.episodeRows.rowItemFocused[1]
                 if epNd <> invalid and epNd.HasField("watchKey") and epNd.watchKey <> invalid and epNd.watchKey.ToStr() <> ""
                     epKey = epNd.watchKey.ToStr()
+                    if savedPlaceSec(epKey) > 0
+                        btns.Push("Start Episode from Beginning")
+                        acts.Push({ act: "start_over", rowIdx: m.episodeRows.rowItemFocused[0], epIdx: m.episodeRows.rowItemFocused[1] })
+                    end if
                     epW = m.watchedMap.DoesExist(epKey)
                     epLbl = "Mark Episode as Watched"
                     if epW then epLbl = "Mark Episode as Unwatched"
@@ -9660,6 +9805,11 @@ sub openContextOptionsMenu()
                     acts.Push({ act: "toggle_season_watched", watched: not allW, rowIdx: rIdx })
                 end if
             end if
+        end if
+        onEpisode = (m.episodeRows <> invalid and m.episodeRows.isInFocusChain())
+        if not onEpisode and savedPlaceSec(detailPlayKey()) > 0
+            btns.Unshift("Start from Beginning")
+            acts.Unshift({ act: "start_over" })
         end if
         if m.detailContext.kind = "tmdb"
             btns.Push("Choose Source / Release...")
@@ -9742,6 +9892,10 @@ sub onActionMenuSelected()
         if item.kind = "type" then m.watchlistType = item.value else m.watchlistSort = item.value
         updateBrowseFilterBarVisuals(false)
         renderWatchlistGrid()
+    else if item.act = "start_over"
+        m.startOver = true
+        if item.epIdx <> invalid then playEpisodeNodeAt(item.rowIdx, item.epIdx) else onDetailButtonIdx(0)
+        m.startOver = false
     else if item.act = "pick_source"
         openSourcesPicker(item.episodeIndex)
     else if item.act = "open_genre"
@@ -9839,6 +9993,7 @@ function watchKeyForBrowseNode(nd as Object) as String
 end function
 
 sub applyLocalWatchState(wk as String, newWatched as Boolean, meta as Object)
+    m.watchPlaces.Delete(wk)
     if newWatched
         m.watchedMap[wk] = true
         if Left(wk, 8) = "tmdb:tv:"
@@ -9931,6 +10086,7 @@ sub toggleSeasonWatched(rowIdx as Integer, newWatched as Boolean)
         if epNd.HasField("seasonNum") and epNd.seasonNum <> invalid then meta.season = epNd.seasonNum
         if epNd.HasField("episodeNum") and epNd.episodeNum <> invalid then meta.episode = epNd.episodeNum
         if m.detailContext.posterPath <> invalid and m.detailContext.posterPath <> "" then meta.poster = m.detailContext.posterPath
+        m.watchPlaces.Delete(epKey)
         if newWatched
             m.watchedMap[epKey] = true
         else

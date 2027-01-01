@@ -209,7 +209,13 @@ final class TVAppState: ObservableObject {
 
     @Published var activePlayback: TriboonPlaybackRequest?
     @Published var activePlaybackContext: TVActivePlaybackContext?
-    @Published var isPlayerFullScreen = false
+    @Published var isPlayerFullScreen = false {
+        didSet {
+            // Decided once per opening: a link that arrives during a film must not move the player.
+            if isPlayerFullScreen && !oldValue { playerIsOnLinkedTitle = deepLinkTitle != nil }
+        }
+    }
+    @Published private(set) var playerIsOnLinkedTitle = false
     @Published var isLivePiP = false
     @Published var pendingPlayback: TVPendingPlayback?
     @Published var isStartingPlayback = false

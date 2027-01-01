@@ -23,4 +23,5 @@ final class CastSender {
     }
     void handleControl(String action) {}
     void handleStop() {}
+    void cancelUnstarted() {}
 }

@@ -8,6 +8,7 @@ import org.junit.Test;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 public class CastPlanTest {
     private static final String R = "http://10.0.0.5:7777/api/remux/m1?t=x";
@@ -76,5 +77,11 @@ public class CastPlanTest {
         assertFalse(CastPlan.houseNameOnly("media.example.com"));
         assertFalse(CastPlan.houseNameOnly("[fd00::1]"));
         assertFalse(CastPlan.houseNameOnly(""));
+    }
+
+    @Test public void aLoneConvertedLinkLosesItsOwnStartMinute() {
+        List<String> one = CastPlan.streams("", "", "http://10.0.0.5:7777/api/remux/m1?t=x&ps=ab&audio=1&start=300&audioSafe=1", false, 1);
+        assertEquals(1, one.size());
+        assertEquals("http://10.0.0.5:7777/api/remux/m1?t=x&ps=ab-tv&audio=1&audioSafe=1&start=450", CastPlan.at(one.get(0), 450));
     }
 }
