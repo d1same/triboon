@@ -249,8 +249,9 @@ final class CastSender {
             new Thread(() -> {
                 String number = null;
                 try {
-                    for (InetAddress a : InetAddress.getAllByName(houseName))
-                    if (a instanceof Inet4Address && a.isSiteLocalAddress()) { number = a.getHostAddress(); break; }
+                    for (InetAddress a : InetAddress.getAllByName(houseName)) {
+                        if (a instanceof Inet4Address && a.isSiteLocalAddress()) { number = a.getHostAddress(); break; }
+                    }
                 } catch (Throwable ignored) {}
                 final String ip = number;
                 ui.post(() -> {

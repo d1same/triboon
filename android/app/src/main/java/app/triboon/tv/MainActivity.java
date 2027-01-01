@@ -13038,6 +13038,7 @@ public class MainActivity extends Activity {
         return nativeWantsPause() || nativeHoldWillAutoPlay();
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
     private PictureInPictureParams.Builder nativePipParams() {
         PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
                 .setAspectRatio(new Rational(16, 9));
@@ -13070,7 +13071,7 @@ public class MainActivity extends Activity {
             syncNativePipAutoEnter();
             return nativePipAutoEnterOn;
         }
-        if (!nativePipUseful()) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !nativePipUseful()) return false;
         try {
             return enterPictureInPictureMode(nativePipParams().build());
         } catch (Exception ignored) {
