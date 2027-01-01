@@ -1885,7 +1885,7 @@ sub onApiResponse(event as Object)
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
     profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag or Left(tag, 17) = "save_coming_soon_"
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "me" or tag = "link_title" or isServerCheckTag(tag) or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "me" or isServerCheckTag(tag) or tag = "link_title" or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
     end if

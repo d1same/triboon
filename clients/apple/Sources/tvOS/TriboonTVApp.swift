@@ -70,7 +70,7 @@ struct TVPlayerPresentation: ViewModifier {
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color(red: 232 / 255, green: 107 / 255, blue: 116 / 255).opacity(0.32), lineWidth: 1))
                     .padding(.bottom, 44)
                     .transition(.opacity)
-                } else if isFront, appState.isConnectionLost, appState.isSessionReady, appState.connectionStatus == nil {
+                } else if appState.isConnectionLost, isFront, appState.isSessionReady, appState.connectionStatus == nil {
                     // Nothing to press: the remote stays with the page.
                     HStack(spacing: 14) {
                         Circle()
