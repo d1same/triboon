@@ -35,6 +35,7 @@ struct TVPlayerPresentation: ViewModifier {
                 if !appState.isLivePiP && !appState.isPlayerFullScreen && appState.activePlayback != nil {
                     appState.stopPlayback()
                 }
+                appState.playerDidClose()
             }) {
                 TVPlaybackSurface(appState: appState)
             }

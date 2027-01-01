@@ -20626,6 +20626,8 @@ function setVideoSleep(min) {
     if (!p || S.view !== 'player') return;
     if (p.item && p.item.type === 'live') {
       closePlayer();
+    } else if (p.castingActive) {
+      if (!p.castPaused) togglePlay();
     } else if (p.usingNative && window.TriboonTV && typeof window.TriboonTV.pauseVideo === 'function') {
       try { window.TriboonTV.pauseVideo(); } catch {}
     } else {
@@ -24825,7 +24827,7 @@ function noNextEpisodeReason(it) {
 // method an older shell does not have.
 function refuseNextOnNativeShell(message) {
   const p = S.playing;
-  if (!p || !p.usingNative || S.view !== 'player') return false;
+  if (!p || !p.usingNative || p.castingActive || S.view !== 'player') return false; // casting: the phone's own player is closed
   const bridge = window.TriboonTV;
   if (!bridge || typeof bridge.nativeNextRefused !== 'function') return false;
   try { bridge.nativeNextRefused(String(message), String(Number(p.playbackToken) || 0)); return true; } catch { return false; }

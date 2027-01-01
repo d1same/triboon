@@ -12624,6 +12624,9 @@ public class MainActivity extends Activity {
             else if (nativeAboutOpen) hideNativeTitleInfo();
             else if (nativeEpisodeStripOpen) closeNativeEpisodeStrip();
             else if (!dismissNativeChromeForBack()) closeNativePlayback(true);
+            // Android 13 and later can send the same press twice, and closing takes longer than the guard above.
+            // The late copy went to the page: it left the chosen Live TV category for the first one.
+            lastSystemBackAt = SystemClock.uptimeMillis();
             return;
         }
 
@@ -12977,10 +12980,14 @@ public class MainActivity extends Activity {
     // The same order as in onPause(): save first, then sleep.
     private void suspendWebAfter(String checkpoint) {
         final int pauseEpoch = ++webPauseEpoch;
-        final Runnable sleep = () -> {
-            if (pauseEpoch != webPauseEpoch || web == null) return;
-            web.onPause();
-            web.pauseTimers();
+        final Runnable sleep = new Runnable() {
+            private boolean done;
+            @Override public void run() {
+                if (done || pauseEpoch != webPauseEpoch || web == null) return;
+                done = true;
+                web.onPause();
+                web.pauseTimers();
+            }
         };
         web.evaluateJavascript(checkpoint, ignored -> sleep.run());
         web.postDelayed(sleep, 250L);

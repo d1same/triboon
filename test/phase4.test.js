@@ -7704,6 +7704,8 @@ test('Android native Back dismisses Up Next before player chrome', () => {
     'Back should dismiss Up Next before sheets, chrome, or playback once key-up reaches the layer stack');
   assert.match(systemBack, /else if \(nativeAboutOpen\) hideNativeTitleInfo\(\);\s*\n\s*else if \(nativeEpisodeStripOpen\) closeNativeEpisodeStrip\(\);\s*\n\s*else if \(!dismissNativeChromeForBack\(\)\) closeNativePlayback\(true\);/,
     'Back should close the About/cast card before player chrome once key-up reaches the layer stack');
+  assert.match(systemBack, /closeNativePlayback\(true\);[\s\S]{0,260}lastSystemBackAt = SystemClock\.uptimeMillis\(\);\s+return;/,
+    'a late copy of the same press must not reach the page after the player has closed');
 });
 
 test('web browse grids stay windowed and D-pad uses logical grid indexes', () => {
@@ -16303,6 +16305,9 @@ test('Android Cast: the TV gets a stream it can play, in film time, and the phon
   assert.match(sender, /castPendingJson != null \? castPendingJson : host\.onCastWanted\(\)/, 'the film is asked for when the TV is picked, not when the list opened');
   assert.match(sender, /void removeListeners\(\) \{[\s\S]{0,200}ui\.removeCallbacksAndMessages\(null\);/, 'no timer outlives the screen');
   assert.match(main, /if \(castSender != null\) castSender\.cancelUnstarted\(\);/, 'a closed film does not start on the TV');
+  assert.match(sender, /setOnCancelListener\(d -> forgetPick\(\)\);\s+dialog\.show\(\);/, 'leaving the TV list forgets the request');
+  assert.match(uiSrc, /p\.castingActive \|\| S\.view !== 'player'\) return false;/, 'a refused Next shows on the page while casting');
+  assert.match(uiSrc, /\} else if \(p\.castingActive\) \{\s+if \(!p\.castPaused\) togglePlay\(\);/, 'the sleep timer pauses the TV');
   assert.match(sender, /f\.at = f\.base \+ rmc\.getApproximateStreamPosition\(\) \/ 1000\.0;/, 'the start minute is added back');
 });
 

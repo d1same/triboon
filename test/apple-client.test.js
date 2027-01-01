@@ -1185,6 +1185,11 @@ test('Apple TV shows the player above a title opened from the Top Shelf', () => 
   assert.match(app, /isFront, let pending = appState\.pendingPlayback/);
   // Chosen when the player opens, so a link that arrives during a film does not move it.
   assert.match(state, /didSet \{[\s\S]{0,160}if isPlayerFullScreen && !oldValue \{ playerIsOnLinkedTitle = deepLinkTitle != nil \}/);
+  // Two covers cannot change at once: the film stops first and the page opens when the player has gone.
+  const open = state.split('private func openLinkedTitle(')[1].split('func replayPendingDeepLink')[0];
+  assert.match(open, /guard isPlayerFullScreen else \{[\s\S]+deepLinkTitle = title\s+return\s+\}\s+waitingLinkedTitle = title\s+stopPlayback\(\)/);
+  assert.match(open, /func playerDidClose\(\) \{\s+guard !isPlayerFullScreen, let title = waitingLinkedTitle else \{ return \}\s+waitingLinkedTitle = nil\s+deepLinkTitle = title/);
+  assert.match(app, /onDismiss: \{[\s\S]{0,420}appState\.playerDidClose\(\)\s+\}\) \{/);
 });
 
 test('Apple TV starts a picked version only after the version list has closed', () => {

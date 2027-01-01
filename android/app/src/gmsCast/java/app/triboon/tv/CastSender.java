@@ -202,15 +202,23 @@ final class CastSender {
         endSession(true);
     }
 
+    private void forgetPick() {
+        castPending = false;
+        castPendingJson = null;
+    }
+
     private void showCastRoutePicker() {
         try {
             ContextThemeWrapper ctw = new ContextThemeWrapper(
                     activity, androidx.appcompat.R.style.Theme_AppCompat_DayNight_Dialog);
             MediaRouteChooserDialog dialog = new MediaRouteChooserDialog(ctw);
             dialog.setRouteSelector(castRouteSelector());
+            // Left with Back or a tap outside. Picking a TV only dismisses it.
+            dialog.setOnCancelListener(d -> forgetPick());
             dialog.show();
         } catch (Throwable t) {
             Log.w(TAG, "Cast picker failed: " + errMsg(t));
+            forgetPick();
             host.onCastError("Could not open the Cast menu");
         }
     }

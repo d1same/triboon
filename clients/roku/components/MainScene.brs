@@ -1505,6 +1505,8 @@ sub handlePendingDeepLink()
     m.linkedTitle = invalid
     m.linkedChannel = ""
     cancelApiTask("link_title")
+    ' The film or channel that plays now makes room for the linked one.
+    if m.activeView = "player" then stopPlayerAndReturn()
     rawCid = dl.contentId.Trim()
     if Left(LCase(rawCid), 7) = "search:"
         qStr = Mid(rawCid, 8).Trim()
@@ -1615,6 +1617,13 @@ sub showView(name as String)
     if prevView = "profiles" and name <> "profiles"
         cancelApiTask("profile_pin_verify")
         m.pendingPinProfile = invalid
+    end if
+    if name = "detail" and (m.linkedTitle <> invalid or m.linkedChannel <> "")
+        ' The viewer opened a page while a link was still loading: the link must not start over it.
+        m.linkedTitle = invalid
+        m.linkedChannel = ""
+        cancelApiTask("link_title")
+        m.browseStatus.text = ""
     end if
     if name <> "detail" and name <> "player" then clearPerson()
     ' Release paged episode data and stop in-flight lookups on Back. The
@@ -1820,6 +1829,7 @@ sub clearUserSessionCaches()
     m.linkedChannel = ""
     cancelApiTask("link_title")
     m.watchPlaces = {}
+    m.lastPlaceKey = ""
     cancelApiTask("profile_prefs")
     cancelApiTask("iptv_fav")
     clearLiveGuide()
@@ -1875,7 +1885,7 @@ sub onApiResponse(event as Object)
     ' A canceled task can already have a response queued. Only the current
     ' request may populate the catalog, episode list or release picker.
     profileRead = isCancellableTabTaskTag(tag) or tag = "profile_pin_verify" or tag = "profile_prefs" or tag = "iptv_fav" or tag = m.catalogSaveTag or Left(tag, 17) = "save_coming_soon_"
-    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "me" or isServerCheckTag(tag) or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
+    if tag = "tab_watchlist" or tag = "search_multi" or tag = "search_local" or tag = "iptv_channels_search" or profileRead or tag = "me" or tag = "link_title" or isServerCheckTag(tag) or tag = "tmdb_detail" or tag = "tmdb_person" or tag = "local_tmdb_detail" or tag = "tmdb_season" or tag = "sources_search" or tag = "local_show_eps" or tag = "watch_local_lookup"
         if not m.pendingTasks.DoesExist(tag) then return
         if srcNode = invalid or not m.pendingTasks[tag].isSameNode(srcNode) then return
     end if
@@ -4649,6 +4659,7 @@ end sub
 sub handleIptvChannels(res as Object)
     if m.activeTab <> "livetv" then return
     if not res.ok or res.data = invalid or res.data.channels = invalid or res.data.channels.Count() = 0
+        m.linkedChannel = ""
         if m.liveGuideFocusTitle <> invalid then m.liveGuideFocusTitle.text = "No Live TV channels available"
         if m.liveGuideFocusDesc <> invalid then m.liveGuideFocusDesc.text = "Add an IPTV playlist in Triboon Settings to see channels and guide data here."
         if m.liveGuideStatus <> invalid then m.liveGuideStatus.text = ""
@@ -9883,6 +9894,8 @@ sub onActionMenuSelected()
         loadTab("search")
     else if item.act = "cw_remove"
         m.browseStatus.text = "Removing """ + item.title + """ from Continue Watching..."
+        m.watchPlaces.Delete(item.key)
+        if m.lastPlaceKey = item.key then m.lastPlaceKey = ""
         wSeq = nextWatchWriteSeq()
         apiRequest("watch_remove_" + wSeq.ToStr(), "POST", "/api/watch", { profile: m.profileId, key: item.key, remove: true, writerId: m.watchWriterId, seq: wSeq }, true, 12)
     else if item.act = "watchlist_remove"

@@ -1518,6 +1518,12 @@ test('Roku links wait for the profile, ask for the title, and start a channel wh
   assert.match(link, /loadTab\("livetv"\)[\s\S]{0,150}m\.linkedChannel = chQuery/);
   assert.match(part('handleIptvChannels'), /wanted = m\.linkedChannel\s+m\.linkedChannel = ""[\s\S]+tuneLiveChannel\(/);
   assert.match(part('loadTab'), /m\.linkedTitle = invalid\s+m\.linkedChannel = ""/);
+  assert.match(part('handleIptvChannels'), /Count\(\) = 0\s+m\.linkedChannel = ""/);
+  // A late answer for an earlier link must not name the newer one.
+  assert.match(part('onApiResponse'), /tag = "link_title" or [^\n]+\s+if not m\.pendingTasks\.DoesExist\(tag\) then return\s+if srcNode = invalid or not/);
+  // The film or channel that plays stops first, and a page opened meanwhile drops the waiting link.
+  assert.match(link, /if m\.activeView = "player" then stopPlayerAndReturn\(\)\s+rawCid/);
+  assert.match(part('showView'), /if name = "detail" and \(m\.linkedTitle <> invalid or m\.linkedChannel <> ""\)[\s\S]{0,160}m\.linkedTitle = invalid\s+m\.linkedChannel = ""\s+cancelApiTask\("link_title"\)/);
 });
 
 test('Roku title pages continue from the saved place and can start from the beginning', () => {
@@ -1535,5 +1541,8 @@ test('Roku title pages continue from the saved place and can start from the begi
   assert.match(part('toggleSeasonWatched'), /m\.watchPlaces\.Delete\(epKey\)/);
   assert.match(part('stopPlayerAndReturn'), /showView\("detail"\)\s+refreshDetailActionBar\(\)/);
   assert.match(part('refreshDetailActionBar'), /acts\[0\]\.hint = "Resume at " \+ formatClockSec\(placeSec\)/);
-  assert.match(part('onActionMenuSelected'), /m\.startOver = true\s+if item\.epIdx <> invalid then playEpisodeNodeAt\(item\.rowIdx, item\.epIdx\) else onDetailButtonIdx\(0\)\s+m\.startOver = false/);
+  assert.match(part('onActionMenuSelected'), /m\.startOver = true\s+if item\.epIdx <> invalid then playEpisodeNodeAt\(item\.rowIdx, item\.epIdx\) else onDetailButtonIdx\(0\)\s+m\.startOver = false/);
+  // Another profile, or a title taken out of Continue Watching, must not get the last place back.
+  assert.match(part('clearUserSessionCaches'), /m\.watchPlaces = \{\}\s+m\.lastPlaceKey = ""/);
+  assert.match(scene, /item\.act = "cw_remove"[\s\S]{0,200}m\.watchPlaces\.Delete\(item\.key\)\s+if m\.lastPlaceKey = item\.key then m\.lastPlaceKey = ""/);
 });

@@ -213,9 +213,11 @@ final class TVAppState: ObservableObject {
         didSet {
             // Decided once per opening: a link that arrives during a film must not move the player.
             if isPlayerFullScreen && !oldValue { playerIsOnLinkedTitle = deepLinkTitle != nil }
+            if isPlayerFullScreen { waitingLinkedTitle = nil }
         }
     }
     @Published private(set) var playerIsOnLinkedTitle = false
+    private var waitingLinkedTitle: TMDBTitle?
     @Published var isLivePiP = false
     @Published var pendingPlayback: TVPendingPlayback?
     @Published var isStartingPlayback = false
@@ -636,16 +638,34 @@ final class TVAppState: ObservableObject {
             guard let self, let api = self.api, self.isSessionReady, !self.needsProfilePick else { return }
             do {
                 let loaded = try await api.fetchTMDBDetail(mediaType: targetKind, tmdbId: targetId)
-                self.deepLinkTitle = loaded
+                self.openLinkedTitle(loaded)
             } catch TriboonAPIError.serverError(let code, _) where code == 401 || code == 403 {
                 // Respect parental/maturity or auth restriction instead of opening a stub card.
                 return
             } catch TriboonAPIError.unauthorized {
                 return
             } catch {
-                self.deepLinkTitle = TMDBTitle(id: targetId, mediaType: targetKind, title: targetKind == "movie" ? "Title" : nil, name: targetKind == "tv" ? "Series" : nil)
+                self.openLinkedTitle(TMDBTitle(id: targetId, mediaType: targetKind, title: targetKind == "movie" ? "Title" : nil, name: targetKind == "tv" ? "Series" : nil))
             }
         }
+    }
+
+    /// The page of a linked title cannot open while the player is closing or up, so the film stops first
+    /// and the page opens once the player is gone.
+    private func openLinkedTitle(_ title: TMDBTitle) {
+        guard isPlayerFullScreen else {
+            cancelPendingPlayback()
+            deepLinkTitle = title
+            return
+        }
+        waitingLinkedTitle = title
+        stopPlayback()
+    }
+
+    func playerDidClose() {
+        guard !isPlayerFullScreen, let title = waitingLinkedTitle else { return }
+        waitingLinkedTitle = nil
+        deepLinkTitle = title
     }
 
     func replayPendingDeepLink() {
@@ -713,6 +733,7 @@ final class TVAppState: ObservableObject {
         recentlyAddedLibId = nil
         recentlyAddedItems = []
         deepLinkTitle = nil
+        waitingLinkedTitle = nil
         watchRefreshTask?.cancel()
         watchRefreshTask = nil
         flushPendingProfilePrefs()
