@@ -6,5 +6,10 @@ interface CastSenderHost {
     void onCastStateChanged();
     void onCastPayload(String jsonPayload);
     void onCastError(String message);
+    /** The TV is about to start: hold this phone's player and say where the film is (seconds), or -1. */
+    double onCastStarting(String device);
+    /** The TV really plays now. */
     void onCastMediaLoaded();
+    /** The TV never started: carry on here. */
+    void onCastGaveUp();
 }

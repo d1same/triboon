@@ -370,6 +370,8 @@ public class MainActivity extends Activity {
     private String nativeMime = "";
     private String nativeHostHeader = "";
     private String nativeFallbackUrl = "";
+    private String nativeRemuxLink = "";     // the server's converted versions of this film, for a Chromecast
+    private String nativeTranscodeLink = "";
     private String nativeFallbackMime = "";
     private final java.util.ArrayList<String> nativeFallbackUrls = new java.util.ArrayList<>();
     private final java.util.ArrayList<String> nativeFallbackMimes = new java.util.ArrayList<>();
@@ -536,6 +538,7 @@ public class MainActivity extends Activity {
     private static final int NATIVE_LIVE_READ_TIMEOUT_MS = 60000;
     // ---- Google Cast (sender; zero-dependency stub in amazonRelease) ----
     private CastSender castSender;
+    private boolean nativePipAutoEnterOn; // Android 12+: shrink to the small window when the person leaves
     private final Handler nativeProgress = new Handler(Looper.getMainLooper());
     // Remux/transcode cannot seek in-place. Each Left used to spawn a new ffmpeg + usenet
     // reader immediately. Hold 320ms (same as web nudgeSeek) and remount only the last target.
@@ -5733,6 +5736,8 @@ public class MainActivity extends Activity {
             nativeHostHeader = primaryUrl.hostHeader;
             nativeMime = mime;
             nativeFallbackUrl = fallbackUrl;
+            nativeRemuxLink = j.optString("remuxUrl", "");
+            nativeTranscodeLink = j.optString("transcodeUrl", "");
             nativeFallbackMime = fallbackMime;
             nativeFallbackUrls.clear();
             nativeFallbackMimes.clear();
@@ -6030,6 +6035,7 @@ public class MainActivity extends Activity {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (listenerPlayer != nativePlayer || listenerPlaybackToken != nativePlaybackToken) return;
                     updateNativeChrome();
+                    syncNativePipAutoEnter();
                     if ("video".equals(nativeMode) && nativeVideoStarted && state == Player.STATE_BUFFERING
                             && nativePlayer != null && nativePlayer.getPlayWhenReady() && nativeIssuePauseAtMs == 0L) {
                         nativeIssuePauseAtMs = SystemClock.elapsedRealtime();
@@ -6194,6 +6200,7 @@ public class MainActivity extends Activity {
                                 + nativePosSecondsPrecise() + "," + nativeDurSeconds() + "," + listenerPlaybackToken
                                 + "," + jsQuote(takePauseCause()) + ")", null);
                     }
+                    syncNativePipAutoEnter(); // after the "started" flags above are set
                     scheduleNativeChromeHide();
                 }
             });
@@ -7783,6 +7790,7 @@ public class MainActivity extends Activity {
         if (web != null) web.setVisibility(View.GONE);
         nativePlayerLayer.requestFocus();
         updateNativeSubtitleOverlay();
+        syncNativePipAutoEnter();
     }
 
     private void closeNativeGuideMode() {
@@ -11632,6 +11640,8 @@ public class MainActivity extends Activity {
         nativeHostHeader = "";
         nativeMime = "";
         nativeFallbackUrl = "";
+        nativeRemuxLink = "";
+        nativeTranscodeLink = "";
         nativeFallbackMime = "";
         nativeFallbackUrls.clear();
         nativeFallbackMimes.clear();
@@ -11791,7 +11801,9 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCast && window.__tvCast(" + p + ")", null); });
                 }
                 @Override public void onCastError(String msg) { pushCastError(msg); }
+                @Override public double onCastStarting(String device) { return holdFilmForCast(device); }
                 @Override public void onCastMediaLoaded() { closeNativePlayback(false); }
+                @Override public void onCastGaveUp() { resumeFilmAfterCast(); }
             });
         }
         return castSender;
@@ -11823,21 +11835,53 @@ public class MainActivity extends Activity {
             androidx.media3.common.MediaItem mi = nativePlayer.getCurrentMediaItem();
             if (mi != null && mi.localConfiguration != null && mi.localConfiguration.uri != null) url = mi.localConfiguration.uri.toString();
         } catch (Throwable ignored) {}
-        // Chromecast Default Media Receiver cannot play raw MKV/HEVC/DTS/TrueHD from /api/stream/.
-        // Prefer the fMP4 remux/transcode fallback URL when available for direct-play streams.
-        if (url.contains("/api/stream/") && nativeFallbackUrl != null
-                && (nativeFallbackUrl.contains("/api/remux/") || nativeFallbackUrl.contains("/api/transcode/") || nativeFallbackUrl.contains("/api/hls/"))) {
-            url = nativeFallbackUrl;
-        }
-        if (url.isEmpty()) { pushCastError("No stream to cast"); return; }
+        // A Chromecast cannot play most film files (HEVC, MKV with Dolby, 5.1 AAC). Send the server's
+        // converted streams instead, best one first; CastSender starts them at the right minute.
+        androidx.media3.common.Format picture = nativePlayer.getVideoFormat();
+        boolean safe = picture != null && !"transcode".equals(nativeKind)
+                && CastPlan.pictureIsSafe(picture.sampleMimeType, picture.codecs, picture.height)
+                && CastPlan.lightEnough(nativePlaybackSizeBytes, nativeDurSeconds());
+        java.util.List<String> streams = CastPlan.streams(nativeRemuxLink, nativeTranscodeLink, url, safe, castAudioTrack());
+        if (streams.isEmpty()) { pushCastError("No stream to cast"); return; }
         String title = (nativePlaybackTitle != null && !nativePlaybackTitle.trim().isEmpty()) ? nativePlaybackTitle : "Triboon";
-        // Server-seek remux/transcode URLs already carry &start=<offset> in the URL itself; send the
-        // player's relative offset so the receiver does not double-add startOffset.
-        boolean urlHasStart = url.contains("start=");
-        long castPos = urlHasStart ? Math.max(0L, nativePlayer.getCurrentPosition() / 1000L) : nativePosSeconds();
         org.json.JSONObject j = new org.json.JSONObject();
-        try { j.put("url", url); j.put("title", title); j.put("position", castPos); j.put("contentType", "video/mp4"); } catch (Throwable ignored) {}
+        try {
+            j.put("streams", new org.json.JSONArray(streams));
+            j.put("title", title);
+            j.put("poster", nativePlaybackBackdropUrl == null ? "" : nativePlaybackBackdropUrl);
+            j.put("position", nativePosSeconds());
+            j.put("duration", nativeDurSeconds());
+            j.put("contentType", "video/mp4");
+        } catch (Throwable ignored) {}
         handleCastRequest(j.toString());
+    }
+    // The sound track playing now, counted the server's way; -1 lets the server choose.
+    private int castAudioTrack() {
+        int inUrl = CastPlan.audioInUrl(nativeUrl);
+        if (inUrl >= 0) return inUrl;
+        try {
+            java.util.List<NativeAudioRows.Entry> entries = nativeAudioRowEntries();
+            if (entries != null) for (NativeAudioRows.Entry e : entries) if (e.selected) return e.row.index;
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+    private boolean castHeldFilm;
+    private double holdFilmForCast(String device) {
+        castHeldFilm = false;
+        if (nativePlayer == null || !"video".equals(nativeMode)) return -1;
+        Toast.makeText(this, device == null || device.isEmpty() ? "Starting on your TV…" : "Starting on " + device + "…", Toast.LENGTH_LONG).show();
+        double at = nativePosSeconds();
+        if (nativeWantsPause() || nativeHoldWillAutoPlay()) {
+            castHeldFilm = true;
+            nativeUserPause("the film moves to the TV");
+        }
+        return at;
+    }
+    private void resumeFilmAfterCast() {
+        boolean play = castHeldFilm;
+        castHeldFilm = false;
+        if (play && nativePlayer != null && "video".equals(nativeMode) && nativePlayerOpen() && !nativeWantsPause()) resumeNativeVideoInPlace();
+        updateNativeCastButton();
     }
     private void handleCastRequest(String json) {
         CastSender cs = ensureCastSender();
@@ -11859,6 +11903,8 @@ public class MainActivity extends Activity {
     private void pushCastError(String msg) {
         if (web == null) return;
         final String m = msg == null ? "" : msg;
+        // The page is hidden behind the film, so its own message would not be seen.
+        if (nativePlayerOpen()) runOnUiThread(() -> Toast.makeText(this, "Cast: " + m, Toast.LENGTH_LONG).show());
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__tvCastError && __tvCastError(" + org.json.JSONObject.quote(m) + ")", null); });
     }
 
@@ -12872,6 +12918,10 @@ public class MainActivity extends Activity {
         }
         stopCastDiscovery(); // foreground-only scan; a live cast SESSION is intentionally left running
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
+        // The app switcher pauses this screen while the film is still on show, and Android shrinks the
+        // film only after another app was picked. Stopping here switched that off. onStop() stops the
+        // film if the small window never came (screen off, for example).
+        if (nativePipAutoEnterOn) inPip = true;
         if (nativePlayer != null && !inPip) {
             // Remember the moment a call or home-press stopped the show, so Play
             // after a long gap starts a fresh stream instead of the dead one.
@@ -12894,6 +12944,8 @@ public class MainActivity extends Activity {
                     + "document.querySelectorAll('video').forEach(v=>v.pause())";
             // Keep the WebView + its timers alive while music is playing (or during PiP) so audio
             // continues in the background; only <video> was paused above. Otherwise suspend as usual.
+            // A film on a Chromecast keeps them too: the page saves how far the TV has come.
+            if (castActive()) inPip = true;
             if (!inPip && !musicPlaying) {
                 final int pauseEpoch = ++webPauseEpoch;
                 Runnable suspendWeb = new Runnable() {
@@ -12938,28 +12990,60 @@ public class MainActivity extends Activity {
             if (nativeEpisodeStripOpen) closeNativeEpisodeStrip();
             hideNativeUpNextCard();
             hideNativeChromeNow();
+        } else if (offScreen) {
+            // The X on the small window. Android 16 stops this screen first and only then says the small
+            // window is gone, so onStop() still believed in it and the sound went on with no picture.
+            stopPlaybackOffScreen();
         } else {
-            clearNativePipAutoEnter();
+            // Back to full screen: the next trip out must shrink again, and no player event comes to say so.
+            syncNativePipAutoEnter();
             if (nativePlayerOpen()) showNativeChrome(false);
         }
     }
 
-    private boolean enterNativePictureInPictureIfUseful() {
+    // A film or channel that is running (or only waiting for bytes) belongs in the small window.
+    private boolean nativePipUseful() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || isTvDevice()) return false;
-        if (!nativePlayerOpen() || nativePlayer == null || nativeGuideMode || !nativePlayer.isPlaying()) return false;
+        if (!nativePlayerOpen() || nativePlayer == null || nativeGuideMode) return false;
+        if (!("live".equals(nativeMode) ? nativeLiveStarted : nativeVideoStarted)) return false;
+        return nativeWantsPause() || nativeHoldWillAutoPlay();
+    }
+
+    private PictureInPictureParams.Builder nativePipParams() {
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16, 9));
+        Rect sourceRect = new Rect();
+        if (nativePlayerView != null && nativePlayerView.getGlobalVisibleRect(sourceRect)) {
+            builder.setSourceRectHint(sourceRect);
+        }
+        return builder;
+    }
+
+    // Android 12+ shrinks the player by itself, but only when this was switched on BEFORE the person
+    // leaves. Switching it on inside onUserLeaveHint was too late, and Android then also refused our
+    // own request ("Skip client enterPictureInPictureMode request while pausing, auto-enter-pip is
+    // enabled"), so going Home or opening a text stopped the film instead of shrinking it.
+    private void syncNativePipAutoEnter() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || isTvDevice()) return;
+        boolean want = nativePipUseful();
+        if (want == nativePipAutoEnterOn) return;
+        if (!want) { clearNativePipAutoEnter(); return; }
         try {
-            PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
-                    .setAspectRatio(new Rational(16, 9));
-            Rect sourceRect = new Rect();
-            if (nativePlayerView != null && nativePlayerView.getGlobalVisibleRect(sourceRect)) {
-                builder.setSourceRectHint(sourceRect);
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(true);
-            }
-            PictureInPictureParams params = builder.build();
-            setPictureInPictureParams(params);
-            return enterPictureInPictureMode(params);
+            setPictureInPictureParams(nativePipParams().setAutoEnterEnabled(true).build());
+            nativePipAutoEnterOn = true;
+        } catch (Exception e) {
+            Log.w(TAG, "Small window could not be switched on: " + nativeThrowableMessage(e));
+        }
+    }
+
+    private boolean enterNativePictureInPictureIfUseful() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            syncNativePipAutoEnter();
+            return nativePipAutoEnterOn;
+        }
+        if (!nativePipUseful()) return false;
+        try {
+            return enterPictureInPictureMode(nativePipParams().build());
         } catch (Exception ignored) {
             return false;
         }
@@ -12971,28 +13055,41 @@ public class MainActivity extends Activity {
         // If the user dismissed the PiP window (X or swipe away), Android jumps straight to onStop()
         // without onPause(). Pause ExoPlayer, flush final progress, and stop background timers so
         // audio doesn't keep playing invisibly and the 1s progress loop doesn't drain battery.
+        offScreen = true;
         boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
-        if (!inPip) {
-            nativeProgress.removeCallbacksAndMessages(null);
-            nativeProgressRunning = false;
-            if (nativePlayer != null) {
-                if ("video".equals(nativeMode) && !nativePercentResumePending) {
-                    rememberNativeVideoPosition();
-                    evalJs("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
-                            + nativeSafePosPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ")", null);
-                }
-                if (nativeWantsPause() || nativeHoldWillAutoPlay()) {
-                    try { nativeUserPause("playback dismissed"); } catch (Throwable ignored) {}
-                }
+        if (!inPip) stopPlaybackOffScreen();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        offScreen = false;
+    }
+
+    private boolean offScreen;
+
+    private void stopPlaybackOffScreen() {
+        nativeProgress.removeCallbacksAndMessages(null);
+        nativeProgressRunning = false;
+        if (nativePlayer != null) {
+            if ("video".equals(nativeMode) && !nativePercentResumePending) {
+                rememberNativeVideoPosition();
+                evalJs("window.__tvNativeVideoProgress && __tvNativeVideoProgress("
+                        + nativeSafePosPrecise() + "," + nativeDurSeconds() + "," + nativePlaybackToken + ");"
+                        + "window.__tvPlaybackBackgrounded && window.__tvPlaybackBackgrounded()", null);
             }
-            if (web != null && !musicServiceUp) {
-                try { web.onPause(); } catch (Throwable ignored) {}
-                try { web.pauseTimers(); } catch (Throwable ignored) {}
+            if (nativeWantsPause() || nativeHoldWillAutoPlay()) {
+                try { nativeUserPause("playback dismissed"); } catch (Throwable ignored) {}
             }
+        }
+        if (web != null && !musicServiceUp && !castActive()) {
+            try { web.onPause(); } catch (Throwable ignored) {}
+            try { web.pauseTimers(); } catch (Throwable ignored) {}
         }
     }
 
     private void clearNativePipAutoEnter() {
+        nativePipAutoEnterOn = false;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || isTvDevice()) return;
         try {
             setPictureInPictureParams(new PictureInPictureParams.Builder().setAutoEnterEnabled(false).build());

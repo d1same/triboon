@@ -16257,3 +16257,80 @@ test('Original language ignores superseded Home and Discover requests and provid
   assert.equal(h.S.discoverData[0].emptyLabel, 'Show all languages');
   assert.equal(h.trailers.length, 0);
 });
+
+test('Android phone: the small window is switched on while the film plays, not when the person leaves', () => {
+  const main = fs.readFileSync(path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const body = (head) => { const at = main.indexOf(head); assert.ok(at > 0, head); return main.slice(at, main.indexOf('\n    }\n', at)); };
+  const sync = body('private void syncNativePipAutoEnter()');
+  assert.match(sync, /VERSION_CODES\.S \|\| isTvDevice\(\)\) return;[\s\S]+nativePipUseful\(\)[\s\S]+setAutoEnterEnabled\(true\)[\s\S]+nativePipAutoEnterOn = true;/);
+  // Android 12+ refuses it once the screen is already on its way out, so it has to follow the player.
+  assert.match(body('public void onPlaybackStateChanged(int'), /syncNativePipAutoEnter\(\);/);
+  assert.match(body('public void onIsPlayingChanged(boolean'), /syncNativePipAutoEnter\(\);/);
+  const useful = body('private boolean nativePipUseful()');
+  assert.match(useful, /isTvDevice\(\)\) return false;/, 'never on a TV box');
+  assert.match(useful, /nativeGuideMode\) return false;/, 'the guide has its own small picture');
+  assert.match(useful, /return nativeWantsPause\(\) \|\| nativeHoldWillAutoPlay\(\);/, 'a paused film stays away');
+  // Android 8 to 11 still asks by hand.
+  assert.match(body('private boolean enterNativePictureInPictureIfUseful()'), /VERSION_CODES\.S\) \{[\s\S]+return nativePipAutoEnterOn;[\s\S]+enterPictureInPictureMode\(nativePipParams\(\)\.build\(\)\)/);
+  // The app switcher only pauses this screen; screen off or another app stops it, and that stops the film.
+  assert.match(body('protected void onPause()'), /if \(nativePipAutoEnterOn\) inPip = true;[\s\S]+if \(nativePlayer != null && !inPip\)/);
+  assert.match(body('protected void onStop()'), /offScreen = true;[\s\S]+if \(!inPip\) stopPlaybackOffScreen\(\);/);
+  assert.match(body('private void stopPlaybackOffScreen()'), /nativeUserPause\("playback dismissed"\)/);
+  // X on the small window: Android stops the screen first and reports the small window gone after.
+  assert.match(body('public void onPictureInPictureModeChanged(boolean'), /\} else if \(offScreen\) \{[\s\S]+stopPlaybackOffScreen\(\);/);
+});
+
+test('Android Cast: the TV gets a stream it can play, in film time, and the phone only lets go once it plays', () => {
+  const dir = path.join(__dirname, '..', 'android', 'app', 'src');
+  const main = fs.readFileSync(path.join(dir, 'main', 'java', 'app', 'triboon', 'tv', 'MainActivity.java'), 'utf8');
+  const sender = fs.readFileSync(path.join(dir, 'gmsCast', 'java', 'app', 'triboon', 'tv', 'CastSender.java'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
+  assert.match(uiSrc, /remuxUrl: p\.remuxUrl \? new URL\(p\.remuxUrl, location\.origin\)\.href : '',\s+transcodeUrl: p\.transcodeUrl \?/,
+    'the page hands the app both converted streams');
+  assert.match(main, /nativeRemuxLink = j\.optString\("remuxUrl", ""\);\s+nativeTranscodeLink = j\.optString\("transcodeUrl", ""\);/);
+  assert.match(main, /CastPlan\.streams\(nativeRemuxLink, nativeTranscodeLink, url, safe, castAudioTrack\(\)\)/);
+  assert.match(sender, /if \(!running\) return;\s+f\.loading = false;\s+if \(!f\.playing\) \{ f\.playing = true; host\.onCastMediaLoaded\(\)/,
+    'the phone player closes only when the TV really plays');
+  assert.match(sender, /if \(f\.stream \+ 1 < f\.streams\.size\(\)\) \{ f\.stream\+\+; loadOnTv\(f\); return; \}\s+giveUp\(/, 'the other stream is tried before giving up');
+  assert.match(sender, /if \(!wasPlaying\) host\.onCastGaveUp\(\);/, 'a TV that never started gives the film back to the phone');
+  assert.match(sender, /f\.at = f\.base \+ rmc\.getApproximateStreamPosition\(\) \/ 1000\.0;/, 'the start minute is added back');
+});
+
+test('Android Cast: the phone shows the TV controls once, and the saved place follows the TV', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const cut = (from, to) => { const a = ui.indexOf(from); assert.ok(a > 0, from); return ui.slice(a, ui.indexOf(to, a)); };
+  const calls = { shell: 0, save: 0, close: [], osd: 0 };
+  const els = {};
+  const $ = (id) => els[id] || (els[id] = { cls: new Set(), pause() {}, innerHTML: '', textContent: '',
+    classList: { toggle(c, on) { if (on) els[id].cls.add(c); else els[id].cls.delete(c); }, remove(c) { els[id].cls.delete(c); } } });
+  const S = { playing: { item: { type: 'movie', title: 'X' }, usingNative: true } };
+  const win = {};
+  new Function('window', 'S', '$', 'revealWebPlayerShell', 'saveWatch', 'closePlayer', 'bumpPlayClock', 'esc', 'updPP', 'showOsd',
+    `${cut('function showCastNote(on) {', '\nfunction enterCastMode()')}\n${cut('window.__tvCast = (o) => {', '\nwindow.__tvCastError')}`)(
+    win, S, $, () => { calls.shell++; $('playerLoader').cls.add('show'); }, () => { calls.save++; }, (o) => calls.close.push(o), () => {}, (x) => x, () => {}, () => { calls.osd++; });
+  win.__tvCast({ connected: true, device: 'Living room', position: 3001, duration: 7200, state: 'playing' });
+  assert.equal(calls.shell, 1, 'the title page gives way to the player controls');
+  assert.ok(!els.playerLoader.cls.has('show'), 'no loader is left spinning');
+  assert.ok(els.player.cls.has('casting'));
+  assert.equal(els.castNoteText.textContent, 'Playing on Living room');
+  win.__tvCast({ connected: true, device: 'Living room', position: 3002, duration: 7200, state: 'playing' });
+  assert.equal(calls.shell, 1, 'opened once, not every second');
+  assert.equal(S.playing.castPos, 3002);
+  win.__tvCast({ connected: true, device: 'Living room', position: 3003, duration: 7200, state: 'paused' });
+  win.__tvCast({ connected: true, device: 'Living room', position: 3003, duration: 7200, state: 'paused' });
+  assert.equal(calls.save, 1, 'a pause saves once');
+  win.__tvCast({ connected: false });
+  assert.deepEqual(calls.close, [{ _fromCast: true }]);
+  assert.match(ui, /if \(S\.playing && S\.playing\.castingActive\) return; \/\/ the film is on the TV/, 'the controls do not fade while casting');
+  assert.match(cut('function hidePlayerOsdForBack() {', '\nfunction '), /castingActive\) return false;[\s\S]+classList\.add\('hide'\)/, 'Back leaves the cast screen instead of hiding controls that come right back');
+});
+
+test('a title opened by link gives its name to the Resume target too', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8').replace(/\r\n/g, '\n');
+  const at = ui.indexOf("      it.title = d.title || d.name || '';\n");
+  const code = ui.slice(at, ui.indexOf("      setTitleText($('dTitle')", at));
+  const run = (it, target) => { new Function('it', 'd', 'detailPlayTarget', code)(it, { title: 'The Film' }, target); return target; };
+  assert.equal(run({ tmdbId: 7 }, { tmdbId: 7, resume: 40 }).title, 'The Film', 'without it Resume searched for the year alone');
+  assert.equal(run({ tmdbId: 7 }, { tmdbId: 8 }).title, undefined, 'another title is left alone');
+  assert.equal(run({ tmdbId: 7 }, { tmdbId: 7, title: 'Own name' }).title, 'Own name');
+});

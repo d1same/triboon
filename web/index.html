@@ -1233,6 +1233,11 @@ body.tv #backdrop .layer.show{animation:none}
 /* ---------- player ---------- */
 #player{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:#000;display:none}
 #player.open{display:block}
+#castNote{position:absolute;left:24px;right:24px;top:42%;transform:translateY(-50%);display:none;flex-direction:column;align-items:center;gap:14px;text-align:center;color:#e6e8ee;font-size:18px;pointer-events:none}
+#castNote svg{width:52px;height:52px;opacity:.8}
+#player.casting #castNote{display:flex}
+/* These drive the phone's own player; on a cast they would start the film here as well. */
+body.androidApp #player.casting :is(#ccBtn,#audBtn,#srndBtn,#qualBtn,#muteBtn,#fsBtn,#aspectBtn,#statsBtn){display:none!important}
 #player video{width:100%;height:100%;object-fit:contain;background:#000}
 /* The picture size button is Live TV only, so its choice must never reshape a movie. */
 #player.live.aspect-fill:not(.guideMode):not(.splitMode) #video{object-fit:cover}
@@ -7819,6 +7824,7 @@ body.tv .abPbg, body.tv .abDbg { filter:brightness(.32); transform:none; } /* pe
     </div>
   </div>
   <canvas id="seekHold" aria-hidden="true"></canvas>
+  <div id="castNote" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-6M3 13a6 6 0 0 1 6 6M3 17a2 2 0 0 1 2 2"/></svg><span id="castNoteText"></span></div>
   <div id="playerLoader"><div class="cover" id="plCover"></div>
     <div class="lc"><div class="loadMark">
       <svg class="reel" viewBox="0 0 100 100" aria-hidden="true">
@@ -16455,6 +16461,9 @@ async function openDetail(it, push = true, opts = {}) {
     const restoredTitle = !it.title;
     if (restoredTitle) { // route-restored page (refresh/back) — fill from TMDB
       it.title = d.title || d.name || '';
+      // Resume plays its own copy of this title, made before the name arrived. Without the name it
+      // searched for "2001" and said "Can't play this".
+      if (detailPlayTarget && detailPlayTarget !== it && !detailPlayTarget.title && detailPlayTarget.tmdbId === it.tmdbId) detailPlayTarget.title = it.title;
       setTitleText($('dTitle'), it.title);
       applyTitleLogo($('dTitle'), it);
       if (d.overview) $('dOverview').textContent = d.overview;
@@ -25552,6 +25561,7 @@ async function closePlayer(opts = {}) {
   abortSubtitleFetches(S.playing);
   clearPlaybackTimers();
   S.nativeGuideMode = false;
+  showCastNote(false);
   $('player').classList.remove('open', 'live', 'guideMode', 'osdHide'); $('vlcPanel').classList.remove('show'); $('playerLoader').classList.remove('show');
   document.body.classList.remove('videoOpen');
   document.body.classList.remove('nativeGuideMode');
@@ -26286,6 +26296,7 @@ function showOsd() {
     // (3.5s is shorter than picking a subtitle on a remote). Check again in a beat.
     if ($('trackMenu').classList.contains('open') || $('playerStats').classList.contains('open') || $('playerEpisodes').classList.contains('open')) return showOsd();
     if ($('playerAbout').classList.contains('open')) return;
+    if (S.playing && S.playing.castingActive) return; // the film is on the TV: this screen is its remote
     $('osd').classList.add('hide');
     $('player').classList.add('osdHide'); // controls away → #upNext docks to the bottom edge
     if (S.playing && $('subOverlay')) { $('subOverlay')._lastCueSig = ''; renderSubCues(); }
@@ -26305,6 +26316,7 @@ function hidePlayerOsdForBack() {
       || $('playerAbout').classList.contains('open')
       || $('pGuide').classList.contains('open') || $('upNext').classList.contains('show')
       || $('vlcPanel').classList.contains('show') || $('playerLoader').classList.contains('show')) return false;
+  if (S.playing && S.playing.castingActive) return false; // no picture to uncover: Back leaves
   if (osd.classList.contains('hide')) return false;
   if (S.osdTimer) clearTimeout(S.osdTimer);
   osd.classList.add('hide');
@@ -29398,6 +29410,11 @@ function castLoadCurrent() {
     enterCastMode();
   }).catch(() => toast('Cast could not load this title'));
 }
+// The film is on the TV: this screen has no picture of its own, so say where it is playing.
+function showCastNote(on) {
+  $('player').classList.toggle('casting', !!on);
+  $('castNoteText').textContent = on ? `Playing on ${S.castDeviceName || 'your TV'}` : '';
+}
 function enterCastMode() {
   const p = S.playing; if (!p) { updateCastButtons(); return; }
   if (!p.castingActive) {
@@ -29411,6 +29428,7 @@ function enterCastMode() {
   }
   try { const s = _castCtx.getCurrentSession(); const dev = s && s.getCastDevice && s.getCastDevice(); S.castDeviceName = (dev && dev.friendlyName) || 'TV'; } catch { S.castDeviceName = 'TV'; }
   $('pHealth').innerHTML = `<span class="chip">Casting to ${esc(S.castDeviceName)}</span>`;
+  showCastNote(true);
   castApplyVolume(); updateCastButtons(); updPP(); showOsd();
 }
 function exitCastMode() {
@@ -29419,6 +29437,7 @@ function exitCastMode() {
   const finalPos = p.castPos || currentTime() || 0;
   const ended = p.castDuration && finalPos >= p.castDuration - 3;
   p.castingActive = false; p.castPos = 0; p.castBase = 0;
+  showCastNote(false);
   updateCastButtons();
   if (ended) { closePlayer({ ended: true, _fromCast: true }); return; }
   // Resume local playback where the TV left off (reuses the exact resume machinery).
@@ -29776,7 +29795,14 @@ window.__tvCast = (o) => {
     try { closePlayer({ _fromCast: true }); } catch {}
     return;
   }
-  if (!p.castingActive) { p.castingActive = true; try { $('video').pause(); } catch {} }
+  if (!p.castingActive) {
+    p.castingActive = true;
+    try { $('video').pause(); } catch {}
+    // The phone's own player has just closed and this page was hidden behind it, on the title page.
+    // Show the player controls here, or there is no way to pause, skip or stop the TV.
+    revealWebPlayerShell(p.item);
+    $('playerLoader').classList.remove('show');
+  }
   if (typeof o.position === 'number') p.castPos = o.position;
   if (o.duration) p.castDuration = o.duration;
   const wasPaused = !!p.castPaused;
@@ -29786,6 +29812,7 @@ window.__tvCast = (o) => {
   if (p.castPaused && !wasPaused) saveWatch(true);
   S.castDeviceName = o.device || 'TV';
   $('pHealth').innerHTML = `<span class="chip">Casting to ${esc(S.castDeviceName)}</span>`;
+  showCastNote(true);
   updPP(); showOsd();
 };
 window.__tvCastError = (m) => { try { toast('Cast: ' + m); } catch {} };
