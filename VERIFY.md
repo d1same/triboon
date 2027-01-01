@@ -128,7 +128,7 @@ fails to produce a playable stream. Budgets default to feels-local targets
 
 ## Review handoff
 
-**Release 3.8.14 on 2026-12-28** · build **531** · movies in Safari stay in step with the viewer, plus the dependency updates of 2026-12-28 · follows [3.8.13](https://github.com/d1same/triboon/releases/tag/v3.8.13) (build 530). It went to Docker, the GitHub APK and the Windows installers only. The Google Play, Apple, Amazon and Microsoft workflows were disabled for the tag: Google Play 3.8.13 (build 530) was still in review on 2026-12-28, and the Safari fix lives in the server. Look at the store consoles again before each tag: a `v*` tag starts all four store workflows, and a new submission cancels one in review. Roku 3.8.8 is scheduled for 2027-01-05: do not edit its listing before then. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2026-12-28 evidence](#latest-evidence).
+**Release 3.8.15 on 2027-01-01** · build **532** · small window and casting in the Android phone app, Multiview on Fire TV, links on Roku and Apple TV · follows [3.8.14](https://github.com/d1same/triboon/releases/tag/v3.8.14) (build 531). On 2027-01-01 Google Play and the App Store were live on 3.8.13 (build 530) with nothing in review, so the Google Play, Apple and Amazon workflows stayed on for the tag. The Microsoft workflow was disabled for the tag: the Windows app itself did not change. Look at the store consoles again before each tag: a `v*` tag starts all four store workflows, and a new submission cancels one in review. Roku 3.8.8 is scheduled for 2027-01-05: do not edit its listing before then. The store review demo serves its own web UI from `main`, so check its version before Amazon is resubmitted. The native Roku and Apple TV apps still play only the first half of two-part episodes. See the [2027-01-01 evidence](#latest-evidence).
 
 **Release candidate on 2026-12-20** · [v3.8.3](https://github.com/d1same/triboon/releases/tag/v3.8.3) · Android and Apple build **520** · [Release workflows](https://github.com/d1same/triboon/actions)
 
@@ -171,6 +171,16 @@ retrying any submission and only publish with the owner's authorization.
    runs cannot exclude slow leaks.
 
 ### Latest Evidence
+
+2027-01-01, release 3.8.15 (Android and Apple build 532): small window, casting, Fire TV Multiview and links
+- Windows `npm.cmd run verify:full` exited 0 on `97e6585`, against an isolated server with fixture media. **1953/1953 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20270101-171933.json`). Linux container (Node 24) on a clean clone: **1953/1953 passed**.
+- Android phone (emulator, Android 16): leaving a running film or channel with Home, the app switcher or a tapped text message keeps it in a small window. The close button stops it, and a paused film stays away. A swipe up was shown to work by hand; the scripted swipe did not register on the last build. Picking another app in the app switcher still pauses the film instead.
+- Casting from the phone to two real Google displays: start at the same film time, controls, stop on the display, a cancelled picker, a broken stream, and the end of the film.
+- Real Fire TV: the first Multiview channel had sound and a black tile. Now 2, 3 and 4 tiles, full screen and back all show a picture. Films in 1080p and 4K, Home and return, and the channel list and guide passed too. Three channels that arrive much faster than real time can use up the memory of a small Fire TV.
+- Live TV channel list and guide: play from each and return to the same place on the phone, real Fire TV, packaged Windows app, real Roku, and the Apple TV and iPhone simulators.
+- Roku and Apple TV: links to a title or channel work while something else plays, and late answers no longer open a page. Back on Android 13 and later counts once.
+- Independent reviews found faults in the first two versions, all fixed. The last two reviews found no blocking defects.
+- Not tested with this version: a physical Android phone, a Chromecast stick, a whole film while casting, a physical iPhone or Apple TV, and sound in the Windows app.
 
 2026-12-28, release 3.8.14 (Android and Apple build 531): Safari movies stay in step with the viewer
 - Windows `npm.cmd run verify:full` exited 0 in one run on `aeb1a31`, against an isolated server with fixture media. **1944/1944 Node tests, 0 failed, 0 skipped**. Android lint, JVM tests, debug build, VOD, IPTV and overlapping playback passed. Android TV emulator stress passed (`android-tv-stress-20261228-225254.json`). Linux container (Node 24, FFmpeg 7.1) on a clean clone: **1944/1944 passed**.
